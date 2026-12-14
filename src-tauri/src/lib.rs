@@ -278,6 +278,7 @@ async fn pty_spawn(
     made_worktree: Option<bool>,
     plugin_start: Option<String>,
     harness_agent: Option<String>,
+    agent_settings: Option<chord_core::integrated::AgentValues>,
     cols: u16,
     rows: u16,
     about: Option<Value>,
@@ -316,6 +317,7 @@ async fn pty_spawn(
                 made_worktree.unwrap_or(false),
                 plugin_start.as_deref(),
                 harness_agent.as_deref(),
+                &agent_settings.clone().unwrap_or_default(),
                 cols,
                 rows,
                 |id| to_window_and_hub(on_output, hub, id),
@@ -326,7 +328,7 @@ async fn pty_spawn(
             let connection = remotes.connection(&host)?;
             let spawned = connection.call(
                 "pty_spawn",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "harnessAgent": harness_agent, "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "harnessAgent": harness_agent, "agentSettings": agent_settings.unwrap_or_default(), "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(

@@ -1899,6 +1899,7 @@ impl Core {
         made_worktree: bool,
         plugin_start: Option<&str>,
         harness_agent: Option<&str>,
+        settings: &crate::integrated::AgentValues,
         cols: u16,
         rows: u16,
         output: impl FnOnce(&str) -> Output,
@@ -1926,6 +1927,7 @@ impl Core {
             cache_ttl,
             bring_back,
             harness_agent,
+            settings,
             &env::environment().vars,
         )?;
         // The project a session belongs to is the one that is open, which
@@ -2037,6 +2039,7 @@ impl Core {
         cache_ttl: Option<&str>,
         bring_back: bool,
         harness_agent: Option<&str>,
+        settings: &crate::integrated::AgentValues,
         vars: &HashMap<String, String>,
     ) -> Result<Prepared, String> {
         let adapter = self
@@ -2147,6 +2150,7 @@ impl Core {
                 configured: configured.as_deref(),
                 write: write.as_mut().map(|write| write as &mut adapter::WriteFile),
                 env: Some((project, vars)),
+                settings,
             },
         )?;
         let through_cmd = adapter
@@ -6193,6 +6197,7 @@ pub(crate) mod tests {
                     None,
                     false,
                     None,
+                    &crate::integrated::NO_AGENT_SETTINGS,
                     &vars,
                 )
                 .unwrap();
@@ -6378,6 +6383,7 @@ pub(crate) mod tests {
                     cache_ttl,
                     false,
                     None,
+                    &crate::integrated::NO_AGENT_SETTINGS,
                     &vars,
                 )
                 .unwrap()
@@ -6456,6 +6462,7 @@ pub(crate) mod tests {
             false,
             None,
             None,
+            &crate::integrated::NO_AGENT_SETTINGS,
             80,
             24,
             |_| Box::new(|_: &[u8]| true),
@@ -6650,6 +6657,7 @@ pub(crate) mod tests {
                 None,
                 bring_back,
                 None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|_| ())
@@ -6735,6 +6743,7 @@ pub(crate) mod tests {
                 None,
                 false,
                 harness_agent,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|prepared| {
@@ -6841,6 +6850,7 @@ pub(crate) mod tests {
                 None,
                 false,
                 None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|prepared| {
@@ -9577,6 +9587,7 @@ pub(crate) mod tests {
                         every.then_some("1h"),
                         false,
                         None,
+                        &crate::integrated::NO_AGENT_SETTINGS,
                         &vars,
                     );
                     let start = if session.is_some() { "resume" } else { "start" };
@@ -10134,6 +10145,7 @@ pub(crate) mod tests {
                 Some("1h"),
                 false,
                 None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|prepared| {
@@ -10341,6 +10353,7 @@ pub(crate) mod tests {
                         None,
                         false,
                         None,
+                        &crate::integrated::NO_AGENT_SETTINGS,
                         &vars,
                     )
                     .unwrap();
@@ -10482,8 +10495,26 @@ pub(crate) mod tests {
         );
         let prepared = core
             .prepare(
-                "third", &project, None, None, None, None, None, None, None, given, None, None,
-                false, false, None, None, false, None, &vars,
+                "third",
+                &project,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                given,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                false,
+                None,
+                &crate::integrated::NO_AGENT_SETTINGS,
+                &vars,
             )
             .unwrap();
         let named: Vec<(String, String)> = prepared

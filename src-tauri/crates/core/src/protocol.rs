@@ -268,6 +268,9 @@ struct SpawnParams {
     /// that runs its agents as themselves.
     #[serde(default)]
     harness_agent: Option<String>,
+    /// The agent's own settings the session starts on, by key.
+    #[serde(default)]
+    agent_settings: crate::integrated::AgentValues,
     cols: u16,
     rows: u16,
     /// What the window says of the terminal, for a window that did not
@@ -1173,6 +1176,7 @@ fn run(
                 p.made_worktree,
                 p.plugin_start.as_deref(),
                 p.harness_agent.as_deref(),
+                &p.agent_settings,
                 p.cols,
                 p.rows,
                 make_output,

@@ -532,6 +532,10 @@ export interface SpawnOptions {
       user's own installed agents that runs as itself. The core refuses the
       start for any other. Absent for the harness's default agent. */
   harnessAgent?: string;
+  /** The agent's own settings the session starts on, by key, such as
+      Codex's speed, given on its command line. One the agent does not have
+      is left out. */
+  agentSettings?: AgentValues;
   cols: number;
   rows: number;
 }

@@ -3203,6 +3203,9 @@ export async function launch(
   session.modeSeen = null;
   const back = bringingBack.delete(key);
   const effort = capsOf(session.agent).terminalEffort ? terminalEffort(session, carried) : null;
+  // A new session the user started takes the agent's own settings last
+  // chosen for it, but for one under a profile, whose file says its own.
+  const agentSettings = carried !== null && session.profile === null ? chosenFor(session.agent).agentSettings : undefined;
   // A briefing taken for a start that fails goes back for the next one.
   let briefing: string | null = null;
   try {
@@ -3240,6 +3243,7 @@ export async function launch(
         model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
         ...(effort === null ? {} : { effort }),
+        ...(agentSettings === undefined ? {} : { agentSettings }),
         configDir: dirFor(session.account, session.agent),
         profile: session.profile ?? undefined,
         ...told,

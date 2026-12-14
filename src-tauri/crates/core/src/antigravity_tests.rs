@@ -491,6 +491,7 @@ fn a_workflow_is_refused_in_a_terminal_under_always_proceed() {
         Antigravity.terminal_start(
             extras,
             TerminalCtx {
+                settings: &crate::integrated::NO_AGENT_SETTINGS,
                 instructions: Some("Direct."),
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
@@ -529,6 +530,7 @@ fn a_workflow_is_refused_in_a_terminal_on_an_agy_older_than_the_hold_unless_stri
         Antigravity.terminal_start(
             &mut extras,
             TerminalCtx {
+                settings: &crate::integrated::NO_AGENT_SETTINGS,
                 instructions: Some("Direct."),
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
@@ -771,6 +773,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
         .terminal_start(
             &mut extras,
             TerminalCtx {
+                settings: &crate::integrated::NO_AGENT_SETTINGS,
                 instructions: Some(told),
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
@@ -818,6 +821,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
         .terminal_start(
             &mut refused,
             TerminalCtx {
+                settings: &crate::integrated::NO_AGENT_SETTINGS,
                 instructions: Some(told),
                 server: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
                 configured: None,
@@ -836,6 +840,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
         .terminal_start(
             &mut unwritten,
             TerminalCtx {
+                settings: &crate::integrated::NO_AGENT_SETTINGS,
                 instructions: Some(told),
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
@@ -855,6 +860,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
         .terminal_start(
             &mut trusted,
             TerminalCtx {
+                settings: &crate::integrated::NO_AGENT_SETTINGS,
                 instructions: Some(told),
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),

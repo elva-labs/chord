@@ -1283,6 +1283,25 @@ describe("the effort a terminal start names", () => {
   });
 });
 
+describe("the agent's own settings a terminal start names", () => {
+  it("are those last chosen for the agent, on a new session the user started alone", async () => {
+    const own = describeMadeUp("own-settings");
+    adoptLastChosen({ "own-settings": { agentSettings: { speed: "priority" } } });
+    try {
+      const fresh = create(A, null, own);
+      await launch(fresh.key, 80, 24, () => {});
+      expect(spawned.at(-1)?.agentSettings).toEqual({ speed: "priority" });
+      const id = byKey(fresh.key)!.id!;
+      close(fresh.key);
+      const again = create(A, id, own);
+      await launch(again.key, 80, 24, () => {});
+      expect(spawned.at(-1)?.agentSettings).toBeUndefined();
+    } finally {
+      resetLastChosen();
+    }
+  });
+});
+
 describe("a terminal row whose conversation holds nothing", () => {
   const NOTHING = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
 

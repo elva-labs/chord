@@ -77,6 +77,25 @@ pub(crate) struct CodexSettings {
     started_search: Option<String>,
 }
 
+/// The settings a terminal session starts on, each a `key=value` of
+/// Codex's configuration for `-c`: those Codex has and that read. A tier
+/// is taken as named, since a terminal session's model is not known to
+/// offer it until Codex starts, and the standard one is left to Codex.
+pub(crate) fn config(values: &AgentValues) -> Vec<String> {
+    let chosen = CodexSettings::new(values).chosen;
+    let mut flags = Vec::new();
+    if let Some(speed) = chosen.get(SPEED).filter(|speed| *speed != STANDARD) {
+        flags.push(format!("service_tier=\"{speed}\""));
+    }
+    if let Some(summary) = chosen.get(SUMMARY) {
+        flags.push(format!("model_reasoning_summary=\"{summary}\""));
+    }
+    if let Some(search) = chosen.get(SEARCH) {
+        flags.push(format!("web_search=\"{search}\""));
+    }
+    flags
+}
+
 /// A tier as Codex names it, the legacy `fast` read as the tier it stands
 /// for and none as the standard one.
 fn tier_of(value: &Value) -> Option<String> {

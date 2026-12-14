@@ -178,3 +178,27 @@ fn a_search_changed_after_the_start_applies_from_the_next() {
         None
     );
 }
+
+#[test]
+fn a_terminal_session_is_given_what_was_chosen_as_configuration() {
+    assert_eq!(
+        super::config(&values(&[
+            ("speed", "priority"),
+            ("summary", "detailed"),
+            ("search", "live"),
+            ("other", "x"),
+        ])),
+        [
+            "service_tier=\"priority\"",
+            "model_reasoning_summary=\"detailed\"",
+            "web_search=\"live\"",
+        ]
+    );
+    // The standard speed is Codex's own, and what does not read is left out.
+    assert!(super::config(&values(&[
+        ("speed", "default"),
+        ("summary", "verbose"),
+        ("search", "everywhere")
+    ]))
+    .is_empty());
+}
