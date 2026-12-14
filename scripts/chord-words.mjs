@@ -70,6 +70,7 @@ const KEPT = [
   [/agent-workbench1/, "the embedded browser's data store, which holds its sign-ins"],
   [OLD, "the migration from the earlier names, the one place that knows them, and its tests", MIGRATION],
   [/mcp__agent-workbench__wait|\.agent-workbench\/"|"workbench\.open"/, "the migration's tests", /thread\.test\.ts$|orchestrator\.spec\.ts$/],
+  [/agent-workbench-remote serve/, "a key line written for the daemon under its earlier name, which the clean-up removes", /ssh_leftovers\.rs$/],
   [/agent-workbench@beta|cask: \[?"agent-workbench|Casks\/agent-workbench|--cask agent-workbench|cask "agent-workbench|cask is still `agent-workbench`|"agent-workbench": "chord"|`chord` and `agent-workbench`|chord@beta\s*$|^# names agent-workbench\.|token="agent-workbench"|conflicts='.*agent-workbench/, "the old casks, which the new ones conflict with or replace"],
   [/agent-workbench-remote/, "the old formulas and daemon, which the tap renames and the migration replaces", /release\.md$/],
   [/"(conflicts|replaces|provides|obsoletes)": \["agent-workbench"\]|where it was `agent-workbench`|provides `agent-workbench`/, "the Linux package the app had under its earlier name, which Chord's replaces"],
