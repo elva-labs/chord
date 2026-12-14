@@ -1098,7 +1098,10 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. A question that may
+where it takes them; a secret answer is typed hidden. The options' names
+and their descriptions stand in a column each, the same two for every
+question on the card, and in a narrow pane a description goes under its
+name. A question that may
 be left blank says Optional after its words, and Send is offered once every
 question not so marked is answered; until then Send says which are left.
 A question left blank shows as Left blank in the conversation. A lone
