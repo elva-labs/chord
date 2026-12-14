@@ -93,6 +93,9 @@ were taken, all in the webview's local storage, keyed by the real project
 path, along with a copy of the settings and the session store to paint its
 first frame with and fall back to when a core has none.
 [Settings](reference/settings.md#where-they-are-kept) says how the file and that copy relate.
+The runs of teams and the notes of sessions are databases in the same
+directory, and [the release doc](release.md#the-databases) says how their
+tables change from one version to the next.
 Hooks the user turns on are written into the project's own harness
 configuration, and only there. A secret a session holds is kept in the
 memory of the core running it and nowhere else (see

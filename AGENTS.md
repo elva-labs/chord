@@ -83,3 +83,6 @@ built frontend, not the dev server.
 - Settings and stored state are read by the version before as well as the
   one after, since a pre-release runs in place of the stable app. The
   release doc has the rules for changing their shape.
+- A change to the tables of one of Chord's databases is a new numbered
+  migration that only adds. A released migration is never edited. The release
+  doc says how to add one.
