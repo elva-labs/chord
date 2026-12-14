@@ -1099,14 +1099,16 @@ impl Remotes {
     }
 
     /// A host's connection went away. Unless the user let go of it, it is
-    /// tried again until it opens.
+    /// tried again until it opens. An opening's end can be heard after the
+    /// one that took its place connected, so a connection that is alive is
+    /// not lost.
     fn lost(&self, host: &str, reason: &Value) {
         let kept = {
             let mut hosts = self.hosts.lock().expect("hosts lock");
             let Some(known) = hosts.get_mut(host) else {
                 return;
             };
-            if known.standing != Standing::Connected {
+            if known.standing != Standing::Connected || known.connection.is_alive() {
                 return;
             }
             known.standing = Standing::Reconnecting;
@@ -3115,6 +3117,19 @@ mod standing_tests {
                 .any(|state| state["state"] == "reconnecting")
         });
         back(&remotes);
+        remotes.forget("chord://lab");
+    }
+
+    #[test]
+    fn an_opening_heard_to_end_after_the_next_one_connected_loses_nothing() {
+        let (remotes, told, opens) = remotes(vec![Plan::Answers, Plan::Answers]);
+        remotes.connection("chord://lab").unwrap();
+        remotes.disconnect("chord://lab");
+        remotes.connect("chord://lab").unwrap();
+        on_lost(Arc::downgrade(&remotes), "chord://lab")(&json!("the connection closed"));
+        assert!(remotes.live_connection("chord://lab").is_some());
+        assert_eq!(told.lock().unwrap().last().unwrap()["state"], "connected");
+        assert_eq!(opens.load(Ordering::SeqCst), 2);
         remotes.forget("chord://lab");
     }
 
