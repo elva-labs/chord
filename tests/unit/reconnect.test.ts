@@ -140,6 +140,7 @@ beforeEach(() => {
   resetReconnect(() => now);
   resetMachines();
   resetRelay();
+  relay.names.box = "box";
   settings.open = settings.machines = settings.chordAccount = false;
   resetShells();
   sessions.all = [];
@@ -371,8 +372,8 @@ describe("a machine that is back", () => {
       ended: [],
     });
     expect(calls).toEqual([
-      `read a ssh://${HOST}#int-1 Read again from box`,
-      `read b ssh://${HOST}#int-2 -`,
+      `read a ${HOST}#int-1 Read again from box`,
+      `read b ${HOST}#int-2 -`,
       "ended c",
       `retake ${HOST}`,
     ]);

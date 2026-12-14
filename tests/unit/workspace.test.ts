@@ -5,6 +5,7 @@ import {
   followOpenRequests,
   openPath,
   projectLabel,
+  removeLeftover,
   reset,
   restore,
   startSession,
@@ -298,6 +299,45 @@ describe("restoring the open projects", () => {
     await restore();
     expect(workspace.open.map((project) => project.path)).toEqual(["/p/one"]);
     expect(workspace.active).toBe("/p/one");
+  });
+});
+
+describe("projects kept from ssh", () => {
+  const KEPT = "ssh://ada@lab/srv/x";
+  const store = (open: string[], active: string | null) =>
+    localStorage.setItem("chord.workspace", JSON.stringify({ open, active }));
+
+  it("are listed apart without asking the core for them", async () => {
+    const asked = vi.spyOn(fake.core, "projectInfo");
+    store(["/p/one", KEPT, KEPT, "/p/two"], "/p/one");
+    await restore();
+    expect(workspace.leftover).toEqual([KEPT]);
+    expect(workspace.open.map((project) => project.path)).toEqual(["/p/one", "/p/two"]);
+    expect(asked.mock.calls.map(([path]) => path)).toEqual(["/p/one", "/p/two"]);
+    asked.mockRestore();
+  });
+
+  it("stay in what is stored until removed", async () => {
+    store(["/p/one", KEPT], "/p/one");
+    await restore();
+    await openPath("/p/two");
+    expect(stored().open).toEqual(["/p/one", "/p/two", KEPT]);
+    removeLeftover(KEPT);
+    expect(workspace.leftover).toEqual([]);
+    expect(stored().open).toEqual(["/p/one", "/p/two"]);
+  });
+
+  it("leave the front to another project", async () => {
+    store([KEPT, "/p/one"], KEPT);
+    await restore();
+    expect(workspace.active).toBe("/p/one");
+  });
+
+  it("are kept where nothing else is open", async () => {
+    store([KEPT], KEPT);
+    await restore();
+    expect(workspace.leftover).toEqual([KEPT]);
+    expect(workspace.active).toBeNull();
   });
 });
 

@@ -61,6 +61,7 @@ const {
   secretWaits,
   secrets,
 } = await import("$lib/secrets.svelte");
+const { relay, resetRelay } = await import("$lib/relay.svelte");
 
 const ask = (over: Partial<SecretRequest> = {}): SecretRequest => ({
   id: "s-1",
@@ -72,6 +73,7 @@ const ask = (over: Partial<SecretRequest> = {}): SecretRequest => ({
 });
 
 afterEach(() => {
+  resetRelay();
   resetSecrets();
   gives.length = 0;
   forgets.length = 0;
@@ -123,6 +125,7 @@ describe("the asks", () => {
   });
 
   it("says which machine a remote ask's value goes to", () => {
+    relay.names.devbox = "devbox";
     expect(remoteOf("chord://devbox/home/ada/dev/demo")).toBe("devbox");
     expect(remoteOf("/home/ada/dev/demo")).toBeNull();
   });

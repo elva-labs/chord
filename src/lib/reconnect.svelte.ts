@@ -67,7 +67,7 @@ export type Standing =
 export type Away = { why: "away" } | { why: "idle"; limit: number } | { why: "update" } | { why: "restart" };
 
 export const reconnect = $state({
-  /** By `user@host`. */
+  /** By host, `chord://<machine id>`. */
   hosts: {} as Record<string, Standing>,
   /** The time the countdowns read, moved each second while one runs. */
   now: Date.now(),

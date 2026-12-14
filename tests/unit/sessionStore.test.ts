@@ -553,7 +553,7 @@ describe("core-backed session store", () => {
       versions: { r1: 1 },
       tombstones: {},
     });
-    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
     await ensureSessionStore(REMOTE);
     await flushSessionStore();
 
@@ -596,7 +596,7 @@ describe("core-backed session store", () => {
       versions: { r1: 1 },
       tombstones: {},
     });
-    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
 
     loadRemembered();
     await ensureSessionStore(REMOTE);
@@ -809,7 +809,7 @@ describe("core-backed session store", () => {
       versions: { r1: 1 },
       tombstones: {},
     });
-    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
     localStorage.setItem(
       "chord.sessionStoreAcked",
       JSON.stringify({
@@ -1235,6 +1235,22 @@ describe("core-backed session store", () => {
     stop();
   });
 
+  it("hands nothing to a machine kept from ssh, and keeps what is stored of it", async () => {
+    const KEPT = "ssh://ada@lab/srv/api";
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s1"], [KEPT]: ["old"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ s1: "Here" }));
+    localStorage.setItem("chord.tokens", JSON.stringify({ old: { token: "tok-old", project: KEPT } }));
+
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    expect(state.byHost.get(null)?.mine).toEqual({ [LOCAL]: ["s1"] });
+    expect([...state.byHost.keys()].filter((host) => host?.startsWith("ssh://"))).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("chord.mine") ?? "{}")[KEPT]).toEqual(["old"]);
+    stop();
+  });
+
   it("R5-M1: a later op on a conversation waits for the earlier one and takes its base when sent", async () => {
     state.byHost.set("chord://lab", {
       version: 1,
@@ -1247,7 +1263,7 @@ describe("core-backed session store", () => {
       versions: { r1: 1 },
       tombstones: {},
     });
-    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
     loadRemembered();
     const stop = await followSessionStore();
     await ensureSessionStore(REMOTE);

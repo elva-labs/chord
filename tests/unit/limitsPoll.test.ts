@@ -128,7 +128,7 @@ describe("the accounts in use", () => {
       [null, "claude-code", "Work"],
       [null, "claude-code", "Old"],
       [null, "codex", "Work"],
-      ["build", "claude-code", "Work"],
+      ["chord://build", "claude-code", "Work"],
       [null, "claude-code", null],
     ]);
   });

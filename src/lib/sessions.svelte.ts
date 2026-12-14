@@ -532,7 +532,7 @@ configureSessionStore({
   flushMirror: flushSessionStoreMirror,
   onError(message, host) {
     const where =
-      host === null ? "Could not save sessions" : `Could not save sessions on ${host}`;
+      host === null ? "Could not save sessions" : `Could not save sessions on ${machineName(host)}`;
     sayError(`${where}: ${message}`);
   },
   apply(next) {
@@ -669,7 +669,7 @@ function historySources(): {
 }
 
 /** The projects split by the machine they are on, in the order given: null
-    for this one, the `user@host` for the rest. */
+    for this one, the host for the rest. */
 export function groupByHost(projects: string[]): Map<string | null, string[]> {
   const groups = new Map<string | null, string[]>();
   for (const project of projects) {

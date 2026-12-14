@@ -13,6 +13,7 @@ import {
   runningHere,
   runningQuestion,
 } from "$lib/leaving.svelte";
+import { relay, resetRelay } from "$lib/relay.svelte";
 import { sessions, type Session } from "$lib/sessions.svelte";
 import { create, reset as resetShells, started } from "$lib/terminals.svelte";
 import { workspace } from "$lib/workspace.svelte";
@@ -54,6 +55,8 @@ beforeEach(() => {
   confirmed.length = 0;
   under = {};
   resetShells();
+  resetRelay();
+  relay.names.box = "box";
   leaving.busy = [];
   workspace.active = "/p";
   workspace.open = [];

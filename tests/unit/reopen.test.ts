@@ -7,6 +7,7 @@ import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStar
 import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
 import { appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
 import { conversationOf, resetIntegrated } from "$lib/integrated.svelte";
+import { relay, resetRelay } from "$lib/relay.svelte";
 import { updateNote } from "$lib/reconnect.svelte";
 import {
   activeSession,
@@ -116,6 +117,8 @@ beforeEach(() => {
   resetConductor();
   resetPluginStarts();
   resetForkStore();
+  resetRelay();
+  relay.names.lab = "lab";
   workspace.open.push(repo(A), repo(B));
   workspace.active = A;
 });

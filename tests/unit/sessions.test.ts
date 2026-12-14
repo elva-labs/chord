@@ -117,6 +117,7 @@ import {
   reset as resetShells,
   started as shellStarted,
 } from "$lib/terminals.svelte";
+import { hostOf } from "$lib/remotePath";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 
 const A = "/home/ada/dev/one";
@@ -246,7 +247,7 @@ vi.mock("$lib/core", () => ({
             ? (historyByDir[dir] ?? [])
             : historyAnswer;
       if (agent === "claude-code" && dir === undefined) historyReads += 1;
-      const hold = holds[projects[0]?.split("/")[2] ?? ""];
+      const hold = holds[hostOf(projects[0] ?? "") ?? ""];
       if (hold !== undefined) await hold;
       if (dir === undefined && agentHolds[agent] !== undefined) await agentHolds[agent];
       if (dir === undefined && agentAnswers[agent] !== undefined) return projects.map(() => agentAnswers[agent]);

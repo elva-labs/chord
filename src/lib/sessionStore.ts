@@ -336,7 +336,7 @@ function idsForHostIn(data: SessionStoreData, host: string | null): Set<string> 
 
 /**
  * Extracts the slice of `all` belonging to `host` (`null` for this machine,
- * `user@host` for a remote machine). Unattached legacy names whose conversation
+ * `chord://<machine id>` for another). Unattached legacy names whose conversation
  * id is not known to belong to a remote host stay with the local core so
  * nothing from legacy storage is dropped during handover.
  */
