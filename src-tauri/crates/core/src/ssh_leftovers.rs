@@ -191,6 +191,57 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), left);
     }
 
+    #[test]
+    fn a_last_line_without_a_newline_goes_and_the_line_before_keeps_its_own() {
+        let home = Scratch::new("ssh-leftovers-last");
+        let path = authorized(
+            &home,
+            &format!("{OWN}\ncommand=\"chord-remote serve\",restrict ssh-ed25519 BBBB chord"),
+        );
+        assert_eq!(unpair(&home), Ok(true));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{OWN}\n"));
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_is_left_as_it_is() {
+        let home = Scratch::new("ssh-leftovers-binary");
+        let path = authorized(&home, "");
+        let bytes = b"command=\"chord-remote serve\" ssh-ed25519 BBBB\n\xff\xfe\n";
+        std::fs::write(&path, bytes).unwrap();
+        assert!(unpair(&home).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_changed_where_it_points_and_stays_linked() {
+        let home = Scratch::new("ssh-leftovers-link");
+        let target = home.join("kept").join("authorized_keys");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(
+            &target,
+            format!("{OWN}\ncommand=\"chord-remote serve\",restrict ssh-ed25519 BBBB chord\n"),
+        )
+        .unwrap();
+        let link = authorized_keys(&home);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(unpair(&home), Ok(true));
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            format!("{OWN}\n")
+        );
+        let left: Vec<_> = std::fs::read_dir(link.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["authorized_keys"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn unpairing_keeps_who_may_read_the_file() {
