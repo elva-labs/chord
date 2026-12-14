@@ -75,3 +75,31 @@ test("grows the bubble around a block that ends the message", async ({ page }) =
   await send(page, 1440, "```ts\n" + CODE + "\n```");
   await expect.poll(() => outside(page)).toBeLessThanOrEqual(0.5);
 });
+
+test("keeps a block inside the bubble when the pane narrows and the block starts to scroll", async ({ page }) => {
+  const sent = await send(page, 1440, "- item\n\n  ```ts\n  " + "const a = 1; ".repeat(4) + "\n  ```");
+  const code = sent.locator("pre");
+  await expect.poll(() => code.evaluate((pre) => pre.scrollWidth > pre.clientWidth)).toBe(false);
+  await page.setViewportSize({ width: 560, height: 900 });
+  await expect.poll(() => code.evaluate((pre) => pre.scrollWidth > pre.clientWidth)).toBe(true);
+  await expect.poll(() => outside(page)).toBeLessThanOrEqual(0.5);
+});
+
+test("copies a block that wraps as its lines were typed, with no line break added", async ({ page }) => {
+  const lines = ["Hi Sam,", "", "  - " + "an item that wraps ".repeat(8).trim(), "Thanks"];
+  const sent = await send(page, 760, ["```", ...lines, "```"].join("\n"));
+  const copied = await sent.locator("pre").evaluate((pre) => {
+    // From the first character to the last, as a drag across the block.
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    const texts: Node[] = [];
+    while (walker.nextNode()) texts.push(walker.currentNode);
+    const range = document.createRange();
+    range.setStart(texts[0], 0);
+    range.setEnd(texts.at(-1)!, texts.at(-1)!.textContent!.length);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return selection.toString();
+  });
+  expect(copied).toBe(lines.join("\n"));
+});

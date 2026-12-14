@@ -646,11 +646,12 @@ function wraps(lang: string, text: string): boolean {
 
 /** The lines of a block that wraps, each as `draw` draws it, a block of
     its own that hangs its continuation lines under its words. The text of
-    them together is still the lines as written, line breaks included. */
-function wrappedLines(text: string, draw: (line: string) => string): string {
-  return text
-    .split("\n")
-    .map((line) => `<span class="line" style="--hang:${hang(line)}ch">${draw(line)}\n</span>`)
+    them together is the lines as written, line breaks included, and then
+    `end`. */
+function wrappedLines(text: string, draw: (line: string) => string, end: string): string {
+  const lines = text.split("\n");
+  return lines
+    .map((line, at) => `<span class="line" style="--hang:${hang(line)}ch">${draw(line)}${at < lines.length - 1 ? "\n" : end}</span>`)
     .join("");
 }
 
@@ -663,7 +664,7 @@ said.code = function (this: typeof said, token) {
   const lang = languageOf(token.lang);
   if (!wraps(lang, token.text)) return `<div class="code" data-copy-host="code">${runLines(drawCode.call(this, token))}</div>`;
   const named = lang === "" ? "" : ` class="language-${escapeAttribute(lang)}"`;
-  const lines = wrappedLines(token.text, (line) => runLine(escapeAttribute(line)));
+  const lines = wrappedLines(token.text, (line) => runLine(escapeAttribute(line)), "\n");
   return `<div class="code" data-copy-host="code" data-wrap><pre><code${named}>${lines}</code></pre></div>\n`;
 };
 
@@ -1584,8 +1585,8 @@ sent.html = ({ text }) => reveal(text);
 sent.codespan = ({ text }) => `<code>${reveal(text)}</code>`;
 sent.code = ({ text, lang }) =>
   wraps(languageOf(lang), typedBack(text))
-    ? `<pre data-wrap><code>${wrappedLines(text, reveal)}</code></pre>\n`
-    : `<pre><code>${reveal(text)}</code></pre>\n`;
+    ? `<div class="fence"><pre data-wrap><code>${wrappedLines(text, reveal, "")}</code></pre></div>\n`
+    : `<div class="fence"><pre><code>${reveal(text)}</code></pre></div>\n`;
 sent.checkbox = ({ checked }) => reveal(checked ? "[x] " : "[ ] ");
 sent.link = ({ href, title, tokens }) => {
   const text = worded(sent.parser.parseInline(tokens));

@@ -57,7 +57,7 @@ describe("a message the user typed", () => {
     const [link] = found(html, "a");
     expect(link.getAttribute("href")).toBe("https://example.com");
     expect(link.getAttribute("tabindex")).toBe("-1");
-    expect(found(html, "pre code")[0].textContent).toBe("let a = 1;\n");
+    expect(found(html, "pre code")[0].textContent).toBe("let a = 1;");
   });
 
   it("shows rules, tables and strikes as typed when it holds Markdown too", () => {
@@ -187,7 +187,7 @@ describe("a message the user typed", () => {
     expect(found(drawn("**a**\n\nb"), ".gap")).toHaveLength(1);
     expect(found(drawn("> q\n\n\nafter"), "blockquote + .gap + .gap + p")).toHaveLength(1);
     expect(found(drawn("* a\n\n* b\n* c\n\nd"), ".gap")).toHaveLength(2);
-    expect(found(drawn("```\nx\n```\n\n\n- l"), "pre + .gap + .gap + ul")).toHaveLength(1);
+    expect(found(drawn("```\nx\n```\n\n\n- l"), ".fence + .gap + .gap + ul")).toHaveLength(1);
     expect(found(drawn("**a**\nb"), ".gap")).toHaveLength(0);
   });
 
@@ -243,7 +243,7 @@ describe("a fenced block in a sent message", () => {
       expect(found(html, "pre[data-wrap]")).toHaveLength(1);
       const lines = found(html, ".line");
       expect(lines.map((line) => line.getAttribute("style"))).toEqual(["--hang:0ch", "--hang:0ch", "--hang:4ch"]);
-      expect(found(html, "pre")[0].textContent).toBe("Hi,\n\n  - an item\n");
+      expect(found(html, "pre")[0].textContent).toBe("Hi,\n\n  - an item");
     }
   });
 
