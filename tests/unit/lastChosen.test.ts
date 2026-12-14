@@ -16,6 +16,7 @@ import {
   adoptLastChosen,
   anyChosen,
   choose,
+  chooseOwn,
   chosenFor,
   forget,
   heardOffers,
@@ -155,5 +156,30 @@ describe("what new sessions of an agent start on", () => {
     expect(chosenFor("codex")).toEqual({});
     adoptLastChosen(undefined);
     expect(anyChosen("claude-code")).toBe(false);
+  });
+});
+
+describe("the agent's own settings kept for new sessions", () => {
+  it("keeps a setting away from its default and drops it back at the default", () => {
+    chooseOwn("codex", "speed", "priority", "default");
+    chooseOwn("codex", "search", "live", "cached");
+    expect(chosenFor("codex")).toEqual({ agentSettings: { speed: "priority", search: "live" } });
+    expect(sets.at(-1)).toEqual({ lastChosen: { codex: { agentSettings: { speed: "priority", search: "live" } } } });
+    const before = sets.length;
+    chooseOwn("codex", "speed", "priority", "default");
+    expect(sets).toHaveLength(before);
+    chooseOwn("codex", "speed", "default", "default");
+    chooseOwn("codex", "search", "cached", "cached");
+    expect(chosenFor("codex")).toEqual({});
+    expect(anyChosen("codex")).toBe(false);
+  });
+
+  it("takes from the settings only the values that read as short words", () => {
+    adoptLastChosen({
+      codex: { effort: "high", agentSettings: { speed: "priority", summary: 3, search: "a b" } },
+      gemini: { agentSettings: "fast" },
+    });
+    expect(chosenFor("codex")).toEqual({ effort: "high", agentSettings: { speed: "priority" } });
+    expect(chosenFor("gemini")).toEqual({});
   });
 });
