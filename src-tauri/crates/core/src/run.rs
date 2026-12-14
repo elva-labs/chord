@@ -1108,6 +1108,46 @@ fn gain(conn: &Connection, table: &str, columns: &[(&str, &str)]) -> Result<(), 
     Ok(())
 }
 
+/// Names the grant of each allowance that names none, by grant 0. The
+/// allowances of one click were given on one gate at one time, and the
+/// first of them by id names their grant, counted on from the highest grant
+/// the store holds. So each click counts once, no two count as one, and
+/// none is taken for a grant given since, as allowances given in a store
+/// whose column was added by hand with 0 for its rows were numbered from 1.
+fn name_grants(conn: &Connection) -> Result<(), String> {
+    let unnamed: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM allowed_rounds WHERE grant_of = 0)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    if !unnamed {
+        return Ok(());
+    }
+    // Read and written in one write, so no grant given meanwhile by another
+    // process is passed over.
+    let transaction =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(failed)?;
+    let highest: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(grant_of), 0) FROM allowed_rounds",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    conn.execute(
+        "UPDATE allowed_rounds SET grant_of = ?1 +
+             (SELECT MIN(a.id) FROM allowed_rounds a
+              WHERE a.lead = allowed_rounds.lead AND a.gate = allowed_rounds.gate
+                  AND a.run_at = allowed_rounds.run_at AND a.at = allowed_rounds.at)
+         WHERE grant_of = 0",
+        params![highest],
+    )
+    .map_err(failed)?;
+    transaction.commit().map_err(failed)
+}
+
 /// The store, opened for one call.
 pub struct Runs {
     conn: Connection,
@@ -1299,32 +1339,13 @@ impl Runs {
             ],
         )?;
         // A store whose allowances do not name the grant they are part of
-        // gains the column. The allowances of one click were given on one
-        // gate at one time, and the first of them by id names their grant,
-        // so each click still counts once and no two count as one.
+        // gains the column, and its allowances are given their grants.
         gain(
             &conn,
             "allowed_rounds",
             &[("grant_of", "INTEGER NOT NULL DEFAULT 0")],
         )?;
-        let unnamed: bool = conn
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM allowed_rounds WHERE grant_of = 0)",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(failed)?;
-        if unnamed {
-            conn.execute(
-                "UPDATE allowed_rounds SET grant_of =
-                     (SELECT MIN(a.id) FROM allowed_rounds a
-                      WHERE a.lead = allowed_rounds.lead AND a.gate = allowed_rounds.gate
-                          AND a.run_at = allowed_rounds.run_at AND a.at = allowed_rounds.at)
-                 WHERE grant_of = 0",
-                [],
-            )
-            .map_err(failed)?;
-        }
+        name_grants(&conn)?;
         if version < SCHEMA {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA}"))
                 .map_err(failed)?;
