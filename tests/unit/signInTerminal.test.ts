@@ -19,7 +19,7 @@ vi.mock("$lib/layout.svelte", () => ({
 }));
 
 const { openSignInTerminal, signInCommandOf } = await import("$lib/signInTerminal.svelte");
-const { close, terminals, reset } = await import("$lib/terminals.svelte");
+const { close, ended, failed, started, terminals, reset } = await import("$lib/terminals.svelte");
 
 beforeEach(() => {
   dir = undefined;
@@ -58,6 +58,38 @@ describe("the terminal a session signs in from", () => {
     expect(startAgain).toHaveBeenCalledExactlyOnceWith(row.key);
     openSignInTerminal(row.key);
     expect(terminals.all).toHaveLength(1);
+  });
+
+  it("starts the session again once its shell ends badly, and opens a new one in its place", async () => {
+    openSignInTerminal(row.key);
+    const first = terminals.all[0].key;
+    started(first, "pty-1");
+    ended({ id: "pty-1", code: 130, clean: false });
+    await Promise.resolve();
+    expect(startAgain).toHaveBeenCalledExactlyOnceWith(row.key);
+    expect(terminals.all.map((shell) => shell.status)).toEqual(["crashed"]);
+
+    openSignInTerminal(row.key);
+    expect(terminals.all).toHaveLength(1);
+    expect(terminals.all[0].key).not.toBe(first);
+    expect(terminals.all[0]).toMatchObject({ status: "starting", typed: "claude auth login" });
+    await Promise.resolve();
+    expect(startAgain).toHaveBeenCalledOnce();
+  });
+
+  it("opens a new shell where the last one never came up", async () => {
+    openSignInTerminal(row.key);
+    const first = terminals.all[0].key;
+    failed(first, "no shell");
+    openSignInTerminal(row.key);
+    await Promise.resolve();
+    expect(terminals.all).toHaveLength(1);
+    expect(terminals.all[0].key).not.toBe(first);
+    // Nothing ran in the first, so the session waits for the second.
+    expect(startAgain).not.toHaveBeenCalled();
+    close(terminals.all[0].key);
+    await Promise.resolve();
+    expect(startAgain).toHaveBeenCalledOnce();
   });
 
   it("leaves a session that got past the sign-in meanwhile as it is", async () => {

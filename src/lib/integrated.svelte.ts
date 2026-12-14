@@ -89,7 +89,6 @@ import {
   judgeAtFigure,
   lostAt,
   neverAnswered,
-  notThere,
   rejoinedRun,
   replacedBy,
   spoke,
@@ -289,12 +288,13 @@ export class Link {
   prompted = false;
   /** The message that carried the first prompt. */
   promptMessage: string | null = null;
-  /** The conversation the run behind the row was started on, or null for
-      one that began a conversation of its own. */
-  ranFrom: string | null = null;
-  /** The run behind the row began its conversation, and this window has
-      heard all of it. */
+  /** The run behind the row began a conversation, resuming and forking
+      none, and this window has heard all of it. */
   beganIt = false;
+  /** The id that run gave the conversation it began, once it has: one
+      refused as it opens gives none, and the row still goes by the
+      conversation before it. */
+  announced: string | null = null;
   /** The agent has answered something in the run behind the row: said a
       word, used a tool or asked. Its refusal of a turn for want of a
       sign-in is no answer. */
@@ -533,11 +533,13 @@ function isWork(body: IntegratedEventBody): boolean {
   }
 }
 
-/** Follows whether the run has answered anything, and whether the agent
-    said it has no conversation under the id the run was started on, which
-    the next start then passes over. */
-function heardAnswer(key: string, link: Link, body: IntegratedEventBody) {
+/** Follows the id the run gives the conversation it began, and whether it
+    has answered anything. */
+function heardAnswer(link: Link, body: IntegratedEventBody) {
   switch (body.type) {
+    case "ready":
+      if (link.beganIt) link.announced = body.sessionId;
+      break;
     case "turnStarted":
       link.refused = false;
       break;
@@ -552,24 +554,8 @@ function heardAnswer(key: string, link: Link, body: IntegratedEventBody) {
       break;
     case "error":
       if (body.kind === "notLoggedIn") link.refused = true;
-      else heardNotThere(key, link, body.message);
-      break;
-    case "turnEnded":
-      if (body.outcome === "failed") heardNotThere(key, link, body.error);
       break;
   }
-}
-
-/** How agents say they have no conversation under an id: "No conversation
-    found with session ID: …", "no rollout found for thread id …", and the
-    core's words for one that only answers with a code. */
-const NOT_THERE = /\bno [\w ]*\bfound\b|\bnot found\b|\bdoes not have this conversation\b/i;
-
-function heardNotThere(key: string, link: Link, words: string | null) {
-  const session = byKey(key);
-  if (session === null || link.ranFrom === null || link.answered || words === null) return;
-  if (!NOT_THERE.test(words) || !(words.includes(link.ranFrom) || words.includes("this conversation"))) return;
-  notThere(session, link.ranFrom);
 }
 
 function deliver(key: string, link: Link, body: IntegratedEventBody) {
@@ -588,7 +574,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (backRun !== undefined) link.commandsBack.delete(backRun.id);
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   link.conversation.apply(body);
-  heardAnswer(key, link, body);
+  heardAnswer(link, body);
   const reviewing = link.conversation.reviewing;
   if (reviewing === null) reviewingNow.delete(key);
   else if (reviewingNow.get(key) !== reviewing) reviewingNow.set(key, reviewing);
@@ -1026,8 +1012,8 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   // A run that went on from notes starts fresh, unless the row follows
   // that fresh run itself, taken up again before its briefing went.
   const from = went === null || went.id === starting.resumedFrom ? (starting.resumedFrom ?? undefined) : undefined;
-  link.ranFrom = from ?? null;
   link.beganIt = from === undefined && fork === null && forked === null;
+  link.announced = null;
   link.answered = false;
   link.refused = false;
   const started = await core().integratedStart({
@@ -1056,6 +1042,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(forked === null ? {} : { forked }),
   });
   link.busy = false;
+  if (link.beganIt) link.announced = started.sessionId;
   if (run.fromHere === true) startedFromHere(starting.token);
   const owed = keepOwedTeamLine(starting.token);
   if (owed !== null) link.conversation.teamLine(owed.text, owed.at);
@@ -1114,7 +1101,8 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     link.prompted = true;
     link.promptMessage = send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
   }
-  for (const one of link.owed.splice(0)) send(key, one.text, one.images, one.from);
+  // A run refused as it came up has ended already: the next is sent them.
+  if (link.handle !== null) for (const one of link.owed.splice(0)) send(key, one.text, one.images, one.from);
 }
 
 /** Says in the conversation that a lead's start leads none of its team,
@@ -1172,7 +1160,6 @@ export function onForks(hooks: ForkHooks) {
 
 function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
-  heardNotThere(key, link, message(error));
   if (byKey(key) === null || forks.failed(key, message(error))) return;
   if (isUntrusted(error)) {
     link.untrusted = true;
@@ -1805,17 +1792,19 @@ export async function startAgain(key: string): Promise<void> {
 }
 
 /**
- * The row's conversation began with this run, which ended at the sign-in
- * and answered nothing: it holds nothing to go on with, and the next start
- * passes over it. What was sent in it is not lost. The user's own words go
- * back to the composer, as words no run came up for do, for the user to
- * send once signed in. A first prompt is sent by the next run as by any
- * first one, and so is what another session, a plugin or Chord sent, whose
- * composer nobody looks at.
+ * The run behind the row began a conversation, ended at the sign-in and
+ * answered nothing. Where it gave that conversation an id, the id holds
+ * nothing to go on with, and the next start passes over it. One refused as
+ * it opened gave none: the row still goes by the conversation before it,
+ * if any, which is taken up as ever. What was sent to the run is not lost
+ * either way. The user's own words go back to the composer, as words no
+ * run came up for do, for the user to send once signed in. A first prompt
+ * is sent by the next run as by any first one, and so is what another
+ * session, a plugin or Chord sent, whose composer nobody looks at.
  */
 function startsOver(key: string, session: Session, link: Link) {
-  if (session.id === null || !link.conversation.notLoggedIn || !link.beganIt || link.answered) return;
-  neverAnswered(session.id);
+  if (!link.conversation.notLoggedIn || !link.beganIt || link.answered) return;
+  if (session.id !== null && session.id === link.announced) neverAnswered(key, session.id);
   const left = link.conversation.unsaid();
   for (const said of left) {
     toldBy.get(said.id)?.();
@@ -1949,8 +1938,8 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
     byHandle.set(handle, key);
     link.held = claim(handle);
     // What the run said while the window was away is not known here.
-    link.ranFrom = null;
     link.beganIt = false;
+    link.announced = null;
     try {
       const snapshotting = core().integratedSnapshot(handle);
       // What it said before goes above what is heard meanwhile; for a fork

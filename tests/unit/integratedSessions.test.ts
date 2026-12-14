@@ -2428,30 +2428,100 @@ describe("an integrated session behind its row", () => {
     expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
   });
 
-  it.each([
-    (id: string) => ({ type: "error" as const, kind: "process" as const, message: `claude ended with code 1: No conversation found with session ID: ${id}` }),
-    (id: string) => ({ type: "error" as const, kind: "agent" as const, message: `Codex could not resume the thread ${id}: no rollout found for thread id ${id}` }),
-    () => ({ type: "error" as const, kind: "agent" as const, message: "Antigravity CLI does not have this conversation: Resource not found" }),
-  ])("resumes a conversation its agent does not have only once (%#)", async (said) => {
-    coreThatCannotTell();
-    const { key, handle } = await started({ resumedFrom: "gone-for-good" });
-    expect(startsOf()[0].session).toBe("gone-for-good");
-    fake.emit(handle, said("gone-for-good"));
+  /** Antigravity CLI turning a run down as it opens: it says so and ends,
+      and is never ready. */
+  function refusesOpening(handle: string) {
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Antigravity CLI is not signed in." });
     fake.end(handle, false);
-    await resume(key);
-    expect(startsOf()).toHaveLength(2);
-    expect(startsOf()[1].session).toBeUndefined();
-    const notes = conversationOf(key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
-    expect(notes.at(-1)).toContain("kept no record of this session's last run, gone-for, so it goes on as a fresh conversation.");
+  }
+
+  it("goes on from the conversation before it where Antigravity CLI is refused as it opens", async () => {
+    const briefing = `${GOING_ON_HEAD}\nBRIEFING\n${GOING_ON_END}`;
+    coreThatCannotTell({ "old-conversation": { context: 400_000, idle: 7_200, goesOn: true, briefing } });
+    fake.holdReady = true;
+    const row = create(PROJECT, "old-conversation", "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    const key = row.key;
+    expect(startsOf()[0].session).toBeUndefined();
+    send(key, "Go on");
+    refusesOpening(handleOf(key)!);
+    expect(byKey(key)!.id).toBe("old-conversation");
+    for (let tries = 0; tries < 2; tries += 1) {
+      await startAgain(key);
+      expect(wentOn(key)).toMatchObject({ from: "old-conversation", briefing });
+      expect(linkFor(key).draft).toBe("Go on");
+      refusesOpening(handleOf(key)!);
+    }
+    fake.holdReady = false;
+    await startAgain(key);
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+    expect(lineage()[byKey(key)!.id!]).toBe("old-conversation");
   });
 
-  it("resumes again a conversation whose run failed for another reason", async () => {
+  it("resumes the conversation before it whole where Antigravity CLI is refused as it opens it", async () => {
     coreThatCannotTell();
-    const { key, handle } = await started({ resumedFrom: "still-there" });
-    fake.emit(handle, { type: "error", kind: "process", message: "claude ended with code 1: still-there is in use" });
+    fake.holdReady = true;
+    const row = create(PROJECT, "old-conversation", "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    refusesOpening(handleOf(row.key)!);
+    await startAgain(row.key);
+    expect(startsOf().map((start) => start.session)).toEqual(["old-conversation", "old-conversation"]);
+  });
+
+  it("puts back what was sent to a new Antigravity CLI session refused as it opens", async () => {
+    coreThatCannotTell();
+    fake.holdReady = true;
+    const row = create(PROJECT, null, "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    send(row.key, "Count the files");
+    refusesOpening(handleOf(row.key)!);
+    expect(byKey(row.key)!.id).toBeNull();
+    await startAgain(row.key);
+    expect(startsOf()[1].session).toBeUndefined();
+    expect(linkFor(row.key).draft).toBe("Count the files");
+    expect(conversationOf(row.key).order).toEqual([]);
+  });
+
+  it("sends a first prompt and another session's message again where Antigravity CLI was refused as it opened", async () => {
+    coreThatCannotTell();
+    fake.holdReady = true;
+    const row = create(PROJECT, null, "antigravity", null, "Build the importer", null, null, undefined, "integrated");
+    await launch(row.key);
+    send(row.key, "And test it", [], "lead-token");
+    refusesOpening(handleOf(row.key)!);
+    fake.holdReady = false;
+    await startAgain(row.key);
+    expect(sendsOf().slice(2)).toMatchObject([
+      { id: handleOf(row.key), text: "Build the importer" },
+      { id: handleOf(row.key), text: "And test it" },
+    ]);
+    expect(linkFor(row.key).draft).toBe("");
+  });
+
+  it.each([
+    "claude ended with code 1: No conversation found with session ID: old-conversation",
+    "Codex could not resume the thread old-conversation: Model provider `corp` not found",
+    "Antigravity CLI does not have this conversation: Resource not found",
+  ])("resumes a conversation again whatever its agent said of it, where the core cannot tell: %s", async (said) => {
+    coreThatCannotTell();
+    const { key, handle } = await started({ resumedFrom: "old-conversation" });
+    fake.emit(handle, { type: "error", kind: "agent", message: said });
     fake.end(handle, false);
     await resume(key);
-    expect(startsOf().at(-1)!.session).toBe("still-there");
+    expect(startsOf().map((start) => start.session)).toEqual(["old-conversation", "old-conversation"]);
+    expect(wentOn(key)).toBeNull();
+  });
+
+  it("asks after a conversation never answered as after any, opened from the past sessions", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id!;
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(startsOf()[1].session).toBeUndefined();
+    await started({ resumedFrom: id });
+    expect(startsOf()[2].session).toBe(id);
   });
 
   it("fails with the core's reason when the start fails otherwise", async () => {

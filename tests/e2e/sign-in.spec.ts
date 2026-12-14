@@ -165,6 +165,34 @@ test.describe("a session whose account is not signed in", () => {
     expect((await calls(page)).map((call) => call.method)).not.toContain("signIn");
   });
 
+  test("starts again when the sign-in's shell ends with an error, and opens a new one after that", async ({ page }) => {
+    const gate = await signedOut(page, { project: THERE });
+    const ran = () =>
+      page.evaluate(() =>
+        ((window as unknown as { __written?: [string, string][] }).__written ?? [])
+          .filter(([, data]) => data === "claude auth login\r")
+          .map(([id]) => id),
+      );
+    const starts = async () => (await calls(page)).filter((call) => call.method === "start");
+    await gate.getByTestId("login-terminal").click();
+    await expect.poll(async () => (await ran()).length).toBe(1);
+    const [first] = await ran();
+    await page.evaluate(
+      (id) => (window as unknown as { __endPty: (event: unknown) => void }).__endPty({ id, code: 1, clean: false }),
+      first,
+    );
+    await expect.poll(async () => (await starts()).length).toBe(2);
+    await expect(gate).toHaveCount(0);
+
+    // Still not signed in: the button opens a shell that can be typed in.
+    const again = (await starts())[1].id as string;
+    await agent(page, `f.emit("${again}", { type: "error", kind: "notLoggedIn", message: "Not logged in" });`);
+    await gate.getByTestId("login-terminal").click();
+    await expect.poll(async () => (await ran()).length).toBe(2);
+    expect((await ran())[1]).not.toBe(first);
+    await expect(page.getByTestId("close-terminal")).toHaveCount(1);
+  });
+
   test("puts back what was sent before another machine was signed in", async ({ page }) => {
     const gate = await signedOut(page, { project: THERE });
     await expect(gate.getByTestId("login-command")).toHaveText("claude auth login");

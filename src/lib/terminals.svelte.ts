@@ -334,11 +334,12 @@ export function retakeShells(host: string) {
 /** The shells whose typed command runs as it is typed, the user having
     asked for it themselves. */
 const runsTyped = new Set<string>();
-/** What is done once a shell closes, by its key. */
+/** What is done once a shell ends or closes, by its key. */
 const onClosed = new Map<string, () => void>();
 
 /** Opens a shell that runs `command` at its prompt, which the user asked
-    for, and calls `closed` once the shell closes. */
+    for, and calls `closed` once, when the shell ends or is closed,
+    whichever comes first. */
 export function runIn(owner: ShellOwner, command: string, closed: () => void): Shell {
   const shell = create(owner, command);
   runsTyped.add(shell.key);
@@ -544,6 +545,7 @@ export function ended(event: SessionEnded): boolean {
     return true;
   }
   shell.status = "crashed";
+  heardClosed(shell);
   return true;
 }
 
@@ -726,6 +728,12 @@ function adopt(shell: Shell) {
   if (shown.includes(shell) && (front === null || !shown.includes(front))) terminals.active = shell.key;
 }
 
+function heardClosed(shell: Shell) {
+  const closed = onClosed.get(shell.key);
+  onClosed.delete(shell.key);
+  if (closed !== undefined) queueMicrotask(closed);
+}
+
 /**
  * Takes a shell out. Focus stays in the group while it has a shell left,
  * then falls back to its owner's most recent one where that is listed, else
@@ -740,9 +748,7 @@ function remove(shell: Shell) {
   const at = group.indexOf(shell);
   terminals.all.splice(terminals.all.indexOf(shell), 1);
   runsTyped.delete(shell.key);
-  const closed = onClosed.get(shell.key);
-  onClosed.delete(shell.key);
-  if (closed !== undefined) queueMicrotask(closed);
+  heardClosed(shell);
   if (!wasActive) return;
 
   const neighbour = group[at - 1] ?? group[at + 1];
