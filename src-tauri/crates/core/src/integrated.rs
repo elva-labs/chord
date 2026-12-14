@@ -194,6 +194,9 @@ pub enum Event {
         effort: Option<String>,
         efforts: Vec<String>,
     },
+    /// The agent's own settings, each as it now stands, sent after ready
+    /// and whenever any changes. An agent with none sends none.
+    AgentSettings { settings: Vec<AgentSetting> },
     /// Whether the session reads only changed: while `on`, the agent's
     /// edits of files are refused, and a command it runs is the mode's to
     /// allow.
@@ -622,6 +625,78 @@ impl From<&crate::adapter::PermissionMode> for ModeInfo {
             name: mode.label.to_string(),
             description: mode.description.as_deref().map(str::to_string),
         }
+    }
+}
+
+/// A setting of the agent's own beyond the model, the mode and the effort,
+/// such as Codex's speed. `value` is what the session is set to and
+/// `default` what the agent runs on when nothing sets it, so a setting
+/// shows while the two differ. `chosen` is the value the session was given,
+/// where the start or the user gave one, and `unchosen` what a session
+/// given none runs on, which the user's configuration may move from the
+/// default. `held` says why the value does not apply now, where it
+/// does not, and nothing of it reaches the agent meanwhile. `later` says
+/// when a value set now applies, where that is not the next message.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSetting {
+    pub key: String,
+    pub name: String,
+    pub value: String,
+    pub default: String,
+    pub unchosen: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
+    pub choices: Vec<ModeInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub later: Option<String>,
+}
+
+/// The agent's own settings a session was given, by key, those the start or
+/// the user chose alone. One chosen at its default is among them: the agent
+/// may keep an earlier value with the conversation.
+pub type AgentValues = BTreeMap<String, String>;
+
+/// No settings of the agent's own, for a start that names none.
+pub static NO_AGENT_SETTINGS: AgentValues = AgentValues::new();
+
+/// The values of `settings` that were chosen for the session, rather than
+/// read from the user's configuration.
+pub fn chosen_values(settings: &[AgentSetting]) -> AgentValues {
+    settings
+        .iter()
+        .filter_map(|setting| Some((setting.key.clone(), setting.chosen.clone()?)))
+        .collect()
+}
+
+/// How many of the agent's own settings a start or a change may name, and
+/// how long a key or a value may be.
+pub const MOST_AGENT_SETTINGS: usize = 16;
+pub const LONGEST_AGENT_SETTING: usize = 64;
+
+/// Whether `values` are a start's or a change's to give: a few short keys
+/// and values of letters, digits and a little punctuation.
+pub fn agent_values_ok(values: &AgentValues) -> Result<(), String> {
+    let line = |text: &str| {
+        !text.is_empty()
+            && text.len() <= LONGEST_AGENT_SETTING
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if values.len() > MOST_AGENT_SETTINGS {
+        return Err(format!(
+            "an agent takes {MOST_AGENT_SETTINGS} settings of its own at most"
+        ));
+    }
+    match values
+        .iter()
+        .find(|(key, value)| !line(key) || !line(value))
+    {
+        Some((key, _)) => Err(format!("{key:?} is not a setting an agent takes")),
+        None => Ok(()),
     }
 }
 
@@ -1152,6 +1227,9 @@ pub struct Launch<'a> {
     pub home: Option<&'a Path>,
     /// What the start gives this harness alone, as its adapter made it.
     pub start: &'a crate::adapter::Start,
+    /// The agent's own settings to start on, by key, for an agent that has
+    /// any; one it does not know or cannot apply is left out.
+    pub agent: &'a AgentValues,
 }
 
 /// How one agent is started and spoken to as an integrated session.
@@ -1271,6 +1349,11 @@ pub enum Control {
     SetModel(String),
     SetMode(String),
     SetEffort(String),
+    /// Sets one of the agent's own settings, by its key.
+    SetAgentSetting {
+        key: String,
+        value: String,
+    },
     /// Turns reading only on or off: while on, the agent's own tools that
     /// change files are refused, whatever the mode allows.
     SetReadsOnly(bool),
@@ -1579,6 +1662,9 @@ pub struct Settings {
     pub mode: Option<String>,
     pub effort: Option<String>,
     pub reads_only: bool,
+    /// The agent's own settings chosen for the session.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent: AgentValues,
 }
 
 /// What a window that comes to a session late, after a reload or as a
@@ -1606,6 +1692,9 @@ pub struct Snapshot {
     pub turn: bool,
     pub settings: Settings,
     pub efforts: Vec<String>,
+    /// The agent's own settings as they now stand, none for an agent with
+    /// none.
+    pub agent_settings: Vec<AgentSetting>,
     pub ready: Option<Event>,
     pub requests: Vec<Event>,
     pub messages: Vec<Event>,
@@ -1835,6 +1924,8 @@ struct Tracker {
     settings: Settings,
     /// The efforts of the model the session is on, as the events last said.
     efforts: Vec<String>,
+    /// The agent's own settings, as the events last said.
+    agent_settings: Vec<AgentSetting>,
     /// The ready event, as it went out, with the commands as they now are.
     ready: Option<Event>,
     /// The last limits event, as it went out.
@@ -2026,6 +2117,7 @@ impl Tracker {
                     mode: mode.clone(),
                     effort: effort.clone(),
                     reads_only: self.settings.reads_only,
+                    agent: std::mem::take(&mut self.settings.agent),
                 };
                 self.efforts = efforts.clone();
                 if matches!(event, Event::Ready { .. }) {
@@ -2033,6 +2125,10 @@ impl Tracker {
                 }
             }
             Event::ReadsOnly { on } => self.settings.reads_only = *on,
+            Event::AgentSettings { settings } => {
+                self.settings.agent = chosen_values(settings);
+                self.agent_settings.clone_from(settings);
+            }
             Event::Commands { commands: now } => {
                 if let Some(Event::Ready { commands, .. }) = &mut self.ready {
                     commands.clone_from(now);
@@ -2269,6 +2365,7 @@ impl Tracker {
             turn: self.turn,
             settings: self.settings.clone(),
             efforts: self.efforts.clone(),
+            agent_settings: self.agent_settings.clone(),
             ready: self.ready.clone(),
             requests: self.asking.clone(),
             messages: self
@@ -4953,7 +5050,8 @@ pub fn snapshot(sessions: &Sessions, id: &str) -> Result<Snapshot, String> {
 }
 
 /// Switches what the session runs on: each of the model, the mode, the
-/// effort and reading only that is given, in that order, all within
+/// effort, reading only and the agent's own settings that is given, in
+/// that order, all within
 /// [`Deadlines::configure`]. Answers with the settings as the session's
 /// events now say them.
 pub fn configure(
@@ -4963,7 +5061,9 @@ pub fn configure(
     mode: Option<&str>,
     effort: Option<&str>,
     reads_only: Option<bool>,
+    agent: &AgentValues,
 ) -> Result<Settings, String> {
+    agent_values_ok(agent)?;
     let by = std::time::Instant::now() + sessions.get(id)?.deadlines.configure;
     if let Some(model) = model {
         request(sessions, id, &Control::SetModel(model.to_string()), by)?;
@@ -4976,6 +5076,13 @@ pub fn configure(
     }
     if let Some(on) = reads_only {
         request(sessions, id, &Control::SetReadsOnly(on), by)?;
+    }
+    for (key, value) in agent {
+        let control = Control::SetAgentSetting {
+            key: key.clone(),
+            value: value.clone(),
+        };
+        request(sessions, id, &control, by)?;
     }
     let live = sessions.get(id)?;
     let machine = live.machine.lock().expect("machine lock");
@@ -5450,6 +5557,56 @@ pub(crate) mod tests {
         (tracker, out)
     }
 
+    #[test]
+    fn the_agent_s_own_settings_are_kept_where_they_were_chosen() {
+        let setting = |key: &str, value: &str, default: &str, chosen: bool| AgentSetting {
+            key: key.into(),
+            name: key.into(),
+            value: value.into(),
+            default: default.into(),
+            unchosen: default.into(),
+            chosen: chosen.then(|| value.into()),
+            choices: vec![],
+            held: None,
+            later: None,
+        };
+        let (tracker, _) = tracked(vec![
+            Event::AgentSettings {
+                settings: vec![setting("speed", "priority", "default", true)],
+            },
+            Event::Configured {
+                model: Some("m".into()),
+                mode: None,
+                effort: None,
+                efforts: vec![],
+            },
+            Event::AgentSettings {
+                settings: vec![
+                    // Chosen at the default, and set by the configuration.
+                    setting("speed", "default", "default", true),
+                    setting("summary", "detailed", "none", false),
+                ],
+            },
+        ]);
+        let kept = tracker.kept();
+        assert_eq!(kept.model.as_deref(), Some("m"));
+        assert_eq!(
+            kept.agent,
+            AgentValues::from([("speed".to_string(), "default".to_string())])
+        );
+        assert_eq!(tracker.snapshot().agent_settings.len(), 2);
+    }
+
+    #[test]
+    fn agent_values_are_short_tokens() {
+        let one =
+            |key: &str, value: &str| AgentValues::from([(key.to_string(), value.to_string())]);
+        assert!(agent_values_ok(&one("speed", "priority")).is_ok());
+        assert!(agent_values_ok(&one("speed", "a b")).is_err());
+        assert!(agent_values_ok(&one("", "x")).is_err());
+        assert!(agent_values_ok(&one("speed", &"x".repeat(65))).is_err());
+    }
+
     fn states(out: &[Event]) -> Vec<SessionState> {
         out.iter()
             .filter_map(|event| match event {
@@ -5744,6 +5901,7 @@ pub(crate) mod tests {
                 mode: Some("default".into()),
                 effort: Some("high".into()),
                 reads_only: false,
+                agent: Default::default(),
             }
         );
     }
@@ -6260,7 +6418,8 @@ pub(crate) mod tests {
                 | Control::SetReadsOnly(_)
                 | Control::Review { .. }
                 | Control::Goal { .. }
-                | Control::SignIn { .. } => return Err("not here".into()),
+                | Control::SignIn { .. }
+                | Control::SetAgentSetting { .. } => return Err("not here".into()),
             };
             self.model = model.clone();
             Ok(Sending::Local {
@@ -6939,6 +7098,7 @@ pub(crate) mod tests {
             Some("plan"),
             Some("high"),
             None,
+            &Default::default(),
         );
         assert!(changed.is_err(), "{changed:?}");
         let took = started.elapsed();
@@ -7599,6 +7759,7 @@ pub(crate) mod tests {
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
+            agent: &crate::integrated::NO_AGENT_SETTINGS,
         }
     }
 
@@ -8404,6 +8565,7 @@ pub(crate) mod tests {
                         reads_only: every,
                         home: every.then_some(home.path()),
                         start: extras,
+                        agent: &crate::integrated::NO_AGENT_SETTINGS,
                     };
                     let start = if resume { "resume" } else { "start" };
                     let case = if every { "every extra" } else { "none" };

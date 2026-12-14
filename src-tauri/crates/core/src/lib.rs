@@ -78,6 +78,7 @@ mod codex_place;
 pub mod codex_profiles;
 pub mod codex_records;
 pub mod codex_rollout;
+pub(crate) mod codex_settings;
 pub mod continue_work;
 pub mod cwd;
 #[cfg(unix)]

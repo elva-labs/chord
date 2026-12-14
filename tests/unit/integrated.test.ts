@@ -614,6 +614,7 @@ describe("the scripted integrated session", () => {
       mode: "default",
       effort: "high",
       readsOnly: false,
+      agent: {},
     });
     expect(fake.configure(id, { mode: "plan" }).mode).toBe("plan");
     expect(heard.filter((event) => event.type === "configured")).toMatchObject([

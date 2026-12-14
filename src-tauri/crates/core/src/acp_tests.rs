@@ -26,6 +26,7 @@ fn launch(env: &HashMap<String, String>) -> Launch<'_> {
         reads_only: false,
         home: None,
         start: &NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     }
 }
 

@@ -44,13 +44,16 @@
     modeWord,
     modelChoices,
     modelInUse,
+    chooseOwn,
+    ownChoices,
+    ownValueName,
     workflowChoices,
   } from "$lib/settingChoices";
   import { asksFirst } from "$lib/lastChosen.svelte";
   import { modeAbout } from "$lib/modeFit";
   import { fitRow } from "$lib/chipRow";
   import type { Choice } from "$lib/settingChoices";
-  import type { HarnessId, IntegratedCommand, Workflow } from "$lib/core";
+  import type { AgentSetting, HarnessId, IntegratedCommand, Workflow } from "$lib/core";
   import { clock, modelName, offeredModel, tokens } from "$lib/thread";
   import { capsOf, harnessLabel, profileFile } from "$lib/harness.svelte";
   import {
@@ -440,8 +443,9 @@
   let shell = $derived(bangLine(link.draft));
   let field = $state<HTMLTextAreaElement | null>(null);
   let box = $state<HTMLDivElement | null>(null);
-  /** The menu open over the composer's bar, if one is. */
-  type Setting = "agent" | "mode" | "effort" | "workflow" | "resume";
+  /** The menu open over the composer's bar, if one is. A setting of the
+      agent's own goes by its key. */
+  type Setting = "agent" | "mode" | "effort" | "workflow" | "resume" | (string & {});
   let menu = $state<"model" | Setting | "more" | null>(null);
   /** It was opened with the pointer rather than a key. */
   let byPointer = $state(false);
@@ -1539,6 +1543,25 @@
     },
   ];
 
+  // ---- the agent's own settings, such as Codex's speed ----
+
+  /** The agent's own settings, each a chip of its own once away from its
+      default. */
+  let own = $derived(conversation.agentSettings);
+  const ownOf = (key: string): AgentSetting | undefined => own.find((setting) => setting.key === key);
+  /** The icon that says which setting a chip is. */
+  const OWN_ICONS: Record<string, string> = { speed: "bolt", summary: "thought", search: "globe" };
+
+  /** Why, or from when, what a setting is set to does not apply now. */
+  const ownNote = (setting: AgentSetting): string | null =>
+    [setting.held, setting.later].filter((line) => line !== undefined).join(". ") || null;
+
+  function pickOwn(setting: AgentSetting, value: string) {
+    menu = null;
+    chooseOwn(sessionKey, setting, value);
+    field?.focus();
+  }
+
   function pickResume(value: string) {
     menu = null;
     chooseResume(sessionKey, value === "on");
@@ -1703,28 +1726,31 @@
       default. The mode's default is the one that asks before anything
       changes, and reading only is away from it; an agent's, a workflow's
       and going on's are none, none and off. The harness names no default
-      effort, so a model's effort always shows. An agent and a workflow are
+      effort, so a model's effort always shows. One of the agent's own
+      settings that waits for the next start shows at its default too, since
+      the session does not run on it yet. An agent and a workflow are
       not both chosen: either one leaves the other off the plus. */
-  let away = $derived({
+  let away = $derived<Record<string, boolean>>({
     agent: (working !== null || leading !== null) && workflow === null,
     mode: mode !== null && (readsOnly || !asksFirst(harness, mode)),
     effort: effort !== null,
     workflow: choosable && workflow !== null,
     resume: resumable && (resumeOn || resumes !== null),
+    ...Object.fromEntries(own.map((setting) => [setting.key, setting.value !== setting.default || setting.later !== undefined])),
   });
 
   /** Chips kept while the pointer or the keyboard is in the row or a menu
       of it is open, so nothing moves under the pointer; they go once the
       row is left. While agents and teams are on, a workflow left has
       nothing to pick, so its chip goes at once. */
-  let kept = $state({ agent: false, mode: false, effort: false, workflow: false, resume: false });
+  let kept = $state<Record<string, boolean>>({ agent: false, mode: false, effort: false, workflow: false, resume: false });
   let pointerIn = $state(false);
   let focusIn = $state(false);
   let inRow = $derived(pointerIn || focusIn);
   $effect(() => {
     const busy = inRow || menu !== null;
-    for (const which of ["agent", "mode", "effort", "workflow", "resume"] as const) {
-      const keep = busy && (away[which] || untrack(() => kept[which]));
+    for (const which of ["agent", "mode", "effort", "workflow", "resume", ...own.map((setting) => setting.key)]) {
+      const keep = busy && (away[which] || untrack(() => kept[which] ?? false));
       if (untrack(() => kept[which]) !== keep) kept[which] = keep;
     }
   });
@@ -1757,6 +1783,8 @@
     disabled?: boolean;
     /** It says why it cannot be changed here, and opens nothing. */
     held?: string;
+    /** Why what it is set to does not apply now: it is drawn greyed. */
+    idle?: string;
     /** Something is under way that it tells of. */
     lit?: boolean;
     data?: Record<string, string | undefined>;
@@ -1842,6 +1870,29 @@
         offered: modes.length > 0,
         disabled: modes.length === 0 || !ready,
         data: { "data-reads-only": readsOnly ? "" : undefined },
+      });
+    }
+    for (const setting of own) {
+      const word = ownValueName(setting);
+      const about = setting.choices.find((choice) => choice.value === setting.value)?.description ?? null;
+      list.push({
+        key: setting.key,
+        name: setting.name,
+        value: word,
+        text: word,
+        icon: OWN_ICONS[setting.key],
+        label: `${setting.name}: ${word}`,
+        title: [
+          `${setting.name}: ${word}`,
+          ...(about === null ? [] : [about.replace(/\.$/, "")]),
+          ...(ownNote(setting) === null ? [] : [ownNote(setting)]),
+        ].join(". "),
+        shows: away[setting.key] || (kept[setting.key] ?? false),
+        set: away[setting.key],
+        offered: true,
+        disabled: !ready,
+        idle: ownNote(setting) ?? undefined,
+        data: { "data-value": setting.value },
       });
     }
     if (resumable || kept.resume)
@@ -1962,7 +2013,7 @@
       ...tucked.map((chip) => ({
         ...entry(chip, "Set, no room in the row"),
         end: chip.value,
-        about: chip.held ?? null,
+        about: chip.held ?? chip.idle ?? null,
         ...(chip.held !== undefined || chip.disabled ? { off: true } : {}),
       })),
       ...chips
@@ -2059,6 +2110,7 @@
       <button
         class="chip"
         class:lit={chip.lit}
+        class:dim={chip.idle !== undefined}
         tabindex="0"
         onclick={(e) => openMenu(chip.key, e)}
         disabled={chip.disabled}
@@ -2077,7 +2129,22 @@
 <!-- The choices of one setting, over its chip, or over the plus where the
      chip has no room in the row. -->
 {#snippet menuOf(which: "model" | Setting, end: boolean)}
-  {#if which === "agent"}
+  {@const setting = ownOf(which)}
+  {#if setting !== undefined}
+    <ChoiceMenu
+      label={setting.name}
+      heading={setting.name}
+      choices={ownChoices(setting)}
+      note={ownNote(setting)}
+      onpick={(value) => pickOwn(setting, value)}
+      onclose={closeMenu}
+      pointer={byPointer}
+      {end}
+      within={box}
+      testid="{setting.key}-menu"
+      optionTestid="{setting.key}-option"
+    />
+  {:else if which === "agent"}
     <ChoiceMenu
       label="Agent"
       heading={fresh ? "Agents" : "Agent, from your next message"}
@@ -3181,6 +3248,12 @@
   /* A chip that says something is under way: the wait to go on. */
   .chip.lit {
     color: var(--ink);
+  }
+
+  /* A setting whose value does not apply now, as Fast on a model without
+     it or a web search from the next start: greyed, its tooltip says why. */
+  .chip.dim:not(:hover) {
+    color: var(--ink-3);
   }
 
   .chip .ic {

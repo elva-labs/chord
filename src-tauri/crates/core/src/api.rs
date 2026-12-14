@@ -223,6 +223,8 @@ struct Run {
     model: Option<String>,
     mode: Option<String>,
     effort: Option<String>,
+    /// The agent's own settings it runs on, by key.
+    agent_settings: crate::integrated::AgentValues,
     config_dir: Option<String>,
     /// The whole account the session runs under, as the window said it:
     /// each harness's directory, none for a harness's own. None where it
@@ -1897,6 +1899,7 @@ impl Core {
         made_worktree: bool,
         plugin_start: Option<&str>,
         harness_agent: Option<&str>,
+        settings: &crate::integrated::AgentValues,
         cols: u16,
         rows: u16,
         output: impl FnOnce(&str) -> Output,
@@ -1924,6 +1927,7 @@ impl Core {
             cache_ttl,
             bring_back,
             harness_agent,
+            settings,
             &env::environment().vars,
         )?;
         // The project a session belongs to is the one that is open, which
@@ -2035,6 +2039,7 @@ impl Core {
         cache_ttl: Option<&str>,
         bring_back: bool,
         harness_agent: Option<&str>,
+        settings: &crate::integrated::AgentValues,
         vars: &HashMap<String, String>,
     ) -> Result<Prepared, String> {
         let adapter = self
@@ -2145,6 +2150,7 @@ impl Core {
                 configured: configured.as_deref(),
                 write: write.as_mut().map(|write| write as &mut adapter::WriteFile),
                 env: Some((project, vars)),
+                settings,
             },
         )?;
         let through_cmd = adapter
@@ -2264,7 +2270,9 @@ impl Core {
         account: Option<crate::account::Dirs>,
         fork: Option<Forking>,
         harness_agent: Option<&str>,
+        agent_settings: crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Started, String> {
+        crate::integrated::agent_values_ok(&agent_settings)?;
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
             agent: agent.to_string(),
@@ -2275,6 +2283,7 @@ impl Core {
             model: model.map(str::to_string),
             mode: mode.map(str::to_string),
             effort: effort.map(str::to_string),
+            agent_settings,
             config_dir: config_dir.map(str::to_string),
             account,
             profile: profile.map(str::to_string),
@@ -2441,6 +2450,7 @@ impl Core {
         run.model = settings.model.or(run.model);
         run.mode = settings.mode.or(run.mode);
         run.effort = settings.effort.or(run.effort);
+        run.agent_settings = settings.agent;
         run.reads_only = run.reads_only || settings.reads_only;
         run.team = None;
         run.joining = None;
@@ -2817,6 +2827,7 @@ impl Core {
             reads_only: run.reads_only,
             home: self.home.as_deref(),
             start: &start,
+            agent: &run.agent_settings,
         };
         let (starting, ending) = (self.plugins.clone(), self.plugins.clone());
         let (folder, starter) = (project.to_string_lossy().to_string(), run.starter.clone());
@@ -3524,8 +3535,9 @@ impl Core {
         crate::integrated::reply(&self.integrated, id, request, answers)
     }
 
-    /// Switches the session's model, mode or effort, or whether it reads
-    /// only, each that is given. Answers with what the session now runs on.
+    /// Switches the session's model, mode or effort, whether it reads only,
+    /// or the agent's own settings, each that is given. Answers with what
+    /// the session now runs on.
     pub fn integrated_configure(
         &self,
         id: &str,
@@ -3533,8 +3545,9 @@ impl Core {
         mode: Option<&str>,
         effort: Option<&str>,
         reads_only: Option<bool>,
+        agent: &crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Settings, String> {
-        crate::integrated::configure(&self.integrated, id, model, mode, effort, reads_only)
+        crate::integrated::configure(&self.integrated, id, model, mode, effort, reads_only, agent)
     }
 
     /// What a window that comes to an integrated session late reads to
@@ -3862,6 +3875,7 @@ impl Core {
             model: settings.model.clone().or_else(|| run.model.clone()),
             mode: settings.mode.clone(),
             effort: settings.effort.clone().or_else(|| run.effort.clone()),
+            agent_settings: settings.agent.clone(),
             reads_only: settings.reads_only,
             undo: None,
             // A run begins on the lead's start only, so a run the user
@@ -6123,6 +6137,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                Default::default(),
             )
             .err()
             .unwrap();
@@ -6184,6 +6199,7 @@ pub(crate) mod tests {
                     None,
                     false,
                     None,
+                    &crate::integrated::NO_AGENT_SETTINGS,
                     &vars,
                 )
                 .unwrap();
@@ -6319,6 +6335,7 @@ pub(crate) mod tests {
             compaction: Some(compaction),
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         core.runs.lock().unwrap().insert(started.id.clone(), run);
         let snapshot = core.integrated_snapshot(&started.id).unwrap();
@@ -6368,6 +6385,7 @@ pub(crate) mod tests {
                     cache_ttl,
                     false,
                     None,
+                    &crate::integrated::NO_AGENT_SETTINGS,
                     &vars,
                 )
                 .unwrap()
@@ -6446,6 +6464,7 @@ pub(crate) mod tests {
             false,
             None,
             None,
+            &crate::integrated::NO_AGENT_SETTINGS,
             80,
             24,
             |_| Box::new(|_: &[u8]| true),
@@ -6640,6 +6659,7 @@ pub(crate) mod tests {
                 None,
                 bring_back,
                 None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|_| ())
@@ -6725,6 +6745,7 @@ pub(crate) mod tests {
                 None,
                 false,
                 harness_agent,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|prepared| {
@@ -6831,6 +6852,7 @@ pub(crate) mod tests {
                 None,
                 false,
                 None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|prepared| {
@@ -6887,6 +6909,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     None,
+                    Default::default(),
                 )
                 .unwrap_err();
             assert!(
@@ -6951,6 +6974,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         let again = |session: Option<&str>, at: Option<&str>| Again {
             session: session.map(str::to_string),
@@ -7026,6 +7050,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         let told = |run: &mut Run| {
             core.tell_lead(run).unwrap();
@@ -7156,6 +7181,7 @@ pub(crate) mod tests {
             account: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         crate::run::plan(home.path(), "lead", "Fix it.", &[]).unwrap();
         // Work the session did as an agent, one commit and one file not
@@ -7303,6 +7329,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         // The window reads the teams a start finds.
         let names: Vec<String> = core
@@ -7530,6 +7557,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
 
         // Picks the first usable model for claude-code (skipping codex),
@@ -7682,6 +7710,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                Default::default(),
             );
             // Refused before the folder is asked about, since trusting it
             // would not let the session start.
@@ -7734,6 +7763,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                Default::default(),
             )
             .err()
         };
@@ -8724,6 +8754,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
 
         core.runs
@@ -8809,6 +8840,7 @@ pub(crate) mod tests {
                     message: message.map(str::to_string),
                 })),
                 None,
+                Default::default(),
             )
         };
         // Not ready yet, so not at rest.
@@ -8846,6 +8878,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         core.runs.lock().unwrap().insert(started.id.clone(), run);
         assert_eq!(fork(None).unwrap_err(), "Fixed cannot fork a conversation");
@@ -8942,6 +8975,7 @@ pub(crate) mod tests {
                 None,
                 fork,
                 None,
+                Default::default(),
             )
         };
         let parent = start(None).unwrap();
@@ -9259,6 +9293,7 @@ pub(crate) mod tests {
                 None,
                 Some(Forking::Again(unsaid)),
                 None,
+                Default::default(),
             );
             readies.join().unwrap();
             started.unwrap()
@@ -9554,6 +9589,7 @@ pub(crate) mod tests {
                         every.then_some("1h"),
                         false,
                         None,
+                        &crate::integrated::NO_AGENT_SETTINGS,
                         &vars,
                     );
                     let start = if session.is_some() { "resume" } else { "start" };
@@ -9919,6 +9955,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                Default::default(),
             );
             assert_eq!(started.err().as_deref(), Some("recorded"), "{agent}");
         }
@@ -10110,6 +10147,7 @@ pub(crate) mod tests {
                 Some("1h"),
                 false,
                 None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|prepared| {
@@ -10317,6 +10355,7 @@ pub(crate) mod tests {
                         None,
                         false,
                         None,
+                        &crate::integrated::NO_AGENT_SETTINGS,
                         &vars,
                     )
                     .unwrap();
@@ -10458,8 +10497,26 @@ pub(crate) mod tests {
         );
         let prepared = core
             .prepare(
-                "third", &project, None, None, None, None, None, None, None, given, None, None,
-                false, false, None, None, false, None, &vars,
+                "third",
+                &project,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                given,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                false,
+                None,
+                &crate::integrated::NO_AGENT_SETTINGS,
+                &vars,
             )
             .unwrap();
         let named: Vec<(String, String)> = prepared
@@ -13010,6 +13067,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         }
     }
 

@@ -152,6 +152,7 @@ impl Bench {
             None,
             None,
             self.harness_agent.take().as_deref(),
+            Default::default(),
         )?;
         self.starts += 1;
         Ok((started, self.recorded(self.starts)))

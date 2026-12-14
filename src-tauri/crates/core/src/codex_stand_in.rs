@@ -256,6 +256,7 @@ fn start_on(
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     adjust(&mut launch);
     let started = super::start(
@@ -513,6 +514,7 @@ fn a_session_starts_a_thread_streams_a_turn_and_stops_cleanly() {
         [
             "ready",
             "state",
+            "agentSettings",
             "message",
             "state",
             "turnStarted",
@@ -528,14 +530,14 @@ fn a_session_starts_a_thread_streams_a_turn_and_stops_cleanly() {
         ]
     );
     assert_eq!(h.sent("account/rateLimits/read")[0]["id"], 6);
-    assert_eq!(events[4]["messages"], json!([message]));
-    assert_eq!(events[5]["windows"][0]["percent"], 10.0);
-    assert_eq!(events[10]["text"], "pong");
-    assert_eq!(events[10]["done"], true);
-    assert_eq!(events[11]["size"], 258400);
-    assert_eq!(events[12]["windows"][0]["percent"], 12.0);
-    assert_eq!(events[12]["windows"][1]["percent"], 30.0);
-    let ended = &events[13];
+    assert_eq!(events[5]["messages"], json!([message]));
+    assert_eq!(events[6]["windows"][0]["percent"], 10.0);
+    assert_eq!(events[11]["text"], "pong");
+    assert_eq!(events[11]["done"], true);
+    assert_eq!(events[12]["size"], 258400);
+    assert_eq!(events[13]["windows"][0]["percent"], 12.0);
+    assert_eq!(events[13]["windows"][1]["percent"], 30.0);
+    let ended = &events[14];
     assert_eq!(ended["outcome"], "done");
     assert_eq!(ended["usage"]["cachedTokens"], 4);
     assert_eq!(ended["usage"]["reasoningTokens"], 1);
@@ -730,8 +732,8 @@ fn an_account_that_is_not_signed_in_is_told_after_ready() {
     );
     let h = start("signed-out", &scenario);
     let events = h.until_type("error");
-    assert_eq!(kinds(&events), ["ready", "state", "error"]);
-    assert_eq!(events[2]["kind"], "notLoggedIn");
+    assert_eq!(kinds(&events), ["ready", "state", "agentSettings", "error"]);
+    assert_eq!(events[3]["kind"], "notLoggedIn");
     assert!(h.sessions.holds(&h.id), "the session goes on");
     h.stop();
 }
@@ -1627,6 +1629,7 @@ fn model_and_effort_change_between_turns_and_go_with_the_next() {
         Some("full-access"),
         None,
         None,
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(
@@ -1636,10 +1639,29 @@ fn model_and_effort_change_between_turns_and_go_with_the_next() {
             mode: Some("full-access".into()),
             effort: Some("high".into()),
             reads_only: false,
+            agent: Default::default(),
         }
     );
-    assert!(configure(&h.sessions, &h.id, None, None, Some("low"), None).is_err());
-    assert!(configure(&h.sessions, &h.id, Some("no-such"), None, None, None).is_err());
+    assert!(configure(
+        &h.sessions,
+        &h.id,
+        None,
+        None,
+        Some("low"),
+        None,
+        &Default::default()
+    )
+    .is_err());
+    assert!(configure(
+        &h.sessions,
+        &h.id,
+        Some("no-such"),
+        None,
+        None,
+        None,
+        &Default::default()
+    )
+    .is_err());
     h.send("go");
     h.until_type("turnEnded");
     let turn = &h.sent("turn/start")[0]["params"];
@@ -1723,7 +1745,16 @@ fn auto_review_starts_reads_back_and_changes_with_the_next_turn() {
         "auto_review"
     );
 
-    let settings = configure(&h.sessions, &h.id, None, Some("auto"), None, None).unwrap();
+    let settings = configure(
+        &h.sessions,
+        &h.id,
+        None,
+        Some("auto"),
+        None,
+        None,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(settings.mode.as_deref(), Some("auto"));
     h.send("again");
     h.until_type("turnEnded");
@@ -1772,7 +1803,7 @@ fn compaction_notices_and_a_retry() {
     let events = h.until_type("notice");
     let tail: Vec<String> = kinds(&events)
         .into_iter()
-        .filter(|k| k != "state")
+        .filter(|k| k != "state" && k != "agentSettings")
         .skip(1)
         .collect();
     assert_eq!(
@@ -2724,6 +2755,7 @@ fn real_codex_holds_turns_approvals_an_interrupt_and_a_resume() {
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
+            agent: &crate::integrated::NO_AGENT_SETTINGS,
         };
         let started = super::start(
             recorder.clone(),
@@ -3020,6 +3052,7 @@ fn real_codex_lead(
         reads_only,
         home: Some(&run),
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let started = super::start(
         recorder.clone(),
@@ -3153,6 +3186,7 @@ fn real_codex_under_a_workflow_reads_its_instructions_and_has_no_subagent_tools(
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
+            agent: &crate::integrated::NO_AGENT_SETTINGS,
         };
         let started = super::start(
             recorder.clone(),
@@ -3614,6 +3648,7 @@ fn real_codex_reads_back_what_a_session_heard_under_the_same_ids() {
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let started = super::start(
         recorder.clone(),

@@ -5467,7 +5467,7 @@ describe("a team's lead", () => {
       await settled();
       await vi.waitFor(() => expect(byKey(key)!.model).toBe("opus"));
       const id = byKey(key)!.id!;
-      expect(ranOn(id, "claude-code")).toEqual({ model: "opus", effort: "low" });
+      expect(ranOn(id, "claude-code")).toEqual({ model: "opus", effort: "low", agentSettings: {} });
       fake.end(handleOf(key)!, true);
       close(key);
       await started({ resumedFrom: id });
@@ -5980,5 +5980,72 @@ describe("an installed agent that runs as itself", () => {
     send(session.key, "The cache is stale");
     await settled();
     expect(sends().at(-1)!.text).toMatch(/^From Chord, not the user: from this message on, work as the agent "Fixer"/);
+  });
+});
+
+describe("the agent's own settings a run starts on", () => {
+  const starts = () => fake.calls.flatMap((call) => (call.method === "start" ? [call.options] : []));
+  const SPEED = {
+    key: "speed",
+    name: "Speed",
+    value: "priority",
+    default: "default",
+    unchosen: "default",
+    chosen: "priority",
+    choices: [
+      { value: "default", name: "Standard", description: null },
+      { value: "priority", name: "Fast", description: null },
+    ],
+  };
+
+  it("takes those the conversation last ran with, taken up again", async () => {
+    const { key, handle } = await started();
+    expect(starts().at(-1)!.agentSettings).toBeUndefined();
+    fake.emit(handle, { type: "agentSettings", settings: [SPEED] });
+    await vi.waitFor(() => expect(conversationOf(key).agentSettings).toEqual([SPEED]));
+    const id = byKey(key)!.id!;
+    expect(ranOn(id, "claude-code")?.agentSettings).toEqual({ speed: "priority" });
+    fake.end(handle, true);
+    close(key);
+    await started({ resumedFrom: id });
+    expect(starts().at(-1)).toMatchObject({ session: id, agentSettings: { speed: "priority" } });
+  });
+
+  it("keeps a default chosen over an earlier value, and nothing the configuration sets", async () => {
+    const { key, handle } = await started();
+    const id = byKey(key)!.id!;
+    const { chosen: _, ...configured } = SPEED;
+    fake.emit(handle, { type: "agentSettings", settings: [{ ...configured, unchosen: "priority" }] });
+    await vi.waitFor(() => expect(conversationOf(key).agentSettings).toHaveLength(1));
+    expect(ranOn(id, "claude-code")?.agentSettings ?? {}).toEqual({});
+    const standard = { ...SPEED, value: "default", chosen: "default" };
+    fake.emit(handle, { type: "agentSettings", settings: [standard] });
+    await vi.waitFor(() => expect(conversationOf(key).agentSettings).toEqual([standard]));
+    fake.end(handle, true);
+    close(key);
+    await started({ resumedFrom: id });
+    expect(starts().at(-1)).toMatchObject({ session: id, agentSettings: { speed: "default" } });
+  });
+
+  it("takes none last chosen for a conversation gone on with that chose none", async () => {
+    adoptLastChosen({ "claude-code": { agentSettings: { speed: "priority" } } });
+    try {
+      await started({ resumedFrom: "never-kept" });
+      expect(starts().at(-1)!.agentSettings).toBeUndefined();
+    } finally {
+      resetLastChosen();
+    }
+  });
+
+  it("takes those last chosen for the agent on a new session, never on one given a prompt", async () => {
+    adoptLastChosen({ "claude-code": { agentSettings: { speed: "priority" } } });
+    try {
+      await started();
+      expect(starts().at(-1)!.agentSettings).toEqual({ speed: "priority" });
+      await started({ prompt: "Go." });
+      expect(starts().at(-1)!.agentSettings).toBeUndefined();
+    } finally {
+      resetLastChosen();
+    }
   });
 });
