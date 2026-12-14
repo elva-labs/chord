@@ -803,7 +803,6 @@
     min-height: 196px;
     padding: 8px 10px;
     font-size: 12.5px;
-    line-height: 1.6;
     resize: vertical;
   }
 

@@ -345,6 +345,14 @@ input[type="radio"]:focus-visible {
   outline-offset: 2px;
 }
 
+/* WebKit draws the caret as tall as the line it is on, so a line of a text
+   field is as tall as its text, over any line height a field would take
+   from around it. What is drawn over a field lays out its lines alike. */
+input,
+textarea {
+  line-height: normal !important;
+}
+
 /* The webview is chrome, not a document: no text selection or drag outside
    the panes that own real content. */
 .no-select {

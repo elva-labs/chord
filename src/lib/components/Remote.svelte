@@ -383,7 +383,6 @@
     resize: vertical;
     font-family: var(--mono);
     font-size: 11.5px;
-    line-height: 1.4;
     padding: 6px 8px;
     border: 1px solid var(--field-border);
     border-radius: var(--radius);
