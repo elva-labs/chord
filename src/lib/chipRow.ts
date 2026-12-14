@@ -92,11 +92,23 @@ export function fitRow(row: Row): Fitted {
   if (fits(row.model.width)) return fitted;
   fitted.after = false;
   for (const key of [...unset, ...switches, ...LEAVES]) {
-    if (fits(row.model.width)) return fitted;
+    if (fits(row.model.width)) return comeBack();
     leave(key);
   }
-  if (fits(row.model.width)) return fitted;
+  if (fits(row.model.width)) return comeBack();
   if (!fits(row.model.least)) leave(LAST);
   fitted.short = !fits(row.model.width);
   return fitted;
+
+  /** The context, and then the words on the next turn's model, have the
+      room the chips that left after them made, where they fit beside the
+      model's whole name. */
+  function comeBack() {
+    for (const part of ["context", "after"] as const) {
+      if (fitted[part] || row[part] === null) continue;
+      fitted[part] = true;
+      if (!fits(row.model.width)) fitted[part] = false;
+    }
+    return fitted;
+  }
 }

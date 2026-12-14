@@ -420,7 +420,9 @@ those the model's name is cut short, and only then does the mode go, so
 the model and the mode stay longest. A switch that is a harness's own
 goes before all that are set. What the context takes is a share, such as
 42%, with the tokens in its title; it is not counted, and behind the `+`
-it is the last line of the menu. The words for a model the next turn
+it is the last line of the menu. It comes back into the row as soon as a
+chip that went after it leaves room for it, as do the words for a model
+the next turn runs on. The words for a model the next turn
 runs on, and the folder a command runs in, stand on a line over the row
 while it has no room for them.
 

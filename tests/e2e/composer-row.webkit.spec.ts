@@ -119,6 +119,17 @@ test("puts what has no room behind the plus, which counts it, and brings it back
   await oneLine(page);
 });
 
+test("brings the context share back into the room the effort leaves", async ({ page }) => {
+  await everythingSet(page, 1000);
+  await expect(part(page, "composer-context")).toHaveCount(0);
+  // A shorter mode leaves room for the share once the effort has gone.
+  await agent(page, `f.configure("${H}", { mode: "acceptEdits" });`);
+  await expect(part(page, "composer-context")).toHaveText("42%");
+  expect(await oneLine(page)).toEqual(["attach", "model-chip", "mode-chip", "more-chip", "composer-context", "send"]);
+  await expect(part(page, "more-chip")).toHaveText("2");
+  await expect(part(page, "more-chip")).toHaveAttribute("title", "No room in the row: Effort High, Auto-resume On");
+});
+
 test("lists what is behind the plus with its value, then what can be added, then the actions", async ({ page }) => {
   await everythingSet(page, 1000);
   const plus = part(page, "more-chip");

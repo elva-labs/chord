@@ -44,7 +44,7 @@ describe("what the composer's row has room for", () => {
     for (let room = 900; room > 120; room -= 1) {
       const now = fitRow(row(room));
       for (const key of now.behind) if (!was.behind.includes(key)) seen.push(key);
-      if (was.context && !now.context) seen.push("context");
+      if (was.context && !now.context && !seen.includes("context")) seen.push("context");
       if (now.short && !seen.includes("short")) seen.push("short");
       was = now;
     }
@@ -60,6 +60,25 @@ describe("what the composer's row has room for", () => {
     expect(fitted.behind).toEqual(["resume", "effort"]);
     expect(fitted.count).toBe(2);
     expect(fitted.context).toBe(false);
+  });
+
+  it("brings the context back into the room a chip that left after it made", () => {
+    const chips = [chip("effort", 62), chip("mode", 94), chip("resume", 98)];
+    // Auto-resume and the context leave, then the effort, which leaves
+    // more room than the context takes: the row takes 363 of 370.
+    const fitted = fitRow(row(370, { chips }));
+    expect(fitted.behind).toEqual(["resume", "effort"]);
+    expect(fitted.context).toBe(true);
+    expect(taken(row(370, { chips }))).toBe(363);
+  });
+
+  it("brings back the words on the next turn's model where they fit", () => {
+    const chips = [chip("effort", 62), chip("mode", 94)];
+    // Without the words the effort has no room either; once it has gone,
+    // the row takes 367 of 370 with the words back.
+    const fitted = fitRow(row(370, { chips, context: null, after: 40 }));
+    expect(fitted.behind).toEqual(["effort"]);
+    expect(fitted.after).toBe(true);
   });
 
   it("gives up a chip kept only while the row is in use before one that is set, uncounted", () => {
