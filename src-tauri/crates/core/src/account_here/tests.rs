@@ -487,7 +487,9 @@ fn an_overview_parses_no_sync_state_that_did_not_change() {
     world.running();
     let folder = Folder::new(&world.home, &id(1));
     let parsed = || crate::tally::reads_under(folder.path());
-    assert!(parsed() > 0, "the engine read it");
+    until("the state is kept", || {
+        folder.path().join("sync.json").exists()
+    });
     // The runner may be writing still, so one look may come to parse it.
     until("an overview parses nothing", || {
         let before = parsed();
