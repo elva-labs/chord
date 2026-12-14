@@ -1298,6 +1298,33 @@ impl Runs {
                 ("touches", "TEXT"),
             ],
         )?;
+        // A store whose allowances do not name the grant they are part of
+        // gains the column. The allowances of one click were given on one
+        // gate at one time, and the first of them by id names their grant,
+        // so each click still counts once and no two count as one.
+        gain(
+            &conn,
+            "allowed_rounds",
+            &[("grant_of", "INTEGER NOT NULL DEFAULT 0")],
+        )?;
+        let unnamed: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM allowed_rounds WHERE grant_of = 0)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
+        if unnamed {
+            conn.execute(
+                "UPDATE allowed_rounds SET grant_of =
+                     (SELECT MIN(a.id) FROM allowed_rounds a
+                      WHERE a.lead = allowed_rounds.lead AND a.gate = allowed_rounds.gate
+                          AND a.run_at = allowed_rounds.run_at AND a.at = allowed_rounds.at)
+                 WHERE grant_of = 0",
+                [],
+            )
+            .map_err(failed)?;
+        }
         if version < SCHEMA {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA}"))
                 .map_err(failed)?;

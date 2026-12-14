@@ -5529,6 +5529,71 @@ fn a_store_from_before_allowances_opens_and_reads_as_it_did() {
 }
 
 #[test]
+fn a_store_whose_allowances_name_no_grant_counts_each_click_once() {
+    let (home, dir) = started("allow-ungranted", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["one", "two"]);
+    let asked_round = |round: &str| {
+        for (tree_dir, name) in trees.iter().zip(["one", "two"]) {
+            write(
+                tree_dir,
+                &format!("src/{name}.rs"),
+                &format!("// {round}\n"),
+            );
+            asked_in(home.path(), tree_dir).unwrap();
+        }
+    };
+    for round in 1..=ROUNDS {
+        asked_round(&round.to_string());
+    }
+    assert_eq!(allowed(home.path(), 1).unwrap().len(), 2);
+    asked_round("again");
+    assert_eq!(allowed(home.path(), 1).unwrap().len(), 2);
+    // As the store would be had the column never been there, the second
+    // click given later than the first.
+    let file = folder(home.path()).join(FILE);
+    let old = Connection::open(&file).unwrap();
+    old.execute_batch(
+        "UPDATE allowed_rounds SET at = at + 60 WHERE grant_of = 2;
+         ALTER TABLE allowed_rounds DROP COLUMN grant_of",
+    )
+    .unwrap();
+
+    let gate = change_gate(home.path());
+    assert!(
+        gate.folders.iter().all(|f| f.allowed == 2 && !f.at_limit),
+        "two clicks allow two rounds in each place: {:?}",
+        gate.folders
+    );
+    let grants = || -> Vec<i64> {
+        Runs::open(home.path())
+            .unwrap()
+            .allowances("lead")
+            .unwrap()
+            .iter()
+            .map(|given| given.grant)
+            .collect()
+    };
+    let named = grants();
+    assert_eq!(named[0], named[1], "one click is one grant");
+    assert_eq!(named[2], named[3], "one click is one grant");
+    assert_ne!(named[0], named[2], "two clicks are two");
+    // The same where the column was added with nothing to fill it.
+    old.execute("UPDATE allowed_rounds SET grant_of = 0", [])
+        .unwrap();
+    assert_eq!(grants(), named);
+
+    asked_round("once more");
+    let third = allowed(home.path(), 1).unwrap();
+    assert!(
+        third[0].grant > named[3],
+        "a new click is a grant of its own"
+    );
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
 fn ordinals_read_as_places_in_a_series() {
     let read: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 103, 111]
         .into_iter()
