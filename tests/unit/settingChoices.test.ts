@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Conversation } from "$lib/conversation.svelte";
-import { agentSettings, effortChoices, effortInUse, heldModel, modeChoices, modeName, workflowChoices } from "$lib/settingChoices";
+import { agentSettings, effortChoices, effortInUse, heldModel, modeChoices, modeIcon, modeName, modeWord, workflowChoices } from "$lib/settingChoices";
 import { agentEffort, defaultOffered, effortScale, lowerEffort } from "$lib/integrated.svelte";
 import type { Agent } from "$lib/agents.svelte";
-import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
+import type { HarnessId } from "$lib/core";
+import { applyDetect, harnessDescriptor, resetHarnesses } from "$lib/harness.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows } from "$lib/workflows.svelte";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 
@@ -138,15 +139,61 @@ describe("the mode the session runs in", () => {
     expect(modeName(inMode("auto"), "untrusted, workspace-write")).toBe("Untrusted, workspace write");
   });
 
-  it("is listed first when it comes from the agent's own settings, saying it does not come back once left", () => {
-    const choices = modeChoices(inMode("bypassPermissions"));
+  it("is listed where it goes when it comes from the agent's own settings, saying it does not come back once left", () => {
+    const choices = modeChoices(inMode("bypassPermissions"), "claude-code");
     expect(choices.map((choice) => [choice.name, choice.on])).toEqual([
-      ["Bypass permissions", true],
       ["Default", false],
       ["Auto", false],
+      ["Bypass permissions", true],
     ]);
-    expect(choices[0].about).toContain("comes back only in a new session");
-    expect(modeChoices(inMode("auto")).map((choice) => choice.name)).toEqual(["Default", "Auto"]);
+    expect(choices[2].about).toMatch(/^Runs anything without asking\. .*comes back only in a new session/);
+    expect(modeChoices(inMode("auto"), "claude-code").map((choice) => choice.name)).toEqual(["Default", "Auto"]);
+    // One nothing says the reach of comes first.
+    expect(modeChoices(inMode("untrusted, workspace-write"), "codex")[0]).toMatchObject({
+      name: "Untrusted, workspace write",
+      icon: "shield",
+      on: true,
+    });
+  });
+
+  it("are listed from the one that may do least to the one that may do most", () => {
+    for (const [harness, names] of [
+      ["claude-code", ["Plan", "Default", "Don't ask", "Accept edits", "Auto"]],
+      ["codex", ["Read only", "Auto", "Auto review", "Full access"]],
+      ["antigravity", ["Plan", "Default", "Accept edits", "Auto"]],
+    ] as const) {
+      const c = ready(null, null, []);
+      const modes = harnessDescriptor(harness)!.modes.filter((mode) => mode.startable);
+      c.ready = { ...c.ready!, modes: modes.map((mode) => ({ value: mode.id, name: mode.label, description: mode.description })) };
+      const choices = modeChoices(c, harness);
+      expect(choices.map((choice) => choice.name)).toEqual(names);
+      for (const choice of choices) expect(choice.about).not.toBeNull();
+    }
+  });
+
+  it("is a word or two and an icon on the chip, a warning only where nothing is asked", () => {
+    const c = ready(null, null, []);
+    const drawn = (harness: HarnessId, modes: string[]) => modes.map((mode) => [modeWord(c, mode), modeIcon(harness, mode)]);
+    expect(drawn("claude-code", ["plan", "default", "acceptEdits", "auto", "dontAsk", "bypassPermissions"])).toEqual([
+      ["Plan", "lock"],
+      ["Default", "shield"],
+      ["Edits", "shield"],
+      ["Auto", "shield"],
+      ["Dont ask", "shield"],
+      ["Bypass", "warn"],
+    ]);
+    expect(drawn("codex", ["read-only", "untrusted, workspace-write", "auto-review", "full-access", "never, read-only", "on-request, danger-full-access"])).toEqual([
+      ["Read only", "lock"],
+      ["Ask first", "shield"],
+      ["Auto review", "shield"],
+      ["Full access", "warn"],
+      ["Never, read only", "lock"],
+      ["On request, danger full access", "warn"],
+    ]);
+    expect(drawn("antigravity", ["accept-edits", "plan"])).toEqual([
+      ["Edits", "shield"],
+      ["Plan", "lock"],
+    ]);
   });
 });
 

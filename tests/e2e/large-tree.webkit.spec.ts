@@ -178,18 +178,22 @@ test("walks them at most three times with the name field among them, which stays
   await expect(field).toBeFocused();
   expect(await walks(page)).toBeLessThanOrEqual(3);
 
-  // Just under the folder's last file and above the row after it.
-  const around = await page.locator(TREE).evaluate((tree) => {
-    const rows = [...tree.querySelectorAll("[role='treeitem']")];
-    const at = rows.findIndex((one) => one.textContent?.includes("file739.ts"));
-    return {
-      last: rows[at].getBoundingClientRect().y,
-      next: rows[at + 1].getBoundingClientRect().y,
-    };
-  });
-  const placed = (await page.getByTestId("name-row").boundingBox())!;
-  expect(placed.y).toBeGreaterThan(around.last);
-  expect(placed.y).toBeLessThan(around.next);
+  // Just under the folder's last file and above the row after it, once
+  // the rows around it have settled.
+  await expect
+    .poll(async () => {
+      const around = await page.locator(TREE).evaluate((tree) => {
+        const rows = [...tree.querySelectorAll("[role='treeitem']")];
+        const at = rows.findIndex((one) => one.textContent?.includes("file739.ts"));
+        return {
+          last: rows[at].getBoundingClientRect().y,
+          next: rows[at + 1].getBoundingClientRect().y,
+        };
+      });
+      const placed = (await page.getByTestId("name-row").boundingBox())!;
+      return placed.y > around.last && placed.y < around.next;
+    })
+    .toBe(true);
 
   // The agent adds a file beside the field while it is open: the field is
   // the one being typed in, never made again.

@@ -6947,7 +6947,7 @@ mod tests {
                 ("dontAsk", "Don't ask"),
             ]
         );
-        assert!(modes.iter().all(|mode| mode.description.is_none()));
+        assert!(modes.iter().all(|mode| mode.description.is_some()));
         assert_eq!(commands[0].hint, None);
         assert_eq!(out.len(), 1, "signed in: {out:?}");
     }

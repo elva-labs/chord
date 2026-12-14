@@ -52,7 +52,7 @@ test("lists the teams under the agents, and a team picked starts the session aga
     .toMatchObject({ team: "Ship with checks" });
   const last = (await calls(page)).filter((call) => call.method === "start").at(-1);
   expect(last?.options?.joining).toBeUndefined();
-  await expect(chip(page, "mode")).toHaveText("Reads only · Default");
+  await expect(chip(page, "mode")).toHaveText("Reads only");
 
   // Picked again, the list says it is the one in use; no agent leaves it.
   await chip(page, "agent").click();
@@ -131,6 +131,9 @@ test("with many teams the menu scrolls inside the room it has, the cursor's row 
   }
   await expect(last).toBeInViewport();
   await page.keyboard.press("Enter");
+  // A row this narrow may keep the agent behind the plus; a wider one
+  // shows it.
+  await page.setViewportSize({ width: 1440, height: 560 });
   await expect(chip(page, "agent")).toHaveText("Team 16");
 });
 

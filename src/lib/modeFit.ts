@@ -32,7 +32,14 @@ export function modeName(agent: HarnessId, mode: string): string {
   return entry(agent, mode)?.label ?? mode;
 }
 
-function standing(agent: HarnessId, mode: string): number | null {
+/** A line on what a mode lets a session do, where the harness has one. */
+export function modeAbout(agent: HarnessId, mode: string): string | null {
+  return entry(agent, mode)?.description ?? null;
+}
+
+/** Where a mode stands on the scale: 0 cannot edit, 1 asks before anything
+    changes, 5 asks nothing. Null for a mode the harness does not list. */
+export function standing(agent: HarnessId, mode: string): number | null {
   return entry(agent, mode)?.standing ?? null;
 }
 

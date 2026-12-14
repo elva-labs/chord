@@ -160,7 +160,6 @@
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
   import { tick, untrack } from "svelte";
-  import { flip } from "svelte/animate";
   import { rowFade, rowMove } from "$lib/motion";
   import { linkOf, reviewingOf } from "$lib/integrated.svelte";
   import type { SessionKind } from "$lib/sessionKind.svelte";
@@ -3166,7 +3165,7 @@
   {@const { entries, tail } = bodies.get(path) ?? NO_BODY}
   {@const open = opened[`more:${path}`] === true}
   {#each entries as entry (entry.id)}
-    <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+    <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
       {@render entryRows(path, entry, false)}
     </div>
   {/each}
@@ -3191,7 +3190,7 @@
     </button>
     {#if open && tail.length > 0}
       {#each tail as entry (entry.id)}
-        <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
           {@render entryRows(path, entry, true)}
         </div>
       {/each}
@@ -3231,7 +3230,7 @@
     </button>
     {#if thereOpen}
       {#each there as one (one.token)}
-        <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
           {@render awayRow(path, one)}
         </div>
       {/each}
@@ -3610,7 +3609,7 @@
       </button>
       {#if waitsOpen}
         {#each alone as one (one.session.token)}
-          <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+          <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
             {@render awayRow(null, one.session)}
           </div>
         {/each}

@@ -1068,8 +1068,8 @@ test.describe("a session of an agent shaped as Codex is", () => {
     const asked = events.findIndex((event) => event.type === "questionAsked");
     await play(events.slice(0, asked));
     // A mode the user's configuration sets that is not among the modes
-    // shows in plain words; full access is said to ask for nothing.
-    await expect(page.getByTestId("mode-chip")).toHaveText("Untrusted, workspace write");
+    // shows as what it does; full access is said to ask for nothing.
+    await expect(page.getByTestId("mode-chip")).toHaveText("Ask first");
     await page.getByTestId("mode-chip").click();
     await expect(page.getByTestId("mode-menu")).toContainText("From the agent's own settings");
     await expect(page.getByTestId("mode-menu")).toContainText("Changes anything and runs anything without asking");
@@ -1623,7 +1623,8 @@ test.describe("the model and the mode", () => {
     await startNew(page);
     expect((await calls(page))[0]).toMatchObject({ method: "start" });
     const chip = page.getByTestId("mode-chip");
-    await expect(chip).toHaveText("Untrusted, workspace write");
+    await expect(chip).toHaveText("Ask first");
+    await expect(chip).toHaveAccessibleName("Mode: Ask first, Untrusted, workspace write");
     await chip.click();
     await expect(page.getByTestId("mode-option").first()).toContainText("comes back only in a new session");
     await expect(page.getByTestId("mode-option").locator(".name")).toHaveText([
@@ -2660,7 +2661,7 @@ test("lays out the composer's bar in a narrow pane with nothing drawn over anoth
   const boxes = await Promise.all(
     ["attach", "model-chip", "effort-chip", "more-chip", "send"].map((id) => page.getByTestId(id).boundingBox()),
   );
-  const ctx = await page.getByTestId("composer").locator(".ctx").boundingBox();
+  const ctx = await page.getByTestId("composer-context").boundingBox();
   const all = [...boxes, ctx].map((box) => box!);
   for (let a = 0; a < all.length; a++)
     for (let b = a + 1; b < all.length; b++) {
@@ -2670,7 +2671,8 @@ test("lays out the composer's bar in a narrow pane with nothing drawn over anoth
     }
   const composer = (await page.getByTestId("composer").boundingBox())!;
   for (const box of all) expect(box.x + box.width).toBeLessThanOrEqual(composer.x + composer.width + 0.5);
-  // Send keeps to the right end, wrapped or not.
+  // One line, and Send at its right end.
+  for (const box of all) expect(Math.abs(box.y + box.height / 2 - (all[0].y + all[0].height / 2))).toBeLessThan(2);
   const send = all[4];
   expect(composer.x + composer.width - (send.x + send.width)).toBeLessThan(16);
 });
@@ -3927,8 +3929,11 @@ test("shows a chip while its value is away from the default, and keeps it only w
   await mode.click();
   const modes = page.getByTestId("mode-option");
   await expect(modes.filter({ hasText: "Accept edits" })).toBeFocused();
+  // The modes go from the narrowest: Plan, then the default.
   await page.keyboard.press("Home");
   await expect(modes.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(modes.filter({ hasText: "Default" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("mode-menu")).toHaveCount(0);
   await expect(mode).toHaveText("Default");

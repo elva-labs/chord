@@ -257,6 +257,8 @@ test(`a long flow keeps inside a short window and leaves the composer in reach, 
   await page.setViewportSize({ width: 1400, height: 400 });
   await open(page, [LONG], look);
   await openMenu(page);
+  // The team's line takes no width from the flow that shows in its place.
+  expect((await page.getByTestId("agent-menu").boundingBox())!.width).toBeLessThan(260);
   await option(page, "Long release").hover();
   await expect(page.getByTestId("team-preview")).toBeVisible();
   expect(await painted(page.getByTestId("agent-menu-beside").locator("[data-card]"))).toBe(true);
