@@ -237,6 +237,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: 0;
     border: 0;
     border-radius: var(--radius);
     background: none;

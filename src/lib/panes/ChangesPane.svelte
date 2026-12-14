@@ -2716,6 +2716,7 @@
     height: 24px;
     display: grid;
     place-items: center;
+    padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
     background: none;

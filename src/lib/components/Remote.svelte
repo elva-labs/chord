@@ -130,13 +130,21 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#snippet folder(up = false)}
+  <svg class="folder" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
+    >{#if up}<path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7" />{:else}<path
+        d="M2 4.5a1 1 0 0 1 1-1h3.2l1.5 1.7H13a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"
+      />{/if}</svg
+  >
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="scrim" onclick={closeRemote} use:coversBrowser data-testid="remote-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-    class="dialog"
+    class="dialog s-dialog"
     data-card
     role="dialog"
     aria-modal="true"
@@ -155,7 +163,11 @@
           Open a project on another machine
         {/if}
       </h2>
-      <button class="tool" onclick={closeRemote} data-testid="remote-close">Esc</button>
+      <button class="close" onclick={closeRemote} aria-label="Close" title="Close (Esc)" data-testid="remote-close">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"
+          ><path d="M2.5 2.5l7 7m0-7l-7 7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg
+        >
+      </button>
     </header>
 
     <div class="body">
@@ -164,7 +176,7 @@
           <p class="note">
             The machines in your Chord account that let others open them. Pick one, then a folder on it.
           </p>
-          <div class="machines" role="listbox" aria-label="Machines" data-testid="relay-machines">
+          <div class="s-card machines" role="listbox" aria-label="Machines" data-testid="relay-machines">
             {#each relay.machines as machine (machine.device)}
               {@const platform = platformWord(machine.platform)}
               <!-- svelte-ignore a11y_role_has_required_aria_props -->
@@ -179,8 +191,9 @@
               >
                 <span class="dot" class:on={machine.state !== "asleep" && machine.state !== "offline" && machine.state !== "closed"}></span>
                 <span class="label"
-                  ><span class="name">{machine.name ?? "Unnamed machine"}</span
-                  >{#if platform !== null}<span class="platform">{" · "}{platform}</span>{/if}</span
+                  ><span class="name">{machine.name ?? "Unnamed machine"}</span>{#if platform !== null}<span class="platform"
+                      >{platform}</span
+                    >{/if}</span
                 >
                 <span class="state">{stateWords(machine, now)}</span>
               </button>
@@ -198,7 +211,7 @@
           <p class="note" data-testid="remote-none">{standingWords(chordAccount.overview.login).line}</p>
           {#if relay.standing.state === "signed_out"}
             <div class="actions">
-              <button class="primary" onclick={toAccount} data-testid="remote-account">Chord account…</button>
+              <button class="s-btn pri" onclick={toAccount} data-testid="remote-account">Chord account…</button>
             </div>
           {/if}
         {/if}
@@ -206,25 +219,25 @@
         <p class="path" data-testid="remote-path">{pathOn(remote.listing.path)}</p>
         <!-- No folder is ever chosen, so none says it is not, which a
              screen reader would read out on each. -->
-        <div class="dirs" role="listbox" aria-label="Folders" bind:this={dirs}>
+        <div class="s-card dirs" role="listbox" aria-label="Folders" bind:this={dirs}>
           {#if up !== null}
             <!-- svelte-ignore a11y_role_has_required_aria_props -->
             <button class="dir up" role="option" onclick={() => into(up!)} disabled={remote.busy} data-testid="remote-up">
-              ..
+              {@render folder(true)}..
             </button>
           {/if}
           {#each remote.listing.dirs as dir (dir.path)}
             <!-- svelte-ignore a11y_role_has_required_aria_props -->
             <button class="dir" role="option" onclick={() => into(dir.path)} disabled={remote.busy} data-testid="remote-dir">
-              {dir.name}
+              {@render folder()}<span class="label">{dir.name}</span>
             </button>
           {:else}
-            <p class="note quiet">No folders in here.</p>
+            <p class="note quiet none">No folders in here.</p>
           {/each}
         </div>
         <div class="actions">
           <button
-            class="primary"
+            class="s-btn pri"
             onclick={() => choose(remote.listing!.path)}
             disabled={remote.busy}
             data-testid="remote-open"
@@ -258,49 +271,74 @@
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding-top: 8vh;
+    padding-top: 12vh;
   }
 
   .dialog {
+    box-sizing: border-box;
     width: min(520px, calc(100vw - 48px));
-    max-height: 84vh;
+    max-height: 76vh;
     display: flex;
     flex-direction: column;
-    background: var(--paint-surface);
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
-    box-shadow: 0 18px 48px color-mix(in srgb, black 35%, transparent);
+    border-radius: calc(var(--radius) + 5px);
+    background: var(--s-ground);
+    box-shadow:
+      0 0 0 1px var(--rule),
+      0 24px 60px -24px rgb(0 0 0 / 0.55);
+    font-family: var(--chrome);
+    color: var(--ink);
     outline: none;
   }
 
   header {
     display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    padding: 9px var(--pane-pad);
-    border-bottom: 1px solid var(--head-rule);
     flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 16px 8px 20px;
   }
 
   h2 {
     margin: 0;
     font-family: var(--chrome);
-    font-size: var(--title-size);
+    font-size: var(--s-page-title);
+    font-weight: 600;
     letter-spacing: var(--label-track);
     text-transform: var(--label-case);
-    font-weight: 500;
-    color: var(--accent);
+    color: var(--s-page-title-color);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .close {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .close:hover {
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+    color: var(--ink);
+  }
+
   .body {
+    min-height: 0;
     overflow-y: auto;
-    padding: 10px var(--pane-pad) 14px;
+    scrollbar-width: thin;
+    padding: 0 20px 20px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 14px;
   }
 
   .note {
@@ -311,7 +349,12 @@
   }
 
   .note.quiet {
+    font-size: 12px;
     color: var(--ink-3);
+  }
+
+  .note.none {
+    padding: 8px 14px;
   }
 
   .note code {
@@ -326,135 +369,117 @@
     gap: 8px;
   }
 
-  .primary {
-    font-family: var(--chrome);
-    font-size: var(--btn-size);
-    font-weight: var(--btn-weight);
-    letter-spacing: var(--label-track-tight);
-    text-transform: var(--label-case);
-    padding: 4px 10px;
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
-    background: var(--accent-soft);
-    color: var(--accent);
-    cursor: pointer;
-  }
-
-  .primary:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-
-  .tool {
-    border: 0;
-    border-radius: var(--radius);
-    background: none;
-    font-family: var(--chrome);
-    font-size: var(--btn-size);
-    letter-spacing: var(--label-track-tight);
-    text-transform: var(--label-case);
-    color: var(--ink-3);
-    cursor: pointer;
-    padding: 2px 6px;
-  }
-
-  .tool:hover {
-    color: var(--accent);
-  }
-
   .path {
     margin: 0;
-    font-family: var(--chrome);
-    font-size: 11.5px;
-    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-2);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .machines,
   .dirs {
     display: flex;
+    flex: none;
     flex-direction: column;
-    max-height: 40vh;
-    overflow-y: auto;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius);
+    overflow: hidden;
   }
 
+  .dirs {
+    max-height: 40vh;
+    padding: 4px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .machine,
   .dir {
-    text-align: left;
-    padding: 4px 10px;
+    display: flex;
+    flex: none;
+    align-items: center;
     border: 0;
-    border-bottom: 1px solid var(--rule);
     background: none;
     font-family: var(--chrome);
-    font-size: 12px;
-    color: var(--ink-2);
+    text-align: left;
+    color: var(--ink);
     cursor: pointer;
   }
 
-  .dir:last-child {
-    border-bottom: 0;
+  .machine {
+    --row-round: max(0px, var(--card-radius) - 1px);
+    gap: 7px;
+    padding: 9px 14px;
+    font-size: var(--s-row-label);
   }
 
+  .machine + .machine {
+    border-top: 1px solid var(--divider, var(--rule));
+  }
+
+  .dir {
+    gap: 8px;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+  }
+
+  .folder {
+    flex: none;
+    fill: none;
+    stroke: var(--ink-3);
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .machine:hover:not(:disabled),
   .dir:hover:not(:disabled) {
-    color: var(--accent);
+    background: color-mix(in srgb, var(--ink) 5%, transparent);
+  }
+
+  /* The row the keyboard is on is lit from the moment the dialog opens,
+     since Enter opens it. */
+  .machine:focus:not(:disabled),
+  .dir:focus:not(:disabled) {
     background: var(--accent-soft);
+  }
+
+  /* The ring stands inside the row, round where the card is. */
+  .machine:focus-visible,
+  .dir:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .machine:first-child {
+    border-top-left-radius: var(--row-round);
+    border-top-right-radius: var(--row-round);
+  }
+
+  .machine:last-child {
+    border-bottom-left-radius: var(--row-round);
+    border-bottom-right-radius: var(--row-round);
+  }
+
+  .machine:disabled,
+  .dir:disabled {
+    cursor: default;
   }
 
   .dir.up {
     color: var(--ink-3);
   }
 
-  .machines {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius);
-  }
-
-  .machine {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    text-align: left;
-    padding: 4px 10px;
-    border: 0;
-    border-bottom: 1px solid var(--rule);
-    background: none;
-    font-family: var(--chrome);
-    font-size: 12px;
-    color: var(--ink);
-    cursor: pointer;
-  }
-
-  .machine:last-child {
-    border-bottom: 0;
-  }
-
-  /* The row the keyboard is on is lit as the pointer lights one, from the
-     moment the dialog opens, since Enter opens it. */
-  .machine:hover:not(:disabled),
-  .machine:focus {
-    color: var(--accent);
-    background: var(--accent-soft);
-  }
-
-  .machine:disabled {
-    cursor: default;
-  }
-
-  .machine.off {
-    color: var(--ink-3);
-  }
-
   .dot {
     flex: none;
-    align-self: center;
-    width: 6px;
-    height: 6px;
+    align-self: flex-start;
+    width: 7px;
+    height: 7px;
+    margin-top: calc((var(--s-row-label) * 1.4 - 7px) / 2);
     border-radius: 50%;
-    background: var(--ink-3);
+    background: color-mix(in srgb, var(--ink-3) 70%, transparent);
   }
 
   .dot.on {
@@ -462,20 +487,30 @@
   }
 
   .label {
+    flex: 1;
     min-width: 0;
+    line-height: 1.4;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .platform {
+    display: block;
+    font-size: 12px;
     color: var(--ink-3);
   }
 
   .state {
-    margin-left: auto;
+    flex: none;
+    font-size: 12px;
     color: var(--ink-2);
     white-space: nowrap;
+  }
+
+  /* A machine that cannot be opened from here is greyed. */
+  .machine.off .label {
+    opacity: 0.55;
   }
 
   .machine.off .state {
@@ -484,7 +519,7 @@
 
   .error {
     margin: 0;
-    font-size: 12px;
+    font-size: 12.5px;
     line-height: 1.5;
     color: var(--del);
   }
@@ -492,6 +527,6 @@
   .old {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 </style>
