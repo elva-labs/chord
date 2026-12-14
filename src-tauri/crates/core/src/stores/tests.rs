@@ -579,8 +579,14 @@ fn the_backup_is_what_the_store_held_before_its_last_change_and_the_only_one() {
     );
     let before = things(&Connection::open(&file).unwrap());
     std::fs::write(backup_of(&file), "an older backup").unwrap();
+    // What a backup cut off left, and a journal of the backup before.
+    let part = dir.join("store.db.backup.0123abcd");
+    let journal = dir.join("store.db.backup-journal");
+    std::fs::write(&part, "half a backup").unwrap();
+    std::fs::write(&journal, "a journal of the backup before").unwrap();
     let conn = LATER.open(&file).unwrap();
     assert_ne!(things(&conn), before);
+    assert!(!part.exists() && !journal.exists());
     let backup = Connection::open(backup_of(&file)).unwrap();
     assert_eq!(things(&backup), before);
     drop(backup);
@@ -623,22 +629,6 @@ fn a_store_that_cannot_be_backed_up_is_not_changed() {
 
 #[test]
 fn many_opening_a_store_at_once_change_it_once() {
-    fn one_more(conn: &Connection) -> rusqlite::Result<()> {
-        conn.execute_batch("INSERT INTO things (name) VALUES ('one more')")
-    }
-    static MORE: Store = Store::new(
-        "the things",
-        "the things could not be read",
-        &[
-            FIRST,
-            Migration {
-                number: 2,
-                name: "one more",
-                breaking: false,
-                run: one_more,
-            },
-        ],
-    );
     let (_dir, file) = with_things("store-at-once");
     let start = std::sync::Barrier::new(8);
     std::thread::scope(|scope| {
@@ -749,4 +739,142 @@ fn no_migration_is_changed_and_each_new_one_is_written_down() {
         let written = WRITTEN.iter().filter(|(s, ..)| *s == store).count();
         assert_eq!(written, known.migrations.len(), "none is taken away");
     }
+}
+
+/// The store a test in another process opens, and how, when that process is
+/// started by [`in_another_process`].
+const CHILD_FILE: &str = "CHORD_TEST_STORE_FILE";
+const CHILD_STORE: &str = "CHORD_TEST_STORE_KIND";
+
+fn one_more(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("INSERT INTO things (name) VALUES ('one more')")
+}
+
+static MORE: Store = Store::new(
+    "the things",
+    "the things could not be read",
+    &[
+        FIRST,
+        Migration {
+            number: 2,
+            name: "one more",
+            breaking: false,
+            run: one_more,
+        },
+    ],
+);
+
+/// Says it has begun, beside the store, then waits to be killed.
+fn hangs(conn: &Connection) -> rusqlite::Result<()> {
+    one_more(conn)?;
+    if let Some(file) = conn.path().filter(|path| !path.is_empty()) {
+        std::fs::write(format!("{file}.begun"), "").unwrap();
+        std::thread::sleep(Duration::from_secs(600));
+    }
+    Ok(())
+}
+
+static HANGS: Store = Store::new(
+    "the things",
+    "the things could not be read",
+    &[
+        FIRST,
+        Migration {
+            number: 2,
+            name: "one more",
+            breaking: false,
+            run: hangs,
+        },
+    ],
+);
+
+/// Starts this test binary again to run only `child_opens_the_store`, which
+/// opens `file` as `store` names it.
+fn in_another_process(file: &Path, store: &str) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "stores::tests::child_opens_the_store",
+            "--test-threads=1",
+        ])
+        .env(CHILD_FILE, file)
+        .env(CHILD_STORE, store)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// Runs only in a process [`in_another_process`] started.
+#[test]
+fn child_opens_the_store() {
+    let Some(file) = std::env::var_os(CHILD_FILE) else {
+        return;
+    };
+    let store = match std::env::var(CHILD_STORE).unwrap().as_str() {
+        "now" => &NOW,
+        "more" => &MORE,
+        "hangs" => &HANGS,
+        _ => &RUNS,
+    };
+    store.open(Path::new(&file)).unwrap();
+}
+
+/// Waits for `file` to be there, as long as a loaded machine may take.
+fn wait_for(file: &Path) {
+    let until = std::time::Instant::now() + Duration::from_secs(120);
+    while !file.exists() {
+        assert!(
+            std::time::Instant::now() < until,
+            "{} never came",
+            file.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn processes_opening_a_store_at_once_change_it_once() {
+    let (dir, file) = with_things("store-processes");
+    let before = things(&Connection::open(&file).unwrap());
+    let children: Vec<_> = (0..6)
+        .map(|at| in_another_process(&file, if at % 2 == 0 { "more" } else { "now" }))
+        .collect();
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    assert_eq!(things(&MORE.open(&file).unwrap()).len(), 3);
+    assert_eq!(things(&Connection::open(backup_of(&file)).unwrap()), before);
+    // And a store none of them found there.
+    let made = dir.join("made.db");
+    let children: Vec<_> = (0..6).map(|_| in_another_process(&made, "runs")).collect();
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    let conn = RUNS.open(&made).unwrap();
+    assert!(RUNS.settled(&conn).unwrap());
+    assert!(
+        !backup_of(&made).exists(),
+        "a new store has nothing to keep"
+    );
+}
+
+#[test]
+fn a_process_killed_in_a_migration_leaves_the_store_as_it_was_and_readable() {
+    let (_dir, file) = with_things("store-process-killed");
+    let before = things(&Connection::open(&file).unwrap());
+    let mut child = in_another_process(&file, "hangs");
+    wait_for(Path::new(&format!("{}.begun", file.display())));
+    // Read while the change is under way, by the version before and by a
+    // plain reader: both see the store as it was, and neither waits on it.
+    let at = std::time::Instant::now();
+    assert_eq!(things(&NOW.open(&file).unwrap()), before);
+    assert!(at.elapsed() < BUSY, "{:?}", at.elapsed());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(things(&Connection::open(&file).unwrap()), before);
+    assert!(!backup_of(&file).exists(), "nothing was backed up");
+    let conn = MORE.open(&file).unwrap();
+    assert_eq!(things(&conn).len(), 3);
+    assert_eq!(things(&Connection::open(backup_of(&file)).unwrap()), before);
 }

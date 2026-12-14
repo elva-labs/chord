@@ -194,6 +194,17 @@ impl Store {
         // Held in memory until the commit, so the backup can read what the
         // store held whatever way its journal is kept.
         let _ = conn.execute_batch("PRAGMA cache_spill=OFF");
+        let brought = self.bring_up_held(conn, file, &left);
+        let _ = conn.execute_batch("PRAGMA cache_spill=ON");
+        brought
+    }
+
+    fn bring_up_held(
+        &self,
+        conn: &Connection,
+        file: &Path,
+        left: &dyn Fn(String) -> String,
+    ) -> Result<(), String> {
         let write = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
             .map_err(|e| left(e.to_string()))?;
         self.refuse_later(&write, file)?;
@@ -318,23 +329,64 @@ pub fn backup_of(file: &Path) -> PathBuf {
 
 /// Writes what `file` holds beside it, in place of the backup before. Read
 /// on a connection of its own, which sees what was last committed and
-/// nothing of a write under way.
+/// nothing of a write under way. The backup before is replaced only once
+/// the new one is whole on disk, and what a backup cut off left is taken
+/// away: the caller holds the store's write, so no other backup of it is
+/// under way.
 fn back_up(file: &Path) -> Result<(), String> {
     let backup = backup_of(file);
-    let mut part = backup.as_os_str().to_os_string();
-    part.push(format!(".{}", uuid::Uuid::new_v4().simple()));
+    let mut parts = backup.as_os_str().to_os_string();
+    parts.push(".");
+    let parts = PathBuf::from(parts);
+    if let (Some(folder), Some(start)) = (parts.parent(), parts.file_name()) {
+        let start = start.to_string_lossy();
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&*start) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let mut part = parts.into_os_string();
+    part.push(uuid::Uuid::new_v4().simple().to_string());
     let part = PathBuf::from(part);
     let made = make_own(&part).map_err(|e| e.to_string()).and_then(|()| {
         let conn = Connection::open(file).map_err(|e| e.to_string())?;
         conn.busy_timeout(BUSY).map_err(|e| e.to_string())?;
         conn.execute("VACUUM INTO ?1", params![part.to_string_lossy()])
             .map_err(|e| e.to_string())?;
-        std::fs::rename(&part, &backup).map_err(|e| e.to_string())
+        // SQLite does not sync what VACUUM INTO writes.
+        std::fs::File::open(&part)
+            .and_then(|written| written.sync_all())
+            .map_err(|e| e.to_string())?;
+        // A journal left beside the backup before would be played into
+        // this one when it is opened.
+        for end in ["-journal", "-wal", "-shm"] {
+            let mut beside = backup.as_os_str().to_os_string();
+            beside.push(end);
+            match std::fs::remove_file(PathBuf::from(beside)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                _ => {}
+            }
+        }
+        std::fs::rename(&part, &backup).map_err(|e| e.to_string())?;
+        sync_folder(&backup);
+        Ok(())
     });
     if made.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     made
+}
+
+/// Makes a rename into the folder of `file` last through a power cut, where
+/// the system allows it.
+fn sync_folder(file: &Path) {
+    #[cfg(unix)]
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = file;
 }
 
 /// Makes `file` the user's alone, empty, where it is not there.
