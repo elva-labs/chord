@@ -2006,11 +2006,12 @@ export const NAME_LENGTH = 200;
 /** The line of a message that names its session until something better
     does, cut to the length a name keeps: the first line with words,
     passing over lines that are only an address or a path, or the first
-    line where every line is one. Null for nothing. */
+    line where every line is one. An emoji at the cut is kept whole or left
+    out. Null for nothing. */
 export function firstWords(text: string | null): string | null {
   const line = nameLine(text ?? "");
   if (line === null) return null;
-  return shown(line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1)}…` : line);
+  return shown(line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : line);
 }
 
 /** The first line of a message with words, passing over lines that are

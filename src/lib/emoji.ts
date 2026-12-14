@@ -24,6 +24,20 @@ export interface Emoji {
     keywords, each a string of words. */
 export type Entries = readonly (readonly [string, string, string])[];
 
+/** The emojis people reach for most, which come first among matches as good
+    as each other. */
+const COMMON = new Set(
+  [..."👍👎🙏👏🙌👋💪🤝👀🎉🚀🔥✨💯✅❌🐛💡📝🔒🚢🚧😄😂🤣😅😊😍😎🤔😢😭😬😱🤷🤯🙈"].concat("❤️", "⚠️"),
+);
+
+/** A country's or region's flag, which comes after the other matches as
+    good as it: there are hundreds, many with the shortest names. */
+const FLAG = /^\p{Regional_Indicator}/u;
+
+function rankOf(emoji: string): number {
+  return COMMON.has(emoji) ? 0 : FLAG.test(emoji) ? 2 : 1;
+}
+
 /** What a name is made of. */
 const NAME = /^[\w+-]+$/;
 
@@ -92,13 +106,16 @@ export interface Found {
  * The emojis a query leaves, best first, at most `limit`: those with a name
  * that is the query, then those with a name that begins with it, then a word
  * inside a name that does, then a keyword that does. Of two as good the
- * shorter name comes first, then the order of the list. The name shown is
- * the one that matched, else the first. Case is ignored.
+ * commonly used comes first and a flag last, then the shorter name, then
+ * the order of the list. The name shown is the one that matched, else the
+ * first. Case is ignored. A number matches only the name it is, so a port
+ * or a time after a colon lists nothing.
  */
 export function find(list: readonly Emoji[], query: string, limit = LIMIT): Found[] {
   const wanted = query.toLowerCase();
   if (wanted === "") return [];
-  const hits: { found: Found; tier: number; at: number }[] = [];
+  const number = /^\d+$/.test(wanted);
+  const hits: { found: Found; tier: number; rank: number; at: number }[] = [];
   list.forEach((item, at) => {
     let best: { found: Found; tier: number } | null = null;
     const offer = (tier: number, name: string, marks: Marks) => {
@@ -107,23 +124,17 @@ export function find(list: readonly Emoji[], query: string, limit = LIMIT): Foun
     };
     for (const name of item.names) {
       if (name === wanted) offer(0, name, [[0, wanted.length]]);
+      else if (number) continue;
       else if (name.startsWith(wanted)) offer(1, name, [[0, wanted.length]]);
       else {
         const start = wordStarts(name).find((from) => from > 0 && name.startsWith(wanted, from));
         if (start !== undefined) offer(2, name, [[start, start + wanted.length]]);
       }
     }
-    if (best === null && item.keywords.some((word) => word.startsWith(wanted)))
+    if (best === null && !number && item.keywords.some((word) => word.startsWith(wanted)))
       offer(3, item.names[0], []);
-    if (best !== null) hits.push({ ...(best as { found: Found; tier: number }), at });
+    if (best !== null) hits.push({ ...(best as { found: Found; tier: number }), rank: rankOf(item.emoji), at });
   });
-  hits.sort((a, b) => a.tier - b.tier || a.found.name.length - b.found.name.length || a.at - b.at);
+  hits.sort((a, b) => a.tier - b.tier || a.rank - b.rank || a.found.name.length - b.found.name.length || a.at - b.at);
   return hits.slice(0, limit).map((hit) => hit.found);
-}
-
-/** The message with its name made the emoji, and where the caret goes:
-    after the emoji. */
-export function insertEmoji(draft: string, word: { at: number; end: number }, emoji: string): { text: string; caret: number } {
-  const head = `${draft.slice(0, word.at)}${emoji}`;
-  return { text: `${head}${draft.slice(word.end)}`, caret: head.length };
 }

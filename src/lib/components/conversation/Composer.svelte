@@ -118,7 +118,7 @@
   import { shown } from "$lib/unseen";
   import { actionOf, chordFromEvent } from "$lib/keys.svelte";
   import { isMac } from "$lib/platform";
-  import { byName, closedName, emojiWord, find as findEmoji, insertEmoji, type Found as EmojiFound } from "$lib/emoji";
+  import { byName, closedName, emojiWord, find as findEmoji, LEAST, type Found as EmojiFound } from "$lib/emoji";
   import { emojis, loadEmojis } from "$lib/emojiList.svelte";
 
   /**
@@ -693,16 +693,28 @@
 
   /** Only macOS has a palette of emojis an app can open. */
   const palette = isMac();
-  /** The name the caret is in, whatever the menu does. */
-  let eword = $derived(
-    !focused || composing || shell !== null || reviewing !== null || back.phase !== null || dismissed === link.draft
+  /** The message and the caret as typing last left them. A name that was
+      pasted, recalled or only passed with the caret opens nothing, so the
+      arrows and Enter keep doing what they do in a message. */
+  let typedTo = $state<{ draft: string; caret: number } | null>(null);
+  /** The name being typed, from its colon alone on. */
+  let naming = $derived(
+    !focused ||
+      composing ||
+      shell !== null ||
+      reviewing !== null ||
+      back.phase !== null ||
+      typedTo === null ||
+      typedTo.draft !== link.draft ||
+      typedTo.caret !== caret
       ? null
-      : emojiWord(link.draft, caret),
+      : emojiWord(link.draft, caret, 0),
   );
-  // The list is read the first time the field has the keyboard, so it is in
-  // before a colon is typed, and is not in the way the window starts.
+  let eword = $derived(naming === null || naming.query.length < LEAST || dismissed === link.draft ? null : naming);
+  // The list is read as the first colon that can start a name is typed, so
+  // a window where none is never reads it.
   $effect(() => {
-    if (focused) untrack(() => void loadEmojis());
+    if (naming !== null) untrack(() => void loadEmojis());
   });
   /** A row of the emoji menu: an emoji, or the system's palette. */
   type EmojiRow = { kind: "emoji"; found: EmojiFound } | { kind: "palette" };
@@ -745,13 +757,30 @@
     void core().emojiPalette();
   }
 
-  /** A colon that closes a name typed in full makes the emoji of it. */
-  function closeName() {
-    if (field === null || field.selectionStart !== field.selectionEnd || emojis.list === null) return;
-    const closed = closedName(field.value, field.selectionStart);
-    const one = closed === null ? undefined : byName(emojis.list, closed.name);
-    if (closed === null || one === undefined) return;
-    edit(closed.at, field.selectionStart, one.emoji);
+  /** A colon that closes a name typed in full makes the emoji of it. The
+      emoji goes in from a task of its own: WebKit undoes what one key did
+      together with the typing it belongs to, so put in from the colon's own
+      event, one undo would take out the whole message. */
+  async function closeName() {
+    if (field === null || shell !== null || field.selectionStart !== field.selectionEnd) return;
+    const head = field.value.slice(0, field.selectionStart);
+    const closed = closedName(head, head.length);
+    if (closed === null) return;
+    await Promise.all([loadEmojis(), new Promise((done) => setTimeout(done, 0))]);
+    const one = emojis.list === null ? undefined : byName(emojis.list, closed.name);
+    // What was typed since stays, after the emoji; anything else that
+    // happened to the message leaves the name as it is.
+    if (one === undefined || composing || field === null || document.activeElement !== field) return;
+    const at = field.selectionStart;
+    if (at !== field.selectionEnd || at < head.length || !field.value.startsWith(head)) return;
+    edit(closed.at, head.length, one.emoji);
+    if (at > head.length) {
+      const back = at - head.length + closed.at + one.emoji.length;
+      field.setSelectionRange(back, back);
+      caret = back;
+      // A name begun meanwhile is still being typed.
+      typedTo = { draft: field.value, caret };
+    }
   }
 
   /** Puts the file at that place in the menu in the field as a mention, a
@@ -772,12 +801,19 @@
     edit(mword.at, end, `@${path} `);
   }
 
+  /** The message before the last edit made here and where the caret was in
+      it, for undo to put it back: the browser selects the letters that went
+      instead, and the next letter typed would replace them. */
+  let edited: { text: string; caret: number } | null = null;
+
   /** Puts `text` in place of the field's letters from `from` to `to` as
       typing would, so undo and redo take it back and bring it again. A
       field that cannot is given the new message. */
   function edit(from: number, to: number, text: string) {
     if (field !== null) {
       field.focus();
+      edited =
+        field.selectionStart === field.selectionEnd ? { text: field.value, caret: field.selectionStart } : null;
       field.setSelectionRange(from, to);
       let done = false;
       try {
@@ -856,9 +892,20 @@
       const left = cutLeft(before, field.value);
       if (left !== null) edit(left.start, left.end, "");
     }
+    const { inputType = "", data } = e as InputEvent;
+    if (inputType === "historyUndo" && field !== null && edited !== null && field.value === edited.text)
+      field.setSelectionRange(edited.caret, edited.caret);
     seen();
-    if ((e as InputEvent).inputType === "insertText" && (e as InputEvent).data === ":") closeName();
+    typedTo =
+      field !== null && TYPING.test(inputType) && (inputType !== "insertText" || [...(data ?? "")].length <= 1)
+        ? { draft: field.value, caret: field.selectionStart }
+        : null;
+    if (inputType === "insertText" && data === ":") void closeName();
   }
+
+  /** The kinds of input that are typing, as against a paste, a drop, an
+      undo or a recalled message. */
+  const TYPING = /^(insertText|insertCompositionText|insertFromComposition|deleteContent|deleteWord)/;
 
   /** Backspace right after a mention takes all of it out. */
   function takeOut(e: KeyboardEvent): boolean {
@@ -2033,7 +2080,7 @@
         .map((chip) => ({ key: chip.key, width: wide(chip.key), set: chip.set })),
       model: { width: wide("model"), least: wide("least") },
       plus: { bare: wide("plus"), counting: wide("counting") },
-      offers: actions || palette || chips.some((chip) => !chip.shows && chip.offered),
+      offers: actions || (palette && shell === null) || chips.some((chip) => !chip.shows && chip.offered),
       context: aside === null ? null : wide(aside),
       after: afterWords === null ? null : wide("after"),
     }),

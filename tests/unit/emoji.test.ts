@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import entries from "../../src/lib/emojis/emojis.json";
-import { byName, closedName, emojiWord, emojisOf, find, insertEmoji } from "$lib/emoji";
+import { byName, closedName, emojiWord, emojisOf, find } from "$lib/emoji";
 
 const list = emojisOf(entries as [string, string, string][]);
 
@@ -102,6 +102,22 @@ describe("find", () => {
     expect(find(list, "zzzzzzqq")).toEqual([]);
   });
 
+  it("puts the commonly used first among matches as good, and flags last", () => {
+    expect(names("th")[0]).toMatch(/^th(inking|umbsup)$/);
+    expect(names("he")[0]).toBe("heart");
+    expect(names("ro").slice(0, 2)).toEqual(["rofl", "rocket"]);
+    expect(names("sh").slice(0, 2)).toEqual(["ship", "shrug"]);
+    expect(names("ch").indexOf("chad")).toBeGreaterThan(names("ch").indexOf("cheese"));
+    expect(names("sweden")).toEqual(["sweden"]);
+    // A shorter name that is the query still wins over a common one.
+    expect(names("eye")[0]).toBe("eye");
+  });
+
+  it("lists a number only for the name it is, so a time or a port is text", () => {
+    for (const query of ["10", "12", "24", "30", "3000", "8080"]) expect(names(query), query).toEqual([]);
+    expect(names("100")).toEqual(["100"]);
+  });
+
   it("lists at most the limit", () => {
     expect(find(list, "a", 5)).toHaveLength(5);
   });
@@ -123,11 +139,5 @@ describe("the list", () => {
         expect(seen.has(name), name).toBe(false);
         seen.add(name);
       }
-  });
-});
-
-describe("insertEmoji", () => {
-  it("puts the emoji for the name and the caret after it", () => {
-    expect(insertEmoji("a :sm b", { at: 2, end: 5 }, "😄")).toEqual({ text: "a 😄 b", caret: 4 });
   });
 });

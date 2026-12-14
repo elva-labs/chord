@@ -1426,19 +1426,24 @@ at least two letters, digits, underscores, plus signs or dashes, opens the
 same kind of menu with the emojis that name fits, each row the emoji and
 its name with the matched letters marked. A name that is the one typed
 comes first, then names that begin with it, then a word inside a name, then
-a keyword, and of two as good the shorter name. The names are GitHub's and
+a keyword. Of those as good as each other the commonly used come first and
+flags last, then the shorter name. A number lists only the emoji it names,
+as `:100` does, so a time or a port after a colon is text. The names are GitHub's and
 Slack's, so `:thinking:` and `:thinking_face:` are the same emoji; where the
 two give a name to different emojis, GitHub's holds. The list leaves out
 emojis that macOS 13, the oldest macOS Chord supports, cannot draw, and is
-read from a file of its own the first time the composer has the keyboard,
-so it is not read as the window starts. A colon after a word, as in
+read from a file of its own as the first colon that can start a name is
+typed. Only typing opens the menu: a name that was pasted, brought back by
+undo or only passed with the caret leaves Enter and the arrows as they
+are. A colon after a word, as in
 `std::thread`, `12:30`, `key: value`, `http://` and `{{secret:NAME}}`, a
 smiley, a double colon, a colon inside code between backticks or a fenced
 block, and a slash command or a file mention never open it. Tab or Enter
 puts the marked emoji in place of the name, with nothing after it. With no
 emoji to list, Enter sends the message. A name typed whole and closed with
 a colon, `:thinking:`, becomes its emoji at that colon, and one undo brings
-the typed name back. The emoji itself is sent; an agent's reply with a code
+the typed name back, the caret after it. A pasted one stays as it is, as
+does one in a command for the shell. The emoji itself is sent; an agent's reply with a code
 in it stays as written.
 
 On macOS the menu ends with More emojis…, which takes the typed name out

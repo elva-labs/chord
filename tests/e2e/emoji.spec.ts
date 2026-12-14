@@ -100,9 +100,122 @@ test.describe("emojis by name", () => {
     await expect(input(page)).toHaveValue("so 🤔");
     await page.keyboard.press(`${MOD}+z`);
     await expect(input(page)).toHaveValue("so :thinking_face:");
-    await page.keyboard.press("End");
+    await expect(menu(page)).toHaveCount(0);
+    await page.keyboard.press(`${MOD}+Shift+z`);
+    await expect(input(page)).toHaveValue("so 🤔");
+    await page.keyboard.press(`${MOD}+z`);
+    // The caret is after the name, so typing goes on from there.
     await page.keyboard.type(" and :+1:");
     await expect(input(page)).toHaveValue("so :thinking_face: and 👍");
+  });
+
+  test("one undo after a pick brings the typed name back with the caret after it", async ({ page }) => {
+    await openIntegrated(page);
+    await page.keyboard.type("go :rocke");
+    await expect(menu(page)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(input(page)).toHaveValue("go 🚀");
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(input(page)).toHaveValue("go :rocke");
+    await page.keyboard.type("ts");
+    await expect(input(page)).toHaveValue("go :rockets");
+  });
+
+  // WebKit undoes what one key did as one, and groups it with the typing
+  // before it, so the emoji goes in after the colon's own event is over.
+  test("puts the emoji of a closed name in after the colon's own event", async ({ page }) => {
+    await openIntegrated(page);
+    await page.evaluate(() => {
+      const seen: string[] = ((window as unknown as { __inputs: string[] }).__inputs = []);
+      window.addEventListener("input", (e) => seen.push((e.target as HTMLTextAreaElement).value));
+    });
+    await page.keyboard.type(":tada:");
+    await expect(input(page)).toHaveValue("🎉");
+    expect(await page.evaluate(() => (window as unknown as { __inputs: string[] }).__inputs)).toContain(":tada:");
+  });
+
+  test("keeps what is typed right after a closed name, the caret after it", async ({ page }) => {
+    await openIntegrated(page);
+    await page.keyboard.type("a :tada: b :rocke");
+    await expect(input(page)).toHaveValue("a 🎉 b :rocke");
+    await expect(menu(page)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(input(page)).toHaveValue("a 🎉 b 🚀");
+  });
+
+  test("leaves a pasted name alone, and Enter sends it", async ({ page }) => {
+    await openIntegrated(page);
+    // The list is in, so nothing but the rule keeps the menu shut.
+    await page.keyboard.type(":tada: ");
+    await expect(input(page)).toHaveValue("🎉 ");
+    await page.evaluate(() => {
+      const field = document.querySelector<HTMLTextAreaElement>("[data-testid='composer-input']")!;
+      field.setRangeText("use :rocket: and :key", field.value.length, field.value.length, "end");
+      field.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", bubbles: true }));
+    });
+    await expect(input(page)).toHaveValue("🎉 use :rocket: and :key");
+    await expect(menu(page)).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sent(page)).toEqual(["🎉 use :rocket: and :key"]);
+  });
+
+  test("stays shut while the caret only passes a name", async ({ page }) => {
+    await openIntegrated(page);
+    await page.keyboard.type("rename :key to");
+    for (let step = 0; step < 3; step += 1) await page.keyboard.press("ArrowLeft");
+    await expect(input(page)).toHaveJSProperty("selectionStart", 11);
+    await expect(menu(page)).toHaveCount(0);
+    await page.keyboard.press("Backspace");
+    await expect(menu(page)).toBeVisible();
+  });
+
+  test("stays shut while an input method composes, and opens once it is done", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "composes through the DevTools protocol");
+    await openIntegrated(page);
+    const ime = await page.context().newCDPSession(page);
+    await ime.send("Input.imeSetComposition", { text: ":tad", selectionStart: 4, selectionEnd: 4 });
+    await expect(input(page)).toHaveValue(":tad");
+    await expect(menu(page)).toHaveCount(0);
+    await ime.send("Input.insertText", { text: ":tad" });
+    await page.keyboard.type("a");
+    await expect(menu(page)).toBeVisible();
+  });
+
+  test("leaves a name in a command for the shell as typed", async ({ page }) => {
+    await openIntegrated(page);
+    await page.keyboard.type("!echo :tada: :tad");
+    await expect(page.getByTestId("composer-bang")).toBeVisible();
+    await expect(input(page)).toHaveValue("!echo :tada: :tad");
+    await expect(menu(page)).toHaveCount(0);
+  });
+
+  test("reads the list only once a colon starts a name", async ({ page }) => {
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("emojis.json")) asked.push(request.url());
+    });
+    await openIntegrated(page);
+    await page.keyboard.type("std::thread at 12:30, key: value");
+    await expect(input(page)).toHaveValue("std::thread at 12:30, key: value");
+    expect(asked).toEqual([]);
+    await page.keyboard.type(" :tad");
+    await expect(menu(page)).toBeVisible();
+    expect(asked).toHaveLength(1);
+  });
+
+  test("sends the emoji, names the session with it, and a placeholder keeps its place after it", async ({ page }) => {
+    await openIntegrated(page);
+    await page.keyboard.type(":tada: use {{secret:DB_PASSWORD}} :rocke");
+    await expect(menu(page)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-secret")).toHaveText(/DB_PASSWORD/);
+    await page.keyboard.press("Enter");
+    const text = "🎉 use {{secret:DB_PASSWORD}} 🚀";
+    await expect.poll(() => sent(page)).toEqual([text]);
+    const message = page.getByTestId("user-message");
+    await expect(message).toContainText("🎉 use");
+    await expect(message.getByTestId("message-secret")).toHaveText("DB_PASSWORD");
+    await expect(page.getByTestId("session-row").first()).toContainText("🎉 use");
   });
 
   test("Enter sends as before when the menu is closed or nothing matches", async ({ page }) => {
@@ -124,6 +237,8 @@ test.describe("emojis by name", () => {
     "x{{secret:NAME}}",
     "`code :smile",
     ":s",
+    "at :30",
+    "port :8080",
     "/foo:smile",
     "@src/a:smile",
   ])
@@ -173,6 +288,7 @@ test.describe("the system's emoji palette", () => {
   test("opens with the keyboard from the last row", async ({ page }) => {
     await openIntegrated(page, { mac: true });
     await page.keyboard.type(":tad");
+    await expect(menu(page)).toBeVisible();
     await page.keyboard.press("ArrowUp");
     await expect(rows(page).last()).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Enter");

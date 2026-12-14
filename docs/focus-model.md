@@ -480,7 +480,7 @@ reached.
 | <kbd>@</kbd> at the start or after a space | Opens the project's files, where it has a git repository |
 | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Tab</kbd> or <kbd>Enter</kbd>, <kbd>Esc</kbd> in the files menu | As in the slash menu: the file goes in as its path, a space after it |
 | <kbd>Backspace</kbd> right after a mentioned file | Takes the whole mention out |
-| <kbd>:</kbd> and two letters at the start or after whitespace | Opens the emojis whose name or keyword they begin, an exact name first. Never inside code between backticks, so `std::thread`, `12:30` and `key: value` are text |
+| <kbd>:</kbd> and two letters at the start or after whitespace | Opens the emojis whose name or keyword they begin, an exact name first, then the commonly used. Only as it is typed, not when pasted or passed with the caret, and never inside code between backticks, so `std::thread`, `12:30` and `key: value` are text |
 | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Tab</kbd> or <kbd>Enter</kbd>, <kbd>Esc</kbd> in the emoji menu | As in the slash menu: the emoji goes in where the name was, with nothing after it. With no emoji to list, <kbd>Enter</kbd> sends the message |
 | <kbd>:</kbd> closing a name typed in full | Makes it the emoji; one undo brings the typed name back |
 | <kbd>Ctrl</kbd><kbd>Cmd</kbd><kbd>Space</kbd> or <kbd>Fn</kbd><kbd>E</kbd> on macOS | The system's emoji palette, which puts what is chosen at the caret; the composer leaves both to the system |
