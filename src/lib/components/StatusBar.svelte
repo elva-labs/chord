@@ -24,7 +24,7 @@
   import { sessionState } from "$lib/orchestrator.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { activeSession, unreadCount } from "$lib/sessions.svelte";
-    import { isChat } from "$lib/chats.svelte";
+  import { isChat } from "$lib/chats.svelte";
   import Icon from "./conversation/Icon.svelte";
   import ChordAccountMark from "./ChordAccountMark.svelte";
   import AttachedChip from "./AttachedChip.svelte";

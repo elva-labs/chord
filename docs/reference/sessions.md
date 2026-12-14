@@ -370,8 +370,9 @@ it on the row, with the words on hover and for a screen reader; the status
 bar spells the state out. A session that goes quiet, ends, or
 rings for attention while nobody is looking at it is **unread**: the accent dot, the
 name a step stronger than a live session's that has been read, as it is
-while a session asks for a permission, `waiting for you` in the status bar
-and, while the sessions pane is out of sight, a count at its end, and the same count on the app's icon. Having it on
+while a session asks for a permission, and a count on the app's icon. While
+the sessions pane is out of sight, the status bar says the same count at its
+end, as `2 waiting for you`. Having it on
 screen in a focused window reads it. A session read stays read until the
 agent does something new: a turn that ends, a permission it asks for, a
 line it leaves, its ending, or a bell while it works. A notice that only

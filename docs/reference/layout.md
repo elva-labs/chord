@@ -147,8 +147,8 @@ session runs under one, with that account's allowance. A rule stands
 between the groups. At the right end stands a word in passing, such as a
 new zoom, so it keeps its place whatever the figures do. While the
 sessions pane is out of sight, how many sessions wait for you stands
-just after it. With no session on screen only those remain. The pane that has the keyboard is marked on the pane
-itself, the session's state by the dot on
+just after it. With no session on screen only those remain. The pane that
+has the keyboard is marked on the pane itself, the session's state by the dot on
 its row, its folder by its row and its model by the composer's chip and
 the agent pane's header, and the window's mode by the switch in [the
 corner](#the-corner), so the bar does not say them. A plugin's additions to
