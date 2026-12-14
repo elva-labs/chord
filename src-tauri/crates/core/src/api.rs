@@ -268,6 +268,9 @@ struct Run {
     /// the session store with the fork's first message, as a harness keeps
     /// nothing of a fork until then.
     unsaid_fork: Option<UnsaidFork>,
+    /// The harness's own agent the session runs as, by name, as the window
+    /// asked: see [`Core::runs_as`].
+    harness_agent: Option<String>,
 }
 
 /// Where a fork was forked from, until its first message: the conversation
@@ -1868,7 +1871,8 @@ impl Core {
     /// Claude Code keeps its prompt cache, `5m` or `1h`, where the user set
     /// no lifetime of their own. `profile` is the Codex
     /// profile a Codex session runs under, by the name of one found in the
-    /// account's Codex home.
+    /// account's Codex home. `harness_agent` is the harness's own agent the
+    /// session runs as, as [`Core::runs_as`] takes it.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &self,
@@ -1892,6 +1896,7 @@ impl Core {
         starter: Option<&str>,
         made_worktree: bool,
         plugin_start: Option<&str>,
+        harness_agent: Option<&str>,
         cols: u16,
         rows: u16,
         output: impl FnOnce(&str) -> Output,
@@ -1918,6 +1923,7 @@ impl Core {
             compact_at,
             cache_ttl,
             bring_back,
+            harness_agent,
             &env::environment().vars,
         )?;
         // The project a session belongs to is the one that is open, which
@@ -2028,6 +2034,7 @@ impl Core {
         compact_at: Option<u64>,
         cache_ttl: Option<&str>,
         bring_back: bool,
+        harness_agent: Option<&str>,
         vars: &HashMap<String, String>,
     ) -> Result<Prepared, String> {
         let adapter = self
@@ -2064,6 +2071,7 @@ impl Core {
         // moves, so none is made or given for it.
         let config_dir = adapter.describe().account_dir(config_dir);
         let model = model.filter(|model| !model.trim().is_empty());
+        let runs_as = self.runs_as(adapter, project, config_dir, harness_agent, vars)?;
         let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
             project,
@@ -2075,6 +2083,7 @@ impl Core {
             profile,
             afresh: resumed && afresh,
             wrap_up_at: None,
+            agent: runs_as.as_deref(),
         })?;
         let expanded =
             config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
@@ -2222,6 +2231,8 @@ impl Core {
     /// settings that cannot be read refuse the start. With `joining`, the session is
     /// recorded in the run the session that asked for it is in, as one of
     /// the team's agents; one the team does not have is not started.
+    /// `harness_agent` is the harness's own agent the session runs as, as
+    /// [`Core::runs_as`] takes it, on every later start of the run too.
     #[allow(clippy::too_many_arguments)]
     pub fn integrated_start(
         &self,
@@ -2252,6 +2263,7 @@ impl Core {
         wrap_up_at: Option<u64>,
         account: Option<crate::account::Dirs>,
         fork: Option<Forking>,
+        harness_agent: Option<&str>,
     ) -> Result<crate::integrated::Started, String> {
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
@@ -2290,6 +2302,10 @@ impl Core {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            harness_agent: harness_agent
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string),
         };
         match fork {
             Some(Forking::From(from)) => return self.start_fork(run, &from),
@@ -2332,6 +2348,33 @@ impl Core {
             .map(|(id, _)| id.clone())
             .collect();
         ids.iter().any(|id| self.integrated.running(id))
+    }
+
+    /// The name the harness takes for its own agent `name`, for a session
+    /// in `project` under the account whose directory is `config_dir`, or
+    /// None where none is asked: the harness's agents say whether it runs
+    /// as itself there, and a start that asks for one that does not is
+    /// refused with why.
+    fn runs_as(
+        &self,
+        adapter: &dyn adapter::Harness,
+        project: &Path,
+        config_dir: Option<&str>,
+        name: Option<&str>,
+        vars: &HashMap<String, String>,
+    ) -> Result<Option<String>, String> {
+        let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
+            return Ok(None);
+        };
+        let product = &adapter.describe().product;
+        let (Some(home), Some(agents)) = (self.home.as_deref(), adapter.agents()) else {
+            return Err(format!("{product} runs none of its agents as itself"));
+        };
+        let dir = account::harness_dir(adapter.describe(), home, config_dir, vars);
+        agents
+            .runs(home, project, &dir, name)
+            .map(Some)
+            .map_err(|why| format!("{name} was not started: {why}"))
     }
 
     /// Whether a session starts reading only: as `said`, else as the member
@@ -2393,6 +2436,7 @@ impl Core {
         run.project = parent.project.clone();
         run.cwd = parent.cwd.clone();
         run.config_dir = parent.config_dir.clone();
+        run.harness_agent = parent.harness_agent.clone();
         run.session = None;
         run.model = settings.model.or(run.model);
         run.mode = settings.mode.or(run.mode);
@@ -2630,6 +2674,13 @@ impl Core {
             .clone()
             .or_else(|| adapter.takes_id().then(new_session_id));
         let model = model.filter(|model| !model.trim().is_empty());
+        let runs_as = self.runs_as(
+            adapter,
+            project,
+            config_dir,
+            run.harness_agent.as_deref(),
+            &environment.vars,
+        )?;
         let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
             project,
@@ -2641,6 +2692,7 @@ impl Core {
             profile: run.profile.as_deref(),
             afresh: resume && afresh,
             wrap_up_at: run.wrap_up_at,
+            agent: runs_as.as_deref(),
         })?;
         // An agent whose hooks keep a team's holds only in a terminal is
         // not started in a team's run as a conversation: not as a lead with
@@ -5187,6 +5239,7 @@ pub(crate) mod tests {
                     profile: None,
                     afresh: false,
                     wrap_up_at: None,
+                    agent: None,
                 })
                 .unwrap(),
             None => adapter::Start::empty(),
@@ -6067,6 +6120,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .err()
             .unwrap();
@@ -6127,6 +6181,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     false,
+                    None,
                     &vars,
                 )
                 .unwrap();
@@ -6231,6 +6286,7 @@ pub(crate) mod tests {
             compacts_as_set: false,
         };
         let run = Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: home.to_path_buf(),
             cwd: None,
@@ -6309,6 +6365,7 @@ pub(crate) mod tests {
                     None,
                     cache_ttl,
                     false,
+                    None,
                     &vars,
                 )
                 .unwrap()
@@ -6385,6 +6442,7 @@ pub(crate) mod tests {
             false,
             None,
             false,
+            None,
             None,
             80,
             24,
@@ -6579,6 +6637,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 bring_back,
+                None,
                 &vars,
             )
             .map(|_| ())
@@ -6601,6 +6660,131 @@ pub(crate) mod tests {
         assert_eq!(resume("claude-code", Some(session), true), Ok(()));
         assert!(!held());
         assert_eq!(resume("claude-code", Some(session), false), Ok(()));
+    }
+
+    /// A session asked to run as one of the user's own Antigravity CLI
+    /// agents is started with `--agent` and the name the CLI reads. One a
+    /// project's agent stands for, one there is none of, and one asked of a
+    /// harness that runs no agent as itself are refused before anything is
+    /// started.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_runs_as_the_user_s_own_antigravity_agent_and_no_project_s() {
+        let home = Scratch::new("api-agy-agent");
+        let folder = home.join("demo");
+        let bin = home.join("bin");
+        for dir in [&folder, &bin] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for agent in ["agy", "codex"] {
+            crate::executable::write(bin.join(agent), b"#!/bin/sh\n").unwrap();
+        }
+        let own = home.join(".gemini").join("config").join("agents");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("reviewer.md"),
+            "---\nname: Reviewer\ndescription: Reviews.\nmcpServers:\n  github:\n    command: gh-mcp\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            own.join("tester.md"),
+            "---\nname: Tester\ndescription: Tests.\n---\n",
+        )
+        .unwrap();
+        let project_s = folder.join(".agents").join("agents");
+        std::fs::create_dir_all(&project_s).unwrap();
+        std::fs::write(
+            project_s.join("tester.md"),
+            "---\nname: Tester\ndescription: Tests here.\n---\n",
+        )
+        .unwrap();
+        let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
+        let core = core_at(&home);
+        let start_at = |agent: &str,
+                        harness_agent: Option<&str>,
+                        cwd: Option<&Path>,
+                        account: Option<&str>| {
+            core.prepare(
+                agent,
+                &folder,
+                cwd,
+                None,
+                Some("token-1"),
+                None,
+                None,
+                None,
+                None,
+                account,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                false,
+                harness_agent,
+                &vars,
+            )
+            .map(|prepared| {
+                prepared
+                    .command
+                    .get_argv()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .filter(|arg| arg.starts_with("--agent"))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let start = |agent, name| start_at(agent, name, None, None);
+        assert_eq!(
+            start("antigravity", Some("reviewer")),
+            Ok(vec!["--agent=Reviewer".to_string()])
+        );
+        assert_eq!(start("antigravity", None), Ok(vec![]));
+        let project_s = start("antigravity", Some("Tester")).unwrap_err();
+        assert!(
+            project_s.contains("an agent of the project's"),
+            "{project_s}"
+        );
+        let none = start("antigravity", Some("Planner")).unwrap_err();
+        assert!(
+            none.contains("no agent of your own called Planner"),
+            "{none}"
+        );
+        let nested = folder.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let nested_agents = nested.join("_agent/agents");
+        std::fs::create_dir_all(&nested_agents).unwrap();
+        std::fs::write(
+            nested_agents.join("reviewer.md"),
+            "---\nname: Reviewer\n---\n",
+        )
+        .unwrap();
+        assert!(start_at("antigravity", Some("Reviewer"), Some(&nested), None).is_err());
+        assert!(start("antigravity", Some("Reviewer")).is_ok());
+        #[cfg(target_os = "macos")]
+        {
+            let account = home.join("work-home");
+            let agents = account.join(".gemini/config/agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            std::fs::write(
+                agents.join("work.md"),
+                "---\nname: Work\ndescription: Work.\n---\n",
+            )
+            .unwrap();
+            let at = account.to_str();
+            assert_eq!(
+                start_at("antigravity", Some("Work"), None, at),
+                Ok(vec!["--agent=Work".into()])
+            );
+            assert!(start_at("antigravity", Some("Reviewer"), None, at).is_err());
+            assert!(start("antigravity", Some("Work")).is_err());
+        }
+        let codex = start("codex", Some("Reviewer")).unwrap_err();
+        assert!(
+            codex.contains("runs none of its agents as itself"),
+            "{codex}"
+        );
     }
 
     /// A Codex session is given the settings of the profile it names, only
@@ -6644,6 +6828,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                None,
                 &vars,
             )
             .map(|prepared| {
@@ -6699,6 +6884,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap_err();
             assert!(
@@ -6732,6 +6918,7 @@ pub(crate) mod tests {
         .unwrap();
         let core = core_at(&home);
         let run = Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: folder.to_path_buf(),
             cwd: None,
@@ -6806,6 +6993,7 @@ pub(crate) mod tests {
             ..core_at(&home)
         };
         let again = |token: &str, team: &str| Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: folder.path().to_path_buf(),
             cwd: None,
@@ -6935,6 +7123,7 @@ pub(crate) mod tests {
             ..core_at(home.path())
         };
         let resumed = |team: &str| Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: dir.path().to_path_buf(),
             cwd: None,
@@ -7081,6 +7270,7 @@ pub(crate) mod tests {
             ..core_at(&home)
         };
         let run = |token: &str, team: Option<&str>, joining: Option<crate::run::Joining>| Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: folder.path().to_path_buf(),
             cwd: None,
@@ -7307,6 +7497,7 @@ pub(crate) mod tests {
             ..core_at(&home)
         };
         let make = |harness: &str, team: &str, model: Option<&str>| Run {
+            harness_agent: None,
             agent: harness.into(),
             project: folder.to_path_buf(),
             cwd: None,
@@ -7488,6 +7679,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                None,
             );
             // Refused before the folder is asked about, since trusting it
             // would not let the session start.
@@ -7536,6 +7728,7 @@ pub(crate) mod tests {
                 false,
                 Default::default(),
                 joining,
+                None,
                 None,
                 None,
                 None,
@@ -8208,6 +8401,7 @@ pub(crate) mod tests {
                 reads_only: false,
                 text: "You do it.".into(),
                 path: dir.join("agent"),
+                runs_as_itself: false,
             }]
         }
     }
@@ -8497,6 +8691,7 @@ pub(crate) mod tests {
         .unwrap();
         crate::integrated::tests::ready(&core.integrated, &started.id, "s-1");
         let run = |agent: &str| Run {
+            harness_agent: None,
             agent: agent.into(),
             project: PathBuf::from("/p/a"),
             cwd: None,
@@ -8611,12 +8806,14 @@ pub(crate) mod tests {
                     run: started.id.clone(),
                     message: message.map(str::to_string),
                 })),
+                None,
             )
         };
         // Not ready yet, so not at rest.
         assert!(fork(None).is_err());
         crate::integrated::tests::ready(&core.integrated, &started.id, "s-1");
         let run = Run {
+            harness_agent: None,
             agent: "fixed".into(),
             project: PathBuf::from("/p/a"),
             cwd: None,
@@ -8742,6 +8939,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 fork,
+                None,
             )
         };
         let parent = start(None).unwrap();
@@ -9058,6 +9256,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 Some(Forking::Again(unsaid)),
+                None,
             );
             readies.join().unwrap();
             started.unwrap()
@@ -9352,6 +9551,7 @@ pub(crate) mod tests {
                         every.then_some(300_000),
                         every.then_some("1h"),
                         false,
+                        None,
                         &vars,
                     );
                     let start = if session.is_some() { "resume" } else { "start" };
@@ -9716,6 +9916,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                None,
             );
             assert_eq!(started.err().as_deref(), Some("recorded"), "{agent}");
         }
@@ -9906,6 +10107,7 @@ pub(crate) mod tests {
                 Some(300_000),
                 Some("1h"),
                 false,
+                None,
                 &vars,
             )
             .map(|prepared| {
@@ -10112,6 +10314,7 @@ pub(crate) mod tests {
                         None,
                         None,
                         false,
+                        None,
                         &vars,
                     )
                     .unwrap();
@@ -10254,7 +10457,7 @@ pub(crate) mod tests {
         let prepared = core
             .prepare(
                 "third", &project, None, None, None, None, None, None, None, given, None, None,
-                false, false, None, None, false, &vars,
+                false, false, None, None, false, None, &vars,
             )
             .unwrap();
         let named: Vec<(String, String)> = prepared
@@ -12774,6 +12977,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn run_of(agent: &str) -> Run {
         Run {
+            harness_agent: None,
             agent: agent.into(),
             project: PathBuf::new(),
             cwd: None,

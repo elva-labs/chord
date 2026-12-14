@@ -155,7 +155,7 @@ test("a team picked mid-session leads from there at once, keeping the model and 
   await expect(chip(page, "agent")).toBeEnabled();
   await expect(chip(page, "agent")).toHaveAttribute("title", "The team this session leads");
   await expect(chip(page, "model")).toHaveText(model!);
-  await expect(chip(page, "mode")).toHaveText("Reads only · Default");
+  await expect(chip(page, "mode")).toHaveText("Reads only");
   // The line under the thread sits under what was said before it.
   const said = (await page.getByTestId("agent-text").last().boundingBox())!;
   const line = (await page.getByTestId("team-line").boundingBox())!;

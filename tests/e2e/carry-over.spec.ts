@@ -51,7 +51,7 @@ test("a new conversation starts on the model and mode last chosen, after a resta
   await page.getByTestId("project-new-session").click();
   await startNew(page);
   await expect(chip(page, "model")).toHaveText("Haiku");
-  await expect(chip(page, "mode")).toHaveText("Accept edits");
+  await expect(chip(page, "mode")).toHaveText("Edits");
   expect((await starts(page)).at(-1)!.options).toMatchObject({ model: "haiku", mode: "acceptEdits" });
 
   // After a restart the third does too.
@@ -59,7 +59,7 @@ test("a new conversation starts on the model and mode last chosen, after a resta
   await page.getByTestId("project-new-session").click();
   await startNew(page);
   await expect(chip(page, "model")).toHaveText("Haiku");
-  await expect(chip(page, "mode")).toHaveText("Accept edits");
+  await expect(chip(page, "mode")).toHaveText("Edits");
   expect((await starts(page)).at(-1)!.options).toMatchObject({ model: "haiku", mode: "acceptEdits" });
 
   // Plan is not carried over; the agent's default model is.
@@ -69,7 +69,7 @@ test("a new conversation starts on the model and mode last chosen, after a resta
   await page.getByTestId("project-new-session").click();
   await startNew(page);
   await expect(chip(page, "model")).toHaveText("Sonnet");
-  await expect(chip(page, "mode")).toHaveText("Accept edits");
+  await expect(chip(page, "mode")).toHaveText("Edits");
   const last = (await starts(page)).at(-1)!.options!;
   expect(last.model).toBeUndefined();
   expect(last.mode).toBe("acceptEdits");
@@ -86,7 +86,7 @@ test("a model the account does not offer falls back to the default, and the chip
   expect((await starts(page)).at(-1)!.options).toMatchObject({ model: "opus", mode: "acceptEdits" });
   await expect(chip(page, "model")).toHaveText("Default");
   await expect(page.getByTestId("thread")).toContainText("Opus is not offered here, so the session runs on Default.");
-  await expect(chip(page, "mode")).toHaveText("Accept edits");
+  await expect(chip(page, "mode")).toHaveText("Edits");
 });
 
 test("a terminal session is launched on the model and mode last chosen", async ({ page }) => {

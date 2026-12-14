@@ -662,7 +662,8 @@ fn read_state(path: &Path) -> Result<State, Error> {
 }
 
 /// Writes `text` to a file beside `path`, on to disk, and moves it into
-/// place.
+/// place. Under test it is not waited on to reach the disk, since a test's
+/// folder is thrown away with it.
 fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(io)?;
@@ -670,7 +671,11 @@ fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
     let staged = path.with_extension("json.tmp");
     let written = File::create(&staged).and_then(|mut file| {
         file.write_all(text.as_bytes())?;
-        file.sync_all()
+        if cfg!(test) {
+            Ok(())
+        } else {
+            file.sync_all()
+        }
     });
     if let Err(error) = written {
         let _ = std::fs::remove_file(&staged);

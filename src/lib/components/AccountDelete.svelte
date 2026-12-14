@@ -45,6 +45,16 @@
     if (before?.isConnected) before.focus();
   });
 
+  // Deleting disables the field and the buttons, and a disabled control
+  // drops the keyboard to the page, where Escape would not reach the
+  // dialog. The dialog itself holds the keyboard while it is busy.
+  $effect(() => {
+    if (!busy || dialog === null) return;
+    const held = document.activeElement;
+    if (held instanceof HTMLElement && dialog.contains(held) && !held.matches(":disabled")) return;
+    dialog.focus();
+  });
+
   /** What happens to the machines, by how many the account has. */
   function machinesWords(): string {
     if (machines === null || machines.length === 0)

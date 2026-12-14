@@ -92,6 +92,45 @@ export function platformWord(platform: string): string | null {
   return PLATFORM_NAMES[platform as keyof typeof PLATFORM_NAMES] ?? null;
 }
 
+/** Where the relay stands for the account `who` is signed in to, as a word
+    and a line: in Settings, and in the picker when it lists no machine. */
+export function standingWords(who: string | null): { word: string; line: string; tone: "bad" | null } {
+  const detail = relay.standing.detail?.trim() ?? "";
+  switch (relay.standing.state) {
+    case "connected":
+      return {
+        word: "On",
+        line: `${who === null ? "Signed in" : `Signed in as ${who}`}. Each machine signed in to it is listed here, with whether it lets others open it.`,
+        tone: null,
+      };
+    case "signed_out":
+      return {
+        word: "Off",
+        line: "Sign in to your Chord account here to open your other machines through it.",
+        tone: null,
+      };
+    case "off":
+      return { word: "Off", line: "Opening machines through the account is not on for your account yet.", tone: null };
+    case "blocked":
+      return {
+        word: "Paused",
+        line: "Opening machines through the account is paused for your account." + (detail === "" ? "" : ` ${detail}`),
+        tone: "bad",
+      };
+    case "upgrade":
+      return { word: "Update Chord", line: "This app is too old to open machines through your account.", tone: "bad" };
+    case "unavailable":
+    case "waiting":
+      return {
+        word: "Not reached",
+        line: "Chord's relay can't be reached now; it is tried again." + (detail === "" ? "" : ` ${detail}`),
+        tone: null,
+      };
+    default:
+      return { word: "Connecting", line: "Reaching Chord's relay for your account.", tone: null };
+  }
+}
+
 /** What the picker says of where a machine stands. */
 export function stateWords(machine: RelayMachine, now: number): string {
   switch (machine.state) {

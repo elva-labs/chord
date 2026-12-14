@@ -693,7 +693,6 @@ fn the_design_tombstone_vector_round_trips_through_storage_and_listing() {
         serde_json::from_str(include_str!("../../core/src/account_crypto/vectors.json")).unwrap();
     let vector = &vectors["envelope"]["tombstone"];
     let envelope = vector["envelope"].as_str().unwrap();
-    assert!(include_str!("../../../../docs/design/tombstones.md").contains(envelope));
     let tombstone = hex::decode(envelope).unwrap();
     let json = hex::decode(vector["json"].as_str().unwrap()).unwrap();
     let kind = vector["kind"].as_str().unwrap();

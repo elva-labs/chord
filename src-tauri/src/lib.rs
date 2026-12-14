@@ -2,11 +2,11 @@
 //!
 //! The core lives in its own crate with no window attached; this is the
 //! window. Every command is a thin wrapper that routes by the path or id it
-//! was given: a plain one goes to the core here, an `ssh://host` one to the
-//! same core on that host (see `remote`). Either way the work runs on the
-//! blocking pool, since a synchronous Tauri command runs on the main thread,
-//! the one that paints the window, and a `git status` on a large tree or a
-//! slow `.zshrc` would freeze the UI for as long as it took.
+//! was given: a plain one goes to the core here, a `chord://<machine id>`
+//! one to the same core on that machine (see `remote`). Either way the work
+//! runs on the blocking pool, since a synchronous Tauri command runs on the
+//! main thread, the one that paints the window, and a `git status` on a
+//! large tree or a slow `.zshrc` would freeze the UI for as long as it took.
 // Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
 #![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
@@ -21,6 +21,7 @@ mod frame_ipc;
 mod keep_awake;
 mod launch;
 mod leaving;
+mod local_daemon;
 mod menu;
 mod notices;
 mod page_files;
@@ -28,8 +29,8 @@ mod power;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod probe;
 mod relay;
-pub mod remote;
-pub mod ssh;
+mod remote;
+mod remote_files;
 mod welcome;
 
 use std::collections::BTreeMap;
@@ -46,6 +47,7 @@ use serde_json::{json, Value};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use local_daemon::LocalDaemon;
 use remote::{route, with_host, with_host_id, Remotes, Route};
 
 /// The core's events, straight to the window.
@@ -275,6 +277,7 @@ async fn pty_spawn(
     starter: Option<String>,
     made_worktree: Option<bool>,
     plugin_start: Option<String>,
+    harness_agent: Option<String>,
     cols: u16,
     rows: u16,
     about: Option<Value>,
@@ -312,6 +315,7 @@ async fn pty_spawn(
                 starter.as_deref(),
                 made_worktree.unwrap_or(false),
                 plugin_start.as_deref(),
+                harness_agent.as_deref(),
                 cols,
                 rows,
                 |id| to_window_and_hub(on_output, hub, id),
@@ -322,7 +326,7 @@ async fn pty_spawn(
             let connection = remotes.connection(&host)?;
             let spawned = connection.call(
                 "pty_spawn",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "harnessAgent": harness_agent, "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(
@@ -373,6 +377,7 @@ async fn integrated_start(
     about: Option<Value>,
     fork: Option<chord_core::api::ForkFrom>,
     forked: Option<chord_core::api::UnsaidFork>,
+    harness_agent: Option<String>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
@@ -420,11 +425,12 @@ async fn integrated_start(
             fork.clone()
                 .map(chord_core::api::Forking::From)
                 .or(forked.clone().map(chord_core::api::Forking::Again)),
+            harness_agent.as_deref(),
         )?),
         Route::Remote { host, rest } => {
             let started = remotes.connection(&host)?.call(
                 "integrated_start",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -1251,10 +1257,10 @@ async fn project_info(
 
 /// Puts this app's daemon build in place on this machine, as far as it is
 /// not known to be already.
-fn ensure_daemon_here(app: &tauri::AppHandle, core: &Core, daemon: &ssh::LocalDaemon) {
+fn ensure_daemon_here(app: &tauri::AppHandle, core: &Core, daemon: &LocalDaemon) {
     if let Some(home) = core.home() {
         let resources = app.path().resource_dir().ok();
-        let _ = daemon.ensure(|| ssh::ensure_local_daemon(home, resources.as_deref()));
+        let _ = daemon.ensure(|| local_daemon::ensure_local_daemon(home, resources.as_deref()));
     }
 }
 
@@ -1263,7 +1269,7 @@ async fn hook_status(
     app: tauri::AppHandle,
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
-    daemon: State<'_, Arc<ssh::LocalDaemon>>,
+    daemon: State<'_, Arc<LocalDaemon>>,
     project: String,
     accounts: Vec<Dirs>,
 ) -> Result<Value, String> {
@@ -1346,7 +1352,7 @@ async fn hook_status_many(
     app: tauri::AppHandle,
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
-    daemon: State<'_, Arc<ssh::LocalDaemon>>,
+    daemon: State<'_, Arc<LocalDaemon>>,
     projects: Vec<String>,
     accounts: Vec<Dirs>,
 ) -> Result<Value, String> {
@@ -1384,7 +1390,7 @@ async fn hook_install(
     app: tauri::AppHandle,
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
-    daemon: State<'_, Arc<ssh::LocalDaemon>>,
+    daemon: State<'_, Arc<LocalDaemon>>,
     project: String,
     accounts: Vec<Dirs>,
 ) -> Result<Value, String> {
@@ -1399,7 +1405,9 @@ async fn hook_install(
         blocking(move || {
             if let Some(home) = core.home() {
                 let resources = app.path().resource_dir().ok();
-                daemon.ensure_again(|| ssh::ensure_local_daemon(home, resources.as_deref()))?;
+                daemon.ensure_again(|| {
+                    local_daemon::ensure_local_daemon(home, resources.as_deref())
+                })?;
             }
             Ok(())
         })
@@ -2116,7 +2124,7 @@ async fn notes_forget(
 }
 
 /// Reads the session store of the core that owns `project` (empty string or
-/// local path for this machine, `ssh://host/...` for a remote machine).
+/// local path for this machine, `chord://<machine id>/...` for a remote machine).
 #[tauri::command]
 async fn session_store_get(
     core: State<'_, Arc<Core>>,
@@ -2166,7 +2174,7 @@ async fn session_store_hand_over(
 
 /// Applies one change to the session store of the core that owns `project`
 /// when `base_version` still matches. Remote mutations are forwarded only over
-/// an already-live ssh connection.
+/// an already-live connection.
 #[tauri::command]
 async fn session_store_update(
     core: State<'_, Arc<Core>>,
@@ -4101,49 +4109,6 @@ async fn plugin_start_settled(
     .await
 }
 
-/// Opens the connection to a host, or says why it cannot.
-#[tauri::command]
-async fn remote_connect(remotes: State<'_, Arc<Remotes>>, host: String) -> Result<Value, String> {
-    let remotes = Arc::clone(&remotes);
-    blocking(move || remotes.connect(&host)).await
-}
-
-/// The hosts the user's ssh configuration names, and the ones the app set
-/// up itself.
-#[tauri::command]
-async fn remote_hosts(remotes: State<'_, Arc<Remotes>>) -> Result<Value, String> {
-    let remotes = Arc::clone(&remotes);
-    blocking(move || {
-        let files = remotes.files()?;
-        let home = chord_core::api::home_directory().ok_or("no home directory")?;
-        let saved: Vec<Value> = files
-            .saved()
-            .into_iter()
-            .map(
-                |saved| json!({ "name": saved.name, "host": saved.host, "user": saved.user, "port": saved.port, "target": saved.target() }),
-            )
-            .collect();
-        Ok(json!({
-            "configured": ssh::config_hosts(&ssh::ssh_config(&home)),
-            "saved": saved,
-        }))
-    })
-    .await
-}
-
-/// Takes in the token `chord-remote connect` printed on a
-/// machine: keeps its key and host key, remembers the machine, and opens
-/// the connection. Gives back the target that names the machine in paths.
-#[tauri::command]
-async fn remote_pair(remotes: State<'_, Arc<Remotes>>, token: String) -> Result<Value, String> {
-    let remotes = Arc::clone(&remotes);
-    blocking(move || {
-        let saved = remotes.files()?.pair(&token)?;
-        remotes.connect(&saved.target())
-    })
-    .await
-}
-
 /// Where the relay stands for the account this machine is signed in to,
 /// and the account's other machines with whether each can be opened:
 /// `{ relay: { state, detail? }, machines }`. No machine is listed while
@@ -4185,8 +4150,8 @@ async fn relay_update(
 }
 
 /// Opens one of the account's machines through the relay, by its device
-/// id, and answers as `remote_connect` does with the host it is reached as,
-/// `chord://<machine id>`, under `host`.
+/// id: `{ host, version }`, the host it is reached as, `chord://<machine
+/// id>`.
 #[tauri::command]
 async fn relay_open(
     app: AppHandle,
@@ -4244,14 +4209,6 @@ fn hosting_keep_awake(
 #[tauri::command]
 fn hosting_disconnect(relay: State<'_, Arc<relay::Relay>>, device: String) -> Result<(), String> {
     relay.disconnect(&device)
-}
-
-/// Forgets a machine the app set up: its entry, not its key on the
-/// machine, which the user removes there if they want it gone.
-#[tauri::command]
-async fn remote_forget(remotes: State<'_, Arc<Remotes>>, target: String) -> Result<(), String> {
-    remotes.forget(&target);
-    remotes.files()?.forget(&target)
 }
 
 /// Lets go of a host, leaving its sessions running there.
@@ -4429,11 +4386,26 @@ fn migrate(registry: &chord_core::adapter::Registry) -> Option<Result<(), String
         return None;
     }
     let env = &chord_core::env::environment().vars;
-    let moved = chord_core::migrate::run(registry, &home, None, env).map(|_| ());
+    let moved = chord_core::migrate::run(registry, &home, env).map(|_| ());
     if let Err(error) = &moved {
         eprintln!("moving the earlier install over: {error}");
     }
     Some(moved)
+}
+
+/// Deletes the keys and known hosts Chord kept for reaching machines over
+/// ssh, and keeps its list of them under another name. A debug build runs
+/// against the developer's own home and leaves them.
+fn clear_ssh() {
+    let Some(home) = chord_core::api::home_directory() else {
+        return;
+    };
+    if !chord_core::migrate::on_start() {
+        return;
+    }
+    if let Err(error) = chord_core::ssh_leftovers::clear_desktop(&home) {
+        eprintln!("clearing what was kept for ssh: {error}");
+    }
 }
 
 /// Says a move of the earlier install that did not go through, in a
@@ -4456,6 +4428,7 @@ pub fn run() {
     let registry =
         chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let moved = migrate(&registry);
+    clear_ssh();
     let builder = tauri::Builder::default();
     // The single instance plugin has to be the first one registered. A
     // debug build goes without: it has the installed app's identifier, and
@@ -4507,7 +4480,7 @@ pub fn run() {
                 Err(error) => eprintln!("account: {error}"),
             }
             power::install(&core);
-            let local_daemon = Arc::new(ssh::LocalDaemon::default());
+            let local_daemon = Arc::new(LocalDaemon::default());
             if let Some(moved) = &moved {
                 // The entries the move renamed run the daemon under its new
                 // name, which is put in place now rather than with the
@@ -4783,7 +4756,6 @@ pub fn run() {
             worktree_add,
             worktrees,
             worktree_remove,
-            remote_connect,
             remote_disconnect,
             remote_retry,
             remote_restart,
@@ -4795,8 +4767,6 @@ pub fn run() {
             pty_reattach,
             remote_stop_sessions,
             remote_dirs,
-            remote_hosts,
-            remote_pair,
             relay_machines,
             relay_look,
             relay_open,
@@ -4805,7 +4775,6 @@ pub fn run() {
             hosting_set,
             hosting_keep_awake,
             hosting_disconnect,
-            remote_forget,
             menu::app_menu,
             menu::menu_keys,
             menu::menu_enabled,
@@ -4886,10 +4855,10 @@ mod tests {
     fn projects_are_split_by_machine_keeping_their_places() {
         let routed = split_by_host(&text(&[
             "/home/ada/one",
-            "ssh://ada@lab/srv/a",
+            "chord://lab/srv/a",
             "/home/ada/two",
-            "ssh://ada@box/srv/b",
-            "ssh://ada@lab/srv/c",
+            "chord://box/srv/b",
+            "chord://lab/srv/c",
         ]));
         assert_eq!(
             routed.here,
@@ -4902,23 +4871,24 @@ mod tests {
             routed.elsewhere,
             vec![
                 (
-                    "ada@lab".to_string(),
+                    "chord://lab".to_string(),
                     vec![(1, "/srv/a".to_string()), (4, "/srv/c".to_string())]
                 ),
-                ("ada@box".to_string(), vec![(3, "/srv/b".to_string())]),
+                ("chord://box".to_string(), vec![(3, "/srv/b".to_string())]),
             ]
         );
     }
 
     #[test]
     fn presented_files_go_to_the_one_machine_they_are_on() {
-        let (to, there) = one_machine(&text(&["ssh://h/tmp/a.png", "ssh://h/tmp/b.png"])).unwrap();
-        assert!(matches!(&to, Route::Remote { host, .. } if host == "h"));
+        let (to, there) =
+            one_machine(&text(&["chord://h/tmp/a.png", "chord://h/tmp/b.png"])).unwrap();
+        assert!(matches!(&to, Route::Remote { host, .. } if host == "chord://h"));
         assert_eq!(there, ["/tmp/a.png", "/tmp/b.png"]);
         for mixed in [
-            ["ssh://h/a", "/b"],
-            ["/a", "ssh://h/b"],
-            ["ssh://h/a", "ssh://i/b"],
+            ["chord://h/a", "/b"],
+            ["/a", "chord://h/b"],
+            ["chord://h/a", "chord://i/b"],
         ] {
             assert!(one_machine(&text(&mixed)).is_err(), "{mixed:?}");
         }
@@ -4926,12 +4896,12 @@ mod tests {
 
     #[test]
     fn copies_kept_on_a_host_are_named_with_it() {
-        let (to, _) = one_machine(&text(&["ssh://h/tmp/a.png"])).unwrap();
+        let (to, _) = one_machine(&text(&["chord://h/tmp/a.png"])).unwrap();
         let mut kept = json!(["/home/ada/.chord/media/1/0/a.png", null]);
         name_copies(&to, &mut kept);
         assert_eq!(
             kept,
-            json!(["ssh://h/home/ada/.chord/media/1/0/a.png", null])
+            json!(["chord://h/home/ada/.chord/media/1/0/a.png", null])
         );
         let (here, _) = one_machine(&text(&["/tmp/a.png"])).unwrap();
         let mut kept = json!(["/home/ada/a.png"]);
@@ -4947,7 +4917,7 @@ mod tests {
 
     #[test]
     fn answers_go_back_to_their_places_and_a_silent_host_leaves_empty_lists() {
-        let routed = split_by_host(&text(&["/a", "ssh://h/x", "/b", "ssh://h/y"]));
+        let routed = split_by_host(&text(&["/a", "chord://h/x", "/b", "chord://h/y"]));
         let mut lists = vec![json!([]); 4];
         put_back(&mut lists, &routed.here, vec![json!(["a"]), json!(["b"])]);
         assert_eq!(
@@ -4965,7 +4935,7 @@ mod tests {
 
     #[test]
     fn a_short_answer_fills_only_what_it_covers() {
-        let routed = split_by_host(&text(&["ssh://h/x", "ssh://h/y"]));
+        let routed = split_by_host(&text(&["chord://h/x", "chord://h/y"]));
         let mut lists = vec![json!([]); 2];
         put_back(&mut lists, &routed.elsewhere[0].1, vec![json!(["x"])]);
         assert_eq!(lists, vec![json!(["x"]), json!([])]);
@@ -4979,10 +4949,10 @@ mod tests {
     fn a_batch_answers_each_project_at_its_place_from_its_own_machine() {
         let projects = text(&[
             "/a",
-            "ssh://ada@lab/x",
+            "chord://lab/x",
             "/b",
-            "ssh://bob@box/y",
-            "ssh://ada@lab/z",
+            "chord://box/y",
+            "chord://lab/z",
         ]);
         let answer = batched(&projects, json!(null), answer_each, |host, rests| {
             Ok(json!(rests
@@ -4993,15 +4963,21 @@ mod tests {
         .unwrap();
         assert_eq!(
             answer,
-            json!(["/a", "ada@lab:/x", "/b", "bob@box:/y", "ada@lab:/z"])
+            json!([
+                "/a",
+                "chord://lab:/x",
+                "/b",
+                "chord://box:/y",
+                "chord://lab:/z"
+            ])
         );
     }
 
     #[test]
     fn a_host_that_fails_leaves_the_fill_at_its_projects() {
-        let projects = text(&["/a", "ssh://ada@lab/x", "ssh://bob@box/y"]);
+        let projects = text(&["/a", "chord://lab/x", "chord://box/y"]);
         let answer = batched(&projects, json!([]), answer_each, |host, rests| {
-            if host == "ada@lab" {
+            if host == "chord://lab" {
                 Err("unreachable".to_string())
             } else {
                 Ok(json!(rests))
@@ -5016,7 +4992,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let asked = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&asked);
-        let projects = text(&["ssh://ada@lab/x", "ssh://bob@box/y", "ssh://cy@far/z"]);
+        let projects = text(&["chord://lab/x", "chord://box/y", "chord://far/z"]);
         let answer = batched(&projects, json!(null), answer_each, move |_, rests| {
             seen.fetch_add(1, Ordering::SeqCst);
             // Each waits for the others to have been asked, which only
@@ -5038,7 +5014,7 @@ mod tests {
     fn a_local_failure_returns_without_waiting_for_a_host() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let held = std::sync::Mutex::new(held);
-        let projects = text(&["/a", "ssh://ada@lab/x"]);
+        let projects = text(&["/a", "chord://lab/x"]);
         let started = std::time::Instant::now();
         let answer = batched(
             &projects,
@@ -5061,7 +5037,7 @@ mod tests {
     fn local_work_starts_while_a_host_is_still_being_asked() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let held = std::sync::Mutex::new(held);
-        let projects = text(&["/a", "ssh://ada@lab/x"]);
+        let projects = text(&["/a", "chord://lab/x"]);
         let answer = batched(
             &projects,
             json!(null),

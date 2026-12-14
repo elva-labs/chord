@@ -189,8 +189,8 @@ describe("the open projects", () => {
     });
     expect(projectsToSend([])).toEqual([]);
     expect(
-      projectsToSend([project("/one"), project("ssh://lab/srv/two")]),
-    ).toEqual(["/one", "ssh://lab/srv/two"]);
+      projectsToSend([project("/one"), project("chord://lab/srv/two")]),
+    ).toEqual(["/one", "chord://lab/srv/two"]);
   });
 });
 

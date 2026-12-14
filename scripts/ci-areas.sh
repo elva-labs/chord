@@ -41,7 +41,7 @@ inert() {
 rust_reads() {
   case "$1" in
     known-plugins.toml | tests/fixtures/* | src/lib/agents.svelte.ts) return 0 ;;
-    docs/design/tombstones.md | docs/grok.md | docs/manifests.md) return 0 ;;
+    docs/grok.md | docs/manifests.md) return 0 ;;
   esac
   return 1
 }
@@ -119,7 +119,7 @@ if [ "$mode" = "jobs" ]; then
   echo "Gate"
   $words && echo "Words"
   $frontend && echo "Frontend"
-  $frontend && echo "Browser tests (1 to 4 of 4)"
+  $frontend && echo "Browser tests (chromium 1 to 4 of 4, webkit 1 and 2 of 2)"
   $rust && echo "Core (Linux, macOS)"
   $rust && echo "Daemon (musl)"
   if $rust || $frontend; then echo "Real app (Linux)"; fi

@@ -18,10 +18,11 @@ import {
   forgetAgentRow,
   keepLastAgent,
   pickAgent,
+  runsAsOn,
   startAtEffort,
   type AgentPurpose,
 } from "$lib/sessionAgents.svelte";
-import type { Agent } from "$lib/agents.svelte";
+import { agentOn, type Agent } from "$lib/agents.svelte";
 import { unsent, type Sent } from "$lib/mention";
 import { mentionedIn, mentionsOf } from "$lib/mentioned.svelte";
 import { reservedName, shown } from "$lib/unseen";
@@ -914,7 +915,13 @@ function runOfStart(
     told what it is told, and takes the run up once it is. */
 async function begin(key: string, link: Link, starting: Session, told: Told) {
   if (starting.team !== null && !switches.agents) startedWithout(link, starting.team, "off");
-  link.ranOn = { agent: starting.agent, told: toldText(told.instructions, told.startOnly), team: starting.team };
+  const runsAs = runsAsOf(starting);
+  link.ranOn = {
+    agent: starting.agent,
+    told: toldText(told.instructions, told.startOnly),
+    team: starting.team,
+    runsAs,
+  };
   link.granted = [];
   settleAutoResume(key);
   const mode = startMode(starting, link);
@@ -968,6 +975,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     // A row with no agent known leaves it to the core, which keeps a member
     // that reads only reading only.
     readsOnly: switches.agents ? agentOfRow(key, starting.id)?.readsOnly : undefined,
+    ...(runsAs === null ? {} : { harnessAgent: runsAs }),
     profile: starting.profile ?? undefined,
     ...told,
     ...originOf(starting),
@@ -1110,6 +1118,8 @@ interface Run {
   agent: HarnessId;
   told: string | null;
   team: string | null;
+  /** The harness's own agent the run was started as, by name, or null. */
+  runsAs: string | null;
 }
 
 function runOf(session: Session): Run {
@@ -1118,7 +1128,14 @@ function runOf(session: Session): Run {
     agent: session.agent,
     told: workflow === null ? null : toldText(orchestratorPrompt(workflow), startsOnly(workflow)),
     team: session.team,
+    runsAs: runsAsOf(session),
   };
+}
+
+/** The harness's own agent the row's run is started as: its agent's, where
+    that runs as itself on the row's harness and agents are switched on. */
+function runsAsOf(session: Session): string | null {
+  return switches.agents ? runsAsOn(session.key, session.id, session.agent) : null;
 }
 
 function toldText(instructions: string | undefined, startOnly: boolean | undefined): string | null {
@@ -1126,7 +1143,7 @@ function toldText(instructions: string | undefined, startOnly: boolean | undefin
 }
 
 function sameRun(a: Run | null, b: Run): boolean {
-  return a !== null && a.agent === b.agent && a.told === b.told && a.team === b.team;
+  return a !== null && a.agent === b.agent && a.told === b.told && a.team === b.team && a.runsAs === b.runsAs;
 }
 
 /**
@@ -2083,7 +2100,7 @@ export function send(
   // goes on from its notes before a message that is not a command, which
   // then carries the briefing; a command goes to the run as it is.
   const fresh = !command && goOnAtFigureNow(key);
-  const anew = fresh ? null : newFigure(key);
+  const anew = fresh ? null : (newFigure(key) ?? newAgentRun(key));
   touched(session);
   const note = from === null && !command ? noteFor(key) : null;
   // Files put back while the conversation stayed are told ahead of the
@@ -2220,6 +2237,30 @@ export function send(
     if (anew !== null) void startAnew(key, link, anew);
   }
   return id;
+}
+
+/**
+ * Whether a message sent to a row now first starts its run again as the
+ * harness's own agent its row now works as, or as none, and what the
+ * thread says of it: a run at rest, started as another than its row's
+ * agent runs as, or as one where its row's agent no longer runs as
+ * itself. Null where the message goes to the run as it is.
+ */
+function newAgentRun(key: string): { said: string } | null {
+  const found = resting(key);
+  if (found === null || found.link.restarting || found.link.ranOn === null) return null;
+  const { session, link } = found;
+  const wanted = runsAsOf(session);
+  if (link.ranOn!.runsAs === wanted) return null;
+  if (link.conversation.tasks.some((task) => task.status === "running" && !task.ambient)) return null;
+  if (wakeUpPending(link.conversation)) return null;
+  const label = harnessLabel(session.agent);
+  return {
+    said:
+      wanted === null
+        ? `${label} started again on this conversation as its own default agent.`
+        : `${label} started again on this conversation as its agent "${wanted}".`,
+  };
 }
 
 /**
@@ -2609,10 +2650,17 @@ async function startFresh(
 /** A row whose run is at rest with nothing on its way, which a stop ends
     no turn of. */
 function atRest(key: string): { session: Session; link: Link } | null {
+  const found = resting(key);
+  return found !== null && capsOf(found.session.agent).restartsOnGoingBack ? found : null;
+}
+
+/** A row whose run is at rest and can be resumed, whatever its harness:
+    running, its conversation known, and nothing on its way or asked. */
+function resting(key: string): { session: Session; link: Link } | null {
   const session = byKey(key);
   const link = links.get(key);
   if (session === null || link === undefined || session.kind !== "integrated") return null;
-  if (!capsOf(session.agent).restartsOnGoingBack || session.id === null || session.status !== "running") return null;
+  if (session.id === null || session.status !== "running") return null;
   if (link.busy || link.handle === null || session.working || link.sendingNow || link.goingBack !== null) return null;
   if (session.needs !== null || link.conversation.working || link.conversation.waiting.length > 0) return null;
   if (link.conversation.commanding) return null;
@@ -3608,11 +3656,14 @@ function setChosenBeforeStart(link: Link, session: Session, change: Change) {
     they are. The pick is the last for `purpose`, the composer's unless
     another is named, and no purpose's where that is null. What a pick set
     is taken back while agents are switched off, and set again once they
-    are on. */
-export function workAs(key: string, agent: Agent | null, purpose: AgentPurpose | null = "composer") {
+    are on. An installed agent that runs as itself on the session's harness
+    sets none of them: the run is started as it, again where it runs
+    already, before the next message. */
+export function workAs(key: string, picked: Agent | null, purpose: AgentPurpose | null = "composer") {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
+  const agent = picked === null ? null : agentOn(picked, session.agent);
   pickAgent(key, session.id, agent);
   if (purpose !== null) keepLastAgent(purpose, agent?.key ?? null);
   const change: Change = { readsOnly: agent?.readsOnly ?? false };
@@ -3628,7 +3679,13 @@ export function workAs(key: string, agent: Agent | null, purpose: AgentPurpose |
   };
   link.picked = agent === null ? null : { change, before };
   if (waiting) setBeforeStart(key, link, session, change, effort);
-  else void configure(key, change, false);
+  else if (unspoken(session) && !sameRun(link.ranOn, runOf(session))) {
+    // A new conversation whose run was started as another of the harness's
+    // own agents starts again as this one, and takes the rest on the new
+    // run. One already spoken in starts again before its next message.
+    link.after = { ...link.after, ...change };
+    settleRun(key);
+  } else void configure(key, change, false);
 }
 
 /** Agents are switched off or on: a pick still to be told sets nothing

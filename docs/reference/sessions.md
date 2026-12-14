@@ -33,8 +33,8 @@ each time the window comes back into view, so a session run in it from a
 terminal wakes it; it is read again as it leaves Inactive.
 
 The pane's title row carries two small buttons at its end: the order the
-projects are listed in, and a menu with Open project, Open remote project,
-for a folder on another machine, and Settings; see [remote](../remote.md).
+projects are listed in, and a menu with Open project, Open a project on
+another machine, for a folder there, and Settings; see [remote](../remote.md).
 Under it sits a
 field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens
@@ -1285,8 +1285,16 @@ no model or one on that harness, lowered to the nearest the model takes, and
 whether the session reads only. The effort chip's title then says the agent
 set it. Its description goes ahead of the next message once, behind a fold
 that reads As, the agent's title and what it set, and the run that answers
-is headed by the title. While the session reads only, the mode chip says
-Reads only with a lock ahead of the mode, and its title says that file
+is headed by the title. An installed agent that [runs as
+itself](settings.md#agents) on the session's harness, which the menu says
+under its title, sets none of these and is told nothing: the session's run
+is started as it. Picked before the first message, the run starts again as
+it at once; after, the run starts again on the same conversation before
+the next message goes, and the thread says so. A session started as such
+an agent elsewhere, by the palette, another session or a plugin, terminals
+included, starts as it, and so does every later run of the session.
+While the session reads only, the mode chip says Reads only with a lock
+ahead of it, and its title names the mode behind it and says that file
 edits are refused, the agent is told to change nothing, and a command it
 runs is left to the mode; picking a mode there ends it. See
 [sessions in Chord](../integrated.md#the-mode-a-session-starts-in) for what

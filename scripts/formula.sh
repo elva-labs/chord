@@ -53,7 +53,7 @@ cat <<FORMULA
 # frozen_string_literal: true
 
 class $class < Formula
-  desc "Chord on another machine: the daemon a desktop reaches over ssh"
+  desc "Chord on another machine: the daemon a desktop opens projects through"
   homepage "https://github.com/elva-labs/chord"
   version "$version"
   license "MIT"
@@ -90,8 +90,10 @@ class $class < Formula
 
   def caveats
     <<~EOS
-      A machine paired with Chord before the daemon took this name runs
-      the daemon under its earlier name. Run this once to move it over:
+      Sign this machine in to your Chord account to open it from a desktop:
+        chord-remote sign-in
+      Where the daemon ran here under its earlier name, agent-workbench-remote,
+      run this once to move over what it kept:
         chord-remote migrate
     EOS
   end

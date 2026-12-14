@@ -36,7 +36,7 @@ import { Builder, Key, type WebDriver } from "selenium-webdriver";
 
 const ROOT = resolve(__dirname, "../..");
 /** The daemon, for a "remote" that is this machine: the app is told to run
-    it directly where it would run ssh. */
+    it directly where it would reach the relay. */
 export const DAEMON = resolve(
   ROOT,
   "src-tauri/target/debug",
@@ -107,12 +107,12 @@ goto loop
     agents and the node these tests run on first on PATH, whatever the real
     profile does to it. A plugin's runtime is looked for on this PATH, so
     the node here is the one a plugin runs on. */
-/** Stands in for ssh to the machine the remote tests reach: the daemon
+/** Stands in for the relay to the machine the remote tests reach: the daemon
     there, unless the test has taken the network down by putting
-    `.remote-down` in the home, when it fails at once as ssh does. */
+    `.remote-down` in the home, when it fails at once. */
 const FAKE_REMOTE = `#!/bin/sh
 if [ -e "$HOME/.remote-down" ]; then
-  echo "ssh: connect to host test port 22: Network is unreachable" >&2
+  echo "the machine is unreachable" >&2
   exit 255
 fi
 exec ${DAEMON} serve
@@ -937,7 +937,7 @@ export async function type(driver: WebDriver, text: string) {
 
 /** A second computer connected to the daemon the app reaches, played by a
     script: a front of its own on the daemon under `home`, saying hello as
-    `label`, as another Chord app would over ssh. */
+    `label`, as another Chord app would. */
 export interface OtherComputer {
   /** What the daemon said to its hello. */
   hello: Record<string, any>;

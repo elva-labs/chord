@@ -85,6 +85,7 @@ static ABORTING: Profile = Profile {
     label: "Aborting agent",
     binary: "agy",
     args: &["acp"],
+    start_args: None,
     env: &[],
     busy: Busy::Aborts,
     uses: Uses {

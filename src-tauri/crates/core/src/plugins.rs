@@ -654,6 +654,10 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 /// started every half minute until the app closes.
 const TRIES: u32 = 5;
 
+/// The pause before a plugin that stopped is started again, doubled for
+/// each start in a row that went wrong, up to six times.
+const RESTART_PAUSE: Duration = Duration::from_millis(500);
+
 /// Ends a process that was replaced while still going, after the time stop
 /// gives one, and collects it.
 fn reap(mut child: Child) {
@@ -986,6 +990,9 @@ struct Inner {
     /// How long a pick waits for its result: `PICK_WAIT`, or less in a
     /// test.
     pick_wait: Duration,
+    /// The first pause before a restart: `RESTART_PAUSE`, or less in a
+    /// test.
+    restart_pause: Duration,
     /// The actions waiting for an answer, by the plugin they went to, which
     /// tells an action's result from a tool call's, until it comes or the
     /// plugin goes.
@@ -1613,6 +1620,7 @@ impl Plugins {
                 palettes: Mutex::new(HashMap::new()),
                 picks: Mutex::new(HashMap::new()),
                 pick_wait: PICK_WAIT,
+                restart_pause: RESTART_PAUSE,
                 pending: Mutex::new(HashMap::new()),
                 acts: Mutex::new(HashMap::new()),
                 owned: Mutex::new(owned),
@@ -1639,6 +1647,16 @@ impl Plugins {
         Arc::get_mut(&mut self.inner)
             .expect("a core nothing holds yet")
             .pick_wait = wait;
+        self
+    }
+
+    /// The same core with restarts that pause from `pause` up. Only the
+    /// tests that run a plugin, which are Unix's, use it.
+    #[cfg(all(test, unix))]
+    fn restarting_after(mut self, pause: Duration) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("a core nothing holds yet")
+            .restart_pause = pause;
         self
     }
 
@@ -3329,7 +3347,7 @@ impl Inner {
         self.tell(source_id, name, State::Stopped, detail, None);
         // A growing pause between tries, capped: a plugin that dies at once
         // is not started a hundred times a second.
-        let pause = Duration::from_millis(500 * 2u64.pow(failures.min(6)));
+        let pause = self.restart_pause * 2u32.pow(failures.min(6));
         let plugins = Arc::clone(self);
         let source_id = source_id.to_string();
         let name = name.to_string();
@@ -5908,7 +5926,8 @@ run = ["sh", "main.sh"]
         )
         .unwrap();
         let recorder = Arc::new(Recorder::default());
-        let plugins = plugins_at(&home, recorder.clone());
+        let plugins =
+            plugins_at(&home, recorder.clone()).restarting_after(Duration::from_millis(10));
         let added = plugins.add(dir.to_string_lossy().as_ref(), None).unwrap();
         plugins.enable(&added.id, "brief", true).unwrap();
 

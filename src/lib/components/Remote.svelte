@@ -6,38 +6,53 @@
     browse,
     choose,
     closeRemote,
-    connect,
-    hostLabel,
     machineName,
     openMachine,
-    pair,
     parentOf,
     pathOn,
     remote,
   } from "$lib/remote.svelte";
   import { machines, updateCommands } from "$lib/machines.svelte";
-  import { platformWord, relay, stateWords } from "$lib/relay.svelte";
+  import { platformWord, relay, standingWords, stateWords } from "$lib/relay.svelte";
+  import { chordAccount, openSetUp } from "$lib/chordAccount.svelte";
+  import { openChordAccount } from "$lib/settings.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
 
   /**
    * Reaching a machine. Over the workbench like the settings, and closed the
-   * same ways. One of the account's machines the relay reaches, picked from
-   * a list where the relay is on for the account; or, below, a token pasted
-   * from the machine or the name of a host the user's ssh already reaches.
-   * Then the machine's folders.
+   * same ways. One of the account's machines is picked from a list, then a
+   * folder on it. With no machine to list, it says why and what to do.
    */
 
   let dialog: HTMLDivElement;
-  let tokenField = $state<HTMLTextAreaElement | null>(null);
 
   // The keyboard is taken on the way in and handed back on the way out,
   // whichever way the dialog closed.
   onMount(() => {
     dialog.focus();
-    const machine = dialog.querySelector<HTMLElement>("[data-testid='relay-machine']:not(:disabled)");
-    (machine ?? tokenField)?.focus();
     return returnFocus;
   });
+
+  /** The keyboard goes to the first machine that can be picked, also when
+      the list comes after the dialog, or to the button that signs in. */
+  $effect(() => {
+    void relay.machines;
+    void relay.standing.state;
+    untrack(() => {
+      if (remote.step !== "pick" || document.activeElement !== dialog) return;
+      const choice =
+        dialog.querySelector<HTMLElement>("[data-testid='relay-machine']:not(:disabled)") ??
+        dialog.querySelector<HTMLElement>("[data-testid='remote-account']");
+      choice?.focus();
+    });
+  });
+
+  /** Signing in is done in the account's own dialog or Settings page. */
+  function toAccount() {
+    closeRemote();
+    if (chordAccount.overview.signedIn) openSetUp();
+    else openChordAccount();
+  }
 
   /** The clock the last-seen words are read against, moved on each time
       the list changes. */
@@ -59,14 +74,6 @@
   function onWindowKeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !dialog.contains(e.target as Node)) closeRemote();
   }
-
-  /** Every name worth suggesting: the configuration's hosts and the paired
-      machines, once each. */
-  let suggestions = $derived(
-    Array.from(
-      new Set([...remote.hosts.configured, ...remote.hosts.saved.map((saved) => saved.target)]),
-    ),
-  );
 
   let up = $derived(remote.listing === null ? null : parentOf(remote.listing.path));
 
@@ -109,7 +116,7 @@
     first()?.focus();
   }
 
-  // Connecting puts the folders in place of the fields, and the button the
+  // Connecting puts the folders in place of the machines, and the button the
   // keyboard was on goes with them: the keyboard goes to the folders.
   $effect(() => {
     if (dirs === null) return;
@@ -143,7 +150,7 @@
     <header>
       <h2 id="remote-title">
         {#if remote.step === "browse" && remote.target !== null}
-          On {hostLabel(remote.target)}
+          On {machineName(remote.target)}
         {:else}
           Open a project on another machine
         {/if}
@@ -152,7 +159,7 @@
     </header>
 
     <div class="body">
-      {#if remote.step === "connect"}
+      {#if remote.step === "pick"}
         {#if relay.machines.length > 0}
           <p class="note">
             The machines in your Chord account that let others open them. Pick one, then a folder on it.
@@ -182,64 +189,19 @@
           <p class="note quiet">
             A machine is listed once it signs in to your account: on a server, run <code>chord-remote sign-in</code> there.
           </p>
+        {:else if relay.standing.state === "connected"}
+          <p class="note" data-testid="remote-none">
+            No other machine is signed in to your Chord account. On a server, run <code>chord-remote sign-in</code> there. On
+            a computer with Chord, sign in, then turn on Let your other machines open this one in Settings › Remote machines.
+          </p>
+        {:else}
+          <p class="note" data-testid="remote-none">{standingWords(chordAccount.overview.login).line}</p>
+          {#if relay.standing.state === "signed_out"}
+            <div class="actions">
+              <button class="primary" onclick={toAccount} data-testid="remote-account">Chord account…</button>
+            </div>
+          {/if}
         {/if}
-        <p class="note">
-          On the machine, run <code>chord-remote connect</code> and paste what it
-          prints. It brings the key, the address and the user with it.
-        </p>
-        <form
-          class="fields"
-          onsubmit={(e) => {
-            e.preventDefault();
-            pair();
-          }}
-        >
-          <textarea
-            bind:this={tokenField}
-            bind:value={remote.token}
-            rows="3"
-            placeholder="awb1.…"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Token"
-            data-testid="remote-token"
-          ></textarea>
-          <div class="actions">
-            <button class="primary" type="submit" disabled={remote.busy} data-testid="remote-pair">
-              {remote.busy ? "Connecting…" : "Connect"}
-            </button>
-          </div>
-        </form>
-        <p class="note quiet">Or a host your ssh already reaches, as you would name it there.</p>
-        <form
-          class="fields"
-          onsubmit={(e) => {
-            e.preventDefault();
-            connect();
-          }}
-        >
-          <label>
-            <span>Host</span>
-            <input
-              bind:value={remote.host}
-              list="remote-hosts"
-              placeholder="name, or user@name"
-              autocomplete="off"
-              spellcheck="false"
-              data-testid="remote-host"
-            />
-            <datalist id="remote-hosts">
-              {#each suggestions as name (name)}
-                <option value={name}></option>
-              {/each}
-            </datalist>
-          </label>
-          <div class="actions">
-            <button class="primary" type="submit" disabled={remote.busy} data-testid="remote-connect">
-              {remote.busy ? "Connecting…" : "Connect"}
-            </button>
-          </div>
-        </form>
       {:else if remote.listing !== null}
         <p class="path" data-testid="remote-path">{pathOn(remote.listing.path)}</p>
         <!-- No folder is ever chosen, so none says it is not, which a
@@ -276,7 +238,7 @@
         {@const name = machineName(tooOld.host)}
         <div class="old" data-testid="remote-too-old">
           <p class="error">
-            {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then Connect again:
+            {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then pick it again:
           </p>
           <UpdateCommand commands={updateCommands(tooOld.host)} />
         </div>
@@ -352,69 +314,10 @@
     color: var(--ink-3);
   }
 
-
-  .fields {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  label {
-    display: grid;
-    grid-template-columns: 8ch 1fr;
-    align-items: center;
-    gap: 8px;
-    font-family: var(--chrome);
-    font-size: 10.5px;
-    letter-spacing: var(--label-track-tight);
-    text-transform: var(--label-case);
-    color: var(--ink-3);
-  }
-
   .note code {
     font-family: var(--mono);
     font-size: 11.5px;
     color: var(--ink);
-  }
-
-  textarea {
-    width: 100%;
-    box-sizing: border-box;
-    resize: vertical;
-    font-family: var(--mono);
-    font-size: 11.5px;
-    padding: 6px 8px;
-    border: 1px solid var(--field-border);
-    border-radius: var(--radius);
-    background: var(--bg);
-    color: var(--ink);
-    outline: none;
-    word-break: break-all;
-  }
-
-  textarea:focus {
-    border-color: var(--accent);
-  }
-
-  input {
-    font-family: var(--chrome);
-    font-size: 12.5px;
-    padding: 5px 8px;
-    border: 1px solid var(--field-border);
-    border-radius: var(--radius);
-    background: var(--bg);
-    color: var(--ink);
-    outline: none;
-  }
-
-  /* On a card that lets a background through, a field is the ink let
-     through rather than the window's ground. */
-  :global(:root[data-cards]) :is(input, textarea) {
-    background: var(--field-bg);
-  }
-
-  input:focus {
-    border-color: var(--accent);
   }
 
   .actions {
@@ -535,7 +438,6 @@
   .machine:focus {
     color: var(--accent);
     background: var(--accent-soft);
-    outline: none;
   }
 
   .machine:disabled {

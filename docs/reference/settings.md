@@ -558,8 +558,32 @@ the project is listed and the place lists 64 at most. That is Chord's own
 rule: how the CLI itself settles such a clash is not known. A file that
 cannot be read, has no frontmatter, or has neither a description nor a
 body is skipped.
+
+The Antigravity CLI agents in its folder in the home are the user's own,
+installed by them, and run as themselves. A session of Antigravity CLI
+that works as one is started as that agent, `agy acp --agent <name>` in
+Chord and `agy --agent <name>` in a terminal, by the name the list shows.
+The agent then brings its own tools, servers, agents and model, and the
+commands and skills the session offers are the ones `agy` lists for it.
+Chord tells the session nothing of it and sets none of its model, effort or
+reading only, and makes no guess of whether it reads only: `agy` holds it
+to its tools. The servers it names run, as the user installed them. An
+agent read from a project's folders came with the project's files and is
+never run as itself, so the servers it names are never started for it: a
+session that works as one is told it as Chord's own agents are. A start
+that asks for an agent the project now has one of the same name for is
+refused. That check includes file names and declared names, entries beyond
+what the list shows, and the resolved workspace's ancestors. Project
+entries that cannot be read with certainty also refuse the start. A name
+that is a path or begins with an option is never passed to `--agent`.
+Links from the home's agents to files outside their directory, or links
+for the configuration or agents directory itself, are not trusted to run
+as themselves or to supply servers for calls Chord approves automatically.
+Each account uses its own Antigravity home. On another harness, an agent
+that runs as itself is told as any other.
 Opening one shows its description, how it works, what it runs on and
-the file it came from. Chord never writes them: they are changed where
+the file it came from; for one that runs as itself, the model its file
+names and that it runs as itself, in place of what it runs on. Chord never writes them: they are changed where
 they are kept, and a group with nothing in it is not shown.
 
 ## Workflows

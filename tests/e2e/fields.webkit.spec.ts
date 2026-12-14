@@ -103,15 +103,6 @@ test("the words of an answer", async ({ page }) => {
   await expectCaretHeight(page.getByTestId("question-words"), "question-words");
 });
 
-test("the remote project's address and token", async ({ page }) => {
-  await installFakeCore(page, { open: [] });
-  await page.goto("/");
-  await page.getByTestId("sessions-menu").click();
-  await page.getByTestId("open-remote").click();
-  await expectCaretHeight(page.getByTestId("remote-host"), "remote-host");
-  await expectCaretHeight(page.getByTestId("remote-token"), "remote-token");
-});
-
 test("the palette's field", async ({ page }) => {
   await session(page);
   await page.keyboard.press("ControlOrMeta+p");

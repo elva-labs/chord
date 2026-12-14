@@ -84,6 +84,7 @@
     goTo,
     onScreen,
     makeInactive,
+    removeLeftover,
     pick,
     projectLabel,
     refreshProject,
@@ -111,7 +112,7 @@
     type Woken,
   } from "$lib/conductor.svelte";
   import { isInstalled } from "$lib/hook.svelte";
-  import { hostLabel, hostOf, openRemote } from "$lib/remote.svelte";
+  import { hostOf, openRemote, pathOn } from "$lib/remote.svelte";
   import {
     actOnReach,
     askStopSessions,
@@ -159,7 +160,6 @@
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
   import { tick, untrack } from "svelte";
-  import { flip } from "svelte/animate";
   import { rowFade, rowMove } from "$lib/motion";
   import { linkOf, reviewingOf } from "$lib/integrated.svelte";
   import type { SessionKind } from "$lib/sessionKind.svelte";
@@ -419,7 +419,7 @@
     {
       id: "open-remote",
       label: "Open a project on another machine…",
-      title: "A project on one of your account's machines, or one ssh reaches",
+      title: "A project on one of your account's machines",
       disabled: workspace.opening,
       run: openRemote,
     },
@@ -1248,6 +1248,7 @@
       if (reach !== null) out.push({ id: `reach:${path}`, run: () => actOnReach(reach) });
       out.push(...body(path));
     }
+    for (const path of workspace.leftover) out.push({ id: `leftover:${path}`, run: () => removeLeftover(path) });
     if (split.inactive.length > 0) {
       out.push({ id: "inactive", run: () => toggle("inactive") });
       if (opened.inactive) {
@@ -3082,7 +3083,7 @@
       {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account"
           >{accountOf(project.path)}</span
         >{/if}
-      {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{hostLabel(hostOf(project.path)!)}</span>{/if}
+      {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}
       {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
     </button>
     {@render moreButton(project.path)}
@@ -3126,6 +3127,35 @@
   {/if}
 {/snippet}
 
+<!-- A project kept from when Chord reached machines over ssh: its name and
+     machine, what to do to have it back, and Remove. Nothing opens it. -->
+{#snippet leftoverProject(path: string)}
+  {@const name = machineName(hostOf(path) ?? path)}
+  <section class="proj" data-testid="leftover-project">
+    <div class="project">
+      <div class="row project-row leftover" title={path}>
+        <span class="name">{lastSegment(pathOn(path))}</span>
+        <span class="host" data-testid="project-host">{name}</span>
+      </div>
+    </div>
+    <div class="reach" class:cursor={current === `leftover:${path}`} data-row="leftover:{path}">
+      <p class="reach-text">
+        Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then open the project again with Open a
+        project on another machine.
+      </p>
+      <div class="reach-foot">
+        <button
+          class="reach-act"
+          tabindex="-1"
+          onclick={() => removeLeftover(path)}
+          aria-label="Remove {lastSegment(pathOn(path))}"
+          data-testid="leftover-remove">Remove</button
+        >
+      </div>
+    </div>
+  </section>
+{/snippet}
+
 <!-- What stands under a project's name, in the order the keyboard walks
      it. Each row is drawn in a slot of its own, which is what fades and
      what moves: a row that goes leaves the ones below it to close the gap
@@ -3135,7 +3165,7 @@
   {@const { entries, tail } = bodies.get(path) ?? NO_BODY}
   {@const open = opened[`more:${path}`] === true}
   {#each entries as entry (entry.id)}
-    <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+    <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
       {@render entryRows(path, entry, false)}
     </div>
   {/each}
@@ -3160,7 +3190,7 @@
     </button>
     {#if open && tail.length > 0}
       {#each tail as entry (entry.id)}
-        <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
           {@render entryRows(path, entry, true)}
         </div>
       {/each}
@@ -3200,7 +3230,7 @@
     </button>
     {#if thereOpen}
       {#each there as one (one.token)}
-        <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
           {@render awayRow(path, one)}
         </div>
       {/each}
@@ -3475,6 +3505,10 @@
         </section>
       {/each}
 
+      {#each workspace.leftover as path (path)}
+        {@render leftoverProject(path)}
+      {/each}
+
       <!-- The projects nobody has used for a while, folded at the foot:
            each with when it was last used, and its menu on hover in that
            time's place. Picking one brings it forward, and it is in use
@@ -3533,7 +3567,7 @@
         >
       {/if}
                   {#if accountOf(project.path) !== null}<span class="tag account">{accountOf(project.path)}</span>{/if}
-                  {#if hostOf(project.path) !== null}<span class="host">{hostLabel(hostOf(project.path)!)}</span>{/if}
+                  {#if hostOf(project.path) !== null}<span class="host">{machineName(hostOf(project.path)!)}</span>{/if}
                   <span class="when" data-testid="inactive-when">{used === null ? "" : since(used, now)}</span>
                 </button>
                 <span class="actions">{@render moreButton(project.path)}</span>
@@ -3575,7 +3609,7 @@
       </button>
       {#if waitsOpen}
         {#each alone as one (one.session.token)}
-          <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+          <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
             {@render awayRow(null, one.session)}
           </div>
         {/each}
@@ -4081,6 +4115,13 @@
   .project-row {
     padding-top: calc(var(--row-pad-y) + 2px);
     gap: 7px;
+  }
+
+  /* A project nothing reaches is told, not pressed. */
+  .project-row.leftover,
+  .project-row.leftover:hover {
+    background: none;
+    cursor: default;
   }
 
   /* The account a project runs under, in the header's quieter hand. */

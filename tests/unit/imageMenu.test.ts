@@ -84,8 +84,8 @@ describe("the image menu", () => {
 
   it("shows a file here but not one on another machine", async () => {
     expect(onThisMachine("/p/a.png")).toBe(true);
-    expect(onThisMachine("ssh://me@host/p/a.png")).toBe(false);
-    await revealImage("ssh://me@host/p/a.png");
+    expect(onThisMachine("chord://host/p/a.png")).toBe(false);
+    await revealImage("chord://host/p/a.png");
     expect(calls).toEqual([]);
     await revealImage("/p/a.png");
     expect(calls).toEqual([["reveal", "/p/a.png"]]);

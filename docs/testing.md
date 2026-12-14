@@ -243,11 +243,10 @@ the run and out again after. When the debugger does not come up, the harness
 reports what the app did and what WebView2 is doing, since the log is all a
 runner leaves.
 
-The remote road is covered twice: the driver tier opens its repository as
-`ssh://test/…` with the daemon standing in for ssh, and a test that runs only
-when asked walks the real road against `sshd` on the local machine. See
-[remote](remote.md). What runs on which machines in CI is in
-[CI and releases](release.md).
+The driver tier opens its repository as `chord://test/…` with the daemon
+standing in for the machine at the far end of the relay. See
+[remote](remote.md#trying-it-without-a-second-machine). What runs on which
+machines in CI is in [CI and releases](release.md).
 
 The daemon that outlives its connection is tested through `serve` with the
 real binary, each test with a daemon of its own in a scratch home, stopped
@@ -300,6 +299,58 @@ Chord's conversations need](integrated.md#versions) once a newer `agy` passes.
 turn of the real `agy` through the driver and closes it, with every line held
 to the schema. It is ignored too, and is run alone with
 `cargo test -p chord-core --lib real_agy -- --ignored`.
+
+## Secrets against real programs
+
+The tests of [secrets](reference/sessions.md#secrets) run on stand-ins for
+the programs that use them. Two checks run the real ones, and neither runs in
+CI or in an ordinary run.
+
+The first logs in with the real `ssh` client through a `secret_run` with
+`askpass`, against a throwaway `sshd` in a container on localhost:
+
+```
+CHORD_REAL_SSH=1 cargo test -p chord-core --test secret_askpass real_openssh
+```
+
+Without `CHORD_REAL_SSH` it passes without doing anything. It needs `podman`
+running, or the program `CHORD_CONTAINER` names, such as `docker`, and it
+pulls a small Alpine image and installs OpenSSH in it, so it needs the
+network. The container's only user has a password made for the run, and the
+container is removed when the test ends. `ssh` is kept off the user's own
+configuration, keys, agent and known hosts. The test checks that the login is
+refused with no password, that `ssh` asks the askpass helper once, with a
+password prompt, and logs in, that `sshd` accepted a password, and that the
+password is neither in the command's environment nor in what the agent gets.
+
+The second, the canary check, runs Claude Code, Codex and Antigravity CLI
+signed in with the maintainer's own logins, one short turn each, and is run
+before a release:
+
+```
+cargo test -p chord-core --test secret_canary -- --ignored --nocapture --test-threads=1
+```
+
+`CHORD_CANARY_HARNESSES` picks some of `claude-code`, `codex` and
+`antigravity`, comma-separated. The core runs with its own folder under the
+temp folder and the user's own home, so each harness runs under its own login
+and `agy` under the user's home as it is. Claude Code gets Haiku and Codex low
+effort; `CHORD_CANARY_CLAUDE_MODEL`, `CHORD_CANARY_CODEX_MODEL` and
+`CHORD_CANARY_AGY_MODEL` choose others. For each harness it starts a
+session, has the agent ask for a secret and use it with `secret_run`, gives
+the ask a value made for the run, and allows the agent's tool calls. It then
+searches every file changed during the run, under the core's folder, the
+user's Chord folder, the harness's own folder and the temp folders, for the
+value as it is, in base64, in hex and reversed. While the ask is open it
+checks that the tool server that asked descends from the harness the core
+started, that the harness runs under the user's own home, and that a call on the core's channel from a process under no
+harness, naming that session, is refused. The value is never printed. Each
+harness ends PASS or FAIL with what it found.
+
+`agy` takes tool servers only from its configuration, so the check names its
+own build's server in the scratch project's `.agents` folder, as `chord-dev`,
+and leaves `~/.gemini` as it is. The trust the check gives each harness for
+the scratch folder stays in the harness's own configuration.
 
 ## The placement probe
 

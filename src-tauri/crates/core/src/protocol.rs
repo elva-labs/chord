@@ -105,18 +105,19 @@ const STOP_ALL_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 /// changes shape or goes, never when one is added.
 pub const PROTOCOL: u32 = 1;
 
-/// The oldest protocol this build still speaks, so that a peer a release
-/// behind still connects.
+/// The oldest protocol this build still speaks, so that a machine nobody
+/// has updated for a while still connects.
 pub const PROTOCOL_OLDEST: u32 = 1;
 
 const _: () = assert!(PROTOCOL_OLDEST <= PROTOCOL);
 
 /// The newest protocol each release spoke, oldest release first. Setting
 /// a release's version adds its row, and a test holds `PROTOCOL_OLDEST` to
-/// at most the last row's number, so an app and a daemon a release apart
-/// always connect. Releases up to `UNNUMBERED_LAST` have no protocol
+/// the rule of the release doc: until stable 1.0 a build speaks every
+/// number from the first row's on, and after that every number of the last
+/// four releases. Releases up to `UNNUMBERED_LAST` have no protocol
 /// numbers and no row.
-pub const RELEASES: &[(&str, u32)] = &[("1.0.0-beta.21", 1)];
+pub const RELEASES: &[(&str, u32)] = &[("1.0.0-beta.21", 1), ("1.0.0-beta.22", 1)];
 
 /// The last release from before protocol numbers, which knows no `hello`.
 pub const UNNUMBERED_LAST: &str = "1.0.0-beta.20";
@@ -263,6 +264,10 @@ struct SpawnParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// The harness's own agent the session runs as, by name, for a harness
+    /// that runs its agents as themselves.
+    #[serde(default)]
+    harness_agent: Option<String>,
     cols: u16,
     rows: u16,
     /// What the window says of the terminal, for a window that did not
@@ -317,6 +322,10 @@ struct IntegratedStartParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// The harness's own agent the session runs as, by name, for a harness
+    /// that runs its agents as themselves.
+    #[serde(default)]
+    harness_agent: Option<String>,
     /// The team a lead is started with, by name.
     #[serde(default)]
     team: Option<String>,
@@ -1156,6 +1165,7 @@ fn run(
                 p.starter.as_deref(),
                 p.made_worktree,
                 p.plugin_start.as_deref(),
+                p.harness_agent.as_deref(),
                 p.cols,
                 p.rows,
                 make_output,
@@ -1197,6 +1207,7 @@ fn run(
                 p.wrap_up_at,
                 p.account,
                 fork,
+                p.harness_agent.as_deref(),
             )?;
             core.started("integrated", &started.id, p.about);
             value(started)
@@ -2471,8 +2482,42 @@ mod tests {
         assert!(!unknown_method("bad parameters: missing field"));
     }
 
+    /// The number `PROTOCOL_OLDEST` may not pass in a release that comes
+    /// after `before`: the first release's until one of them is stable, and
+    /// then the number of the fourth last.
+    fn oldest_to_speak(before: &[(&str, u32)]) -> Option<u32> {
+        let stable = before
+            .iter()
+            .any(|(release, _)| !crate::version::precedes(release, "1.0.0"));
+        let from = if stable {
+            before.len().saturating_sub(4)
+        } else {
+            0
+        };
+        before.get(from).map(|(_, newest)| *newest)
+    }
+
     #[test]
-    fn each_release_speaks_the_protocol_of_the_one_before() {
+    fn every_number_is_spoken_until_stable_and_then_the_last_four_releases() {
+        let betas = [
+            ("1.0.0-beta.21", 1),
+            ("1.0.0-beta.22", 2),
+            ("1.0.0-beta.23", 3),
+            ("1.0.0-beta.24", 4),
+            ("1.0.0-beta.25", 5),
+        ];
+        assert_eq!(oldest_to_speak(&betas), Some(1));
+        let mut after = betas.to_vec();
+        after.push(("1.0.0", 6));
+        assert_eq!(oldest_to_speak(&after), Some(3));
+        after.push(("1.1.0-beta.1", 7));
+        assert_eq!(oldest_to_speak(&after), Some(4));
+        assert_eq!(oldest_to_speak(&[("1.0.0", 2)]), Some(2));
+        assert_eq!(oldest_to_speak(&[]), None);
+    }
+
+    #[test]
+    fn this_build_speaks_the_protocols_of_the_releases_before_it() {
         use crate::version::precedes;
         let ours = env!("CARGO_PKG_VERSION");
         for pair in RELEASES.windows(2) {
@@ -2488,9 +2533,15 @@ mod tests {
         if let Some((release, newest)) = RELEASES.last() {
             assert!(precedes(UNNUMBERED_LAST, release));
             assert!(!precedes(ours, release), "{release} is ahead of {ours}");
+            let before: Vec<_> = RELEASES
+                .iter()
+                .copied()
+                .filter(|(release, _)| *release != ours)
+                .collect();
+            let oldest = oldest_to_speak(&before).unwrap_or(*newest);
             assert!(
-                PROTOCOL_OLDEST <= *newest,
-                "{release} speaks at most protocol {newest}, so PROTOCOL_OLDEST cannot pass it"
+                PROTOCOL_OLDEST <= oldest,
+                "a release before {ours} speaks at most protocol {oldest}, so PROTOCOL_OLDEST cannot pass it"
             );
             assert!(
                 PROTOCOL >= *newest,

@@ -5,13 +5,12 @@
    * why. Then the account's other machines through the relay, by name,
    * each online, asleep, offline or not letting itself be opened, greyed
    * when it cannot be; a project here on a machine no longer in the
-   * account; and every paired machine and ssh host a project is on. Each
-   * row has its dot, how it is reached, the Chord it runs, what runs
-   * there, and where its Chord stands against this app. What needs doing
-   * opens under its row: Restart for an update waiting, the command to
-   * run there for a machine too old, with Update there for one through the
-   * account, which asks first, and Try again. The last row opens the
-   * Remote dialog.
+   * account; and, while the relay is away, the machines projects here are
+   * on. Each row has its dot, how it is reached, the Chord it runs, what
+   * runs there, and where its Chord stands against this app. What needs
+   * doing opens under its row: Restart for an update waiting, the command
+   * to run there for a machine too old, with Update there, which asks
+   * first, and Try again. The last row opens the machine picker.
    *
    * At the foot, signed in to the account, this machine: the switch that
    * lets the account's other machines open it, which asks first in the
@@ -20,14 +19,14 @@
    * each with Disconnect.
    */
   import { onMount } from "svelte";
-  import { core, type RelayMachine, type RemoteHosts } from "$lib/core";
+  import { core, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
   import { chordAccount, loadMachines, openSetUp, seenWords } from "$lib/chordAccount.svelte";
   import { machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
-  import { CHORD, isRelayHost } from "$lib/remotePath";
-  import { lookAgain, platformWord, relay } from "$lib/relay.svelte";
+  import { CHORD } from "$lib/remotePath";
+  import { lookAgain, platformWord, relay, standingWords } from "$lib/relay.svelte";
   import {
     attachedLine,
     attachedName,
@@ -44,14 +43,9 @@
   import Switch from "$lib/components/Switch.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
 
-  let hosts = $state<RemoteHosts>({ configured: [], saved: [] });
   onMount(() => {
     // This machine's name in the account, for the group at the foot.
     if (chordAccount.overview.signedIn && chordAccount.machines === null) void loadMachines();
-    core()
-      .remoteHosts()
-      .then((answer) => (hosts = answer))
-      .catch(() => {});
   });
 
   let now = $state(Date.now());
@@ -62,8 +56,6 @@
 
   let signedIn = $derived(chordAccount.overview.signedIn);
   let connectedRelay = $derived(relay.standing.state === "connected");
-
-  let paired = $derived(new Set(hosts.saved.map((saved) => saved.target)));
 
   /** The host each machine through the relay is reached as, where it said
       which machine it is. */
@@ -80,7 +72,7 @@
       ? Array.from(
           workspace.open.reduce((by, project) => {
             const host = hostOf(project.path);
-            if (host === null || !isRelayHost(host) || relayHosts.has(host)) return by;
+            if (host === null || relayHosts.has(host)) return by;
             by.set(host, [...(by.get(host) ?? []), project.path]);
             return by;
           }, new Map<string, string[]>()),
@@ -88,18 +80,13 @@
       : [],
   );
 
-  /** The hosts the projects are on, then the other paired machines, once
-      each, but those the relay rows above already show. */
+  /** The hosts the projects are on, once each, while the relay is not
+      connected and so lists none above. */
   let listed = $derived(
-    Array.from(
-      new Set([
-        ...workspace.open.map((project) => hostOf(project.path)).filter((host) => host !== null),
-        ...hosts.saved.map((saved) => saved.target),
-      ]),
-    ).filter((host) => !(connectedRelay && isRelayHost(host))),
+    connectedRelay
+      ? []
+      : Array.from(new Set(workspace.open.map((project) => hostOf(project.path)).filter((host) => host !== null))),
   );
-
-  let ssh = $derived(listed.some((host) => !isRelayHost(host)));
 
   /** Connected: this run heard its daemon, which took the hello, and the
       connection is up. */
@@ -108,18 +95,13 @@
     return heard !== undefined && heard.refused === null && reconnect.hosts[host] === undefined && !restartingOn(host);
   }
 
-  function how(host: string): string {
-    if (isRelayHost(host)) return "through your account";
-    return paired.has(host) ? "paired" : "ssh";
-  }
-
   function line(host: string): string {
     const heard = machines.heard[host];
     if (connected(host)) {
       const runs = whatRuns(host);
-      return ["Connected", how(host), `Chord ${heard!.version}`, ...(runs === null ? [] : [runs])].join(" · ");
+      return ["Connected", "through your account", `Chord ${heard!.version}`, ...(runs === null ? [] : [runs])].join(" · ");
     }
-    const lead = isRelayHost(host) ? "Through your account" : paired.has(host) ? "Paired" : "ssh";
+    const lead = "Through your account";
     if (heard !== undefined) {
       const blocked = blockedOn(host);
       const keeps = (blocked === "restart" || blocked === "update") && whatRuns(host) !== null;
@@ -223,44 +205,7 @@
       Homebrew put it there, it says to run Homebrew's instead. */
   const RELAY_UPDATE: UpdateLine[] = [{ label: null, command: "chord-remote update" }];
 
-  /** The head's word and line, by where the relay stands. */
-  let head = $derived.by((): { word: string; line: string; tone: "bad" | null } => {
-    const who = chordAccount.overview.login;
-    const detail = relay.standing.detail?.trim() ?? "";
-    switch (relay.standing.state) {
-      case "connected":
-        return {
-          word: "On",
-          line: `${who === null ? "Signed in" : `Signed in as ${who}`}. Each machine signed in to it is listed here, with whether it lets others open it.`,
-          tone: null,
-        };
-      case "signed_out":
-        return {
-          word: "Off",
-          line: "Sign in to your Chord account here to open your other machines through it.",
-          tone: null,
-        };
-      case "off":
-        return { word: "Off", line: "Opening machines through the account is not on for your account yet.", tone: null };
-      case "blocked":
-        return {
-          word: "Paused",
-          line: "Opening machines through the account is paused for your account." + (detail === "" ? "" : ` ${detail}`),
-          tone: "bad",
-        };
-      case "upgrade":
-        return { word: "Update Chord", line: "This app is too old to open machines through your account.", tone: "bad" };
-      case "unavailable":
-      case "waiting":
-        return {
-          word: "Not reached",
-          line: "Chord's relay can't be reached now; it is tried again." + (detail === "" ? "" : ` ${detail}`),
-          tone: null,
-        };
-      default:
-        return { word: "Connecting", line: "Reaching Chord's relay for your account.", tone: null };
-    }
-  });
+  let head = $derived(standingWords(chordAccount.overview.login));
 
   /** The machine through the account whose Update there is being asked,
       the one updating, and what came of each, by device. */
@@ -318,7 +263,7 @@
 <section data-testid="settings-machines">
   <p class="s-lede">
     The machines in your Chord account, opened through it end to end encrypted: Chord's relay passes what they say and
-    cannot read it.{#if ssh}{" "}Machines paired with a token or reached over your ssh are listed too.{/if}{#if machines.app !== null}{` This app is Chord ${machines.app}.`}{/if}
+    cannot read it.{#if machines.app !== null}{` This app is Chord ${machines.app}.`}{/if}
   </p>
 
   <div class="s-grp">

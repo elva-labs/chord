@@ -73,7 +73,7 @@ import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
 import { beganHere, heldBefore, startsFromHere, takenUpOf } from "$lib/teamSwitch.svelte";
 import { setAgentsOn, switches } from "$lib/switches.svelte";
-import { forgetAgentRow, keepLastAgent, lastAgent } from "$lib/sessionAgents.svelte";
+import { forgetAgentRow, keepLastAgent, lastAgent, resetSessionAgents, startAs } from "$lib/sessionAgents.svelte";
 import {
   agentNamed,
   byKey,
@@ -2362,11 +2362,11 @@ describe("the account's limits", () => {
   });
 
   it("are kept apart for a session on another machine", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const session = create(remote, null, "claude-code", null, null, null, "Work", undefined, "integrated");
     await launch(session.key);
     fake.limits(handleOf(session.key)!, [{ kind: "weekly", percent: 70 }]);
-    expect(limitsOf("ada@build", "claude-code", "Work")?.windows[0].kind).toBe("weekly");
+    expect(limitsOf("chord://build", "claude-code", "Work")?.windows[0].kind).toBe("weekly");
     expect(limitsOf(null, "claude-code", "Work")).toBeNull();
   });
 
@@ -2696,10 +2696,10 @@ describe("the model a session runs on", () => {
   });
 
   it("keeps the models a Codex session on another machine lists under that machine", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const session = create(remote, null, "codex", null, null, null, null, undefined, "integrated");
     await launch(session.key);
-    expect(catalogOf("codex", "ada@build", null)?.length).toBeGreaterThan(0);
+    expect(catalogOf("codex", "chord://build", null)?.length).toBeGreaterThan(0);
     expect(catalogOf("codex", null, null)).toBeNull();
   });
 
@@ -2954,7 +2954,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     seam.integratedSnapshot = async () => {
       throw "Reconnecting to lab.";
     };
-    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    const row = reopened("chord://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
     expect(await reattach(row.key, before.handle)).toBe("failed");
     expect(handleOf(row.key)).toBeNull();
     expect(keptHandle(row.key)).toBe(before.handle);
@@ -2966,7 +2966,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     expect(keptHandle(row.key)).toBe(before.handle);
     // The machine is back: the session it ran all along is the row's.
     seam.integratedSnapshot = snapshot;
-    retakeConversations("lab");
+    retakeConversations("chord://lab");
     await vi.waitFor(() => expect(handleOf(row.key)).toBe(before.handle));
     expect(byKey(row.key)!.status).toBe("running");
     expect(keptHandle(row.key)).toBeNull();
@@ -2982,7 +2982,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     seam.integratedSnapshot = async () => {
       throw "Reconnecting to lab.";
     };
-    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    const row = reopened("chord://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
     expect(await reattach(row.key, "int-9")).toBe("failed");
     seam.integratedSnapshot = snapshot;
     const startsBefore = fake.calls.filter((call) => call.method === "start").length;
@@ -5282,18 +5282,18 @@ describe("a started Claude Code conversation whose context reached its figure", 
   });
 
   it("tells a run on another machine the figure itself until that machine's core says what a run was told", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const starter = create(PROJECT, "conversation-0", "claude-code", null, null, null, null, undefined, "terminal");
     startedTerminal(starter.key, "pty-7", "conversation-0");
     const row = create(remote, null, "claude-code", null, null, null, null, undefined, "integrated");
     conductor.startedBy[row.key] = byKey(starter.key)!.token;
-    expect(backstopsOn("ada@build")).toBe(false);
+    expect(backstopsOn("chord://build")).toBe(false);
     expect(compactsAt(byKey(row.key)!)).toBe(300_000);
     await launch(row.key);
     expect(starts().at(-1)!.options.compactAt).toBe(300_000);
     expect(starts().at(-1)!.options.wrapUpAt).toBeUndefined();
     // Its core said, so the next start there is told the figure above.
-    expect(backstopsOn("ada@build")).toBe(true);
+    expect(backstopsOn("chord://build")).toBe(true);
     expect(compactsAt(byKey(row.key)!)).toBe(400_000);
     send(row.key, "first", [], "Starter");
     await settled();
@@ -5724,14 +5724,18 @@ describe("a team's lead", () => {
     const { id } = byKey(key)!;
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     core.runEnd = async () => true;
-    // The line is laid by its time among what was said, and one made in
+    // A line is laid by its time among what was said, and one made in
     // the same millisecond as the message before it would stand above it.
-    const said = Date.now();
-    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(said));
+    const nextMillisecond = async () => {
+      const said = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(said));
+    };
+    await nextMillisecond();
     await leadFromHere(key, "Quick fix");
     send(key, "Plan it");
     fake.turn(handleOf(key)!, "Planned.");
     await settled();
+    await nextMillisecond();
     await leadFromHere(key, null);
     expect(handle).not.toBe(handleOf(key));
     const before = conversationOf(key).entries.map((entry) => (entry.kind === "team" ? entry.text : entry.kind));
@@ -5895,5 +5899,86 @@ describe("the line a continued session is told", () => {
     expect(lineFor(token)).toBe("MOVED HERE");
     send(row.key, "again");
     expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nagain");
+  });
+});
+
+describe("an installed agent that runs as itself", () => {
+  // The fake gives each conversation the same id, by which a pick is kept.
+  beforeEach(() => resetSessionAgents());
+
+  const starts = () =>
+    fake.calls.filter((call) => call.method === "start") as unknown as { options: Record<string, unknown>; id: string }[];
+  const sends = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string }[];
+  const fixer = (harness: HarnessId) => ({
+    key: "antigravity:Fixer",
+    kind: "installed" as const,
+    title: "Fixer",
+    firstLine: "Fixes bugs.",
+    text: "Fixes bugs.\n\nYou fix them.",
+    model: null,
+    effort: null,
+    readsOnly: false,
+    harness,
+    runsAs: "Fixer",
+    ownModel: { harness, model: "gemini-4-neon" },
+  });
+
+  it("starts the run as the agent before anything is said, and tells it nothing", async () => {
+    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    expect(starts()[0].options.harnessAgent).toBeUndefined();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await vi.waitFor(() => expect(starts()).toHaveLength(2));
+    expect(starts()[1].options.harnessAgent).toBe("Fixer");
+    await settled();
+    send(session.key, "The cache is stale");
+    await settled();
+    expect(sends().at(-1)).toMatchObject({ id: handleOf(session.key), text: "The cache is stale" });
+    expect(fake.calls.some((call) => call.method === "configure" && "model" in call.settings)).toBe(false);
+  });
+
+  it("starts a run partway through again as a resume as the agent, before the next message", async () => {
+    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    const handle = handleOf(session.key)!;
+    send(session.key, "first");
+    fake.turn(handle, "done");
+    await settled();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await settled();
+    expect(starts()).toHaveLength(1);
+    send(session.key, "next");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1].options).toMatchObject({ session: byKey(session.key)!.id, harnessAgent: "Fixer" });
+    expect(sends().at(-1)!.id).not.toBe(handle);
+    const notes = conversationOf(session.key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
+    expect(notes).toContain('Antigravity CLI started again on this conversation as its agent "Fixer".');
+    // Once started as it, the run is the agent's: no further start.
+    fake.turn(handleOf(session.key)!, "ok");
+    await settled();
+    send(session.key, "and again");
+    await settled();
+    expect(starts()).toHaveLength(2);
+  });
+
+  it("starts a terminal of its harness as the agent", async () => {
+    const row = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "terminal");
+    startAs(row.key, fixer("antigravity" as HarnessId), null);
+    await launchTerminal(row.key, 80, 24, () => {});
+    expect(pty.spawned.at(-1)).toMatchObject({ agent: "antigravity", harnessAgent: "Fixer" });
+    const plain = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "terminal");
+    await launchTerminal(plain.key, 80, 24, () => {});
+    expect((pty.spawned.at(-1) as { harnessAgent?: string }).harnessAgent).toBeUndefined();
+  });
+
+  it("is told to a session on another harness as any other agent is", async () => {
+    const { session } = await started();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await settled();
+    expect(starts()).toHaveLength(1);
+    send(session.key, "The cache is stale");
+    await settled();
+    expect(sends().at(-1)!.text).toMatch(/^From Chord, not the user: from this message on, work as the agent "Fixer"/);
   });
 });

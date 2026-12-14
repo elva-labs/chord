@@ -346,6 +346,17 @@ test("rings a switch outside its box, on or off, in both looks and themes", asyn
 });
 
 test("walks a dialog's own buttons round its ends", async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "fake.relay",
+      JSON.stringify({
+        relay: { state: "connected" },
+        machines: [
+          { device: "d-lab", machine: "m-lab", name: "lab", platform: "linux", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: 0 },
+        ],
+      }),
+    ),
+  );
   await open(page);
   await page.getByTestId("earlier-fold").click();
   await expect(page.getByTestId("resume-filter")).toBeFocused();
@@ -359,12 +370,10 @@ test("walks a dialog's own buttons round its ends", async ({ page }) => {
   await page.getByTestId("sessions-nav").focus();
   await page.getByTestId("sessions-menu").click();
   await page.getByTestId("open-remote").click();
-  await expect(page.getByTestId("remote-token")).toBeFocused();
-  expect(await walk(page, "Tab", 5)).toEqual(["remote-pair", "remote-host", "remote-connect", "remote-close", "remote-token"]);
-  expect(await walk(page, "Shift+Tab", 2)).toEqual(["remote-close", "remote-connect"]);
-  // Connecting puts the folders in place of the fields, with the keyboard.
-  await page.getByTestId("remote-host").fill("lab");
-  await page.getByTestId("remote-connect").focus();
+  await expect(page.getByTestId("relay-machine")).toBeFocused();
+  expect(await walk(page, "Tab", 2)).toEqual(["remote-close", "relay-machine"]);
+  expect(await walk(page, "Shift+Tab", 2)).toEqual(["remote-close", "relay-machine"]);
+  // Opening a machine puts its folders in place of the list, with the keyboard.
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("remote-dir").first()).toBeFocused();
   await expect.poll(() => ringed(page)).toBe(true);

@@ -729,6 +729,10 @@ pub struct StartCtx<'a> {
     /// session to be told to wrap up its turn and go on from its notes.
     /// None for a terminal session.
     pub wrap_up_at: Option<u64>,
+    /// The harness's own agent the session runs as, by the name the
+    /// harness takes, as [`crate::agents::Agents::runs`] gave it. None for
+    /// the harness's default agent.
+    pub agent: Option<&'a str>,
 }
 
 /// What is known of a terminal start once its tool server is, which a
@@ -1683,18 +1687,20 @@ fn with_prompt<'a>(ctx: &LaunchCtx<'a>, mut args: Vec<&'a str>) -> Vec<&'a str> 
 
 pub struct ClaudeCode;
 
-/// A mode with no description, kept under its own id where it is kept.
-pub(crate) const fn plain_mode(
+/// A mode kept under its own id where it is kept, with a line on what it
+/// lets a session do.
+pub(crate) const fn said_mode(
     id: &'static str,
     label: &'static str,
     standing: u8,
     startable: bool,
     kept: bool,
+    description: &'static str,
 ) -> PermissionMode {
     PermissionMode {
         id: Cow::Borrowed(id),
         label: Cow::Borrowed(label),
-        description: None,
+        description: Some(Cow::Borrowed(description)),
         standing,
         startable,
         kept,
@@ -2102,9 +2108,16 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
             description: None,
             stored_as: None,
         },
-        plain_mode("auto_edit", "Auto edit", 2, true, true),
-        plain_mode("plan", "Plan", 0, true, false),
-        plain_mode("yolo", "YOLO", 5, false, false),
+        said_mode(
+            "auto_edit",
+            "Auto edit",
+            2,
+            true,
+            true,
+            "Edits files without asking",
+        ),
+        said_mode("plan", "Plan", 0, true, false, "Changes nothing"),
+        said_mode("yolo", "YOLO", 5, false, false, "Asks nothing"),
     ]),
 };
 
@@ -4783,6 +4796,7 @@ mod tests {
                     profile: None,
                     afresh: false,
                     wrap_up_at: Some(180_000),
+                    agent: None,
                 })
                 .unwrap()
         };

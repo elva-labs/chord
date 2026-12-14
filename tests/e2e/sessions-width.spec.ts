@@ -10,7 +10,7 @@ import { PROJECT, installFakeCore } from "./fake";
 const SESSIONS = "section[data-pane='sessions']";
 const AGENT = "section[data-pane='agent']";
 const CHANGES = "section[data-pane='changes']";
-const REMOTE = "ssh://lab/srv/remote";
+const REMOTE = "chord://lab/srv/remote";
 
 async function open(page: Page, look: string, appearance: string, width: number) {
   await page.setViewportSize({ width, height: 800 });

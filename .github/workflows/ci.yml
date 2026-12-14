@@ -1,15 +1,21 @@
 name: CI
 
-# Every push and pull request runs the frontend and the real app on Linux,
-# the core on Linux and macOS (and on Windows, split over two runners,
-# outside pull requests, which run only its lint there), and builds the
-# remote daemon against musl. The real app's Windows job takes far longer,
+# The merge queue runs the frontend and the real app on Linux, the core on
+# Linux and macOS and on Windows (split over two runners), and builds the
+# remote daemon against musl. A pull request runs a lighter set: the same
+# checks and the core's tests on Linux, and on macOS and Windows only the
+# lint, so what only those platforms reject still fails on the pull request.
+# The core's tests on macOS and Windows and the real app on Linux run in the
+# queue and the release only. The real app's Windows job takes far longer,
 # so it runs when the release workflow calls this one before it builds,
 # where a failure blocks the release, or on request from the Actions tab.
 # Pull requests merge through the merge queue, which runs this on each
 # group before it lands on main; "CI passed" is the one check the queue
 # requires. A pull request skips the jobs its changed files cannot affect;
-# the queue, main and the release run all of them.
+# the queue and the release run all of them. A push to main runs no tests,
+# as the queue has tested that exact commit: it builds what the jobs build
+# and saves the caches that pull requests and the queue restore, since a
+# cache saved on a queue branch is not readable from any other branch.
 # A pull request that adds or changes tests also runs those tests many
 # times over under load; the queue does not.
 on:
@@ -31,6 +37,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep the line numbers in backtraces and leave out the
+  # variable and type information nothing in CI reads.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Whether the real app's Windows job runs this time: yes when asked, and
@@ -39,6 +48,7 @@ jobs:
   # files touch, so the jobs they cannot affect are skipped; every other
   # event, the merge queue and the release among them, runs everything. It
   # also names the tests a pull request adds or changes, for the stress jobs.
+  # A push to main is a warming run, and the jobs read that from here.
   gate:
     name: Gate
     runs-on: ubuntu-24.04
@@ -48,6 +58,7 @@ jobs:
       pull-requests: read
     outputs:
       other: ${{ steps.decide.outputs.other }}
+      warm: ${{ steps.decide.outputs.warm }}
       rust: ${{ steps.areas.outputs.rust }}
       frontend: ${{ steps.areas.outputs.frontend }}
       words: ${{ steps.areas.outputs.words }}
@@ -73,6 +84,14 @@ jobs:
           fi
           echo "other=$other" >> "$GITHUB_OUTPUT"
           echo "Real app on Windows: $other"
+          # The release calls this from a tag push, which tests everything.
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            warm=true
+          else
+            warm=false
+          fi
+          echo "warm=$warm" >> "$GITHUB_OUTPUT"
+          echo "Warming run, builds and caches without tests: $warm"
       - id: areas
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,13 +115,15 @@ jobs:
 
   # The organisation's signing secrets must reach this repository: a release
   # is signed or it is not made, and a grant lost on the organisation side
-  # shows here on the next push instead of at the next tag. Pull requests
-  # from forks never see secrets, so this does not run for pull requests.
+  # shows here on the next merge instead of at the next tag. Pull requests
+  # from forks never see secrets, so this does not run for pull requests,
+  # nor for a push to main, whose commit the queue has checked.
   signing:
     name: Signing secrets
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: github.event_name != 'pull_request'
+    needs: gate
+    if: github.event_name != 'pull_request' && needs.gate.outputs.warm != 'true'
     steps:
       - env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
@@ -123,6 +144,7 @@ jobs:
 
   # The frontend as a user meets it: types, stores, and the whole app in a
   # real browser against a fake core. Platform-independent, so one runner.
+  # A warming run installs the packages only, which saves the npm cache.
   frontend:
     name: Frontend
     runs-on: ubuntu-24.04
@@ -136,8 +158,10 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - run: npm run check
-      - run: npm run test:unit
+      - if: needs.gate.outputs.warm != 'true'
+        run: npm run check
+      - if: needs.gate.outputs.warm != 'true'
+        run: npm run test:unit
 
   # Every line that still names the app by its earlier name has a reason
   # the script knows, so new text in the old name fails here. It reads text
@@ -148,7 +172,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: gate
-    if: needs.gate.outputs.words == 'true'
+    if: needs.gate.outputs.words == 'true' && needs.gate.outputs.warm != 'true'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -158,25 +182,33 @@ jobs:
       - run: npm ci
       - run: node scripts/chord-words.mjs --check
 
-  # The browser tests take a quarter of an hour on one runner, so they run
-  # as four parts side by side, each a share of the same suite. They run in
-  # the Playwright image, which carries the browsers and their system
-  # libraries, so nothing is fetched from an apt mirror. The image tag must
-  # equal the Playwright version package-lock.json resolves; the first step
-  # fails when they differ, so bump the tag with @playwright/test.
+  # The browser tests take most of an hour on one runner, so each browser
+  # project runs in parts side by side, each part a share of that project's
+  # tests on two workers. The counts give every part about the same time.
+  # They run in the Playwright image, which carries the browsers and their
+  # system libraries, so nothing is fetched from an apt mirror. The image
+  # tag must equal the Playwright version package-lock.json resolves; the
+  # first step fails when they differ, so bump the tag with
+  # @playwright/test. A warming run skips them, as they save no cache.
   browser:
-    name: Browser tests (${{ matrix.part }} of 4)
+    name: Browser tests (${{ matrix.project }} ${{ matrix.part }} of ${{ matrix.of }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     needs: gate
-    if: needs.gate.outputs.frontend == 'true'
+    if: needs.gate.outputs.frontend == 'true' && needs.gate.outputs.warm != 'true'
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble
       options: --init --ipc=host
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        include:
+          - { project: chromium, part: 1, of: 4 }
+          - { project: chromium, part: 2, of: 4 }
+          - { project: chromium, part: 3, of: 4 }
+          - { project: chromium, part: 4, of: 4 }
+          - { project: webkit, part: 1, of: 2 }
+          - { project: webkit, part: 2, of: 2 }
     steps:
       - uses: actions/checkout@v7
       - name: Image matches the locked Playwright version
@@ -192,18 +224,22 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - run: npm run test:e2e -- --shard=${{ matrix.part }}/4
+      - run: npm run test:e2e -- --project=${{ matrix.project }} --shard=${{ matrix.part }}/${{ matrix.of }}
         env:
           CI: true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: playwright-report-${{ matrix.part }}
+          name: playwright-report-${{ matrix.project }}-${{ matrix.part }}
           path: playwright-report
           retention-days: 7
 
   # The core on Linux and macOS: formatted, lint-clean, and its own tests
-  # green. Nothing here needs a display. Windows has its own job below.
+  # green. Nothing here needs a display. Windows has its own job below. A
+  # pull request runs the tests on Linux only; on macOS it stops after the
+  # lint, and the merge queue and the release run the tests there too.
+  # A warming run lints and builds the tests without running them, so the
+  # cache it saves holds what both the lint and the test build need.
   core:
     name: Core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -232,16 +268,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - run: cargo fmt --all --check
+      - if: needs.gate.outputs.warm != 'true'
+        run: cargo fmt --all --check
         working-directory: src-tauri
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
-      - uses: taiki-e/install-action@v2
+      - if: github.event_name != 'pull_request' || runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       # Each test runs in its own process under a time limit, so a hung test
       # is killed and named in the log and does not run the job to its timeout.
-      - run: cargo nextest run --workspace --profile ci
+      - if: needs.gate.outputs.warm != 'true' && (github.event_name != 'pull_request' || runner.os == 'Linux')
+        run: cargo nextest run --workspace --profile ci
+        working-directory: src-tauri
+      - if: needs.gate.outputs.warm == 'true'
+        run: cargo nextest run --workspace --profile ci --no-run
         working-directory: src-tauri
 
   # The core on Windows. Its tests take about twenty minutes of a four-core
@@ -249,9 +291,11 @@ jobs:
   # build the tests and run half of them, as nextest splits them by a hash
   # of each test's name. The format check and the lint run on the first
   # half's runner only; the lint is here for the code built only for
-  # Windows. A pull request does not run this; the merge queue, main and
-  # the release do, so main never takes a change Windows has not passed.
-  # Both halves restore the same cache and only the first saves it.
+  # Windows. A pull request does not run this; the merge queue and the
+  # release do, so main never takes a change Windows has not passed. Both
+  # halves restore the same cache and only the first saves it. A warming
+  # run on main is the first half alone, building the tests without running
+  # them, which saves the cache the pull requests' Windows lint reads.
   core-windows:
     name: Core (windows-latest, ${{ matrix.part }} of 2)
     runs-on: windows-latest
@@ -261,7 +305,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: ${{ fromJSON(needs.gate.outputs.warm == 'true' && '[1]' || '[1, 2]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -272,7 +316,7 @@ jobs:
           workspaces: src-tauri
           shared-key: core
           save-if: ${{ matrix.part == 1 }}
-      - if: matrix.part == 1
+      - if: matrix.part == 1 && needs.gate.outputs.warm != 'true'
         run: cargo fmt --all --check
         working-directory: src-tauri
       - if: matrix.part == 1
@@ -281,7 +325,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --profile ci --partition hash:${{ matrix.part }}/2
+      - if: needs.gate.outputs.warm != 'true'
+        run: cargo nextest run --workspace --profile ci --partition hash:${{ matrix.part }}/2
+        working-directory: src-tauri
+      - if: needs.gate.outputs.warm == 'true'
+        run: cargo nextest run --workspace --profile ci --no-run
         working-directory: src-tauri
 
   # The lint alone on Windows for a pull request, so code or imports used
@@ -389,6 +437,28 @@ jobs:
             'npx vitest run' \
             'for run in $(seq 20); do echo "Run $run of 20"; npx vitest run $FILES || exit 1; done'
 
+  # The account-contract crate is its own workspace, so the steps above never
+  # build it. It runs when the Rust area does, which covers the crate and the
+  # wire dependency's pin. Its tests need DynamoDB Local and are ignored, so
+  # this builds them all, which catches a broken include or a wire change the
+  # crate no longer compiles against, and runs the ones that need nothing.
+  account-contract:
+    name: Account contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: gate
+    if: needs.gate.outputs.rust == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri/crates/account-contract
+      - run: cargo test --no-run
+        working-directory: src-tauri/crates/account-contract
+      - run: cargo test
+        working-directory: src-tauri/crates/account-contract
+
   # The remote daemon as the release builds it for Linux: against musl,
   # where the core leaves out what needs the operating system's keychain,
   # and whose C library lacks some calls glibc has. Built
@@ -419,13 +489,15 @@ jobs:
 
   # The real binary under WebKitGTK, driven over WebDriver: the pty, the
   # environment capture, git2 and the watcher, with fake agents on PATH.
-  # Linux is where the renderer differs most from the browser tier.
+  # Linux is where the renderer differs most from the browser tier. A pull
+  # request does not run it; the merge queue and the release do. A warming
+  # run builds the app and stops there, saving the caches.
   driver:
     name: Real app (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: gate
-    if: needs.gate.outputs.rust == 'true' || needs.gate.outputs.frontend == 'true'
+    if: github.event_name != 'pull_request' && (needs.gate.outputs.rust == 'true' || needs.gate.outputs.frontend == 'true')
     steps:
       - uses: actions/checkout@v7
       - name: Point apt at the Ubuntu archive
@@ -460,18 +532,22 @@ jobs:
       # libpam is opened at runtime, so the AppImage's bundler, which
       # follows the binary's needed libraries, never copies one in.
       - name: The binary does not link libpam
+        if: needs.gate.outputs.warm != 'true'
         run: |
           test -f src-tauri/target/debug/chord
           if readelf -d src-tauri/target/debug/chord | grep -i libpam; then
             echo "the binary links libpam, which the AppImage would then carry"
             exit 1
           fi
-      - run: scripts/driver.sh
+      - if: needs.gate.outputs.warm != 'true'
+        run: scripts/driver.sh
         env:
           CI: true
       - name: Photograph the window
+        if: needs.gate.outputs.warm != 'true'
         run: scripts/smoke.sh smoke.png
       - uses: actions/upload-artifact@v7
+        if: needs.gate.outputs.warm != 'true'
         with:
           name: smoke-linux
           path: smoke.png
@@ -513,22 +589,40 @@ jobs:
         env:
           CI: true
 
-  # The one check the merge queue and pull requests require: every job above
-  # passed, or was skipped by its own condition.
+  # The one check the merge queue and pull requests require. On a pull
+  # request every job above passed or was skipped by its own condition. In
+  # the merge queue, the release and a manual run, the jobs that always run
+  # there must have passed too: a skip would otherwise let the gate pass
+  # without them. The stress jobs and the Windows lint exist for pull
+  # requests, and the Windows app runs only when asked. On a push to main it
+  # says the warming builds succeeded and their caches are saved.
   passed:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, daemon, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, driver, driver-windows]
     if: always()
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          WARM: ${{ needs.gate.outputs.warm }}
+          OTHER: ${{ needs.gate.outputs.other }}
         run: |
-          echo "Results: $RESULTS"
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *) echo "::error::A job ended $result."; exit 1 ;;
-            esac
-          done
+          results=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS")
+          echo "$results"
+          failed=$(awk '$2 != "success" && $2 != "skipped" { print $1 " " $2 }' <<< "$results")
+          if [ -n "$failed" ]; then
+            echo "::error::Jobs that did not pass: $failed"
+            exit 1
+          fi
+          if [ "$EVENT" != "pull_request" ] && [ "$WARM" != "true" ]; then
+            required="gate signing frontend words browser core core-windows account-contract daemon driver"
+            [ "$OTHER" = "true" ] && required="$required driver-windows"
+            for job in $required; do
+              if ! grep -qx "$job success" <<< "$results"; then
+                echo "::error::$job must run here and did not pass."
+                exit 1
+              fi
+            done
+          fi
