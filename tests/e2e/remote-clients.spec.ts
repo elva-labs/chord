@@ -6,8 +6,8 @@ import { installFakeCore } from "./fake";
 // project open here shows as a row of its own; what studio does in a
 // session says so, quietly.
 
-const HOST = "lab";
-const PROJECT = `ssh://${HOST}/home/ada/dev/demo`;
+const HOST = "chord://lab";
+const PROJECT = `${HOST}/home/ada/dev/demo`;
 const STUDIO = { client: "c-studio", label: "studio" };
 
 type Fake = {
@@ -88,7 +88,7 @@ test.describe("a session another computer started", () => {
   });
 
   test("in a project not open here shows nowhere", async ({ page }) => {
-    await installFakeCore(page, { open: [`ssh://${HOST}/home/ada/dev/other`], settings: { integrated: ["claude-code"] } });
+    await installFakeCore(page, { open: [`${HOST}/home/ada/dev/other`], settings: { integrated: ["claude-code"] } });
     await page.goto("/");
     await studioStarts(page, "tok-studio");
     await expect(page.getByTestId("session-row")).toHaveCount(0);
@@ -225,7 +225,7 @@ test("names studio where a message is refused as studio takes the session back",
         __clients: (news: unknown) => void;
         __integrated: { send: () => void };
       };
-      w.__clients({ host: "lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
+      w.__clients({ host: "chord://lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
       w.__integrated.send = () => {
         throw new Error("the session is going back");
       };
@@ -248,7 +248,7 @@ test.describe("an agent's calls another computer carries out", () => {
           __conductRequest: (call: unknown) => void;
           __conductAsking: (news: unknown) => void;
         };
-        w.__clients({ host: "lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
+        w.__clients({ host: "chord://lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
         w.__conductRequest({
           id: "c-1",
           tool: "projects",
@@ -257,7 +257,7 @@ test.describe("an agent's calls another computer carries out", () => {
           session: "tok-studio",
           conductor: studio.client,
         });
-        w.__conductAsking({ id: "c-2", asking: true, conductor: studio.client, session: "tok-studio", host: "lab" });
+        w.__conductAsking({ id: "c-2", asking: true, conductor: studio.client, session: "tok-studio", host: "chord://lab" });
       },
       { project: PROJECT, studio: STUDIO },
     );
@@ -270,7 +270,7 @@ test.describe("an agent's calls another computer carries out", () => {
           asking: false,
           conductor: studio.client,
           session: "tok-studio",
-          host: "lab",
+          host: "chord://lab",
         }),
       { studio: STUDIO },
     );
@@ -317,7 +317,7 @@ test.describe("an agent's calls another computer carries out", () => {
           __conductRequest: (call: unknown) => void;
           __conductAsking: (news: unknown) => void;
         };
-        w.__clients({ host: "lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
+        w.__clients({ host: "chord://lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
         w.__conductRequest({
           id: "c-1",
           tool: "start",
@@ -326,7 +326,7 @@ test.describe("an agent's calls another computer carries out", () => {
           session: "tok-studio",
           conductor: studio.client,
         });
-        w.__conductAsking({ id: "c-1", asking: true, conductor: studio.client, session: "tok-studio", host: "lab" });
+        w.__conductAsking({ id: "c-1", asking: true, conductor: studio.client, session: "tok-studio", host: "chord://lab" });
       },
       { project: PROJECT, studio: STUDIO, args },
     );
@@ -340,7 +340,7 @@ test.describe("an agent's calls another computer carries out", () => {
           __startCall: unknown;
           __conductAsking: (news: unknown) => void;
         };
-        w.__conductAsking({ id: "c-1", asking: false, conductor: studio.client, session: "tok-studio", host: "lab" });
+        w.__conductAsking({ id: "c-1", asking: false, conductor: studio.client, session: "tok-studio", host: "chord://lab" });
         w.__integrated.finishTool(handle, w.__startCall, "Started session integrated-session-9 in demo.");
       },
       { handle, studio: STUDIO },

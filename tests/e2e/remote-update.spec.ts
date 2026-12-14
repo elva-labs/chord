@@ -8,8 +8,8 @@ import { dropped, installFakeCore, remoteCalls, startNew, tellDaemon, tellRemote
 // the machine on the newer build when asked, taking its conversations up
 // again after.
 
-const HOST = "lab";
-const PROJECT = `ssh://${HOST}/home/ada/dev/demo`;
+const HOST = "chord://lab";
+const PROJECT = `${HOST}/home/ada/dev/demo`;
 
 /** An integrated session in the remote project, on screen, with a
     message sent. */
@@ -21,6 +21,20 @@ async function conversation(page: Page, extra: Parameters<typeof installFakeCore
   await expect(page.getByTestId("composer-input")).toBeFocused();
   await page.getByTestId("composer-input").fill("Run the suite");
   await page.keyboard.press("Enter");
+}
+
+/** The account lists the machine with this Chord on it. */
+async function listed(page: Page, chordVersion: string, state: "online" | "update" = "online") {
+  await page.evaluate(
+    ([version, at]) =>
+      (window as unknown as { __setRelay: (read: unknown) => void }).__setRelay({
+        relay: { state: "connected" },
+        machines: [
+          { device: "d-lab", machine: "lab", name: "lab", platform: "linux", state: at, choosable: at === "online", chordVersion: version, lastSeen: 0 },
+        ],
+      }),
+    [chordVersion, state] as const,
+  );
 }
 
 const toast = (page: Page) => page.getByTestId("machine-toast");
@@ -70,11 +84,12 @@ test.describe("an update waiting on a machine", () => {
 
   test("In Settings opens the Remote machines tab with the machine's row and Restart", async ({ page }) => {
     await conversation(page);
+    await listed(page, "0.9.3");
     await tellDaemon(page, { host: HOST, version: "0.9.3", waiting: "0.9.4" });
     await page.getByTestId("machine-toast-settings").click();
     await expect(page.getByTestId("settings-heading")).toHaveText("Remote machines");
     const row = page.locator(`[data-testid='machine-row'][data-host='${HOST}']`);
-    await expect(row.getByTestId("machine-line")).toHaveText("Connected · ssh · Chord 0.9.3 · 1 session in demo");
+    await expect(row.getByTestId("machine-line")).toHaveText("Online · through your account · Linux · Chord 0.9.3 · 1 session in demo");
     await expect(row.getByTestId("machine-state")).toHaveText("Update waiting");
     await expect(row.getByTestId("machine-inset")).toContainText("Chord 0.9.4 is there.");
     await expect(row.getByTestId("machine-restart")).toBeVisible();
@@ -176,7 +191,7 @@ test.describe("a machine this app cannot use", () => {
     await expect(page.getByTestId("composer-input")).not.toHaveAttribute("readonly", "");
   });
 
-  test("too old with nothing newer: the command it was installed with, in the toast, and Show how opens it in Settings", async ({
+  test("too old with nothing newer: the command it was installed with, in the toast, and Show how opens its update in Settings", async ({
     page,
   }) => {
     await conversation(page);
@@ -187,11 +202,13 @@ test.describe("a machine this app cannot use", () => {
     await expect(toast(page).getByTestId("update-command")).toHaveText("brew upgrade chord-remote");
     await page.getByTestId("machine-toast-try").click();
     expect(await remoteCalls(page)).toEqual([`retry ${HOST}`]);
+    await listed(page, "0.8.2", "update");
     await page.getByTestId("blocked-show").click();
     await expect(page.getByTestId("settings-heading")).toHaveText("Remote machines");
     const row = page.locator(`[data-testid='machine-row'][data-host='${HOST}']`);
     await expect(row.getByTestId("machine-state")).toHaveText("Too old");
-    await expect(row.getByTestId("update-command")).toHaveText("brew upgrade chord-remote");
+    await expect(row.getByTestId("update-command")).toHaveText("chord-remote update");
+    await expect(row.getByTestId("machine-update")).toBeVisible();
   });
 
   test("newer than this app: the rows say Needs this app updated, with Try again in the toast", async ({ page }) => {
@@ -207,17 +224,14 @@ test.describe("a machine this app cannot use", () => {
 });
 
 test.describe("the Remote machines tab", () => {
-  test("lists the paired machines and the hosts projects are on, with what was last seen and a way to add one", async ({
+  test("lists a machine a project is on while the relay is away, with what was last seen and a way to open one", async ({
     page,
   }) => {
     await page.addInitScript(() => {
-      localStorage.setItem(
-        "fake.savedHosts",
-        JSON.stringify([{ name: "pi", host: "10.0.0.4", user: "ada", port: 22, target: "ada@pi" }]),
-      );
+      localStorage.setItem("fake.relay", JSON.stringify({ relay: { state: "waiting" }, machines: [] }));
       localStorage.setItem(
         "chord.machines.seen",
-        JSON.stringify({ "ada@pi": { version: "0.9.4", at: Date.now() - 3 * 86_400_000 } }),
+        JSON.stringify({ "chord://lab": { version: "0.9.4", at: Date.now() - 3 * 86_400_000 } }),
       );
     });
     await installFakeCore(page, { open: [PROJECT] });
@@ -227,30 +241,28 @@ test.describe("the Remote machines tab", () => {
     await page.getByTestId("settings-tab-machines").click();
     await expect(page.getByTestId("settings-machines")).toContainText("This app is Chord 1.0.0-test.");
     const rows = page.getByTestId("machine-row");
-    await expect(rows).toHaveCount(2);
-    await expect(rows.nth(1).getByTestId("machine-line")).toHaveText("Paired · last seen with Chord 0.9.4, 3 days ago");
-    await expect(rows.nth(1).getByTestId("machine-state")).toHaveText("Not connected");
-    await expect(rows.nth(0)).toContainText("lab");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.getByTestId("machine-line")).toHaveText("Through your account · last seen with Chord 0.9.4, 3 days ago");
+    await expect(rows.getByTestId("machine-state")).toHaveText("Not connected");
     await page.getByTestId("machine-add").click();
     await expect(page.getByTestId("settings")).toHaveCount(0);
     await expect(page.getByTestId("remote")).toBeVisible();
   });
 });
 
-test.describe("pairing with a machine whose Chord is too old", () => {
+test.describe("opening a machine whose Chord is too old", () => {
   test("shows both commands to run there, labelled, in place of the error, from a daemon too old to say how it was installed", async ({ page }) => {
     await installFakeCore(page, { open: [PROJECT] });
     await page.addInitScript(() => {
-      (window as unknown as { __pairTooOld: unknown }).__pairTooOld = { host: "ada@box", version: "0.8.2" };
+      (window as unknown as { __openTooOld: unknown }).__openTooOld = { version: "0.8.2" };
     });
     await page.goto("/");
     await page.getByTestId("sessions-menu").click();
     await page.getByTestId("open-remote").click();
     await expect(page.getByTestId("remote")).toBeVisible();
-    await page.getByTestId("remote-token").fill("awb1.old");
-    await page.getByTestId("remote-pair").click();
+    await page.getByTestId("relay-machine").click();
     const old = page.getByTestId("remote-too-old");
-    await expect(old).toContainText("box has Chord 0.8.2, too old for this app. Run this on box to update it, then Connect again:");
+    await expect(old).toContainText("lab has Chord 0.8.2, too old for this app. Run this on lab to update it, then pick it again:");
     await expect(old.getByTestId("update-command-label")).toHaveText(["With Homebrew:", "Otherwise:"]);
     await expect(old.getByTestId("update-command")).toHaveText([
       "brew upgrade chord-remote",

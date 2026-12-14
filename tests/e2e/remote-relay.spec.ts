@@ -33,13 +33,32 @@ async function open(page: Page, relay: unknown) {
 }
 
 test.describe("opening one of the account's machines", () => {
-  test("lists none while the relay is off, and the ssh ways stay", async ({ page }) => {
+  test("says why it lists none while the relay is off", async ({ page }) => {
     await open(page, null);
     await expect(page.getByTestId("remote").locator("h2")).toHaveText("Open a project on another machine");
     await expect(page.getByTestId("relay-machines")).toHaveCount(0);
-    await expect(page.getByTestId("remote-token")).toBeFocused();
+    await expect(page.getByTestId("remote-none")).toHaveText("Opening machines through the account is not on for your account yet.");
+    await expect(page.getByTestId("remote")).toBeFocused();
     // Opening the dialog asks the account again who is there.
     await expect.poll(() => page.evaluate(() => (window as unknown as { __relayLooks?: number }).__relayLooks)).toBe(1);
+  });
+
+  test("points at the Chord account where this app is signed out", async ({ page }) => {
+    await open(page, { relay: { state: "signed_out" }, machines: [] });
+    await expect(page.getByTestId("remote-none")).toHaveText(
+      "Sign in to your Chord account here to open your other machines through it.",
+    );
+    await expect(page.getByTestId("remote-account")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("remote")).toHaveCount(0);
+    await expect(page.getByTestId("settings-heading")).toHaveText("Chord account");
+  });
+
+  test("says how to sign another machine in where the account has no other", async ({ page }) => {
+    await open(page, { relay: { state: "connected" }, machines: [] });
+    await expect(page.getByTestId("remote-none")).toContainText("No other machine is signed in to your Chord account.");
+    await expect(page.getByTestId("remote-none")).toContainText("chord-remote sign-in");
+    await expect(page.getByTestId("remote-account")).toHaveCount(0);
   });
 
   test("lists the machines, greying the ones it cannot open", async ({ page }) => {

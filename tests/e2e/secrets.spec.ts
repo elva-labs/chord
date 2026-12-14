@@ -627,9 +627,17 @@ test.describe("an ask in a terminal session", () => {
   });
 
   test("says where a remote session's value goes", async ({ page }) => {
-    await ask(page, { session: "session-1", cwd: "ssh://ada@devbox/home/ada/dev/demo" });
+    await page.evaluate(() =>
+      (window as unknown as { __setRelay: (read: unknown) => void }).__setRelay({
+        relay: { state: "connected" },
+        machines: [
+          { device: "d-devbox", machine: "devbox", name: "devbox", platform: "linux", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: 0 },
+        ],
+      }),
+    );
+    await ask(page, { session: "session-1", cwd: "chord://devbox/home/ada/dev/demo" });
     await expect(page.getByTestId("secret-remote")).toHaveText("This session runs on devbox.");
-    await expect(page.getByTestId("secret-note")).toContainText("Giving it sends the value there over SSH");
+    await expect(page.getByTestId("secret-note")).toContainText("Giving it sends the value there end to end encrypted");
     await expect(page.getByTestId("secret-give")).toHaveText("Give it to devbox");
     const warn = await page.getByTestId("secret-remote").evaluate((node) => getComputedStyle(node).color);
     const note = await page.getByTestId("secret-note").evaluate((node) => getComputedStyle(node).color);

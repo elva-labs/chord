@@ -127,7 +127,7 @@ test.describe("a session whose account is not signed in", () => {
   });
 
   test("gives only the command for a session on another machine", async ({ page }) => {
-    const gate = await signedOut(page, { project: "ssh://ada@devbox/home/ada/dev/demo" });
+    const gate = await signedOut(page, { project: "chord://devbox/home/ada/dev/demo" });
     await expect(gate).toHaveAttribute("data-state", "remote");
     await expect(gate.locator("h2")).toHaveText("Claude Code is not signed in on devbox");
     await expect(gate).toContainText("Its browser sign-in would open on devbox.");

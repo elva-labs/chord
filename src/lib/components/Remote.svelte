@@ -116,7 +116,7 @@
     first()?.focus();
   }
 
-  // Connecting puts the folders in place of the fields, and the button the
+  // Connecting puts the folders in place of the machines, and the button the
   // keyboard was on goes with them: the keyboard goes to the folders.
   $effect(() => {
     if (dirs === null) return;
@@ -238,7 +238,7 @@
         {@const name = machineName(tooOld.host)}
         <div class="old" data-testid="remote-too-old">
           <p class="error">
-            {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then Connect again:
+            {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then pick it again:
           </p>
           <UpdateCommand commands={updateCommands(tooOld.host)} />
         </div>
@@ -438,7 +438,6 @@
   .machine:focus {
     color: var(--accent);
     background: var(--accent-soft);
-    outline: none;
   }
 
   .machine:disabled {
