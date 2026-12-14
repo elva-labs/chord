@@ -223,7 +223,7 @@
           onclick={() => split(shell.key)}
           aria-label="Split {name(shell)}"
           title="Split"
-          data-testid="split-row">⫿</button
+          data-testid="split-row">{@render splitMark()}</button
         >
         <button
           class="icon"
@@ -235,6 +235,13 @@
       </div>
     {/each}
   </div>
+{/snippet}
+
+<!-- Drawn rather than typed: no font macOS ships has a character for it. -->
+{#snippet splitMark()}
+  <svg class="split" viewBox="0 0 16 16" aria-hidden="true"
+    ><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M8 3v10" /></svg
+  >
 {/snippet}
 
 <!-- Bare: the header row goes to the shells, and the title sits over the
@@ -260,7 +267,7 @@
           disabled={current === null}
           aria-label="Split the current shell"
           title="Split"
-          data-testid="split-terminal">⫿</button
+          data-testid="split-terminal">{@render splitMark()}</button
         >
         <button class="tool" onclick={hideTerminal} data-testid="hide-terminal">hide</button>
       </div>
@@ -614,6 +621,16 @@
 
   .icon:hover {
     color: var(--accent);
+  }
+
+  .split {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    vertical-align: -0.125em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.3;
   }
 
   .overlay {
