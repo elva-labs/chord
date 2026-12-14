@@ -8,6 +8,21 @@ use sha2::{Digest, Sha256};
 const RELEASED: &[(&Store, &str, &str)] = &[
     (
         &RUNS,
+        "v1.0.0-beta.9",
+        include_str!("fixtures/runs-v1.0.0-beta.9.sql"),
+    ),
+    (
+        &RUNS,
+        "v1.0.0-beta.13",
+        include_str!("fixtures/runs-v1.0.0-beta.13.sql"),
+    ),
+    (
+        &RUNS,
+        "v1.0.0-beta.16",
+        include_str!("fixtures/runs-v1.0.0-beta.16.sql"),
+    ),
+    (
+        &RUNS,
         "v1.0.0-beta.20",
         include_str!("fixtures/runs-v1.0.0-beta.20.sql"),
     ),
@@ -20,6 +35,11 @@ const RELEASED: &[(&Store, &str, &str)] = &[
         &RUNS,
         "v1.0.0-beta.22",
         include_str!("fixtures/runs-v1.0.0-beta.22.sql"),
+    ),
+    (
+        &NOTES,
+        "v1.0.0-beta.6",
+        include_str!("fixtures/notes-v1.0.0-beta.6.sql"),
     ),
     (
         &NOTES,
@@ -58,6 +78,15 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     ),
 ];
 
+/// The runs as the last release before numbered migrations keeps them.
+fn beta_22() -> &'static str {
+    RELEASED
+        .iter()
+        .find(|(store, release, _)| store.name == RUNS.name && *release == "v1.0.0-beta.22")
+        .unwrap()
+        .2
+}
+
 const ALL: [(&str, &Store); 2] = [("runs", &RUNS), ("notes", &NOTES)];
 
 /// Allowances kept with no grant, as a build from before grants were named
@@ -87,11 +116,17 @@ fn kept(label: &str, made: &str) -> (Scratch, PathBuf) {
 /// Every row of every table there, read as text, without the record of the
 /// migrations, which says when each ran.
 fn rows(conn: &Connection) -> BTreeMap<String, Vec<String>> {
-    let shape = Shape::of(conn).unwrap();
-    shape
-        .tables
+    rows_as(conn, &layout(conn).0)
+}
+
+/// Every row of each of `tables`, read as text in the columns it names.
+fn rows_as(
+    conn: &Connection,
+    tables: &BTreeMap<String, Vec<Column>>,
+) -> BTreeMap<String, Vec<String>> {
+    tables
         .iter()
-        .map(|(table, (_, columns))| {
+        .map(|(table, columns)| {
             // By name, so a table whose columns stand in another order
             // reads the same.
             let mut names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
@@ -181,17 +216,21 @@ fn write_and_read_every_table(conn: &Connection) {
 fn every_released_store_becomes_the_current_one_and_keeps_its_rows() {
     for (store, release, made) in RELEASED {
         let (_dir, file) = kept("store-released", made);
-        let before = rows(&Connection::open(&file).unwrap());
+        let (had, before) = {
+            let old = Connection::open(&file).unwrap();
+            (layout(&old).0, rows(&old))
+        };
         let conn = store.open(&file).unwrap();
         let (_new, new) = new_store(store);
         assert_eq!(layout(&conn), layout(&new), "{} of {release}", store.name);
-        let after = rows(&conn);
+        let after = rows_as(&conn, &had);
         for (table, held) in &before {
             assert!(!held.is_empty(), "{table} of {release} has a row to keep");
             assert_eq!(&after[table], held, "{table} of {release}");
         }
+        let whole = rows(&conn);
         write_and_read_every_table(&conn);
-        assert_eq!(rows(&conn), after);
+        assert_eq!(rows(&conn), whole);
         assert!(backup_of(&file).is_file(), "{release}");
     }
 }
@@ -222,10 +261,10 @@ fn a_run_released_before_is_read_and_goes_on() {
             .iter()
             .map(|given| given.grant)
             .collect();
-        let had: &[i64] = if *release == "v1.0.0-beta.20" {
-            &[]
-        } else {
+        let had: &[i64] = if made.contains("CREATE TABLE allowed_rounds") {
             &[1, 1, 2]
+        } else {
+            &[]
         };
         assert_eq!(grants, had, "{release}");
         assert!(
@@ -239,7 +278,7 @@ fn a_run_released_before_is_read_and_goes_on() {
 
 #[test]
 fn a_store_whose_allowances_name_no_grant_gets_one_for_each_click() {
-    let released = RELEASED[2].2;
+    let released = beta_22();
     for (change, version) in [
         (WITHOUT_GRANTS, 1),
         (GRANTS_BY_HAND, 1),
@@ -265,7 +304,7 @@ fn a_store_whose_allowances_name_no_grant_gets_one_for_each_click() {
 
 #[test]
 fn a_store_with_any_one_of_its_tables_or_later_columns_missing_becomes_the_current_one() {
-    let released = RELEASED[2].2;
+    let released = beta_22();
     let (_new, new) = new_store(&RUNS);
     let mut changes: Vec<String> = Shape::of(&new)
         .unwrap()
@@ -296,7 +335,7 @@ fn a_store_with_any_one_of_its_tables_or_later_columns_missing_becomes_the_curre
 
 #[test]
 fn an_id_once_given_is_not_given_again_after_a_table_is_made_again() {
-    let made = format!("{}ALTER TABLE verdicts DROP COLUMN base;", RELEASED[2].2);
+    let made = format!("{}ALTER TABLE verdicts DROP COLUMN base;", beta_22());
     let (_dir, file) = kept("store-ids", &made);
     let conn = RUNS.open(&file).unwrap();
     let next: i64 = conn
@@ -316,7 +355,7 @@ fn a_column_a_store_has_beyond_what_is_known_keeps_what_it_holds() {
         "{}ALTER TABLE verdicts DROP COLUMN base;
          ALTER TABLE verdicts ADD COLUMN mood TEXT;
          UPDATE verdicts SET mood = 'calm';",
-        RELEASED[2].2
+        beta_22()
     );
     let (_dir, file) = kept("store-extra", &made);
     let conn = RUNS.open(&file).unwrap();
@@ -620,7 +659,7 @@ fn many_opening_a_store_at_once_change_it_once() {
 
 #[test]
 fn a_store_an_unfinished_build_recorded_is_given_what_it_lacks() {
-    let (_dir, file) = kept("store-heals", RELEASED[2].2);
+    let (_dir, file) = kept("store-heals", beta_22());
     let conn = RUNS.open(&file).unwrap();
     let whole = layout(&conn);
     conn.execute_batch(
@@ -706,3 +745,4 @@ fn no_migration_is_changed_and_each_new_one_is_written_down() {
         assert_eq!(written, known.migrations.len(), "none is taken away");
     }
 }
+
