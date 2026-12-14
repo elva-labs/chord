@@ -1,0 +1,217 @@
+{
+  "accounts": {
+    "everywhere": "Workshop",
+    "list": {
+      "Night shift": {
+        "claude": "~/.claude-night",
+        "codex": null,
+        "directories": {
+          "claude-code": "~/.claude-night"
+        }
+      },
+      "Workshop": {
+        "claude": "~/.claude-workshop",
+        "codex": "~/.codex-workshop",
+        "directories": {
+          "claude-code": "~/.claude-workshop",
+          "codex": "~/.codex-workshop"
+        }
+      }
+    },
+    "overrides": {
+      "/home/ada/kites": null,
+      "/home/ada/looms": "Night shift"
+    }
+  },
+  "agents": [
+    {
+      "description": "Looks after the looms.\nKnows every thread.",
+      "effort": "high",
+      "model": {
+        "harness": "claude-code",
+        "model": "sonnet"
+      },
+      "readsOnly": false,
+      "title": "Loom keeper"
+    },
+    {
+      "description": "Counts threads.",
+      "effort": null,
+      "model": null,
+      "readsOnly": true,
+      "title": "Thread counter"
+    }
+  ],
+  "agentsOn": true,
+  "appearance": "dark",
+  "askEveryStart": true,
+  "autoResume": true,
+  "backgrounds": {
+    "harbour": {
+      "dots": [
+        {
+          "chroma": 0.5,
+          "hue": 200
+        },
+        {
+          "chroma": 0.25,
+          "hue": 20
+        }
+      ],
+      "grain": 0.1,
+      "harmony": "complementary",
+      "strength": 0.5
+    }
+  },
+  "cards": {
+    "harbour": 0.2
+  },
+  "chime": true,
+  "compact": true,
+  "hooks": {
+    "everywhere": false,
+    "overrides": {
+      "/home/ada/kites": false,
+      "/home/ada/looms": true
+    }
+  },
+  "inactiveAfter": "month",
+  "integrated": [
+    "claude-code",
+    "codex"
+  ],
+  "interfaceFont": "plex",
+  "keys": {
+    "find": {
+      "first": {
+        "alt": false,
+        "ctrl": true,
+        "key": "k",
+        "shift": false
+      },
+      "then": {
+        "alt": false,
+        "key": "f",
+        "modifier": true,
+        "shift": false
+      }
+    },
+    "review": {
+      "alt": false,
+      "key": "g",
+      "shift": true
+    }
+  },
+  "lastChosen": {
+    "claude-code": {
+      "effort": "high",
+      "mode": "acceptEdits",
+      "model": "opus"
+    },
+    "codex": {
+      "mode": "auto",
+      "reviewer": "auto_review"
+    }
+  },
+  "look": "terminal",
+  "notesOn": false,
+  "notifications": false,
+  "ownCompactAt": 300000,
+  "palette": "harbour",
+  "pastSessions": "month",
+  "startedCompactAt": "none",
+  "teams": [
+    {
+      "build": "Loom keeper",
+      "gates": [
+        {
+          "rounds": 2,
+          "touches": [
+            "looms/**"
+          ],
+          "when": "change",
+          "who": "Thread counter"
+        }
+      ],
+      "lead": {
+        "agent": "Thread counter",
+        "models": [
+          {
+            "harness": "claude-code",
+            "model": "opus"
+          }
+        ]
+      },
+      "members": [
+        {
+          "agent": "Loom keeper",
+          "models": [
+            {
+              "harness": "codex",
+              "model": "gpt-5.5"
+            }
+          ]
+        },
+        {
+          "agent": "Thread counter"
+        }
+      ],
+      "name": "Weavers",
+      "rounds": 4
+    }
+  ],
+  "terminalFont": "jetbrains",
+  "themes": {
+    "harbour": {
+      "dark": {
+        "accent": "#7cc4d4"
+      },
+      "label": "Harbour",
+      "light": {
+        "accent": "#1a6b7c"
+      },
+      "shape": {}
+    }
+  },
+  "userStyles": true,
+  "wordWrap": true,
+  "workflows": {
+    "default": "Two pairs of eyes",
+    "list": [
+      {
+        "name": "Two pairs of eyes",
+        "orchestrator": {
+          "agent": "claude-code",
+          "model": "opus"
+        },
+        "startOnly": false,
+        "steps": [
+          {
+            "kind": "work",
+            "models": [
+              {
+                "agent": "codex",
+                "model": "gpt-5.5"
+              }
+            ],
+            "name": "Weave",
+            "parallel": 2
+          },
+          {
+            "backTo": "Weave",
+            "kind": "review",
+            "limit": 2,
+            "models": [],
+            "name": "Inspect",
+            "orchestratorAgrees": false,
+            "reviewerApproves": true
+          }
+        ]
+      }
+    ],
+    "overrides": {
+      "/home/ada/kites": null,
+      "/home/ada/looms": "Two pairs of eyes"
+    }
+  }
+}

@@ -1623,7 +1623,7 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
 /// turned on with.
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, Serialize)]
 pub struct Switches {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::newer_keys::table")]
     pub on: BTreeMap<String, String>,
 }
 
@@ -1755,14 +1755,18 @@ pub fn remove(home: &Path, file: &str, hash: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the switches on the machine whose home is `home`.
+/// Writes the switches on the machine whose home is `home`. A switch that
+/// does not read is not kept: turning a manifest off or removing it could
+/// not take it away, and another version would find it on.
 pub(crate) fn save_switches(home: &Path, switches: &Switches) -> Result<(), String> {
     let path = switches_path(home);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
     }
-    let text = serde_json::to_string_pretty(switches).map_err(|error| error.to_string())?;
+    let text = crate::newer_keys::kept(&path, &[&[]], switches)
+        .and_then(|kept| serde_json::to_string_pretty(&kept))
+        .map_err(|error| error.to_string())?;
     crate::hook::write_whole(&path, &format!("{text}\n"))
 }
 
