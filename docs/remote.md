@@ -185,8 +185,11 @@ until it has drained, and then the rest from the ring, so a terminal that
 prints faster than the link carries skips ahead rather than slowing down. When
 a pty ends, a client still behind on it is sent, ahead of the end, as much of
 the last of its output as leaves no more than 8 MB waiting. One that falls 16
-MB behind on events and answers is cut off, so a client that stops reading
-never holds up an agent. Each session opened through the relay is one client.
+MB behind on events is cut off, so a client that stops reading never holds up
+an agent. Answers do not count towards that, since a client may ask for the
+histories of many long conversations at once: past 16 MB of them waiting, the
+next waits for room, and the client is cut off only when it has taken nothing
+for two minutes. Each session opened through the relay is one client.
 
 **The connection** is the near end: calls that block for their answer, events
 to a callback, and a pty's bytes to the output attached for it. Bytes that
