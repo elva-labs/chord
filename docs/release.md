@@ -157,8 +157,10 @@ expected is left alone.
 
 To change the tables:
 
-- Add a migration with the next number. One that has been released is never
-  edited, since a database that had it does not have it again.
+- Add a migration with the next number to the database's list, in a file
+  of its own named for the database, the number and the migration's name.
+  One that has been released is never edited, since a database that had it
+  does not have it again.
 - Only add: a table, an index, or a column that may be empty or has a
   default. The version before goes on reading and writing the database, and
   its rows come without the new column, so the code reads a row that has
@@ -175,7 +177,8 @@ To change the tables:
 - When a release changes the tables, keep a copy of the database it makes,
   with a row in every table, with the ones the tests hold.
 
-The core's tests bring the database of each release since 1.0.0-beta.20 to
+The core's tests bring the database of each release that changed its
+tables, the runs since 1.0.0-beta.9 and the notes since 1.0.0-beta.6, to
 the current tables and check that its rows are kept and that every table
 can be written and read. They also hold a digest of each migration and of
 the tables it leaves, so they fail when a migration is edited or the tables

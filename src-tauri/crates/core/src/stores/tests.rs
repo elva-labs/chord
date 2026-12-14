@@ -701,8 +701,12 @@ fn digests(store: &str, migrations: &[Migration]) -> (String, String) {
             last.number,
             last.name.replace(' ', "_")
         ));
-    let written = std::fs::read_to_string(&file)
-        .unwrap_or_else(|e| panic!("{} holds the migration: {e}", file.display()));
+    let written = std::fs::read_to_string(&file).unwrap_or_else(|e| {
+        panic!(
+            "{} holds the migration, in a file named for its store, number and name: {e}",
+            file.display()
+        )
+    });
     let empty = Connection::open_in_memory().unwrap();
     for migration in migrations {
         (migration.run)(&empty).unwrap();
