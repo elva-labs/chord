@@ -122,6 +122,24 @@ answers at once, and goes with the next message; a change made while a
 message is on its way goes with the one after, and one a message carried
 that Codex refused goes with the next.
 
+A Codex session has three settings of its own beside these: its speed,
+how much of its reasoning it summarises, and its web search. The speed is
+Codex's service tier, standard or one of those the model lists beside it,
+such as Fast, and goes with each message as the model and the effort do,
+so a change applies from the next. A model that lists no such tier runs at
+the standard one, and the chip says why. The summary is auto, concise,
+detailed or none, and also goes with each message; a model that does not
+reason is sent none. Web search is off, cached, indexed or live, and is a
+setting of the thread's configuration, which Codex reads only when the
+thread starts, resumes or forks: a change of it applies from the session's
+next start, and the chip and its menu say so until then. Each setting shows
+against Codex's own default, which its configuration may move: web search
+defaults to cached, and to live in full access, so a session whose
+configuration turns Fast on shows the Fast chip from the start. Nothing is
+sent for a setting that was not chosen. The settings a conversation was set
+to are kept with it, so a resumed, restarted or forked session starts on
+them again. Every Codex Chord runs has all three.
+
 Codex's reviewer is a subagent of Codex's own that weighs the risk of each
 request the approval policy would put to the user, a command outside the
 sandbox, network access, a tool call that asks, and allows it or turns it
@@ -498,6 +516,14 @@ show them from the first frame, until the harness says what it runs on. A
 terminal session is started with the model and the mode, on the flags its
 start already takes for them; a terminal takes no effort from Chord.
 
+A new Codex session also starts on the speed, the summary and the web
+search last chosen, each where one is kept. A terminal Codex is given them
+as settings of its configuration on its command line, the tier as
+`service_tier`, the summary as `model_reasoning_summary` and the search as
+`web_search`, and Codex's own `/fast` changes the speed there. A session
+under a Codex profile takes none of them, as its profile's file says its
+own.
+
 What is kept is the user's own choice: a model, an effort or a mode picked
 on a conversation's chips once the harness runs on it. Only the window makes
 those picks, so only they can keep a mode that lets the harness do more
@@ -771,6 +797,11 @@ naming the session and its kind:
   the core reads the harness's settings again, and this follows where they
   changed. Codex says when a thread's settings change; an effort it sets
   to none is the model's own default, and the chip shows that one.
+- **agent settings**: the harness's own settings beyond the model, the
+  mode and the effort, such as Codex's speed, each with what it is set to,
+  its default, its choices, and why a value does not apply now or from when
+  it will. Codex says them when its session is ready and again whenever one
+  changes or the model does.
 - **titled**: the user named the conversation through the harness's own
   rename command, with the name.
 - **message**: a sent message went to the harness with nothing ahead of it,

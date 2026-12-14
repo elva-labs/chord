@@ -1304,6 +1304,21 @@ works as none, and reads only no more, once the app starts again. An agent and a
 chosen: either one takes the other off the plus. The chip waits while the
 session is not ready.
 
+A Codex session's plus also offers Speed, Summary and Web search, the
+settings of Codex's own that [sessions in
+Chord](../integrated.md#how-codex-is-started) describes. Each opens its
+menu over the plus, with the value it runs on now ticked and Codex's default
+marked. Once away from its default each has a chip of its own after the
+mode, with an icon and its value: a bolt and Fast, a thought and Detailed,
+a globe and Live. Where the row has no room, the chip goes behind the plus
+like the others, which counts it and lists it with its value. A value that
+does not apply now, such as Fast on a model without it, is drawn greyed and
+its tooltip and menu say why; a web search changed after the session
+started says it applies from the session's next start. Back at its
+default, a chip goes once the pointer and the keyboard leave the row. The
+value picked is kept for the conversation and, once Codex has taken it,
+for new Codex sessions, but for a session under a Codex profile.
+
 A new session in Chord can be given its agent before it starts, in the
 palette's New session, as [the palettes](../focus-model.md#the-palettes)
 describe. It starts as if the agent had been picked on the composer before
