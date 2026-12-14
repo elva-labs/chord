@@ -34,28 +34,20 @@ const SUMMARIES: &[(&str, &str, &str)] = &[
     (
         "auto",
         "Auto",
-        "As much of its thinking as Codex finds useful",
+        "As much of its thinking as Codex finds useful.",
     ),
-    ("concise", "Concise", "A short summary of its thinking"),
-    ("detailed", "Detailed", "A fuller summary of its thinking"),
-    ("none", "None", "No thinking shown"),
+    ("concise", "Concise", "A short summary of its thinking."),
+    ("detailed", "Detailed", "A fuller summary of its thinking."),
+    ("none", "None", "No thinking shown."),
 ];
 const DEFAULT_SUMMARY: &str = "auto";
 
 /// Codex's web search modes, in its own words.
 const SEARCHES: &[(&str, &str, &str)] = &[
-    ("disabled", "Off", "Codex does not search"),
-    (
-        "cached",
-        "Cached",
-        "OpenAI's index of the web, with no live fetch",
-    ),
-    (
-        "indexed",
-        "Indexed",
-        "Fetches a live page only where the index allows it",
-    ),
-    ("live", "Live", "Searches and reads the live web"),
+    ("disabled", "Off", "Codex does not search."),
+    ("cached", "Cached", "OpenAI's index, no live fetch."),
+    ("indexed", "Indexed", "Live pages where the index allows."),
+    ("live", "Live", "Searches and reads the live web."),
 ];
 const DEFAULT_SEARCH: &str = "cached";
 const LIVE: &str = "live";
@@ -286,7 +278,7 @@ impl CodexSettings {
         let mut choices = vec![ModeInfo {
             value: STANDARD.into(),
             name: "Standard".into(),
-            description: Some("The usual speed and use of your plan".into()),
+            description: Some("The usual speed and use of your plan.".into()),
         }];
         let offered = model.and_then(|model| self.tiers.get(model));
         let tier_choice = |tier: &Tier| ModeInfo {
@@ -351,7 +343,7 @@ impl CodexSettings {
         if full {
             for choice in &mut choices {
                 if choice.value == DEFAULT_SEARCH {
-                    choice.description = Some("Live while the mode is Full access".into());
+                    choice.description = Some("Live while the mode is Full access.".into());
                 }
             }
         }

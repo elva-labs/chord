@@ -625,6 +625,9 @@ export interface IntegratedStartOptions {
       the agent: a lead's first start with a team takes the team's
       instead, where the team gives one. */
   lastChosen?: { model: boolean; effort: boolean };
+  /** The agent's own settings the session starts on, by key, such as
+      Codex's speed. One the agent does not have is left out. */
+  agentSettings?: AgentValues;
   /** For a session another started as one of its agents: the starter's
       token, the agent's title and the prompt it is started with. Where the
       starter is in a team's run, the session joins it, and an agent the
@@ -781,9 +784,29 @@ export interface IntegratedSettings {
 }
 
 /** What the session runs on and whether it reads only, as the core keeps
-    them; `readsOnly` is absent from a core that does not say. */
+    them; `readsOnly` is absent from a core that does not say. `agent`
+    holds the agent's own settings away from their defaults. */
 export interface IntegratedRunsOn extends IntegratedSettings {
   readsOnly?: boolean;
+  agent?: AgentValues;
+}
+
+/** The agent's own settings, by key, each a short word. */
+export type AgentValues = Record<string, string>;
+
+/** One of the agent's own settings beyond the model, the mode and the
+    effort, such as Codex's speed: what it is set to, what it runs on when
+    nothing sets it, and its choices. `held` says why the value does not
+    apply now, and `later` when a value set now applies, where that is not
+    the next message. */
+export interface AgentSetting {
+  key: string;
+  name: string;
+  value: string;
+  default: string;
+  choices: { value: string; name: string; description: string | null }[];
+  held?: string;
+  later?: string;
 }
 
 export interface IntegratedHunk {
@@ -952,6 +975,7 @@ export type IntegratedEventBody =
       that change files are refused. A session started reading only says
       so right after `ready`. */
   | { type: "readsOnly"; on: boolean }
+  | { type: "agentSettings"; settings: AgentSetting[] }
   /** Where a sent message stands before the turn that answers it: sent
       to the agent with nothing ahead of it, waiting behind a running turn,
       taken into the running turn, dropped, or withdrawn: taken back by the
@@ -1324,6 +1348,9 @@ export interface IntegratedSnapshot {
   turn: boolean;
   settings: IntegratedRunsOn;
   efforts: string[];
+  /** The agent's own settings as they now stand; absent from a core that
+      does not say. */
+  agentSettings?: AgentSetting[];
   ready: Extract<IntegratedEventBody, { type: "ready" }> | null;
   requests: Extract<IntegratedEventBody, { type: "permissionAsked" | "questionAsked" }>[];
   messages: Extract<IntegratedEventBody, { type: "message" }>[];
@@ -2928,7 +2955,10 @@ export interface Settings {
   /** The model, the effort and the permission mode the user last chose
       for each harness's sessions, by the harness's id, which a new
       session on that harness starts on. A file from before has none. */
-  lastChosen?: Record<string, { model?: string; effort?: string; mode?: string; reviewer?: string }>;
+  lastChosen?: Record<
+    string,
+    { model?: string; effort?: string; mode?: string; reviewer?: string; agentSettings?: AgentValues }
+  >;
   /** Whether a new conversation goes on by itself once the usage limit
       that cut it short resets: the user's last choice on a conversation.
       A file from before has none, which reads as off. */
@@ -4120,7 +4150,7 @@ export interface Core {
       off, each that is given. Resolves to what the session now runs on. */
   integratedConfigure(
     id: string,
-    settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean },
+    settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues },
   ): Promise<IntegratedRunsOn>;
   /** What a window that comes to the session late reads to catch up.
       Resolves once every event that went out before it has arrived. */
@@ -5163,6 +5193,7 @@ const tauriCore: Core = {
       mode: settings.mode ?? null,
       effort: settings.effort ?? null,
       readsOnly: settings.readsOnly ?? null,
+      ...(settings.agent === undefined ? {} : { agent: settings.agent }),
     }),
   integratedSnapshot: (id) => invoke<IntegratedSnapshot>("integrated_snapshot", { id }),
   integratedHistory: (options) =>

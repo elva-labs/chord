@@ -1,6 +1,7 @@
 /**
- * The model, the effort and the permission mode the user last chose for
- * each agent, which a new session of that agent starts on.
+ * The model, the effort, the permission mode and the agent's own settings,
+ * such as Codex's speed, the user last chose for each agent, which a new
+ * session of that agent starts on.
  *
  * What is kept is the user's own choice alone: a pick on a conversation's
  * chips once the agent took it, or a mode a Claude Code terminal switched
@@ -18,7 +19,7 @@
  * others for the machine.
  */
 
-import type { HarnessId, Settings } from "$lib/core";
+import type { AgentValues, HarnessId, Settings } from "$lib/core";
 import { persist } from "$lib/persist";
 import { carriedOver, firstMode, noWider, readStoredMode, storedMode } from "$lib/modeFit";
 
@@ -27,9 +28,11 @@ export interface Chosen {
   model?: string;
   effort?: string;
   mode?: string;
+  /** The agent's own settings away from their defaults, by key. */
+  agentSettings?: AgentValues;
 }
 
-type Setting = keyof Chosen;
+type Setting = "model" | "effort" | "mode";
 
 /** What is kept for one agent as the settings file holds it. A mode its
     harness keeps as another, such as Codex's Auto review, is held as that
@@ -54,6 +57,8 @@ function stored(byAgent: Record<string, Chosen>): Record<string, Stored> {
 const DEFAULT_MODEL = "default";
 /** How long a kept value may be. */
 const LONGEST = 100;
+/** What one of the agent's own settings may be set to. */
+const TOKEN = /^[\w.-]{1,64}$/;
 
 export const lastChosen = $state<{ byAgent: Record<string, Chosen> }>({ byAgent: {} });
 
@@ -93,6 +98,13 @@ export function adoptLastChosen(value: unknown) {
       }
       if (kept.mode !== undefined)
         kept.mode = readStoredMode(agent as HarnessId, kept.mode, (entry as Stored).reviewer);
+      const own = (entry as Record<string, unknown>).agentSettings;
+      if (typeof own === "object" && own !== null && !Array.isArray(own)) {
+        const values = Object.fromEntries(
+          Object.entries(own).filter((one): one is [string, string] => readable(one[1]) && TOKEN.test(one[1])),
+        );
+        if (Object.keys(values).length > 0) kept.agentSettings = values;
+      }
       if (Object.keys(kept).length > 0) byAgent[agent] = kept;
     }
   lastChosen.byAgent = byAgent;
@@ -127,6 +139,21 @@ export function choose(agent: HarnessId, setting: Setting, value: string) {
   if (setting === "model" && value === DEFAULT_MODEL) delete next.model;
   else next[setting] = value;
   if (next.model === was.model && next.effort === was.effort && next.mode === was.mode) return;
+  store(agent, next);
+}
+
+/** The user set one of the agent's own settings, `key`, to `value` for its
+    sessions; at `fallback`, its default, nothing is kept for it. */
+export function chooseOwn(agent: HarnessId, key: string, value: string, fallback: string) {
+  if (!TOKEN.test(key) || !TOKEN.test(value)) return;
+  const was = chosenFor(agent);
+  const own: AgentValues = { ...was.agentSettings };
+  if (value === fallback) delete own[key];
+  else own[key] = value;
+  if ((was.agentSettings?.[key] ?? fallback) === (own[key] ?? fallback)) return;
+  const next: Chosen = { ...was };
+  if (Object.keys(own).length === 0) delete next.agentSettings;
+  else next.agentSettings = own;
   store(agent, next);
 }
 

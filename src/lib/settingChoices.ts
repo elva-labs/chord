@@ -1,8 +1,8 @@
 import type { Conversation } from "$lib/conversation.svelte";
-import type { HarnessId, Workflow } from "$lib/core";
+import type { AgentSetting, HarnessId, Workflow } from "$lib/core";
 import type { Agent } from "$lib/agents.svelte";
 import { agentEffort, configure, linkOf } from "$lib/integrated.svelte";
-import { choose as keepChoice } from "$lib/lastChosen.svelte";
+import { choose as keepChoice, chooseOwn as keepOwnChoice } from "$lib/lastChosen.svelte";
 import { modeAbout, standing } from "$lib/modeFit";
 import { modelLabel } from "$lib/models";
 import { byKey, cannotDirect } from "$lib/sessions.svelte";
@@ -229,6 +229,36 @@ export function choose(
       void configure(key, { model: value }).then(keep);
     else keep();
   } else if (value !== conversation.settings[setting]) void configure(key, { [setting]: value }).then(keep);
+  else keep();
+}
+
+/** The choices of one of the agent's own settings, such as Codex's speed:
+    the one it is set to ticked, its default marked. */
+export function ownChoices(setting: AgentSetting): Choice[] {
+  return setting.choices.map((choice) => ({
+    value: choice.value,
+    name: choice.name,
+    about: choice.description,
+    on: choice.value === setting.value,
+    ...(choice.value === setting.default ? { end: "Default" } : {}),
+  }));
+}
+
+/** The name of the choice one of the agent's own settings is set to. */
+export function ownValueName(setting: AgentSetting): string {
+  return setting.choices.find((choice) => choice.value === setting.value)?.name ?? setting.value;
+}
+
+/** Sets one of the agent's own settings, such as Codex's speed. Once the
+    agent has taken it, new sessions of the agent start on it, but for a
+    session under a Codex profile, whose file says such settings. */
+export function chooseOwn(key: string, setting: AgentSetting, value: string) {
+  const session = byKey(key);
+  const keep = () => {
+    if (session === null || linkOf(key)?.configureError != null || session.profile !== null) return;
+    keepOwnChoice(session.agent, setting.key, value, setting.default);
+  };
+  if (value !== setting.value) void configure(key, { agent: { [setting.key]: value } }).then(keep);
   else keep();
 }
 

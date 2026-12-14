@@ -87,7 +87,7 @@
       {
         "choices": [
           {
-            "description": "The usual speed and use of your plan",
+            "description": "The usual speed and use of your plan.",
             "name": "Standard",
             "value": "default"
           }
@@ -100,22 +100,22 @@
       {
         "choices": [
           {
-            "description": "As much of its thinking as Codex finds useful",
+            "description": "As much of its thinking as Codex finds useful.",
             "name": "Auto",
             "value": "auto"
           },
           {
-            "description": "A short summary of its thinking",
+            "description": "A short summary of its thinking.",
             "name": "Concise",
             "value": "concise"
           },
           {
-            "description": "A fuller summary of its thinking",
+            "description": "A fuller summary of its thinking.",
             "name": "Detailed",
             "value": "detailed"
           },
           {
-            "description": "No thinking shown",
+            "description": "No thinking shown.",
             "name": "None",
             "value": "none"
           }
@@ -128,22 +128,22 @@
       {
         "choices": [
           {
-            "description": "Codex does not search",
+            "description": "Codex does not search.",
             "name": "Off",
             "value": "disabled"
           },
           {
-            "description": "OpenAI's index of the web, with no live fetch",
+            "description": "OpenAI's index, no live fetch.",
             "name": "Cached",
             "value": "cached"
           },
           {
-            "description": "Fetches a live page only where the index allows it",
+            "description": "Live pages where the index allows.",
             "name": "Indexed",
             "value": "indexed"
           },
           {
-            "description": "Searches and reads the live web",
+            "description": "Searches and reads the live web.",
             "name": "Live",
             "value": "live"
           }
