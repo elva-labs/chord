@@ -37,6 +37,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep the line numbers in backtraces and leave out the
+  # variable and type information nothing in CI reads.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Whether the real app's Windows job runs this time: yes when asked, and
