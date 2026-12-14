@@ -1,7 +1,7 @@
 import { core, type SecretRequest, type SecretsChanged } from "$lib/core";
 import { harnessName } from "$lib/harness.svelte";
 import { linkOf } from "$lib/integrated.svelte";
-import { hostOf, machineName, rootOf } from "$lib/remote.svelte";
+import { hostOf, machineName } from "$lib/remote.svelte";
 import { SECRET_NAME } from "$lib/secretText";
 import { byToken, type Session } from "$lib/sessions.svelte";
 
@@ -168,8 +168,8 @@ export async function forgetSecret(session: Session, name: string): Promise<void
 }
 
 /** Reads which names the sessions on a machine hold: this one for a
-    local path, another for `ssh://host/` or `chord://<machine>/`. A session of that machine it
-    does not name holds none, as after its core started again. */
+    local path, another for `chord://<machine>/`. A session of that machine
+    it does not name holds none, as after its core started again. */
 export async function readSecretNames(cwd: string): Promise<void> {
   let names: Record<string, string[]>;
   try {
@@ -188,7 +188,7 @@ export async function readSecretNames(cwd: string): Promise<void> {
 
 /** A machine is back: what its sessions hold is read again. */
 export function machineBack(host: string) {
-  void readSecretNames(`${rootOf(host)}/`);
+  void readSecretNames(`${host}/`);
 }
 
 /** Listens for as long as the window is open, and reads what this

@@ -1053,7 +1053,7 @@ describe("starting a session", () => {
 });
 
 describe("the account a started session runs under", () => {
-  const REMOTE = "ssh://ada@box/home/ada/dev/three";
+  const REMOTE = "chord://box/home/ada/dev/three";
 
   let begun = 0;
 
@@ -4461,7 +4461,7 @@ describe("the answer", () => {
     await handle(call("projects", {}, { cwd: `${A}/src` }));
     expect(last().cwd).toBe(`${A}/src`);
 
-    const remote = "ssh://lab/srv/api";
+    const remote = "chord://lab/srv/api";
     workspace.open.push(repo(remote));
     await handle(call("projects", {}, { cwd: `${remote}/src` }));
     expect(last().cwd).toBe(`${remote}/src`);

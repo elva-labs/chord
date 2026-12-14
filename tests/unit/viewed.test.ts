@@ -33,7 +33,7 @@ beforeEach(() => {
   resetWorkspace();
   clear();
   files.media = null;
-  workspace.open.push(repo("/one"), repo("ssh://ada@lab/srv/two"));
+  workspace.open.push(repo("/one"), repo("chord://lab/srv/two"));
   workspace.active = "/one";
 });
 
@@ -54,10 +54,10 @@ describe("what the viewer reads from disk", () => {
   });
 
   it("is the presented files without their host, for the machine they are on", () => {
-    workspace.active = "ssh://ada@lab/srv/two";
-    files.media = item("ssh://ada@lab/tmp/draft.md");
+    workspace.active = "chord://lab/srv/two";
+    files.media = item("chord://lab/tmp/draft.md");
     expect(viewedFiles()).toEqual({
-      project: "ssh://ada@lab/srv/two",
+      project: "chord://lab/srv/two",
       files: ["/tmp/draft.md"],
     });
   });

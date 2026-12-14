@@ -32,12 +32,12 @@ beforeEach(() => {
 
 describe("the window a terminal is sized for", () => {
   it("is said where it is another computer's, with its size, and not where it is this one's", () => {
-    const id = "ssh://lab#pty-1";
+    const id = "chord://lab#pty-1";
     expect(sizedElsewhere(id)).toBeNull();
     expect(sizedElsewhere(null)).toBeNull();
     heardSized({ id, cols: 90, rows: 20, by: STUDIO });
     expect(sizedElsewhere(id)).toEqual({ cols: 90, rows: 20, label: "studio" });
-    expect(sizedElsewhere("ssh://lab#pty-2")).toBeNull();
+    expect(sizedElsewhere("chord://lab#pty-2")).toBeNull();
     heardSized({ id, cols: 120, rows: 40, by: LAPTOP });
     expect(sizedElsewhere(id)).toBeNull();
   });
@@ -45,7 +45,7 @@ describe("the window a terminal is sized for", () => {
 
 describe("a call another computer carries out", () => {
   it("is found by its session, tool and arguments in any order, and says while it waits there", () => {
-    clients.byHost.lab = [
+    clients.byHost["chord://lab"] = [
       { ...LAPTOP, since: 1 },
       { ...STUDIO, since: 2 },
     ];
@@ -53,7 +53,7 @@ describe("a call another computer carries out", () => {
       id: "c-9",
       tool: "start",
       arguments: { prompt: "Fix it", project: "/p", deadline: 5 },
-      cwd: "ssh://lab/p",
+      cwd: "chord://lab/p",
       session: "tok",
       conductor: STUDIO.client,
     });
@@ -62,7 +62,7 @@ describe("a call another computer carries out", () => {
     expect(conductedElsewhere("other", "start", args)).toBeNull();
     expect(conductedElsewhere("tok", "send", args)).toBeNull();
     expect(conductedElsewhere("tok", "start", { ...args, prompt: "Else" })).toBeNull();
-    heardAsking({ id: "c-9", asking: true, conductor: STUDIO.client, session: "tok", host: "lab" });
+    heardAsking({ id: "c-9", asking: true, conductor: STUDIO.client, session: "tok", host: "chord://lab" });
     expect(conductedElsewhere("tok", "start", args)).toEqual({ label: "studio", waiting: true });
     // Handed to this window, it is carried out here.
     callSettled("c-9");
@@ -82,16 +82,16 @@ describe("which computer an action came from", () => {
   });
 
   it("names the one other computer a refusal came from, and no guess where several are", () => {
-    expect(theOtherOn("lab")).toBe("another computer");
-    clients.byHost.lab = [
+    expect(theOtherOn("chord://lab")).toBe("another computer");
+    clients.byHost["chord://lab"] = [
       { ...LAPTOP, since: 1 },
       { ...STUDIO, since: 2 },
     ];
-    expect(theOtherOn("lab")).toBe("studio");
-    expect(othersNamed("lab")).toBe("studio");
-    clients.byHost.lab.push({ client: "c-box", label: "box", since: 3 });
-    expect(theOtherOn("lab")).toBe("another computer");
-    expect(othersNamed("lab")).toBe("studio and box");
+    expect(theOtherOn("chord://lab")).toBe("studio");
+    expect(othersNamed("chord://lab")).toBe("studio");
+    clients.byHost["chord://lab"].push({ client: "c-box", label: "box", since: 3 });
+    expect(theOtherOn("chord://lab")).toBe("another computer");
+    expect(othersNamed("chord://lab")).toBe("studio and box");
     expect(theOtherOn(null)).toBe("another computer");
   });
 });
@@ -104,11 +104,11 @@ describe("an agent's calls several computers hear", () => {
   });
 
   it("say a session waits on the user on the computer that asks, until it is answered", () => {
-    clients.byHost.lab = [
+    clients.byHost["chord://lab"] = [
       { ...LAPTOP, since: 1 },
       { ...STUDIO, since: 2 },
     ];
-    const asking = { id: "c-1", asking: true, conductor: "c-studio", session: "lead", host: "lab" };
+    const asking = { id: "c-1", asking: true, conductor: "c-studio", session: "lead", host: "chord://lab" };
     heardAsking(asking);
     expect(waitsThere("lead")).toBe("studio");
     heardAsking({ ...asking, asking: false });

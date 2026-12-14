@@ -87,7 +87,7 @@ vi.mock("$lib/core", () => ({
     setWindowTitle: async () => {},
     integratedSnapshot: () => snapshots.answer(),
     projectInfo: async (path: string) => {
-      if (path.startsWith("ssh://")) {
+      if (path.startsWith("chord://")) {
         const ok = await new Promise<boolean>((resolve) => (host.release = resolve));
         if (!ok) throw new Error("no answer");
       }
@@ -327,8 +327,8 @@ describe("keeping the record", () => {
 });
 
 describe("terminals on another machine", () => {
-  const R = "ssh://ada@lab/srv/x";
-  const PTY = "ssh://ada@lab#pty-7";
+  const R = "chord://lab/srv/x";
+  const PTY = "chord://lab#pty-7";
 
   beforeEach(() => {
     takenUp.ids.length = 0;
@@ -386,7 +386,7 @@ describe("terminals on another machine", () => {
     flushSync();
     expect(JSON.parse(localStorage.getItem(KEY)!).open[0].pty).toBe(PTY);
     takenUp.away.clear();
-    retakeTerminals("ada@lab");
+    retakeTerminals("chord://lab");
     expect(back.status).toBe("starting");
     const runs = spawned.length;
     expect(await launch(back.key, 80, 24, () => {})).toBe(true);
@@ -409,8 +409,8 @@ describe("terminals on another machine", () => {
 });
 
 describe("shells on another machine", () => {
-  const R = "ssh://ada@lab/srv/x";
-  const PTY = "ssh://ada@lab#pty-9";
+  const R = "chord://lab/srv/x";
+  const PTY = "chord://lab#pty-9";
 
   beforeEach(() => {
     takenUp.ids.length = 0;
@@ -424,7 +424,7 @@ describe("shells on another machine", () => {
 
   it("are kept on record with their pty, beside their session, and shown again when the app opens", async () => {
     const session = create(R);
-    started(session.key, "ssh://ada@lab#pty-8", "conv-8");
+    started(session.key, "chord://lab#pty-8", "conv-8");
     const shell = createShell({ project: R, session: session.key });
     shellStarted(shell.key, PTY);
     createShell({ project: A, session: null });
@@ -463,7 +463,7 @@ describe("shells on another machine", () => {
     flushSync();
     expect(JSON.parse(localStorage.getItem("chord.remoteShells")!)).toEqual([{ project: R, owner: null, ptyId: PTY }]);
     takenUp.away.clear();
-    retakeShells("ada@lab");
+    retakeShells("chord://lab");
     expect(back.status).toBe("starting");
     expect(back.round).toBe(1);
     expect(await launchShell(back.key, 80, 24, () => {})).toBe(true);
@@ -933,7 +933,7 @@ describe("waking", () => {
 });
 
 describe("a project on another machine", () => {
-  const R = "ssh://ada@lab/srv/x";
+  const R = "chord://lab/srv/x";
   const entry = (project: string, id: string) => ({
     project,
     id,
@@ -1169,8 +1169,8 @@ describe("after the app restarts", () => {
     busy.working = true;
     const waiting = live(B, "waiting");
     waiting.needs = "permission";
-    const there = create("ssh://ada@box/home/ada/api", "far");
-    started(there.key, "ssh://ada@box#pty-1", "far");
+    const there = create("chord://box/home/ada/api", "far");
+    started(there.key, "chord://box#pty-1", "far");
     flushSync();
     const by = ranOnRecord();
     expect(by.idle).toEqual([true, undefined]);
@@ -1347,10 +1347,10 @@ describe("after the app restarts", () => {
   });
 
   it("leaves a session on another machine to its daemon", async () => {
-    onRecord([entry("ssh://ada@box/home/ada/api", "far", { ran: true })], null);
-    workspace.open.push(repo("ssh://ada@box/home/ada/api"));
+    onRecord([entry("chord://box/home/ada/api", "far", { ran: true })], null);
+    workspace.open.push(repo("chord://box/home/ada/api"));
     stop = reopen();
-    const [far] = forProject("ssh://ada@box/home/ada/api");
+    const [far] = forProject("chord://box/home/ada/api");
     await decided();
     expect(far.status).toBe("dormant");
   });

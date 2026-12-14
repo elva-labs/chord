@@ -1689,7 +1689,7 @@ export interface SecretRequest {
   name: string;
   /** Why the agent asks, in its words, one line. */
   why: string;
-  /** Where the asking agent runs, `ssh://host/...` on another machine. */
+  /** Where the asking agent runs, `chord://<machine>/...` on another machine. */
   cwd: string;
   /** The token of the session the secret is for. */
   session: string;
@@ -2108,20 +2108,6 @@ export interface ShellOptions {
   rows: number;
   /** What another computer's window needs to show it. */
   about?: About;
-}
-
-/** Machines the window can offer: named in the user's ssh configuration,
-    or set up by the app itself. */
-export interface RemoteHosts {
-  configured: string[];
-  /** Paired machines: named by the token, reached at the address it carried. */
-  saved: {
-    name: string;
-    host: string;
-    user: string;
-    port: number;
-    target: string;
-  }[];
 }
 
 /** Directories under a path on a machine, each with the host on, so any
@@ -4561,7 +4547,7 @@ export interface Core {
       settings it holds. A core that cannot say leaves it out. */
   onSettingsMissing?(handler: () => void): Promise<() => void>;
   /** Reads the session store of the core owning `project` (empty string for
-      the local machine, `ssh://host/...` for a remote machine). */
+      the local machine, `chord://<machine>/...` for a remote machine). */
   sessionStoreGet(project: string): Promise<StoredSessionStore>;
   /** One-time handover of legacy window storage to the core owning `project`.
       Creates the file when missing or merges per conversation without
@@ -4953,12 +4939,6 @@ export interface Core {
       it would close. */
   menuText(state: Record<string, string>): Promise<void>;
 
-  /** Machines to offer: the ssh configuration's and the app's own. */
-  remoteHosts(): Promise<RemoteHosts>;
-  /** Opens the connection to a target, putting the daemon there first if it is missing. */
-  remoteConnect(target: string): Promise<{ host: string; version: string }>;
-  /** Takes in the token the daemon printed on a machine, then connects. */
-  remotePair(token: string): Promise<{ host: string; version: string }>;
   /** Directories under a path on the target, or under its home for "". */
   remoteDirs(target: string, path: string): Promise<RemoteDirs>;
   /** Where the relay stands, and the account's other machines. */
@@ -4990,7 +4970,6 @@ export interface Core {
   onHostingChanged(handler: () => void): Promise<() => void>;
   /** Lets go of a host, leaving its sessions running there. */
   remoteDisconnect(target: string): Promise<void>;
-  remoteForget(target: string): Promise<void>;
   /** Tries a host whose connection was lost, or let go of, again now. */
   remoteRetry(host: string): Promise<void>;
   /** Stops every session and terminal on a host. */
@@ -5704,11 +5683,6 @@ const tauriCore: Core = {
   menuEnabled: (state) => invoke("menu_enabled", { state }),
   menuText: (state) => invoke("menu_text", { state }),
 
-  remoteHosts: () => invoke<RemoteHosts>("remote_hosts"),
-  remoteConnect: (host) =>
-    invoke<{ host: string; version: string }>("remote_connect", { host }),
-  remotePair: (token) =>
-    invoke<{ host: string; version: string }>("remote_pair", { token }),
   remoteDirs: (host, path) => invoke<RemoteDirs>("remote_dirs", { host, path }),
   relayMachines: () => invoke<RelayMachines>("relay_machines"),
   relayLook: () => invoke<void>("relay_look"),
@@ -5725,7 +5699,6 @@ const tauriCore: Core = {
     return listen("hosting_changed", () => handler());
   },
   remoteDisconnect: (host) => invoke<void>("remote_disconnect", { host }),
-  remoteForget: (target) => invoke<void>("remote_forget", { target }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
   remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
   remoteRestart: (host) => invoke<void>("remote_restart", { host }),
@@ -6515,15 +6488,6 @@ const detachedCore: Core = {
   async menuKeys() {},
   async menuEnabled() {},
   async menuText() {},
-  async remoteHosts() {
-    return { configured: [], saved: [] };
-  },
-  async remoteConnect() {
-    throw new Error("no core to reach a machine with");
-  },
-  async remotePair() {
-    throw new Error("no core to reach a machine with");
-  },
   async remoteDirs() {
     throw new Error("no core to reach a machine with");
   },
@@ -6552,7 +6516,6 @@ const detachedCore: Core = {
     return () => {};
   },
   async remoteDisconnect() {},
-  async remoteForget() {},
   async remoteRetry() {},
   async remoteStopSessions() {},
   async remoteRestart() {},

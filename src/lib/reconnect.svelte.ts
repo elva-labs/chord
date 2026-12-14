@@ -37,7 +37,7 @@ import {
 import { refresh as refreshFiles } from "$lib/files.svelte";
 import { projectLabel, refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
-import { CHORD, hostOf, isRelayHost, machineName } from "$lib/remote.svelte";
+import { CHORD, hostOf, machineName } from "$lib/remote.svelte";
 import { lastSeenLine, relay, relayMachine } from "$lib/relay.svelte";
 import { openChordAccount, openRemoteMachines } from "$lib/settings.svelte";
 import { machineBack } from "$lib/secrets.svelte";
@@ -97,8 +97,7 @@ export function standingOf(path: string | null | undefined): Standing | null {
   return host === null ? null : (reconnect.hosts[host] ?? null);
 }
 
-/** The host of a remote pty id, `ssh://user@host#pty-N` or
-    `chord://<machine>#pty-N`. */
+/** The host of a remote pty id, `chord://<machine>#pty-N`. */
 function ptyHost(id: string): string | null {
   return id.includes("#") ? hostOf(id) : null;
 }
@@ -137,7 +136,7 @@ export type RelayWhy =
   | { why: "relay"; standing: "signed_out" | "off" | "blocked" | "upgrade" };
 
 export function relayWhy(host: string | null): RelayWhy | null {
-  if (host === null || !isRelayHost(host) || restartingOn(host)) return null;
+  if (host === null || restartingOn(host)) return null;
   if (reconnect.hosts[host]?.state !== "reconnecting") return null;
   const standing = relay.standing.state;
   if (standing === "signed_out" || standing === "off" || standing === "blocked" || standing === "upgrade")

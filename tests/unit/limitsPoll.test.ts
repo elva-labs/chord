@@ -18,7 +18,7 @@ import {
 import { sessions, type Session } from "$lib/sessions.svelte";
 
 const LOCAL = "/home/ada/dev/demo";
-const REMOTE = "ssh://build#/srv/demo";
+const REMOTE = "chord://build#/srv/demo";
 const AGY = "antigravity" as HarnessId;
 
 function session(key: string, fields: Partial<Session>): Session {

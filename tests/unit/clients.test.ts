@@ -69,13 +69,13 @@ vi.mock("$lib/workspace.svelte", () => ({
 
 import { adopt, adoptFrom, elsewhere, heardClients, othersNamed, resetClients } from "$lib/clients.svelte";
 
-const PROJECT = "ssh://box/srv/api";
+const PROJECT = "chord://box/srv/api";
 const me = { client: "c-laptop", label: "laptop" };
 const studio = { client: "c-studio", label: "studio" };
 
 function started(over: Record<string, unknown> = {}, about: Record<string, unknown> = {}) {
   return {
-    id: "ssh://box#int-4",
+    id: "chord://box#int-4",
     kind: "integrated" as const,
     startedBy: studio,
     sessionId: "conv-1",
@@ -98,7 +98,7 @@ beforeEach(() => {
 describe("another computer's starts", () => {
   it("become an unread row taken up by its handle", () => {
     expect(adopt(started())).toBe("adopted");
-    expect(calls).toEqual(["row k0 integrated conv-1", "reattach k0 ssh://box#int-4"]);
+    expect(calls).toEqual(["row k0 integrated conv-1", "reattach k0 chord://box#int-4"]);
     expect(rows[0].unread).toBe(true);
     expect(rows[0].token).toBe("tok-1");
   });
@@ -123,10 +123,10 @@ describe("another computer's starts", () => {
   });
 
   it("are left alone where the project is on another machine than the run", () => {
-    for (const project of ["ssh://boxen/srv/api", "/srv/api", "ssh://other/srv/api"]) {
+    for (const project of ["chord://boxen/srv/api", "/srv/api", "chord://other/srv/api"]) {
       open.add(project);
       expect(adopt(started({}, { project }))).toBeNull();
-      const shell = { id: "ssh://box#pty-2", kind: "pty" as const, startedBy: studio, about: { kind: "shell" as const, project } };
+      const shell = { id: "chord://box#pty-2", kind: "pty" as const, startedBy: studio, about: { kind: "shell" as const, project } };
       expect(adopt(shell)).toBeNull();
     }
     expect(rows).toHaveLength(0);
@@ -135,10 +135,10 @@ describe("another computer's starts", () => {
 
   it("started again on another machine leave the row holding the token alone", () => {
     adopt(started());
-    open.add("ssh://boxen/srv/api");
-    rows[0].project = "ssh://boxen/srv/api";
-    expect(adopt(started({ id: "ssh://box#int-9" }, { project: "ssh://boxen/srv/api" }))).toBeNull();
-    expect(calls.at(-1)).toBe("reattach k0 ssh://box#int-4");
+    open.add("chord://boxen/srv/api");
+    rows[0].project = "chord://boxen/srv/api";
+    expect(adopt(started({ id: "chord://box#int-9" }, { project: "chord://boxen/srv/api" }))).toBeNull();
+    expect(calls.at(-1)).toBe("reattach k0 chord://box#int-4");
   });
 
   it("wait for a conversation id before a row is made", () => {
@@ -149,26 +149,26 @@ describe("another computer's starts", () => {
 
   it("started again elsewhere are followed by the row holding the token", () => {
     adopt(started());
-    expect(adopt(started({ id: "ssh://box#int-9" }))).toBe("relinked");
-    expect(calls.at(-1)).toBe("read again k0 ssh://box#int-9");
+    expect(adopt(started({ id: "chord://box#int-9" }))).toBe("relinked");
+    expect(calls.at(-1)).toBe("read again k0 chord://box#int-9");
     expect(rows).toHaveLength(1);
   });
 
   it("include shells, beside the session they were opened by", () => {
     adopt(started());
-    const shell = { id: "ssh://box#pty-2", kind: "pty" as const, startedBy: studio, about: { kind: "shell" as const, project: PROJECT, owner: "conv-1" } };
+    const shell = { id: "chord://box#pty-2", kind: "pty" as const, startedBy: studio, about: { kind: "shell" as const, project: PROJECT, owner: "conv-1" } };
     expect(adopt(shell)).toBe("adopted");
-    expect(calls.at(-1)).toBe("shell k0 ssh://box#pty-2");
+    expect(calls.at(-1)).toBe("shell k0 chord://box#pty-2");
   });
 
   it("are asked of a machine once the window follows", async () => {
     running.push(started());
     resetClients(me, false);
-    await adoptFrom("box");
+    await adoptFrom("chord://box");
     expect(calls).toEqual([]);
     resetClients(me, true);
-    await adoptFrom("box");
-    expect(calls).toContain("reattach k0 ssh://box#int-4");
+    await adoptFrom("chord://box");
+    expect(calls).toContain("reattach k0 chord://box#int-4");
   });
 });
 
@@ -181,10 +181,10 @@ describe("the other computers", () => {
   });
 
   it("are listed per machine without this one", () => {
-    expect(othersNamed("box")).toBeNull();
-    heardClients({ host: "box", clients: [{ ...me, since: 1 }, { ...studio, since: 2 }] });
-    expect(othersNamed("box")).toBe("studio");
-    heardClients({ host: "box", clients: [{ ...studio, since: 2 }, { client: "c-3", label: "lab", since: 3 }, { client: "c-4", label: "mini", since: 4 }] });
-    expect(othersNamed("box")).toBe("studio, lab and mini");
+    expect(othersNamed("chord://box")).toBeNull();
+    heardClients({ host: "chord://box", clients: [{ ...me, since: 1 }, { ...studio, since: 2 }] });
+    expect(othersNamed("chord://box")).toBe("studio");
+    heardClients({ host: "chord://box", clients: [{ ...studio, since: 2 }, { client: "c-3", label: "lab", since: 3 }, { client: "c-4", label: "mini", since: 4 }] });
+    expect(othersNamed("chord://box")).toBe("studio, lab and mini");
   });
 });

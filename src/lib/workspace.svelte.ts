@@ -3,7 +3,7 @@ import { untrack } from "svelte";
 import { core, type HarnessId, type ProjectInfo, type Workflow } from "$lib/core";
 import { closeOwner } from "$lib/browser.svelte";
 import { lastSegment } from "$lib/paths";
-import { isRemote } from "$lib/remotePath";
+import { isFromSsh, isRemote } from "$lib/remotePath";
 import { capsOf, harnessLoad } from "$lib/harness.svelte";
 import { accountToStart } from "$lib/accounts.svelte";
 import { focusPane, layout } from "$lib/layout.svelte";
@@ -44,6 +44,10 @@ const KEY = "chord.workspace";
 
 export const workspace = $state({
   open: [] as ProjectInfo[],
+  /** Projects kept from when Chord reached machines over ssh, by path.
+      Nothing reaches them: they are listed for the user to see and remove,
+      and the core is never asked about them. */
+  leftover: [] as string[],
   /** Path of the project whose sessions the panes are showing. */
   active: null as string | null,
   error: null as string | null,
@@ -165,7 +169,7 @@ export function projectLabel(path: string): string {
   if (others.length === 0) return project.name;
   const segments = (of: string) =>
     of
-      .replace(/^(?:ssh|chord):\/\/[^/]+/, "")
+      .replace(/^chord:\/\/[^/]+/, "")
       .split(/[\\/]+/)
       .filter((segment) => segment !== "");
   const own = segments(path);
@@ -493,6 +497,13 @@ export function close(path: string) {
   else save();
 }
 
+/** Takes a project kept from ssh off the list for good. */
+export function removeLeftover(path: string) {
+  workspace.leftover = workspace.leftover.filter((kept) => kept !== path);
+  forgetProject(path);
+  save();
+}
+
 /** Files a project under Inactive. The project on screen is active by rule,
     so one on screen leaves the front. */
 export function makeInactive(path: string) {
@@ -517,7 +528,7 @@ function save() {
       active = wanted;
   }
   try {
-    localStorage.setItem(KEY, JSON.stringify({ open, active }));
+    localStorage.setItem(KEY, JSON.stringify({ open: [...open, ...workspace.leftover], active }));
   } catch {
     // Non-fatal: the workspace simply does not survive a restart.
   }
@@ -605,7 +616,8 @@ export function restoredInFront() {
  * stored place among those open, so a host that is slow or gone holds nothing
  * else up; the map returned names each such project with a promise that
  * settles once it is in the list or has been given up. A directory that is
- * gone is dropped quietly rather than opening on an error.
+ * gone is dropped quietly rather than opening on an error. A project kept
+ * from ssh is listed apart, as `workspace.leftover`.
  *
  * The project stored in front is put in front. While it is on a machine that
  * has not answered, the first project open is put in front instead, and the
@@ -630,10 +642,12 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
     return arriving;
   }
 
-  const paths = Array.isArray(stored.open)
+  const kept = Array.isArray(stored.open)
     ? stored.open.filter((path): path is string => typeof path === "string")
     : [];
-  const wanted = typeof stored.active === "string" ? stored.active : null;
+  workspace.leftover = [...new Set(kept.filter(isFromSsh))];
+  const paths = kept.filter((path) => !isFromSsh(path));
+  const wanted = typeof stored.active === "string" && !isFromSsh(stored.active) ? stored.active : null;
   const remote = (path: string) => isRemote(path);
 
   const state = {
@@ -717,6 +731,7 @@ export function reset() {
   chosen = false;
   restores += 1;
   workspace.open = [];
+  workspace.leftover = [];
   workspace.active = null;
   workspace.error = null;
   workspace.opening = false;

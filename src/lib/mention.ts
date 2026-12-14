@@ -346,12 +346,12 @@ export function split(found: Found): { name: string; dir: string; nameMarks: Mar
  * full; a path on another machine is never shortened against one here.
  */
 export function forAgent(path: string, root: string, dir: string): string {
-  const full = /^(?:[A-Za-z]:[\\/]|[\\/]|ssh:\/\/|chord:\/\/)/.test(path) ? path : `${root.replace(/[\\/]+$/, "")}/${path}`;
+  const full = /^(?:[A-Za-z]:[\\/]|[\\/]|chord:\/\/)/.test(path) ? path : `${root.replace(/[\\/]+$/, "")}/${path}`;
   const base = `${forward(dir)}/`;
   const shown = forward(full) + (path.endsWith("/") ? "/" : "");
   if (shown.startsWith(base)) return shown.slice(base.length);
   // On another machine the agent knows the path there, without the host.
-  return full.replace(/^(?:ssh|chord):\/\/[^/]*/, "");
+  return full.replace(/^chord:\/\/[^/]*/, "");
 }
 
 /** A file's size as a card says it: bytes, KB, MB or GB, one decimal

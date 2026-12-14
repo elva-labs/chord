@@ -268,10 +268,10 @@ describe("the core holding the window back", () => {
 });
 
 describe("quitting with sessions on another machine", () => {
-  const BOX = "ada@box";
+  const BOX = "chord://box";
   const there = (status: Session["status"], needs: Parameters<typeof row>[1] = {}) => {
     const made = row(status, needs);
-    (made as { project: string }).project = `ssh://${BOX}/srv/api`;
+    (made as { project: string }).project = `${BOX}/srv/api`;
     return made;
   };
 
@@ -318,7 +318,7 @@ describe("quitting with sessions on another machine", () => {
     });
     const both = runningQuestion("quit", { count: 0, waiting: 0 }, [], [
       { host: BOX, count: 1, waiting: 0, shells: 0, reachable: false },
-      { host: "ada@lab", count: 1, waiting: 0, shells: 0, reachable: true },
+      { host: "chord://lab", count: 1, waiting: 0, shells: 0, reachable: true },
     ]);
     expect(both.stopAction).toBe("Stop them and quit");
     expect(both.detail).toContain("box is out of reach");

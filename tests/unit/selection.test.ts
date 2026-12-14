@@ -26,7 +26,7 @@ beforeEach(() => {
   files.view = "diff";
   files.media = null;
   files.target = null;
-  workspace.open.push(repo("/one"), repo("ssh://ada@lab/srv/two"));
+  workspace.open.push(repo("/one"), repo("chord://lab/srv/two"));
   workspace.active = "/one";
 });
 
@@ -109,10 +109,10 @@ describe("what is on record", () => {
   });
 
   it("names paths as the remote sees them, without the host", () => {
-    workspace.active = "ssh://ada@lab/srv/two";
+    workspace.active = "chord://lab/srv/two";
     files.selected = "lib/x.rs";
     const now = currentSelection();
-    expect(now?.project).toBe("ssh://ada@lab/srv/two");
+    expect(now?.project).toBe("chord://lab/srv/two");
     expect(now?.selection).toMatchObject({
       project: "/srv/two",
       file: "/srv/two/lib/x.rs",
