@@ -216,6 +216,17 @@ export interface Lost {
   notes: boolean;
 }
 
+/** The conversation each row's latest run began, was not signed in to and
+    answered nothing in, by row key. It holds for that row alone: the same
+    conversation opened from the past sessions is asked after as any is. */
+const unanswered = new Map<string, string>();
+
+/** The row's run gave the conversation it began this id, and ended at the
+    sign-in with nothing answered in it. */
+export function neverAnswered(key: string, id: string) {
+  unanswered.set(key, id);
+}
+
 /** What each row's latest start found missing, by row key, until read. */
 const lost: Record<string, Lost> = {};
 
@@ -253,6 +264,11 @@ export interface TakingUp {
  * is, and its run holds the briefing and what it went on from again. The
  * core is asked only whether it is stored: one sent nothing, not even a
  * command, holds nothing, and its briefing is let go.
+ *
+ * The id of a conversation whose only run was never answered, as
+ * `neverAnswered` told, is taken as missing though the core cannot tell or
+ * could not be asked, as an older one on another machine. It lost nothing,
+ * and nothing is said of it.
  */
 export async function takeUp(session: Session, how: TakingUp = {}): Promise<string | null> {
   const from = session.resumedFrom;
@@ -260,7 +276,8 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
   delete going.runs[session.key];
   delete lost[session.key];
   if (from === null) return null;
-  if (!always && whole.delete(session.key)) {
+  const never = unanswered.get(session.key) === from && how.running !== true;
+  if (!always && whole.delete(session.key) && !never) {
     logUsage(session, "resume", { from, whole: true, asked: true });
     return from;
   }
@@ -270,6 +287,12 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     logUsage(session, "resume", { from, whole: true, briefingHeld: true });
     return from;
   };
+  if (never) {
+    const judged = await judge(session, from, always).catch(() => null);
+    if (kept !== undefined) letGo({ ...kept, id: from });
+    const nothing = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
+    return await takeUpStored(session, from, judged?.missing === true ? judged : nothing, always, true);
+  }
   try {
     const judged = await judge(session, from, always);
     // Under an account the window does not know, the core looked in the
@@ -293,7 +316,7 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
   }
 }
 
-function judge(session: Session, id: string, always: boolean) {
+async function judge(session: Session, id: string, always: boolean): Promise<GoingOn> {
   return core().goingOn({
     agent: session.agent,
     project: session.project,
@@ -347,8 +370,17 @@ export function wentOnAtFigure(session: Session, from: string, judged: GoingOn) 
 }
 
 /** Takes up the newest stored conversation of the chain `missing` ends,
-    or goes on fresh, from the notes `judged` holds, where none is. */
-async function takeUpStored(session: Session, missing: string, judged: GoingOn, always: boolean) {
+    or goes on fresh, from the notes `judged` holds, where none is. With
+    `never` the conversation was never answered, and is passed over without
+    a word. Under an account the window does not know, the core cannot say
+    an earlier one is missing, and it is resumed whole. */
+async function takeUpStored(
+  session: Session,
+  missing: string,
+  judged: GoingOn,
+  always: boolean,
+  never = false,
+) {
   const chain = lineageOf(missing);
   const dead = [missing];
   for (const id of chain.slice(0, -1).reverse()) {
@@ -359,15 +391,18 @@ async function takeUpStored(session: Session, missing: string, judged: GoingOn, 
       earlier = null;
     }
     if (earlier !== null && earlier.missing === true) {
-      dead.push(id);
-      continue;
+      if (known(session.account)) {
+        dead.push(id);
+        continue;
+      }
+      earlier = null;
     }
     // The ids that held nothing leave the chain, so the stored one is
     // what went on, once, and what is kept by the id follows it back.
     for (const gone of dead) delete going.lineage[gone];
     save();
     movedOn(missing, id, session.key);
-    lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
+    if (!never || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
     // One that could not be judged is resumed whole.
     if (earlier === null) {
       logUsage(session, "resume", { from: id, whole: true, lost: missing, ...(always ? { afterLimit: true } : {}) });
@@ -383,7 +418,7 @@ async function takeUpStored(session: Session, missing: string, judged: GoingOn, 
   const earlier = chain.length > 1;
   logUsage(session, "resume", { from: missing, whole: false, lost: missing, ...(always ? { afterLimit: true } : {}) });
   if (!notes && !earlier) return null;
-  lost[session.key] = { id: missing, to: null, earlier, notes };
+  if (!never || earlier) lost[session.key] = { id: missing, to: null, earlier, notes };
   going.runs[session.key] = {
     from: missing,
     context: null,
@@ -697,6 +732,7 @@ export function resetGoingOn() {
   for (const id of Object.keys(going.back)) delete going.back[id];
   for (const key of Object.keys(beforeBack)) delete beforeBack[key];
   whole.clear();
+  unanswered.clear();
   for (const key of Object.keys(lost)) delete lost[key];
   held = null;
   for (const id of Object.keys(heldAt)) delete heldAt[id];

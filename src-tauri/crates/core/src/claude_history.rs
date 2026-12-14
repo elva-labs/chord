@@ -74,13 +74,32 @@ pub fn find(
     locate(claude_dir, project, cwd, session).ok().flatten()
 }
 
+/// What Claude Code makes in an account's directory each time it starts,
+/// signed in or not, whether or not anything is said to it.
+const MADE_AT_START: [&str; 3] = [".claude.json", "sessions", "backups"];
+
+/// Whether Claude Code has run in the account's directory and kept no
+/// conversation there: what it makes as it starts is there, and nothing is
+/// named `projects`. A link that leads nowhere is a folder that cannot be
+/// reached, and an empty directory may be a disk that is not mounted.
+fn never_written(claude_dir: &Path) -> bool {
+    let absent = |path: PathBuf| matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    absent(claude_dir.join("projects"))
+        && MADE_AT_START
+            .iter()
+            .any(|made| claude_dir.join(made).exists())
+}
+
 /// The transcript of a session as `find` reads it, telling a look that
 /// found none from one that could not be made: Ok(None) only where the
 /// account's projects folder and each folder the session could be filed
-/// under were read and none holds it. An error where the project has no
-/// path, the id is not one Claude Code writes, a folder could not be
-/// read, or a path whose folder name Claude Code shortens has no folder
-/// under that name, which says nothing either way.
+/// under were read and none holds it, or where Claude Code has run in the
+/// account's directory and made no projects folder, as before the first
+/// message to it is sent. An error where the project has no path, the id
+/// is not one Claude Code writes, a folder could not be read, the
+/// account's directory is not there or is not one Claude Code has run in,
+/// or a path whose folder name Claude Code shortens has no folder under
+/// that name, which says nothing either way.
 pub fn locate(
     claude_dir: &Path,
     project: &Path,
@@ -113,7 +132,13 @@ pub fn locate(
         .collect();
     let file = format!("{session}.jsonl");
     let mut newest: Option<(Option<std::time::SystemTime>, PathBuf)> = None;
-    for entry in std::fs::read_dir(claude_dir.join("projects"))? {
+    let folders = match std::fs::read_dir(claude_dir.join("projects")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && never_written(claude_dir) => {
+            return Ok(None)
+        }
+        folders => folders?,
+    };
+    for entry in folders {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         shortened.retain(|short| **short != name);

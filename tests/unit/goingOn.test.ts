@@ -46,6 +46,7 @@ const {
   lineage,
   lineageOf,
   lostAt,
+  neverAnswered,
   onWentOn,
   rejoinedRun,
   replacedBy,
@@ -340,6 +341,20 @@ describe("taking a conversation up again", () => {
     answers["old-id"] = { context: 40_000, idle: 60, goesOn: false, briefing: null };
     expect(await takeUp(row({ resumedFrom: "new-id", account: "Work" }))).toBe("old-id");
     expect(lostAt("row-1")).toMatchObject({ id: "new-id", to: "old-id" });
+  });
+
+  it("never loses an earlier conversation under an account the window does not know", async () => {
+    going.lineage["new-id"] = "old-id";
+    neverAnswered("row-1", "new-id");
+    const nothing = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
+    answers["new-id"] = nothing;
+    answers["old-id"] = nothing;
+    expect(await takeUp(row({ resumedFrom: "new-id", account: "Work" }))).toBe("old-id");
+    // Once adopted, the account's answer is acted on, and said.
+    going.lineage["new-id"] = "old-id";
+    adopted.add("Work");
+    expect(await takeUp(row({ resumedFrom: "new-id", account: "Work" }))).toBeNull();
+    expect(lostAt("row-1")).toMatchObject({ id: "new-id", to: null, earlier: true });
   });
 
   it("takes a core that does not say what is missing as finding it", async () => {
