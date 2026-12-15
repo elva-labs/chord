@@ -379,10 +379,12 @@ What is new on the branch counts as the run's, and is held by the gate, where:
 
 Nothing at all counts as merged, old or new, while a repository of the run has
 an `info/grafts` file, or its `shallow` file is not as it was when its folder
-joined the run. Both can give a commit other parents than its own, and so make
-any work look merged. `git fetch --depth` and `git fetch --unshallow` change
-the second. Replacements under `refs/replace` and the commit-graph file can do
-the same, and Chord passes them over when it reads the change.
+joined the run. Both can have git give a commit other parents than its own, and
+so show a reviewer another history than the real one. `git fetch --depth` and
+`git fetch --unshallow` change the second. Chord itself reads which commits come
+before which from the commits alone, so neither file, a replacement under
+`refs/replace` nor the commit-graph file can make work count as merged, also
+where one is there only for a moment.
 
 While a gate on the change is open, the hand-over's refusal, the lead's held
 stop and the gates tool say which of these it is and what clears it. The

@@ -15,10 +15,12 @@
 //! it moved to; see [`answered`]. Where it is not taken,
 //! [`Landed::unsure`] says why, and what is on it counts as the run's.
 //!
-//! Two files in a repository say which commits come before which over the
-//! commits themselves: `info/grafts` and `shallow`. While the first is
-//! there, or the second is not as it was when its folder joined the run,
-//! nothing counts as merged; see [`altered`].
+//! Which commits come before which is read from the commits' own objects,
+//! which nothing in the repository can change; see [`git::from_start`]. Git
+//! itself also goes by two files, `info/grafts` and `shallow`, and so does
+//! what a reviewer reads with it. While the first is there, or the second
+//! is not as it was when its folder joined the run, nothing counts as
+//! merged; see [`altered`].
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
@@ -133,7 +135,7 @@ pub(crate) fn read(run: &Run, members: &[Member], patience: Patience) -> Landed 
         pushed: run.pushed.clone(),
         unsure: None,
     };
-    let Ok(repo) = git::open_for_history(&run.folder) else {
+    let Ok(repo) = git::open(&run.folder) else {
         return landed;
     };
     let says_more = |tip: Oid| {
@@ -296,11 +298,13 @@ impl Untaken {
     }
 }
 
-/// The file in a repository of the run that changes which commits come
-/// before which, why it does in a sentence, and what clears the gate:
+/// Why, in a sentence, a file in a repository of the run may have git show
+/// another history than its commits have, and what clears the gate:
 /// `info/grafts` gives commits other parents, and so can a line of
 /// `shallow`, which also takes parents away. None where the first is not
-/// there and the second is as it was when the folder joined the run.
+/// there and the second is as it was when the folder joined the run. What
+/// Chord counts as merged does not rest on this: either file may come and
+/// go right after it was looked for, and [`git::from_start`] reads neither.
 fn altered(
     repo: &Repository,
     run: &Run,
