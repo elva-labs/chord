@@ -23,8 +23,10 @@
 //! the identity of their remotes, and when the starter's repository lacks
 //! commits the bundle is built on.
 //!
-//! A pack is removed once taken or dropped, and any left in the folder an
-//! hour after it was made is removed the next time one is made.
+//! Packs are kept in a folder open to this user alone, which is refused
+//! when it is a link, another user's, or open to others. A pack is
+//! removed once taken or dropped, and any left in the folder an hour after
+//! it was made is removed the next time one is made.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -163,11 +165,12 @@ fn ready_packs() -> Result<PathBuf, String> {
         builder.mode(0o700);
         builder
     };
-    if !dir.is_dir() {
-        builder
-            .create(&dir)
-            .map_err(|e| format!("Could not make a folder for the work: {e}"))?;
+    match builder.create(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("Could not make a folder for the work: {e}")),
     }
+    private_folder(&dir)?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let old = entry
@@ -182,6 +185,42 @@ fn ready_packs() -> Result<PathBuf, String> {
         }
     }
     Ok(dir)
+}
+
+/// Refuses a folder for packs another user could have made or can reach:
+/// a link, one owned by another user, or one others may open.
+fn private_folder(dir: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("Could not read the folder for the work: {e}"))?;
+    if !meta.is_dir() {
+        return Err("The folder for the work is not a folder".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let me = unsafe { libc::getuid() };
+        if meta.uid() != me || meta.mode() & 0o077 != 0 {
+            return Err(format!(
+                "The folder for the work, {}, is not this user's alone",
+                dir.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Opens a new pack file, open to this user alone, refusing one that is
+/// there already.
+fn create_pack(file: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(file)
 }
 
 fn new_id() -> String {
@@ -245,8 +284,7 @@ pub fn pack(checkout: &Path) -> Result<Packed, String> {
     ready_packs()?;
     let id = new_id();
     let file = pack_file(&id)?;
-    let mut out =
-        std::fs::File::create(&file).map_err(|e| format!("Could not keep the work: {e}"))?;
+    let mut out = create_pack(&file).map_err(|e| format!("Could not keep the work: {e}"))?;
     for segment in &built.segments {
         if let Err(e) = out.write_all(segment) {
             let _ = std::fs::remove_file(&file);
@@ -283,19 +321,19 @@ pub fn write_piece(id: Option<&str>, data: &str) -> Result<String, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|_| "A piece of the work is not base64".to_string())?;
-    let (id, file) = match id {
+    let (id, file, new) = match id {
         Some(id) => {
             let file = pack_file(id)?;
             if !file.is_file() {
                 return Err("That pack of work is gone".into());
             }
-            (id.to_string(), file)
+            (id.to_string(), file, false)
         }
         None => {
             ready_packs()?;
             let id = new_id();
             let file = pack_file(&id)?;
-            (id, file)
+            (id, file, true)
         }
     };
     let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -303,10 +341,12 @@ pub fn write_piece(id: Option<&str>, data: &str) -> Result<String, String> {
         let _ = std::fs::remove_file(&file);
         return Err("The work is larger than a snapshot may be".into());
     }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&file)
+    let opened = if new {
+        create_pack(&file)
+    } else {
+        std::fs::OpenOptions::new().append(true).open(&file)
+    };
+    opened
         .and_then(|mut out| out.write_all(&bytes))
         .map_err(|e| format!("Could not keep the work: {e}"))?;
     Ok(id)
@@ -330,8 +370,7 @@ fn unpack(id: &str, folder: &Path) -> Result<PathBuf, String> {
     let mut decoder = zstd::stream::read::Decoder::new(file).map_err(malformed)?;
     decoder.window_log_max(WINDOW_LOG_MOST).map_err(malformed)?;
     let bundle = folder.join("work.bundle");
-    let mut out =
-        std::fs::File::create(&bundle).map_err(|e| format!("Could not lay out the work: {e}"))?;
+    let mut out = create_pack(&bundle).map_err(|e| format!("Could not lay out the work: {e}"))?;
     let copied = std::io::copy(&mut decoder.take(BUNDLE_MOST + 1), &mut out).map_err(malformed)?;
     if copied > BUNDLE_MOST {
         return Err("The work is larger than a snapshot may be".into());
@@ -376,7 +415,17 @@ fn take_kept(into: &Path, wanted: &Take) -> Result<Taken, String> {
         Some(_) => {}
     }
     let folder = std::env::temp_dir().join(format!("chord-taking-{}", new_id()));
-    std::fs::create_dir_all(&folder).map_err(|e| format!("Could not lay out the work: {e}"))?;
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    builder
+        .create(&folder)
+        .map_err(|e| format!("Could not lay out the work: {e}"))?;
     let folder = Scratch(folder);
     let bundle = unpack(&wanted.pack.pack, &folder.0)?;
     let heads = continue_work::bundle_heads(&repo, &bundle).map_err(|e| e.to_string())?;

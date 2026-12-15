@@ -456,3 +456,21 @@ fn refuses_a_pack_id_it_did_not_make() {
         assert!(write_piece(Some(id), "").is_err(), "{id}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_folder_for_packs_others_can_reach() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Scratch::new("take-work-folder");
+    let open = root.join("open");
+    fs::create_dir_all(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(private_folder(&open)
+        .unwrap_err()
+        .contains("not this user's alone"));
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(private_folder(&open).is_ok());
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&open, &link).unwrap();
+    assert!(private_folder(&link).unwrap_err().contains("not a folder"));
+}
