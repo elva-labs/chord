@@ -47,6 +47,13 @@ export function besideProject(project: string, path: string): string {
   return path.startsWith("/") ? `${host}${path}` : `${host}/${path}`;
 }
 
+/** A path as an agent running at `from` can use it: bare where both are on
+    one machine, and with its host where it is on another. */
+export function asSeenFrom(from: string, path: string): string {
+  const host = hostOf(path);
+  return host !== null && host === hostOf(from) ? pathOn(path) : path;
+}
+
 /** One directory up, staying on the machine; null at its root. */
 export function parentOf(path: string): string | null {
   const host = hostOf(path);
