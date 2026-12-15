@@ -78,7 +78,7 @@ mod mac {
         NSBundle, NSObject, NSObjectProtocol, NSString, NSUserDefaults, NSUserNotification,
         NSUserNotificationCenter, NSUserNotificationCenterDelegate,
     };
-    use tauri::{AppHandle, Emitter, Manager};
+    use tauri::{AppHandle, Emitter};
 
     /// The event that tells the window which notification was clicked.
     const CLICKED: &str = "notice_clicked";
@@ -106,7 +106,7 @@ mod mac {
                 if crate::ending::under_way(app) {
                     return;
                 }
-                if let Some(window) = app.get_webview_window("main") {
+                if let Some(window) = crate::welcome::main_window(app) {
                     let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
@@ -147,7 +147,7 @@ mod mac {
     /// Whether the main window is the one the user is in: key, shown and
     /// not in the Dock.
     fn in_front(app: &AppHandle) -> bool {
-        let Some(window) = app.get_webview_window("main") else {
+        let Some(window) = crate::welcome::main_window(app) else {
             return false;
         };
         let Ok(ptr) = window.ns_window() else {

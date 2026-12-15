@@ -122,8 +122,8 @@ pub fn single_instance() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         if crate::ending::under_way(app) {
             return;
         }
-        let welcome = app.get_webview_window(crate::welcome::WELCOME);
-        if let Some(window) = welcome.or_else(|| app.get_webview_window("main")) {
+        let welcome = app.get_window(crate::welcome::WELCOME);
+        if let Some(window) = welcome.or_else(|| crate::welcome::main_window(app)) {
             let _ = window.unminimize();
             let _ = window.show();
             let _ = window.set_focus();

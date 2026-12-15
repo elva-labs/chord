@@ -156,9 +156,7 @@ fn small<'a, R: Runtime, M: Manager<R>>(
 /// Where a window of `width` by `height` sits centred over the main window,
 /// in logical points, when the main window is showing.
 fn over_main<R: Runtime>(app: &AppHandle<R>, width: f64, height: f64) -> Option<(f64, f64)> {
-    let main = app
-        .get_webview_window(MAIN)
-        .filter(|main| main.is_visible().unwrap_or(false))?;
+    let main = main_window(app).filter(|main| main.is_visible().unwrap_or(false))?;
     let scale = main.scale_factor().ok()?;
     let position = main.outer_position().ok()?.to_logical::<f64>(scale);
     let size = main.outer_size().ok()?.to_logical::<f64>(scale);
@@ -168,11 +166,17 @@ fn over_main<R: Runtime>(app: &AppHandle<R>, width: f64, height: f64) -> Option<
     ))
 }
 
+/// The main window. It is looked up as a window rather than a webview
+/// window: a browser tab is a webview of its own inside it, and Tauri finds
+/// no webview window under a label whose window holds a webview of another.
+pub fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<Window<R>> {
+    app.get_window(MAIN)
+}
+
 /// Whether the main window is showing; it is hidden while the welcome
 /// stands in for it.
 pub fn main_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.get_webview_window(MAIN)
-        .is_some_and(|main| main.is_visible().unwrap_or(false))
+    main_window(app).is_some_and(|main| main.is_visible().unwrap_or(false))
 }
 
 /// The welcome or About, when one of them has the focus.
@@ -184,7 +188,7 @@ pub fn small_in_front<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>
 }
 
 fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(main) = app.get_webview_window(MAIN) {
+    if let Some(main) = main_window(app) {
         let _ = main.show();
         let _ = main.set_focus();
     }
@@ -321,7 +325,7 @@ const FADE_IN: std::time::Duration = std::time::Duration::from_millis(400);
 /// A main window already showing stays as it is.
 #[cfg(target_os = "macos")]
 fn cross_fade(app: &AppHandle, welcome: WebviewWindow) {
-    let main = app.get_webview_window(MAIN);
+    let main = main_window(app);
     let fade_main = main.as_ref().filter(|_| !main_shown(app)).cloned();
     if let Some(main) = &fade_main {
         let shown = main.clone();
@@ -341,7 +345,7 @@ fn cross_fade(app: &AppHandle, welcome: WebviewWindow) {
             let into = (t.as_secs_f64() / FADE_IN.as_secs_f64()).min(1.0);
             let (welcome_step, main_step) = (welcome.clone(), fade_main.clone());
             let _ = welcome.run_on_main_thread(move || {
-                set_alpha(&welcome_step, 1.0 - out);
+                set_alpha(&welcome_step.as_ref().window(), 1.0 - out);
                 if let Some(main) = &main_step {
                     set_alpha(main, into * (2.0 - into));
                 }
@@ -357,7 +361,7 @@ fn cross_fade(app: &AppHandle, welcome: WebviewWindow) {
 
 /// Sets how opaque a window is, from 0 to 1. Runs on the main thread.
 #[cfg(target_os = "macos")]
-fn set_alpha(window: &WebviewWindow, alpha: f64) {
+fn set_alpha(window: &Window, alpha: f64) {
     if let Ok(pointer) = window.ns_window() {
         // The pointer is the window's own NSWindow, alive while the window is.
         let window = unsafe { &*(pointer as *const objc2_app_kit::NSWindow) };
@@ -410,6 +414,31 @@ pub fn about_info(app: AppHandle) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Not on Windows, where the test binary cannot link the mock runtime;
+    /// `Cargo.toml` says why.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_main_window_is_found_with_a_browser_tab_inside_it() {
+        use tauri::webview::WebviewBuilder;
+        use tauri::{LogicalPosition, LogicalSize};
+
+        let app = tauri::test::mock_app();
+        let main = WebviewWindowBuilder::new(&app, MAIN, WebviewUrl::default())
+            .build()
+            .unwrap();
+        assert!(main_shown(app.handle()));
+        main.as_ref()
+            .window()
+            .add_child(
+                WebviewBuilder::new("browser-tab", WebviewUrl::default()),
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(1.0, 1.0),
+            )
+            .unwrap();
+        assert!(main_shown(app.handle()));
+        assert!(main_window(app.handle()).is_some());
+    }
 
     #[test]
     fn the_page_carries_why_the_welcome_opens_and_whether_the_ask_is_due() {

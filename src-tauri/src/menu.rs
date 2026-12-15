@@ -203,7 +203,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
             QUIT_ID => crate::leaving::quit(app),
             ABOUT_ID => welcome::open_about(app),
             SETTINGS_ID if welcome::main_shown(app) => {
-                if let Some(main) = app.get_webview_window("main") {
+                if let Some(main) = welcome::main_window(app) {
                     let _ = main.set_focus();
                 }
                 let _ = app.emit(OPEN_SETTINGS, ());
@@ -222,7 +222,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         }
         match id {
             CLOSE_WINDOW_ID => {
-                if let Some(window) = app.get_webview_window("main") {
+                if let Some(window) = welcome::main_window(app) {
                     let _ = window.close();
                 }
             }
