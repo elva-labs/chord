@@ -61,6 +61,7 @@ export const noopCore = (): Core => {
     installedAgents: nothing,
     harnessModels: nothing,
     harnessProfiles: nothing,
+    accountsHere: nothing,
     accountLimits: nothing,
     refreshLimits: nothing,
     integratedRewindPoints: nothing,

@@ -1,4 +1,5 @@
 import { tick } from "svelte";
+import { asksThere } from "$lib/accountThere";
 import { ACTIONS, chordFor, describe, type ActionKey } from "$lib/keys.svelte";
 import { actionFor, type Action } from "$lib/keymap";
 import {
@@ -61,6 +62,7 @@ import {
   otherWay,
   create,
   everyPast,
+  pickedForStart,
   loadMissingHistories,
   rowName,
   sessions,
@@ -1335,7 +1337,6 @@ function startOn(steps: Step[], picked: (step: Step) => boolean) {
   const path = projectOfSteps(steps);
   if (path === null || !startable(path)) return;
   const account = steps.find((step) => step.kind === "account");
-  if (account !== undefined && picked(account)) pickAccount(path, account.account);
   const profile = steps.find((step) => step.kind === "profile");
   if (profile !== undefined && picked(profile)) pickProfile(path, profile.profile, harnessOfSteps(steps, path));
   const as = steps.find((step) => step.kind === "as");
@@ -1350,6 +1351,12 @@ function startOn(steps: Step[], picked: (step: Step) => boolean) {
     undefined,
     profile === undefined ? profileToStart(path, accountOfSteps(steps, path), harnessOfSteps(steps, path)) : profile.profile,
   );
+  // An account picked for another machine is kept as the project's pick
+  // once that machine has not refused the start.
+  if (live !== null && account !== undefined && picked(account)) {
+    if (asksThere(live.project, live.agent, account.account)) pickedForStart(live.key);
+    else pickAccount(path, account.account);
+  }
   if (live === null || as === undefined || live.kind !== "integrated" || !asksAs(steps, path)) return;
   if (as.team !== null) {
     lead(live.key, as.team);
