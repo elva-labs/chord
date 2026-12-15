@@ -1527,8 +1527,8 @@ export class Conversation {
       if (request.state === "open" && !open.has(request.request))
         this.#withdraw(request.request, now);
     for (const asked of snapshot.requests) this.#asked(asked, null);
-    // The subagents still at work, which no transcript holds: one whose
-    // call is not heard of yet joins it when it comes.
+    // The tasks still running, which no transcript holds: one whose call
+    // is not heard of yet joins it when it comes.
     for (const started of snapshot.tasks ?? []) this.apply(started, now);
     // The commands that wait or run, a running one with its output so far.
     for (const told of snapshot.commands ?? []) this.#command(told, now, null);

@@ -682,7 +682,7 @@ the same way.
 | Answer | Answers a permission request with one of the choices it offered. |
 | Reply | Answers a question the harness asked: for each question, the options picked or, where the question takes them, the user's own words. It can also decline to answer. |
 | Configure | Switches the model, the mode or the effort, each that is given, all within 45 seconds, which is less than a call to another machine waits. A change that would be asked for once that time is up is not asked for at all. Answers with what the session now runs on. Codex takes the change with the next message. |
-| Snapshot | Says what a window that comes to the session late needs and no transcript holds: the session's state and whether a turn runs, its settings, what the harness said it offers when it was ready with its commands as they now are, every permission request and question still waiting for an answer, the messages no turn has taken yet, the user's commands that wait or run, the running one with its output so far, the account's limits as they were last told, every subagent still at work as its start went out, and for a conversation it resumed when this run of it began. It answers once every event that went out before it has, so it reflects those events and none after. |
+| Snapshot | Says what a window that comes to the session late needs and no transcript holds: the session's state and whether a turn runs, its settings, what the harness said it offers when it was ready with its commands as they now are, every permission request and question still waiting for an answer, the messages no turn has taken yet, the user's commands that wait or run, the running one with its output so far, the account's limits as they were last told, every task still running, a subagent, a command in the background or another, as its start went out, and for a conversation it resumed when this run of it began. It answers once every event that went out before it has, so it reflects those events and none after. |
 | History | Reads what a conversation said and did before, from where its harness keeps it, as described under history. It is addressed by the project's path and the conversation's id rather than by a session, so it needs no session running. It answers with none for a harness whose history is not read, and fails with why where the harness could not read it. |
 | Points | Says where a session's conversation can go back to: each message of the user's in it as the harness keeps it now, oldest first, whether the conversation can go back to before it, with why where it cannot, and whether the files can; or why none can. |
 | Preview | Says what putting the files back as they were before a message would change, as the harness's own dry run says: the files, and the lines that would come back and go. Changes nothing. Fails, in the harness's words, where it cannot put them back to there. |
@@ -1044,6 +1044,15 @@ timing or hooks:
 - **idle** otherwise. A command left running in the background, such as a
   dev server, does not keep a session working, nor does a command of the
   user's, nor housekeeping the agent does on its own account.
+
+A session that comes to rest with commands or other tasks of the agent's
+still running in its background keeps the descriptions of the first three
+on its row, as a terminal session's stop does. Each drops off as it
+finishes, and a later turn that ends says again what is left; a window that
+comes to the session late reads them from the snapshot. While it keeps
+any, or has a wake-up of its own set, a session another session started is
+not put away (see [when the work is over](orchestrator.md#when-the-work-is-over)).
+A row reopened the other way keeps none, since the run they ran in ended.
 
 Claude Code says which tasks run in the background as a whole list, in no
 promised order with the start and the end of each. A task the list leaves
@@ -2048,7 +2057,8 @@ has to do itself:
   then the events it heard meanwhile, then the snapshot, which says what
   no transcript holds: the state, the settings and what the harness offers,
   the requests waiting for an answer, which it can still answer, the
-  messages that wait for a turn, and the account's limits. What both the
+  messages that wait for a turn, the tasks still running, and the
+  account's limits. What both the
   history and the events hold, a call, a block of text or a message, has
   the same id in each, so it is drawn once. The part of a turn still
   running that the transcript does not hold yet, such as a block still

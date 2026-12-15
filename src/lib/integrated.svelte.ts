@@ -61,7 +61,7 @@ import {
   type ReviewTarget,
   type SignInOutcome,
 } from "$lib/core";
-import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
+import { Conversation, type Command, type Message, type Part, type Ready, type Task } from "$lib/conversation.svelte";
 import { earlierAtStart, earlierOfFork, layEarlier, runFrom } from "$lib/earlier";
 import {
   keepTeamLine,
@@ -707,10 +707,15 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       link.limitReached = { window: body.window, resetsAt: body.resetsAt };
       break;
     case "state":
+      if (body.state === "idle" && session.turnEnd !== "cut" && session.turnEnd !== "failed")
+        session.background = leftRunning(link.conversation.tasks);
       settle(session, body.state, before, link);
       if (body.state === "idle") void weighFigure(key);
       break;
     case "taskFinished":
+      // What it left running no longer names what has finished; the turn
+      // that takes the result up says the rest again as it ends.
+      if (!session.working && session.background.length > 0) session.background = leftRunning(link.conversation.tasks);
       // A rest a subagent held is weighed once it is done.
       void weighFigure(key);
       break;
@@ -724,6 +729,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       // Interrupted is the user's stop; a turn that failed ended on an
       // error, a usage limit among them, which is said for what it is.
       session.turnEnd = body.outcome === "done" ? "done" : body.outcome === "interrupted" ? "cut" : "failed";
+      session.background = body.outcome === "done" ? leftRunning(link.conversation.tasks) : [];
       session.failure = body.outcome === "failed" ? failureOf(null, body.error === null ? null : shown(body.error)) : null;
       logUsage(session, "turn", {
         outcome: body.outcome,
@@ -744,6 +750,22 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       break;
   }
 }
+
+/** The work a run leaves going in its background as its turn ends, each
+    by what it says it does: a shell command or another task of the
+    agent's still running, which it takes up in a turn of its own once it
+    finishes. A subagent at work keeps the run working, and housekeeping
+    the agent does on its own account is no work of the session's. At
+    most the first three are named, as a terminal session's stop gives. */
+export function leftRunning(tasks: Task[]): string[] {
+  return tasks
+    .filter((task) => task.status === "running" && !task.ambient && task.kind !== "agent")
+    .slice(0, BACKGROUND_MOST)
+    .map((task) => task.description?.trim() || (task.kind === "shell" ? "a command" : "a task"));
+}
+
+/** How many tasks left running in the background a session names. */
+const BACKGROUND_MOST = 3;
 
 /** The words of what allowing a request for the session keeps, while the
     request is open: null for a request this run did not ask, and for a
@@ -1997,6 +2019,9 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       // A fresh run from notes not briefed yet is briefed with its first
       // message still.
       if (session.id !== null) rejoinedRun(key, session.id);
+      // What the run still has going in its background holds the rest as
+      // its turn's end did before the reload.
+      if (snapshot.state === "idle") session.background = leftRunning(link.conversation.tasks);
       settle(session, snapshot.state, before, link, true);
       // A fresh run whose briefing had not gone before the reload is
       // briefed with its next message still.
@@ -2646,23 +2671,77 @@ const WARM_STANDS = 30_000;
 const warmAt = new Map<string, number>();
 
 /** Whether the run has a wake-up of its own pending, which a stop would
-    end: one its last turn scheduled, or a timed prompt no deletion
-    followed. */
-function wakeUpPending(conversation: Conversation): boolean {
+    end: one its last turn scheduled and did not stop again, or a timed
+    prompt that took, no deletion followed, and, where it fires once, has
+    not come due. */
+export function wakeUpPending(conversation: Conversation, now = Date.now()): boolean {
   const said = conversation.entries.flatMap((entry) => (entry.kind === "agent" ? [entry] : []));
   const last = said.at(-1)?.turn;
-  let timed = 0;
+  const timed: { result: string; once: boolean; due: number | null }[] = [];
+  let woken = false;
   for (const entry of said)
     for (const part of entry.parts) {
-      if (part.kind !== "tool") continue;
-      if (part.name === "CronCreate") timed += 1;
-      else if (part.name === "CronDelete") timed = Math.max(0, timed - 1);
-      else if (part.name === "ScheduleWakeup" && entry.turn === last) {
-        const input = part.input as { stop?: unknown } | null;
-        if (input?.stop !== true) return true;
-      }
+      if (part.kind !== "tool" || part.error) continue;
+      const input = (part.input ?? {}) as { cron?: unknown; recurring?: unknown; id?: unknown; stop?: unknown };
+      if (part.name === "CronCreate") {
+        const once = input.recurring === false;
+        timed.push({
+          result: part.result ?? "",
+          once,
+          due: once && typeof input.cron === "string" ? cronNext(input.cron, part.at) : null,
+        });
+      } else if (part.name === "CronDelete") {
+        const named = typeof input.id === "string" && input.id !== "" ? timed.findIndex((job) => job.result.includes(input.id as string)) : -1;
+        timed.splice(named === -1 ? 0 : named, 1);
+      } else if (part.name === "ScheduleWakeup" && entry.turn === last) woken = input.stop !== true;
     }
-  return timed > 0;
+  return woken || timed.some((job) => !job.once || (job.due !== null && job.due > now));
+}
+
+/** The first minute after `after` that a five-field cron expression, in
+    local time, matches, within a year; null where none does or it does
+    not read. */
+export function cronNext(cron: string, after: number): number | null {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const spans: [number, number][] = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
+  const sets = fields.map((field, at) => cronField(field, ...spans[at]));
+  if (sets.some((set) => set === null)) return null;
+  const [minutes, hours, days, months, weekdays] = sets as Set<number>[];
+  if (weekdays.has(7)) weekdays.add(0);
+  const anyDay = fields[2] === "*";
+  const anyWeekday = fields[4] === "*";
+  const start = new Date(after);
+  start.setSeconds(0, 0);
+  for (let day = 0; day <= 366; day++) {
+    const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + day);
+    if (!months.has(date.getMonth() + 1)) continue;
+    const byDay = days.has(date.getDate());
+    const byWeekday = weekdays.has(date.getDay());
+    if (!(anyDay && anyWeekday ? true : anyDay ? byWeekday : anyWeekday ? byDay : byDay || byWeekday)) continue;
+    for (const hour of [...hours].sort((a, b) => a - b))
+      for (const minute of [...minutes].sort((a, b) => a - b)) {
+        const at = new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour, minute).getTime();
+        if (at > after) return at;
+      }
+  }
+  return null;
+}
+
+/** The values one cron field names between `low` and `high`, or null
+    where it does not read. */
+function cronField(field: string, low: number, high: number): Set<number> | null {
+  const values = new Set<number>();
+  for (const piece of field.split(",")) {
+    const match = /^(\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(piece);
+    if (match === null) return null;
+    const from = match[1] === "*" ? low : Number(match[2]);
+    const to = match[1] === "*" ? high : match[3] !== undefined ? Number(match[3]) : match[4] !== undefined ? high : from;
+    const step = match[4] !== undefined ? Number(match[4]) : 1;
+    if (from < low || to > high || from > to || step < 1) return null;
+    for (let value = from; value <= to; value += step) values.add(value);
+  }
+  return values;
 }
 
 /** When the run's last turn ended, or null where none has. A turn of

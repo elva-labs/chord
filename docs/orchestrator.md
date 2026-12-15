@@ -72,7 +72,8 @@ caller started, each with its id, its name in quotes, its project and
 worktree, its harness, what it is doing and the last line it left. What it is
 doing is working, waiting, asking for permission, at its usage limit until
 the time the agent named, stopped on an error, waiting with its turn
-interrupted by the user, or waiting on work in the background, as under
+interrupted by the user, waiting on work in the background, or waiting on
+a wake-up of its own, as under
 `wait` below. A session with no row that has not run since Chord
 was restarted is listed in full as well, with the way back: a line sent to
 it. After those come the sessions that are over: closed by the user,
@@ -123,9 +124,11 @@ connection lost mid-response, is "stopped on an error", with the error's
 line, quoted, where it is not the session's last line; one the user
 stopped with Escape is "stopped: the user interrupted its turn"; and one
 the agent ended with work still running in the background, a command or
-a call of its tools it put there, says so, quotes their descriptions, and
-says that when it finishes the session takes it up in a turn of its own,
-which a dev server or a watch may never do. A session whose run could not
+a call of its tools it put there, says so, quotes the descriptions of the
+first three, and says that when it finishes the session takes it up in a
+turn of its own, which a dev server or a watch may never do. A session in
+Chord that ended its turn with a wake-up of its own set says so, and that
+it takes its work up again when it wakes. A session whose run could not
 start "failed to start", with the error quoted, and where a line sent to it
 while it started never reached it, the answer says so. Claude Code reports
 a turn an error ended through its hooks. Where nothing reports how a turn ended, as
@@ -390,7 +393,17 @@ to be woken for them; it is not the session on screen; the
 user has read it; and the user has no words in its terminal or its
 composer. Once that has held for at least five minutes without a break,
 its row closes and the session goes among the earlier sessions to resume,
-as a stopped one does. Anything that breaks it, the session at work again,
+as a stopped one does. Claude Code says what it leaves running in the
+background, in a terminal through its stop hook and in Chord through its
+events, so a session of it waiting on a command it started is not put away
+until a turn ends with nothing left running. A session in Chord that ended
+its turn with a wake-up of its own set and not stopped, or with a timed
+prompt pending, is not put away either: a recurring one it made and never
+deleted, or one that fires once and has not come due; a call that failed
+sets nothing. Its starter is told it waits on that wake-up. A terminal
+session's wake-ups are not heard of. Codex and Antigravity CLI say
+nothing of work left in the background, and a session of theirs is put
+away on the rest alone. Anything that breaks it, the session at work again,
 the user selecting it or marking it unread, starts the five minutes over,
 and so does the end of a call that names it. The window keeps the time,
 so a reload starts it over too. A start that would pass the cap, or a work

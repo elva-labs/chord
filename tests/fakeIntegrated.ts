@@ -1828,10 +1828,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
             background: body.background,
             ambient: body.ambient,
           });
-          if (body.kind === "agent" && !body.ambient) {
-            session.subagents.set(body.task, body.call);
-            session.starts.set(body.task, body);
-          }
+          session.starts.set(body.task, body);
+          if (body.kind === "agent" && !body.ambient) session.subagents.set(body.task, body.call);
           break;
         case "taskFinished":
           session.tasks.delete(body.task);

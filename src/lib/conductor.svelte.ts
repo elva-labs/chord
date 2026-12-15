@@ -150,6 +150,7 @@ import {
   takesMessage,
   userWaiting,
   userWriting,
+  wakeUpPending,
 } from "$lib/integrated.svelte";
 import { lastRun, nameSessionsBy } from "$lib/thread";
 import { logUsage } from "$lib/usageLog";
@@ -4684,8 +4685,8 @@ export function oneLine(text: string): string {
 
 /** How a session came to rest: it ended, it is asking for permission, an
     error or a usage limit ended its turn, the user interrupted it, it ended
-    its turn with work still running in the background, or it ended its turn
-    itself with nothing left running. What a wait, a note and a wake say of
+    its turn with work still running in the background or with a wake-up of
+    its own set, or it ended its turn itself with nothing left running. What a wait, a note and a wake say of
     it all turn on this. */
 type RestWay =
   | { way: "ended" }
@@ -4693,6 +4694,7 @@ type RestWay =
   | { way: "failed"; failure: Failure }
   | { way: "cut" }
   | { way: "background"; running: string }
+  | { way: "wakeUp" }
   | { way: "done" };
 
 function restWay(session: Session): RestWay {
@@ -4703,6 +4705,7 @@ function restWay(session: Session): RestWay {
   if (session.turnEnd === "cut") return { way: "cut" };
   const running = backgroundWords(session);
   if (running !== null) return { way: "background", running };
+  if (wakesItself(session)) return { way: "wakeUp" };
   return { way: "done" };
 }
 
@@ -4736,6 +4739,8 @@ function restText(session: Session, rest: RestWay = restWay(session)): string {
       return `Session ${name} stopped: the user interrupted its turn. ${last}`;
     case "background":
       return `Session ${name} ended its turn with ${rest.running}. ${last}`;
+    case "wakeUp":
+      return `Session ${name} ended its turn with ${WAKE_UP_WORDS}. ${last}`;
     case "done":
       return `Session ${name} stopped working. ${last}`;
   }
@@ -4810,8 +4815,20 @@ function stateWords(session: Session): string {
   if (failure !== null) return failure.limit ? failureWords(failure).replace(/^is /, "") : "stopped on an error";
   if (session.turnEnd === "cut") return "waiting, its turn interrupted by the user";
   if (session.background.length > 0) return "waiting on work in the background";
+  if (wakesItself(session)) return "waiting on a wake-up of its own";
   return state;
 }
+
+/** Whether a session in Chord has a wake-up of its own pending, which
+    putting it away would end. A terminal session's are not heard of. */
+function wakesItself(session: Session): boolean {
+  const link = session.kind === "integrated" ? linkOf(session.key) : null;
+  return link !== null && wakeUpPending(link.conversation);
+}
+
+/** What a session that ended its turn on a wake-up of its own waits on. */
+const WAKE_UP_WORDS =
+  "a wake-up of its own set; when it wakes, the session takes its work up again in a turn of its own";
 
 /** What is told of a session that is not running: its id, and why its
     row went if it did. */
