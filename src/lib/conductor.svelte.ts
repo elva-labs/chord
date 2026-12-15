@@ -67,7 +67,14 @@ import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { keepMode } from "$lib/sessionModes";
 
-import { core, type ConductRequest, type ProjectInfo } from "$lib/core";
+import {
+  core,
+  type ConductRequest,
+  type ProjectInfo,
+  type TakeUncommitted,
+  type TakenWork,
+  type WorkMark,
+} from "$lib/core";
 import { seenOf } from "$lib/runs.svelte";
 import { holds as gateHolds } from "$lib/runSteps";
 import { HOLD } from "$lib/hold";
@@ -89,6 +96,7 @@ import {
   knownName,
   label,
   leftOnLine,
+  midTurn,
   toldName,
   sessionModelName,
   onClosed,
@@ -1746,6 +1754,8 @@ function run(request: ConductRequest): Answered | Promise<Answered> {
       return waitFor(call);
     case "read":
       return readSession(call);
+    case "take":
+      return takeWork(call);
     default:
       return refused(`Chord has no ${String(call.tool)} tool.`);
   }
@@ -1763,6 +1773,7 @@ const ID_ARGUMENTS: Partial<Record<ConductRequest["tool"], string[]>> = {
   stop: ["session"],
   wait: ["session"],
   read: ["session"],
+  take: ["session"],
 };
 
 /** The fewest characters of an id that name a session by its start: as
@@ -4510,6 +4521,131 @@ function readSession(request: Placed): Answered {
   return said(`Session ${id}, as it is on screen:\n${drawn}`);
 }
 
+const TAKE_UNCOMMITTED: readonly TakeUncommitted[] = ["leave", "stage", "commit"];
+
+/**
+ * Takes the work of a session the caller started into a new worktree of
+ * the caller's project, or of the open project the call names: its
+ * commits as they are on a new branch named after it, and its uncommitted
+ * changes as the call asks. The work is read where the session runs, a
+ * session put away or closed included, since its checkout stays, and
+ * nothing of the session moves.
+ */
+async function takeWork(request: Placed): Promise<Answered> {
+  const id = text(request, "session");
+  if (id === null) return refused("Taking needs a session to take the work of.");
+  const asked = text(request, "uncommitted") ?? "leave";
+  const uncommitted = TAKE_UNCOMMITTED.find((how) => how === asked);
+  if (uncommitted === undefined)
+    return refused(`uncommitted takes leave, stage or commit, not ${quotedName(asked)}.`);
+  const named = text(request, "project");
+  const caller = callerRow(request);
+  const into = named ?? caller?.project ?? projectOf(request.cwd);
+  if (named !== null && !isStartable(named) && named !== caller?.project)
+    return refused(`${quotedName(named)} is not a project open in Chord. The projects tool lists them.`);
+  if (into === null)
+    return refused("Taking needs a project to take the work into: name one of the open projects with project.");
+  const session = byId(id);
+  const entry = remembered(callerOf(request), id);
+  if (session === null && entry === null) return refused(`Chord has no session ${id}.`);
+  if (session !== null && !mine(request, session)) return notMine(id);
+  const from =
+    session?.worktree ?? session?.startIn ?? entry?.worktree ?? session?.project ?? entry?.project;
+  if (from === undefined || from === null) return refused(`Chord has no session ${id}.`);
+  // A session that ran in the project's own checkout, or in the caller's,
+  // shares it with the caller and the user: what it holds is theirs too.
+  const shared = [
+    session?.project,
+    entry?.project,
+    into,
+    caller?.worktree,
+    caller?.startIn,
+    caller?.project,
+    request.cwd,
+  ].filter((path): path is string => typeof path === "string");
+  if (shared.some((path) => samePlace(path, from)))
+    return refused(
+      `Nothing was taken from session ${idText(id)}: it worked in the shared checkout ${oneLine(from)}, not a worktree of its own, so its work is already there and there is nothing to take.`,
+    );
+  const name = entry?.name ?? (session === null ? null : label(session)) ?? id;
+  const working = session !== null && midTurn(session);
+  try {
+    const taken = await core().takeWork(from, into, name, uncommitted, text(request, "message"));
+    return said(takenText(idText(id), taken, working));
+  } catch (error) {
+    const why = String(error).replace(/^Error: /, "").replace(/\.$/, "");
+    return refused(`Nothing was taken from session ${idText(id)}: ${why}.`);
+  }
+}
+
+/** Whether two paths name the same folder, trailing slashes aside. */
+function samePlace(a: string, b: string): boolean {
+  const bare = (path: string) => path.replace(/[\\/]+$/, "");
+  return bare(a) === bare(b);
+}
+
+const MARK_LETTER: Record<WorkMark, string> = {
+  added: "A",
+  changed: "M",
+  removed: "D",
+  staged: "M",
+};
+
+/** A list of files as an answer gives them, a line each, with how many
+    more there are. */
+function fileLines(files: { path: string; mark: WorkMark }[], more: number): string[] {
+  const lines = files.map((file) => `  ${MARK_LETTER[file.mark]} ${oneLine(file.path)}`);
+  if (more > 0) lines.push(`  and ${more} more`);
+  return lines;
+}
+
+/** What a take answers: where the work went, the commits and files taken,
+    what became of the uncommitted changes and of the files held back, and
+    what the caller does next. */
+export function takenText(id: string, taken: TakenWork, working: boolean): string {
+  const lines = [`Took the work of session ${id} into a new worktree.`];
+  if (working)
+    lines.push("The session was still working, so this is its work as it stood at this moment.");
+  const from =
+    taken.sessionBranch === null ? "" : ` The session's own branch is ${quotedName(taken.sessionBranch)}.`;
+  lines.push(`Branch: ${taken.branch}, with no upstream.${from}`);
+  lines.push(`Worktree: ${taken.worktree}`);
+  const count = taken.commits.length + taken.commitsMore;
+  if (count === 0) lines.push("Commits: none that your remote-tracking branches lack.");
+  else {
+    lines.push(`Commits that your remote-tracking branches lack, ${count}, oldest first:`);
+    for (const commit of taken.commits)
+      lines.push(`  ${commit.id.slice(0, 12)} ${quotedLine(commit.subject) ?? '""'}`);
+    if (taken.commitsMore > 0) lines.push(`  and ${taken.commitsMore} more`);
+  }
+  const changed = taken.files.length + taken.filesMore;
+  if (changed === 0) lines.push("Files changed: none.");
+  else lines.push(`Files changed, ${changed}:`, ...fileLines(taken.files, taken.filesMore));
+  const open = taken.uncommittedFiles.length + taken.uncommittedMore;
+  if (open === 0) lines.push("It had nothing uncommitted.");
+  else if (taken.uncommitted === "commit")
+    lines.push(`Its uncommitted changes to ${open} files are the branch's last commit.`);
+  else if (taken.uncommitted === "stage")
+    lines.push(`Its uncommitted changes to ${open} files are staged in the worktree, not committed.`);
+  else
+    lines.push(
+      `It had ${open} files uncommitted, which were not taken; take again with uncommitted set to commit or stage to have them:`,
+      ...fileLines(taken.uncommittedFiles, taken.uncommittedMore),
+    );
+  const held = taken.leftOut.length + taken.leftOutMore;
+  if (held > 0) {
+    const names = taken.leftOut.map((file) => oneLine(file.path));
+    if (taken.leftOutMore > 0) names.push(`${taken.leftOutMore} more`);
+    lines.push(
+      `Held back, as Chord never carries them off a machine (secrets, ignored, too large or unreadable files): ${names.join(", ")}.`,
+    );
+  }
+  lines.push(
+    "The session and its checkout are as they were. Review the work in the worktree, then commit, push and open the pull request from there as for your own work.",
+  );
+  return lines.join("\n");
+}
+
 /** A line as the agent's own keyboard would deliver it: one line, with
     nothing in it that could drive the terminal instead of being read. */
 export function oneLine(text: string): string {
@@ -4958,7 +5094,7 @@ function mine(request: Placed, session: Session): boolean {
 /** What a caller is told about a session that is not its own. */
 function notMine(id: string): Answered {
   return refused(
-    `Session ${id} was not started by you. Sending, stopping, reading and waiting are for the sessions you started; this one is the user's own.`,
+    `Session ${id} was not started by you. Sending, stopping, reading, waiting and taking work are for the sessions you started; this one is the user's own.`,
   );
 }
 

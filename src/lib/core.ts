@@ -1670,7 +1670,7 @@ export interface ConductAsking {
 export interface ConductRequest {
   /** What the answer is named after, unique to this call. */
   id: string;
-  tool: "projects" | "sessions" | "start" | "send" | "stop" | "wait" | "read" | "prompt";
+  tool: "projects" | "sessions" | "start" | "send" | "stop" | "wait" | "read" | "take" | "prompt";
   arguments: Record<string, unknown>;
   /** Where the calling agent runs, which says which project it is in. */
   cwd: string;
@@ -3176,6 +3176,37 @@ export interface LeftOutFile {
   pattern?: string | null;
 }
 
+/** What becomes of a session's uncommitted changes when its work is
+    taken: left out, laid in staged, or made one more commit. */
+export type TakeUncommitted = "leave" | "stage" | "commit";
+
+/** A session's work taken into a new worktree of the starter's project. */
+export interface TakenWork {
+  /** The new branch, named after the session. */
+  branch: string;
+  /** The new worktree, absolute. */
+  worktree: string;
+  /** The branch the session's checkout is on. */
+  sessionBranch: string | null;
+  /** The commits on the new branch that no remote-tracking branch of the
+      starter's has, oldest first, the first fifty. */
+  commits: { id: string; subject: string }[];
+  commitsMore: number;
+  /** The files those commits change, and the uncommitted changes where
+      they were laid in, the first fifty. */
+  files: { path: string; mark: WorkMark }[];
+  filesMore: number;
+  /** What became of the uncommitted changes: "leave" as well when the
+      session had none. */
+  uncommitted: TakeUncommitted;
+  /** The files the session had uncommitted, the first fifty. */
+  uncommittedFiles: { path: string; mark: WorkMark }[];
+  uncommittedMore: number;
+  /** Files held back from the work, as a work snapshot holds them back. */
+  leftOut: LeftOutFile[];
+  leftOutMore: number;
+}
+
 /** What the account holds for a checkout's work snapshot. */
 export interface WorkSnapshot {
   stream?: string | null;
@@ -4566,6 +4597,16 @@ export interface Core {
     name: string,
     accounts: AccountDirs[],
   ): Promise<string>;
+  /** Takes the work of the session whose checkout is at `from` into a new
+      worktree of the project at `into`, on a branch named after `name`,
+      wherever each of them is. Rejects with why nothing was taken. */
+  takeWork(
+    from: string,
+    into: string,
+    name: string,
+    uncommitted: TakeUncommitted,
+    message: string | null,
+  ): Promise<TakenWork>;
   /** The `orchestrator` folder under the workbench's home, which the
       sessions pane lists while it holds past sessions. Nothing makes it. */
   orchestratorDir(): Promise<string>;
@@ -5499,6 +5540,8 @@ const tauriCore: Core = {
     invoke<{ text: string; names: string[] }>("secret_swap", { cwd, session, text }),
   worktreeAdd: (project, name, accounts) =>
     invoke<string>("worktree_add", { project, name, accounts }),
+  takeWork: (from, into, name, uncommitted, message) =>
+    invoke<TakenWork>("take_work", { from, into, name, uncommitted, message }),
   orchestratorDir: () => invoke<string>("orchestrator_dir"),
   chatsDir: () => invoke<ChatsFolder>("chats_dir"),
   worktrees: (project, names) => invoke<Worktree[]>("worktrees", { project, names }),
@@ -6185,6 +6228,9 @@ const detachedCore: Core = {
     return { text, names: [] };
   },
   async worktreeAdd() {
+    throw new Error("no core");
+  },
+  async takeWork() {
     throw new Error("no core");
   },
   async orchestratorDir() {

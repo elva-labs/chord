@@ -243,6 +243,8 @@ answers itself:
   [orchestrator](orchestrator.md#what-the-user-is-asked));
 - the browser's tools, which act in sites signed into in Chord's
   browser, and `send` and `stop`;
+- `take`, which makes a branch and a worktree in the caller's project
+  with a session's work;
 - `secret_run`, which runs a command with a secret the session holds, as
   a shell command is run;
 - every plugin's tools, since a plugin's tool reaches the agent under the

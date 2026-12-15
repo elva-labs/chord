@@ -766,6 +766,32 @@ struct AnswerParams {
 }
 
 #[derive(Deserialize)]
+struct WorkPackParams {
+    checkout: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct WorkPieceParams {
+    pack: String,
+    #[serde(default)]
+    from: u64,
+}
+
+#[derive(Deserialize)]
+struct WorkWriteParams {
+    #[serde(default)]
+    pack: Option<String>,
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct WorkTakeParams {
+    into: PathBuf,
+    #[serde(flatten)]
+    take: crate::take_work::Take,
+}
+
+#[derive(Deserialize)]
 struct WorktreeParams {
     project: PathBuf,
     name: String,
@@ -1872,6 +1898,27 @@ fn run(
             let p: WorktreeParams = parse(params)?;
             core.worktree_remove(&p.project, &p.name, &p.accounts)?;
             Ok(Value::Null)
+        }
+        "work_pack" => {
+            let p: WorkPackParams = parse(params)?;
+            value(crate::take_work::pack(&p.checkout)?)
+        }
+        "work_pack_read" => {
+            let p: WorkPieceParams = parse(params)?;
+            value(crate::take_work::read_piece(&p.pack, p.from)?)
+        }
+        "work_pack_write" => {
+            let p: WorkWriteParams = parse(params)?;
+            value(crate::take_work::write_piece(p.pack.as_deref(), &p.data)?)
+        }
+        "work_pack_drop" => {
+            let p: WorkPieceParams = parse(params)?;
+            crate::take_work::drop_pack(&p.pack)?;
+            Ok(Value::Null)
+        }
+        "work_take" => {
+            let p: WorkTakeParams = parse(params)?;
+            value(crate::take_work::take(&p.into, &p.take)?)
         }
         other => Err(format!("{NO_SUCH_METHOD}: {other}")),
     }
@@ -3400,6 +3447,55 @@ mod tests {
             refused.contains("is not a name for a worktree"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn taking_a_session_s_work_is_methods_too() {
+        let nowhere = Scratch::new("protocol-take");
+        let refused = dispatch(
+            &core(),
+            "work_pack",
+            json!({ "checkout": nowhere.path() }),
+            no_output,
+        )
+        .expect_err("there is no repository there");
+        assert!(refused.contains("not a git repository"), "{refused}");
+        for method in ["work_pack_read", "work_pack_drop"] {
+            let refused = dispatch(&core(), method, json!({ "pack": "../x" }), no_output)
+                .expect_err("not a pack");
+            assert!(refused.contains("not a pack"), "{method}: {refused}");
+        }
+        let written = dispatch(
+            &core(),
+            "work_pack_write",
+            json!({ "data": "aGk=" }),
+            no_output,
+        )
+        .unwrap();
+        let pack = written.as_str().unwrap().to_string();
+        let read = dispatch(
+            &core(),
+            "work_pack_read",
+            json!({ "pack": pack, "from": 0 }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(read, "aGk=");
+        dispatch(
+            &core(),
+            "work_pack_drop",
+            json!({ "pack": pack }),
+            no_output,
+        )
+        .unwrap();
+        let missing = dispatch(
+            &core(),
+            "work_take",
+            json!({ "into": nowhere.path() }),
+            no_output,
+        )
+        .expect_err("a take names its pack");
+        assert!(missing.contains("bad parameters"), "{missing}");
     }
 
     #[test]

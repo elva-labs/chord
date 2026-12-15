@@ -116,18 +116,18 @@ pub struct Plan {
 }
 
 /// The repository's folder for `dir`, with no hooks and no prompts.
-struct Git {
+pub(crate) struct Git {
     hooks: PathBuf,
 }
 
 impl Git {
-    fn new() -> Result<Self, WorkError> {
+    pub(crate) fn new() -> Result<Self, WorkError> {
         let hooks = std::env::temp_dir().join(format!("chord-nohooks-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&hooks).map_err(|e| WorkError::Io(format!("{e}")))?;
         Ok(Git { hooks })
     }
 
-    fn command(&self, dir: &Path) -> Command {
+    pub(crate) fn command(&self, dir: &Path) -> Command {
         let mut command = crate::git::command(dir);
         command
             .arg("-c")
@@ -138,7 +138,7 @@ impl Git {
         command
     }
 
-    fn output(&self, mut command: Command) -> Result<Output, WorkError> {
+    pub(crate) fn output(&self, mut command: Command) -> Result<Output, WorkError> {
         command.output().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => WorkError::Git("git is not installed".into()),
             _ => WorkError::Git(format!("could not run git: {e}")),
@@ -173,11 +173,11 @@ impl Git {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
-    fn run(&self, dir: &Path, args: &[&str]) -> Result<String, WorkError> {
+    pub(crate) fn run(&self, dir: &Path, args: &[&str]) -> Result<String, WorkError> {
         self.run_with(dir, None, args)
     }
 
-    fn ok(&self, dir: &Path, args: &[&str]) -> bool {
+    pub(crate) fn ok(&self, dir: &Path, args: &[&str]) -> bool {
         self.run(dir, args).is_ok()
     }
 }
@@ -1059,7 +1059,7 @@ impl Drop for TempIndex {
     }
 }
 
-fn empty_tree(git: &Git, dir: &Path) -> Result<String, WorkError> {
+pub(crate) fn empty_tree(git: &Git, dir: &Path) -> Result<String, WorkError> {
     let mut command = git.command(dir);
     command.args(["mktree"]).stdin(std::process::Stdio::null());
     let output = git.output(command)?;
