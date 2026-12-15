@@ -259,6 +259,11 @@ impl Connection {
             )
             .set_max_packet_size(Some(u32::try_from(MAX_FRAME_BYTES * 2).expect("fits")))
             .set_connect_timeout(options.timeout)
+            // A broker's DISCONNECT fails the read batch it is in, and the
+            // publishes read before it in that batch are never handed out:
+            // the frames a connection heard just before it was taken over
+            // would be lost. One packet a batch hands each out first.
+            .set_read_batch_size(1)
             .set_last_will(LastWill::new(
                 will_topic.to_string(),
                 gone_frame(options.connection),
