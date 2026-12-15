@@ -781,6 +781,12 @@ mod through_the_broker {
             )
         };
         let hosting = start(&here, "here-token", "here");
+        // A desktop that does not host answers no one's asking, so the
+        // hosting desktop hears the other only from the here it says on
+        // connecting, and must be listening by then.
+        until("the hosting desktop is connected", || {
+            hosting.standing() == Standing::Connected
+        });
         let opening = start(&there, "there-token", "there");
         Desktops {
             _broker: broker,
