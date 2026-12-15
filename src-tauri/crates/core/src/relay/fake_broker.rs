@@ -56,6 +56,9 @@ struct Client {
     filters: Vec<String>,
     will: Option<LastWill>,
     pkid: u16,
+    /// What reaches the connection is held here, and goes out on it once
+    /// another connection takes its client id over.
+    held: Option<Vec<Publish>>,
 }
 
 #[derive(Default)]
@@ -127,6 +130,45 @@ impl Broker {
             .unwrap()
             .filters
             .clear();
+    }
+
+    /// Holds what reaches `device`'s connection until another connection
+    /// takes its client id over, then sends it on the connection it was
+    /// for, ahead of the takeover: frames a connection had yet to read
+    /// when it was replaced.
+    pub(crate) fn hold(&self, device: Id) {
+        self.state
+            .lock()
+            .unwrap()
+            .clients
+            .get_mut(&device.to_string())
+            .unwrap()
+            .held = Some(Vec::new());
+    }
+
+    /// The topics of what is held for `device`'s connection.
+    pub(crate) fn held(&self, device: Id) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        state.clients[&device.to_string()]
+            .held
+            .iter()
+            .flatten()
+            .map(|publish| String::from_utf8(publish.topic.to_vec()).unwrap())
+            .collect()
+    }
+
+    /// The will `device`'s connection left.
+    pub(crate) fn will(&self, device: Id) -> Vec<u8> {
+        let state = self.state.lock().unwrap();
+        let will = state.clients[&device.to_string()].will.clone();
+        will.expect("a will").message.to_vec()
+    }
+
+    /// Delivers `payload` on `topic` to the account's devices, as though
+    /// the device the topic names published it.
+    pub(crate) fn deliver(&self, account: Id, topic: &str, payload: Vec<u8>) {
+        let publish = Publish::new(topic, QoS::AtLeastOnce, payload, None);
+        route(&mut self.state.lock().unwrap(), account, &publish);
     }
 
     /// Closes a device's connection as the broker does when its policy's
@@ -309,10 +351,16 @@ fn serve(
                             filters: Vec::new(),
                             will,
                             pkid: 0,
+                            held: None,
                         },
                     );
                     state.links.insert(connect.client_id.clone(), link_id);
                     if let Some(previous) = previous {
+                        for publish in previous.held.into_iter().flatten() {
+                            let _ = previous
+                                .out
+                                .send(Out::Packet(Box::new(Packet::Publish(publish))));
+                        }
                         let _ = previous.out.send(Out::Packet(Box::new(disconnect(
                             DisconnectReasonCode::SessionTakenOver,
                         ))));
@@ -454,8 +502,13 @@ fn route(state: &mut State, account: Id, publish: &Publish) {
             client.pkid = client.pkid % u16::MAX + 1;
             delivery.pkid = client.pkid;
         }
-        let _ = client
-            .out
-            .send(Out::Packet(Box::new(Packet::Publish(delivery))));
+        match &mut client.held {
+            Some(held) => held.push(delivery),
+            None => {
+                let _ = client
+                    .out
+                    .send(Out::Packet(Box::new(Packet::Publish(delivery))));
+            }
+        }
     }
 }

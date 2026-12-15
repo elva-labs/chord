@@ -62,6 +62,9 @@ enum Event {
     /// broker publishes the will.
     #[cfg(test)]
     Die,
+    /// Renew the connection now, as when its token is about to run out.
+    #[cfg(test)]
+    Renew,
 }
 
 fn line_event(session: Id, line: String) -> Event {
@@ -87,6 +90,12 @@ impl Handle {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+
+    /// Renews the connection now, as when its token is about to run out.
+    #[cfg(test)]
+    pub fn renew(&self) {
+        let _ = self.events.send(Event::Renew);
     }
 
     /// Ends the runner as a daemon that is killed ends, with its sessions
@@ -166,6 +175,11 @@ struct Running {
     receiver: mpsc::Receiver<Event>,
     host: Option<Host>,
     up: Option<Up>,
+    /// Connections a renewal replaced, by their number in the run, each
+    /// kept until the broker ends it: what it heard before the new one
+    /// took the client id over is still read, and dropping it would stop
+    /// its reading at once.
+    replaced: Vec<(u64, Connection)>,
     link: Link<Event>,
     seq: u64,
     number: u64,
@@ -196,6 +210,7 @@ impl Running {
             host: None,
             updating: Arc::default(),
             up: None,
+            replaced: Vec::new(),
             link,
             seq: 0,
             number: 0,
@@ -449,22 +464,16 @@ impl Running {
                 .recv_timeout(deadline.saturating_duration_since(now));
             let now = Instant::now();
             match event {
-                // A frame heard on a connection renewed since is taken as
-                // well: it was sent to this device, and the sessions go on
-                // across the change. Only the end of the connection that is
-                // up ends the serving.
-                Ok(Event::Heard(seq, heard)) => match heard {
-                    Heard::Frame { topic, frame } => {
-                        let out = self.host_mut().heard(&topic, &frame, now, unix_now());
-                        self.apply(out);
-                    }
-                    Heard::Ended(ending) => {
-                        if self.up.as_ref().is_some_and(|up| up.seq == seq) {
-                            self.up = None;
-                            return Ended::Dropped(ending);
-                        }
-                    }
-                },
+                // Only the end of the connection that is up ends the
+                // serving; a frame is taken from any connection.
+                Ok(Event::Heard(seq, Heard::Ended(ending)))
+                    if self.up.as_ref().is_some_and(|up| up.seq == seq) =>
+                {
+                    self.up = None;
+                    return Ended::Dropped(ending);
+                }
+                #[cfg(test)]
+                Ok(Event::Renew) => self.renew(),
                 #[cfg(test)]
                 Ok(Event::Die) => {
                     if let Some(up) = self.up.take() {
@@ -510,10 +519,23 @@ impl Running {
                     self.apply(out);
                 }
             }
+            // A frame heard on a connection renewed since is taken as well,
+            // with a connection up or not: it was sent to this device, and
+            // the sessions go on across the change and across a drop.
+            Event::Heard(_, Heard::Frame { topic, frame }) => {
+                if let Some(host) = &mut self.host {
+                    let out = host.heard(&topic, &frame, now, unix_now());
+                    self.apply(out);
+                }
+            }
+            Event::Heard(seq, Heard::Ended(_)) => {
+                self.replaced.retain(|(of, _)| *of != seq);
+            }
             Event::Stop => return true,
             #[cfg(test)]
             Event::Die => return true,
-            Event::Heard(..) => {}
+            #[cfg(test)]
+            Event::Renew => {}
         }
         false
     }
@@ -567,8 +589,9 @@ impl Running {
         match self.connect(account, device, &config, token) {
             Ok(up) => {
                 let number = up.number;
-                // The old connection goes once the new one holds the id.
-                self.up = Some(up);
+                if let Some(old) = self.up.replace(up) {
+                    self.replaced.push((old.seq, old.connection));
+                }
                 let now = Instant::now();
                 let out = self.host_mut().connected(number, unix_now(), renewing, now);
                 self.apply(out);

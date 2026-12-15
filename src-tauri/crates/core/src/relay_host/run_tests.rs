@@ -308,19 +308,31 @@ impl Hosting {
     /// Sends `request` over `session` and reads lines until the answer
     /// to it.
     fn call(&self, session: &mut Session, request: Value) -> Value {
-        let id = request["id"].clone();
-        for frame in session
+        let sent = self.request(session, &request);
+        assert!(sent > 0);
+        self.answer(session, &request["id"])
+    }
+
+    /// Sends `request` over `session`, and says in how many frames.
+    fn request(&self, session: &mut Session, request: &Value) -> usize {
+        let frames = session
             .send(&outgoing(&request.to_string()), Instant::now())
-            .unwrap()
-        {
+            .unwrap();
+        let sent = frames.len();
+        for frame in frames {
             self.connection.publish(Some(self.host.id), frame).unwrap();
         }
+        sent
+    }
+
+    /// Reads lines of `session` until the answer to the request `id`.
+    fn answer(&self, session: &mut Session, id: &Value) -> Value {
         loop {
             let (header, body) = self.session_frame(session.id());
             let received = session.receive(&header, &body, Instant::now());
             for incoming in received.incoming {
                 let line: Value = serde_json::from_str(&incoming_line(incoming)).unwrap();
-                if line["id"] == id {
+                if line["id"] == *id {
                     return line;
                 }
             }
@@ -579,6 +591,51 @@ fn stopping_the_runner_closes_its_sessions_and_leaves_its_will() {
             }
     });
     assert_eq!(header.kind, FrameKind::Gone);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_request_heard_on_the_connection_a_renewal_replaced_is_answered() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(0x5e));
+    hosting.hello(&mut session);
+    let to_host = Topic::Device {
+        account: account(),
+        to: hosting.host.id,
+        from: hosting.client.id,
+    }
+    .to_string();
+
+    hosting._broker.hold(hosting.host.id);
+    let request = json!({ "id": 2, "method": "ping" });
+    let sent = hosting.request(&mut session, &request);
+    let start = Instant::now();
+    while hosting
+        ._broker
+        .held(hosting.host.id)
+        .iter()
+        .filter(|t| **t == to_host)
+        .count()
+        < sent
+    {
+        assert!(
+            start.elapsed() < PATIENCE,
+            "waited for the request to be held"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    // The renewal's connection takes the client id over, and the request
+    // reaches the old one only then.
+    handle.renew();
+
+    let answer = hosting.answer(&mut session, &request["id"]);
+    assert_eq!(
+        answer["result"]["version"],
+        env!("CARGO_PKG_VERSION"),
+        "{answer}"
+    );
+    stop(handle);
     hosting.connection.disconnect();
 }
 

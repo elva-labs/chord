@@ -141,6 +141,7 @@ pub(super) fn start(
                 me: None,
                 peers: Peers::default(),
                 up: None,
+                replaced: Vec::new(),
                 seq: 0,
                 number: 0,
                 carrier: 0,
@@ -228,6 +229,11 @@ struct Running {
     me: Option<Identity>,
     peers: Peers,
     up: Option<Up>,
+    /// Connections a renewal replaced, by their number in the run, each
+    /// kept until the broker ends it: what it heard before the new one
+    /// took the client id over is still read, and dropping it would stop
+    /// its reading at once.
+    replaced: Vec<(u64, Connection)>,
     seq: u64,
     number: u64,
     carrier: usize,
@@ -498,6 +504,7 @@ impl Running {
                             self.up = None;
                             return Ended::Dropped(ending);
                         }
+                        self.replaced.retain(|(of, _)| *of != seq);
                     }
                 },
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
@@ -617,6 +624,18 @@ impl Running {
                 Ok(Event::Sleeping(done)) => {
                     let _ = done.send(());
                 }
+                // A frame still coming from a connection renewed before the
+                // drop goes to the sessions hosted here, which outlast the
+                // drop. The drop ended every session opened from here and
+                // listed every device offline, so nothing else takes it: a
+                // `here` would list a device online with no connection up
+                // to reach it by.
+                Ok(Event::Heard(_, Got::Frame { topic, frame })) => {
+                    self.host_heard(&topic, &frame, Instant::now());
+                }
+                Ok(Event::Heard(seq, Got::Ended(_))) => {
+                    self.replaced.retain(|(of, _)| *of != seq);
+                }
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => return false,
             }
@@ -643,6 +662,17 @@ impl Running {
                 self.here(from, header.counter, body, to_all, now);
             }
             FrameKind::Gone => {
+                // A device's will names the connection it was left by. One
+                // left by a connection the device has since replaced, heard
+                // late on a connection this one renewed, says nothing of
+                // the connection it is on now.
+                if self
+                    .connections
+                    .get(&from)
+                    .is_some_and(|&on| header.counter < on)
+                {
+                    return;
+                }
                 let went = match lock(&self.shared).heard.get_mut(&from) {
                     Some(heard) if heard.online => {
                         heard.online = false;
@@ -1146,7 +1176,9 @@ impl Running {
         match connected {
             Ok(up) => {
                 let number = up.number;
-                self.up = Some(up);
+                if let Some(old) = self.up.replace(up) {
+                    self.replaced.push((old.seq, old.connection));
+                }
                 self.say_here(number, renewing);
             }
             Err(_) => retry(&mut self.up),
