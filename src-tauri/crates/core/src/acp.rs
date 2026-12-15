@@ -2243,6 +2243,7 @@ impl AcpDriver {
             reads_only: self.reads_only,
             choices: options.offers.clone(),
             page: None,
+            before_restart: false,
         });
         self.asked.insert(
             key,
@@ -2296,6 +2297,7 @@ impl AcpDriver {
             call,
             parent: None,
             questions: questions.clone(),
+            before_restart: false,
         });
         self.asked.insert(
             key,

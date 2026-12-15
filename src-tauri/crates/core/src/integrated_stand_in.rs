@@ -3399,3 +3399,396 @@ fn a_fork_from_an_entry_the_agent_lacks_ends_saying_why() {
         "{why}"
     );
 }
+
+/// One run of a conversation in `dir`, under the core's home `home`, on
+/// sessions of its own as a core's are: `conversation` started afresh, or
+/// resumed where `resume` says.
+fn run_at_home(
+    dir: &Scratch,
+    home: &Scratch,
+    conversation: &str,
+    resume: bool,
+    sessions: &Arc<Sessions>,
+    recorder: &Arc<Recorder>,
+) -> String {
+    let vars = HashMap::from([
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", dir.display()),
+        ),
+        (
+            "FAKE_CLAUDE_SCENARIO".to_string(),
+            dir.join("scenario").to_string_lossy().to_string(),
+        ),
+    ]);
+    let launch = Launch {
+        registry: crate::adapter::test_registry(),
+        project: dir,
+        env: &vars,
+        session: Some(conversation),
+        token: None,
+        resume,
+        model: Some("haiku"),
+        mode: Some("default"),
+        effort: None,
+        config_dir: None,
+        tool_server: None,
+        orchestrator: false,
+        instructions: None,
+        start_only: false,
+        resume_at: None,
+        fork: None,
+        reads_only: false,
+        home: Some(home),
+        start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
+    };
+    super::start(
+        recorder.clone(),
+        Arc::clone(sessions),
+        &CLAUDE_STREAM,
+        &launch,
+        Box::new(|_| {}),
+        Box::new(|_| {}),
+    )
+    .unwrap()
+    .id
+}
+
+/// The stand-in in `dir`, playing `first` on its first start and
+/// `second` on the next.
+fn two_runs(label: &str, first: &str, second: &str) -> Scratch {
+    let dir = Scratch::new(&format!("integrated-{label}"));
+    crate::executable::write(dir.join("claude"), STAND_IN).unwrap();
+    std::fs::write(dir.join("scenario"), first).unwrap();
+    std::fs::write(dir.join("scenario.2"), second).unwrap();
+    dir
+}
+
+/// What the session `id` said, waiting until `what` matches one past the
+/// last match.
+fn heard(
+    recorder: &Recorder,
+    waits: &Waits,
+    id: &str,
+    what: impl Fn(&Value) -> bool,
+) -> Vec<Value> {
+    waits.until(
+        || {
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == id)
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        },
+        what,
+    )
+}
+
+/// The text of every user message the stand-in read, in order.
+fn said_to(dir: &Scratch) -> Vec<String> {
+    std::fs::read_to_string(dir.join("stdin"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["type"] == "user")
+        .map(|line| {
+            let content = &line["message"]["content"];
+            match content.as_str() {
+                Some(text) => text.to_string(),
+                None => content[0]["text"].as_str().unwrap_or_default().to_string(),
+            }
+        })
+        .collect()
+}
+
+const ASKS_COLOUR: &str = r#"say {"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false},{"question":"How bright?","header":"Bright","options":[{"label":"Dim"},{"label":"Loud"}],"multiSelect":true}]}}}"#;
+
+#[test]
+fn a_question_cut_off_by_the_cores_end_comes_back_and_its_answer_goes_as_a_message() {
+    let first = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        ASKS_COLOUR,
+        "drain",
+    ]
+    .join("\n");
+    let second = [READY, r#"expect "type":"user""#, TAKE, INIT, DONE, "drain"].join("\n");
+    let dir = two_runs("kept-question", &first, &second);
+    let home = Scratch::new("kept-question-home");
+    let (recorder, waits) = (Arc::new(Recorder::default()), Waits::default());
+
+    // The first core: the question is asked, and the core ends.
+    let before = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(&dir, &home, "conv-kept", false, &before, &recorder);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ready");
+    send(
+        &before,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "ask me",
+        &[],
+    )
+    .unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked"
+    });
+    stop_all(&before);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+    let file = crate::kept_asks::path(home.path());
+    assert_eq!(crate::kept_asks::kept(&file, "conv-kept").len(), 1);
+
+    // The next core resumes the conversation: the question is back, said
+    // to be from before the restart, in what a late window reads too.
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, "conv-kept", true, &after, &recorder);
+    let events = heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked"
+    });
+    let back = events.last().unwrap();
+    assert_eq!(back["request"], "q1");
+    assert_eq!(back["beforeRestart"], true);
+    assert_eq!(back["questions"][1]["options"][1]["label"], "Loud");
+    let at = events
+        .iter()
+        .position(|event| event["type"] == "ready")
+        .unwrap();
+    assert!(at < events.len() - 1, "it comes after ready");
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "state" && event["state"] == "asking"
+    });
+    let late = serde_json::to_value(snapshot(&after, &id).unwrap()).unwrap();
+    assert_eq!(late["requests"][0]["request"], "q1");
+    assert_eq!(late["requests"][0]["beforeRestart"], true);
+
+    // An answer the question cannot take is refused, as it would be live.
+    assert!(reply(&after, &id, "q1", Some(&[vec!["Blue".into()]])).is_err());
+    assert!(answer(&after, &id, "q1", Choice::Allow, None).is_err());
+
+    // The answer goes as the user's message, naming each question.
+    reply(
+        &after,
+        &id,
+        "q1",
+        Some(&[vec!["Blue".into()], vec!["Dim".into(), "Loud".into()]]),
+    )
+    .unwrap();
+    let events = heard(&recorder, &waits, &id, |event| event["type"] == "turnEnded");
+    let answered = events
+        .iter()
+        .find(|event| event["type"] == "answered")
+        .unwrap();
+    assert_eq!(answered["request"], "q1");
+    assert_eq!(answered["choice"], "allow");
+    assert_eq!(answered["answers"], json!([["Blue"], ["Dim", "Loud"]]));
+    let said = said_to(&dir);
+    let last = said.last().unwrap();
+    assert!(
+        last.starts_with("Chord restarted while your question waited for my answer"),
+        "{last}"
+    );
+    assert!(last.contains("Which colour?\nBlue"), "{last}");
+    assert!(last.contains("How bright?\nDim, Loud"), "{last}");
+    assert!(crate::kept_asks::kept(&file, "conv-kept").is_empty());
+    assert!(reply(
+        &after,
+        &id,
+        "q1",
+        Some(&[vec!["Red".into()], vec!["Dim".into()]])
+    )
+    .is_err());
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+}
+
+const ASKS_TO_TEST: &str = r#"say {"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"call-1"}}"#;
+
+#[test]
+fn a_permission_cut_off_is_never_taken_as_allowed_and_an_allow_lets_the_same_call_through_once() {
+    let first = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        ASKS_TO_TEST,
+        "drain",
+    ]
+    .join("\n");
+    let second = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"control_request","request_id":"p2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"call-2"}}"#,
+        r#"expect "request_id":"p2""#,
+        r#"say {"type":"control_request","request_id":"p3","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"call-3"}}"#,
+        "drain",
+    ]
+    .join("\n");
+    let dir = two_runs("kept-permission", &first, &second);
+    let home = Scratch::new("kept-permission-home");
+    let (recorder, waits) = (Arc::new(Recorder::default()), Waits::default());
+
+    let before = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(&dir, &home, "conv-allow", false, &before, &recorder);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ready");
+    send(
+        &before,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "test it",
+        &[],
+    )
+    .unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked"
+    });
+    stop_all(&before);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+    // Nothing of the first run's answers it.
+    let answered_first = said_to(&dir).len();
+    assert_eq!(answered_first, 1);
+
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, "conv-allow", true, &after, &recorder);
+    let events = heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked"
+    });
+    let back = events.last().unwrap();
+    assert_eq!(back["beforeRestart"], true);
+    assert_eq!(back["input"], json!({ "command": "npm test" }));
+    let offered: Vec<&str> = back["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|offer| offer["choice"].as_str().unwrap())
+        .collect();
+    assert_eq!(offered, ["allow", "deny"]);
+    assert!(answer(&after, &id, "p1", Choice::Cancel, None).is_err());
+
+    answer(&after, &id, "p1", Choice::Allow, None).unwrap();
+    // The same call asked again goes through without asking; the one after
+    // it is asked of the user.
+    let events = heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked" && event["request"] == "p3"
+    });
+    let answers: Vec<(&str, &str, bool)> = events
+        .iter()
+        .filter(|event| event["type"] == "answered")
+        .map(|event| {
+            (
+                event["request"].as_str().unwrap(),
+                event["choice"].as_str().unwrap(),
+                event.get("by").is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(answers, [("p1", "allow", false), ("p2", "allow", false)]);
+    let said = said_to(&dir);
+    let last = said.last().unwrap();
+    assert!(
+        last.contains("request to use Bash waited for my answer"),
+        "{last}"
+    );
+    assert!(last.contains("npm test"), "{last}");
+    assert!(
+        last.ends_with("I allow it. Make the same call again."),
+        "{last}"
+    );
+    let allowed = std::fs::read_to_string(dir.join("stdin")).unwrap();
+    assert!(allowed.contains(r#""request_id":"p2""#) && allowed.contains(r#""behavior":"allow""#));
+    let file = crate::kept_asks::path(home.path());
+    let kept: Vec<String> = crate::kept_asks::kept(&file, "conv-allow")
+        .iter()
+        .filter_map(|event| asked_by(event).map(str::to_string))
+        .collect();
+    assert_eq!(
+        kept,
+        ["p3"],
+        "the request asked of the user is kept, not the ones answered"
+    );
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+    assert!(
+        crate::kept_asks::kept(&file, "conv-allow").is_empty(),
+        "a stop lets go"
+    );
+}
+
+#[test]
+fn a_message_moves_on_from_a_permission_cut_off_and_a_stop_lets_a_question_go() {
+    let first = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        ASKS_TO_TEST,
+        "drain",
+    ]
+    .join("\n");
+    let second = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        DONE,
+        ASKS_COLOUR,
+        "drain",
+    ]
+    .join("\n");
+    let dir = two_runs("kept-moved-on", &first, &second);
+    let home = Scratch::new("kept-moved-on-home");
+    let (recorder, waits) = (Arc::new(Recorder::default()), Waits::default());
+    let file = crate::kept_asks::path(home.path());
+
+    let before = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(&dir, &home, "conv-on", false, &before, &recorder);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ready");
+    send(
+        &before,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "test it",
+        &[],
+    )
+    .unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked"
+    });
+    stop_all(&before);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, "conv-on", true, &after, &recorder);
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked"
+    });
+    send(
+        &after,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "never mind that, ask me instead",
+        &[],
+    )
+    .unwrap();
+    let events = heard(&recorder, &waits, &id, |event| event["type"] == "withdrawn");
+    assert_eq!(events.last().unwrap()["request"], "p1");
+    assert!(!events.iter().any(|event| event["type"] == "answered"));
+    let events = heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked"
+    });
+    assert!(events.last().unwrap().get("beforeRestart").is_none());
+    assert_eq!(crate::kept_asks::kept(&file, "conv-on").len(), 1);
+    // The user stops the session: nothing waits for its next run.
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+    assert!(crate::kept_asks::kept(&file, "conv-on").is_empty());
+}
