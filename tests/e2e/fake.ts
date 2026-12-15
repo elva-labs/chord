@@ -2230,6 +2230,12 @@ export async function installFakeCore(
           const w = window as unknown as { __pluginTold?: unknown[] };
           (w.__pluginTold ??= []).push({ project, request, outcome });
         },
+        // What the window says of sessions for the plugins, for a test to
+        // read back.
+        pluginSessionsTold: async (project: string, sessions: unknown[]) => {
+          const w = window as unknown as { __pluginSessionsTold?: unknown[] };
+          (w.__pluginSessionsTold ??= []).push({ project, sessions });
+        },
         // How each plugin's start came out, for a test to read back.
         pluginStartSettled: async (project: string, request: string, started: boolean) => {
           const w = window as unknown as { __pluginStartSettled?: unknown[] };

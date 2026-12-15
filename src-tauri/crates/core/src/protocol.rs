@@ -270,6 +270,9 @@ struct SpawnParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// What the session's row reads as in the window, for the plugins.
+    #[serde(default)]
+    name: Option<String>,
     /// The harness's own agent the session runs as, by name, for a harness
     /// that runs its agents as themselves.
     #[serde(default)]
@@ -331,6 +334,9 @@ struct IntegratedStartParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// What the session's row reads as in the window, for the plugins.
+    #[serde(default)]
+    name: Option<String>,
     /// The harness's own agent the session runs as, by name, for a harness
     /// that runs its agents as themselves.
     #[serde(default)]
@@ -973,6 +979,12 @@ struct PluginSentParams {
 }
 
 #[derive(Deserialize)]
+struct PluginSessionsToldParams {
+    project: String,
+    sessions: Vec<crate::plugins::SessionNews>,
+}
+
+#[derive(Deserialize)]
 struct PluginStartSettledParams {
     request: String,
     started: bool,
@@ -1235,6 +1247,7 @@ fn run(
                 p.starter.as_deref(),
                 p.made_worktree,
                 p.plugin_start.as_deref(),
+                p.name.as_deref(),
                 p.harness_agent.as_deref(),
                 &p.agent_settings,
                 p.cols,
@@ -1270,6 +1283,7 @@ fn run(
                 p.starter.as_deref(),
                 p.made_worktree,
                 p.plugin_start.as_deref(),
+                p.name.as_deref(),
                 p.team.as_deref(),
                 p.again,
                 p.from_here,
@@ -1712,6 +1726,11 @@ fn run(
         "plugin_told" => {
             let p: PluginSentParams = parse(params)?;
             core.plugin_told(&p.request, &p.outcome)?;
+            Ok(Value::Null)
+        }
+        "plugin_sessions_told" => {
+            let p: PluginSessionsToldParams = parse(params)?;
+            core.plugin_sessions_told(&p.project, &p.sessions)?;
             Ok(Value::Null)
         }
         "plugin_start_settled" => {

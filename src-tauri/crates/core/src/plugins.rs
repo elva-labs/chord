@@ -918,13 +918,14 @@ fn epoch_ms() -> u64 {
 
 /// An agent's pty as the runtime follows it: the session it runs, known at
 /// the spawn or found afterwards, the token the workbench gave it, the
-/// project it belongs to, the folder it runs in, and the agent's id of the
-/// session that started it.
+/// project it belongs to, the folder it runs in, what its row reads as, and
+/// the agent's id of the session that started it.
 struct Pty {
     session: Option<String>,
     token: Option<String>,
     project: String,
     cwd: String,
+    name: Option<String>,
     starter: Option<String>,
     /// Whether the app made `cwd` as a worktree for this session.
     worktree: bool,
@@ -945,6 +946,9 @@ pub struct Started<'a> {
     pub project: &'a str,
     /// The folder it runs in: a worktree under the project, or the project.
     pub cwd: &'a str,
+    /// What the session's row reads as in the window, None while nothing
+    /// names it.
+    pub name: Option<&'a str>,
     /// The agent's id of the session that started this one, if one did.
     pub starter: Option<&'a str>,
     /// Whether `cwd` is a worktree the app made for this session, and not
@@ -955,6 +959,45 @@ pub struct Started<'a> {
     /// The request of the plugin's start the user allowed, for a session a
     /// plugin asked for, on every run of it.
     pub by: Option<&'a str>,
+}
+
+/// What the window says of a session after its start, for
+/// [`Plugins::session_told`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionNews {
+    /// The agent's id for the session.
+    pub id: String,
+    /// What its row reads as, None to leave what was said before.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The agent's id, as it is now, of the session that started this one,
+    /// None to leave what was said before.
+    #[serde(default)]
+    pub starter: Option<String>,
+    /// Where it ran, for a session that has ended.
+    #[serde(default)]
+    pub ended: Option<EndedIn>,
+}
+
+/// Where a session that has ended ran.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedIn {
+    pub cwd: String,
+    /// Whether `cwd` is a worktree the window had made for the session.
+    #[serde(default)]
+    pub made_worktree: bool,
+}
+
+/// The most characters of a session's name a plugin is told.
+const SESSION_NAME_MOST: usize = 200;
+
+/// A session's name as plugins are told it: trimmed and bounded, None for
+/// one with nothing in it.
+fn name_told(name: Option<&str>) -> Option<String> {
+    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+    Some(name.chars().take(SESSION_NAME_MOST).collect())
 }
 
 /// A shell command a session ran, for [`Plugins::command_ran`].
@@ -1064,6 +1107,10 @@ struct Inner {
     /// The agents' ptys, by pty id, so a session that ends is named by the
     /// session it ran. A shell has no entry.
     ptys: Mutex<HashMap<String, Pty>>,
+    /// Held while a session's line is made and sent, so plugins hear a
+    /// session's lines in the order its state changed. Nothing that reads
+    /// what a plugin says takes it.
+    lining: Mutex<()>,
     /// The session and call of the commands plugins were told of last.
     told: Mutex<VecDeque<(String, String)>>,
     /// When each plugin last gave notifications that name no session, the
@@ -1662,6 +1709,7 @@ impl Plugins {
                 publishing: Mutex::new(()),
                 projects: Mutex::new(Vec::new()),
                 ptys: Mutex::new(HashMap::new()),
+                lining: Mutex::new(()),
                 told: Mutex::new(VecDeque::new()),
                 notifying: Mutex::new(HashMap::new()),
             }),
@@ -1770,6 +1818,20 @@ impl Plugins {
     /// The id an agent minted for a session of its own, once it is known.
     pub fn session_identified(&self, pty_id: &str, session: &str) {
         self.inner.session_identified(pty_id, session);
+    }
+
+    /// The window says what a session is called now and which session
+    /// started it, by the ids both go by now. A running session whose name
+    /// or starter that changes is told to the plugins again as started, and
+    /// one that has ended again as ended. `branch` is the one its worktree
+    /// was made on, for an ended one. Answers the ptys the session runs on.
+    pub fn session_told(
+        &self,
+        project: &str,
+        news: &SessionNews,
+        branch: Option<&str>,
+    ) -> Vec<String> {
+        self.inner.session_told(project, news, branch)
     }
 
     /// A pty ended. One with no session on it, a shell's, says nothing.
@@ -1885,8 +1947,8 @@ impl Plugins {
 }
 
 /// The line plugins hear a session by, or None for a pty whose session is
-/// not known yet. The starter is there only for a session another started,
-/// and the branch only for a session in a worktree the app made for it.
+/// not known yet. The name is null while nothing names the session. The
+/// starter is there only for a session another started, and the branch only for a session in a worktree the app made for it.
 fn session_line(event: &str, pty: &Pty) -> Option<serde_json::Value> {
     let session = pty.session.as_deref()?;
     let mut line = serde_json::json!({
@@ -1895,6 +1957,7 @@ fn session_line(event: &str, pty: &Pty) -> Option<serde_json::Value> {
         "id": session,
         "project": pty.project,
         "cwd": pty.cwd,
+        "name": pty.name,
         "worktree": pty.worktree,
     });
     if let Some(starter) = &pty.starter {
@@ -5033,6 +5096,7 @@ impl Inner {
             token: started.token.map(str::to_string),
             project: started.project.to_string(),
             cwd: started.cwd.to_string(),
+            name: name_told(started.name),
             starter: started.starter.map(str::to_string),
             worktree: started.worktree,
             branch: started
@@ -5049,6 +5113,7 @@ impl Inner {
             self.own(request, session);
         }
         let by = pty.by.clone();
+        let _lining = self.lining.lock().expect("plugins lock");
         self.ptys
             .lock()
             .expect("plugins lock")
@@ -5117,7 +5182,60 @@ impl Inner {
         }
     }
 
+    fn session_told(&self, project: &str, news: &SessionNews, branch: Option<&str>) -> Vec<String> {
+        if news.id.is_empty() {
+            return Vec::new();
+        }
+        let name = name_told(news.name.as_deref());
+        let starter = news
+            .starter
+            .clone()
+            .filter(|starter| !starter.trim().is_empty());
+        let _lining = self.lining.lock().expect("plugins lock");
+        let mut on = Vec::new();
+        let mut lines = Vec::new();
+        {
+            let mut ptys = self.ptys.lock().expect("plugins lock");
+            for (pty_id, pty) in ptys.iter_mut() {
+                if pty.session.as_deref() != Some(news.id.as_str()) {
+                    continue;
+                }
+                on.push(pty_id.clone());
+                let renamed = name.is_some() && pty.name != name;
+                let moved = starter.is_some() && pty.starter != starter;
+                if renamed {
+                    pty.name.clone_from(&name);
+                }
+                if moved {
+                    pty.starter.clone_from(&starter);
+                }
+                if renamed || moved {
+                    lines.extend(session_line("started", pty).map(|line| (line, pty.by.clone())));
+                }
+            }
+        }
+        if let Some(ended) = news.ended.as_ref().filter(|_| on.is_empty()) {
+            let pty = Pty {
+                session: Some(news.id.clone()),
+                token: None,
+                project: project.to_string(),
+                cwd: ended.cwd.clone(),
+                name,
+                starter,
+                worktree: branch.is_some(),
+                branch: branch.map(str::to_string),
+                by: None,
+            };
+            lines.extend(session_line("ended", &pty).map(|line| (line, None)));
+        }
+        for (line, by) in lines {
+            self.tell_session(&line, by.as_deref());
+        }
+        on
+    }
+
     fn session_identified(&self, pty_id: &str, session: &str) {
+        let _lining = self.lining.lock().expect("plugins lock");
         let line = {
             let mut ptys = self.ptys.lock().expect("plugins lock");
             let Some(pty) = ptys.get_mut(pty_id) else {
@@ -5142,6 +5260,7 @@ impl Inner {
     /// on it, its sections and its marks, goes with it unless another pty
     /// still runs the session.
     fn session_ended(&self, pty_id: &str) {
+        let _lining = self.lining.lock().expect("plugins lock");
         let (gone, still) = {
             let mut ptys = self.ptys.lock().expect("plugins lock");
             let gone = ptys.remove(pty_id);
@@ -5299,6 +5418,7 @@ mod tests {
             token,
             project,
             cwd: project,
+            name: None,
             starter: None,
             worktree: false,
             branch: None,
@@ -7581,6 +7701,132 @@ run = ["sh", "main.sh"]
 
     #[cfg(unix)]
     #[test]
+    fn tells_a_session_again_as_its_name_or_its_starter_s_id_changes() {
+        let home = Scratch::absent("plugins-renamed-home");
+        let dir = source_with(
+            r#"
+[[plugin]]
+name = "ears"
+path = "github"
+description = "Listens."
+version = "1.0.0"
+run = ["sh", "main.sh"]
+"#,
+            "renamed",
+        );
+        std::fs::write(dir.join("github/main.sh"), RECORDS).unwrap();
+        let received = dir.join("github/received.txt");
+        let plugins = plugins_at(&home, Arc::new(Recorder::default()));
+        let added = plugins.add(dir.to_string_lossy().as_ref(), None).unwrap();
+        plugins.enable(&added.id, "ears", true).unwrap();
+        // The lines heard after the greeting, once there are `count`.
+        let wait = |count: usize| -> Vec<serde_json::Value> {
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                let lines: Vec<serde_json::Value> = std::fs::read_to_string(&received)
+                    .unwrap_or_default()
+                    .lines()
+                    .skip(1)
+                    .filter_map(|line| serde_json::from_str(line).ok())
+                    .collect();
+                if lines.len() >= count || Instant::now() > until {
+                    assert_eq!(lines.len(), count, "{lines:?}");
+                    return lines;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let news =
+            |value: serde_json::Value| -> SessionNews { serde_json::from_value(value).unwrap() };
+
+        // Nothing names the first; the second starts with a name.
+        plugins.session_started("pty-1", started(Some("lead-1"), Some("t-1"), "/two"));
+        plugins.session_started(
+            "pty-2",
+            Started {
+                name: Some(" Author: jitter "),
+                starter: Some("lead-1"),
+                ..started(Some("kid-1"), Some("t-2"), "/two")
+            },
+        );
+        let lines = wait(2);
+        assert!(lines[0].as_object().unwrap().contains_key("name"));
+        assert!(lines[0]["name"].is_null());
+        assert_eq!(lines[1]["name"], "Author: jitter");
+        assert_eq!(lines[1]["startedBy"], "lead-1");
+
+        // Said again as it is, or with nothing said, it is not told again.
+        for same in [
+            serde_json::json!({ "id": "kid-1", "name": "Author: jitter", "starter": "lead-1" }),
+            serde_json::json!({ "id": "kid-1" }),
+            serde_json::json!({ "id": "kid-1", "name": " ", "starter": "" }),
+        ] {
+            assert_eq!(plugins.session_told("/two", &news(same), None), ["pty-2"]);
+        }
+        // A new name is told at once, and leaves the starter as it was.
+        plugins.session_told(
+            "/two",
+            &news(serde_json::json!({ "id": "kid-1", "name": "Jitter" })),
+            None,
+        );
+        let lines = wait(3);
+        assert_eq!(lines[2]["event"], "started");
+        assert_eq!(lines[2]["id"], "kid-1");
+        assert_eq!(lines[2]["name"], "Jitter");
+        assert_eq!(lines[2]["startedBy"], "lead-1");
+
+        // The starter goes by a new id: the running session is told again
+        // under it, and so is one that has ended, as ended.
+        plugins.session_told(
+            "/two",
+            &news(serde_json::json!({ "id": "kid-1", "starter": "lead-2" })),
+            None,
+        );
+        let over = news(serde_json::json!({
+            "id": "kid-0",
+            "name": "Docs",
+            "starter": "lead-2",
+            "ended": { "cwd": "/two/.claude/worktrees/docs", "madeWorktree": true },
+        }));
+        assert!(plugins.session_told("/two", &over, Some("docs")).is_empty());
+        let lines = wait(5);
+        assert_eq!(lines[3]["event"], "started");
+        assert_eq!(lines[3]["startedBy"], "lead-2");
+        assert_eq!(lines[3]["name"], "Jitter");
+        assert_eq!(
+            lines[4],
+            serde_json::json!({
+                "type": "session",
+                "event": "ended",
+                "id": "kid-0",
+                "project": "/two",
+                "cwd": "/two/.claude/worktrees/docs",
+                "name": "Docs",
+                "worktree": true,
+                "branch": "docs",
+                "startedBy": "lead-2",
+            })
+        );
+
+        // One said to have ended that still runs is not told as ended, and
+        // one not running that is not said to have ended is not told of.
+        let running = news(serde_json::json!({
+            "id": "kid-1", "starter": "lead-2", "ended": { "cwd": "/two" },
+        }));
+        assert_eq!(plugins.session_told("/two", &running, None), ["pty-2"]);
+        let unknown = news(serde_json::json!({ "id": "kid-9", "name": "Gone" }));
+        assert!(plugins.session_told("/two", &unknown, None).is_empty());
+        plugins.session_ended("pty-2");
+        let lines = wait(6);
+        assert_eq!(lines[5]["event"], "ended");
+        assert_eq!(lines[5]["name"], "Jitter");
+        assert_eq!(lines[5]["startedBy"], "lead-2");
+
+        plugins.enable(&added.id, "ears", false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn puts_a_plugin_s_rows_and_mark_on_a_session_and_opens_what_an_action_asks() {
         let home = Scratch::absent("plugins-session-home");
         let dir = source_with(
@@ -7616,6 +7862,7 @@ run = ["sh", "main.sh"]
                 token: Some("t-1"),
                 project: &here,
                 cwd: &worktree,
+                name: None,
                 starter: None,
                 worktree: true,
                 branch: Some("fix"),
@@ -7629,6 +7876,7 @@ run = ["sh", "main.sh"]
                 token: Some("t-2"),
                 project: &here,
                 cwd: &here,
+                name: None,
                 starter: Some("s-1"),
                 worktree: false,
                 branch: Some("ignored without a worktree"),
@@ -8972,6 +9220,7 @@ run = ["sh", "main.sh"]
                 token: Some("t-1"),
                 project: "/p",
                 cwd: "/p/.claude/worktrees/fix",
+                name: None,
                 starter: None,
                 worktree: true,
                 branch: Some("fix"),

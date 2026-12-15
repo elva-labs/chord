@@ -35,6 +35,7 @@
   import { loadCompact } from "$lib/compact.svelte";
   import { loadWrap } from "$lib/wrap.svelte";
   import { loadStarted, watchStops } from "$lib/conductor.svelte";
+  import { tellPluginsOfSessions } from "$lib/sessionsTold.svelte";
   import { followSetting } from "$lib/sessionMoves.svelte";
   import { followSessionStore, followWaiting, loadRemembered } from "$lib/sessions.svelte";
   import { followGoals } from "$lib/goals.svelte";
@@ -78,6 +79,8 @@
     // Tab reaches every control in WebKit as it does elsewhere.
     const stopTabStops = followTabStops();
     const stopStops = watchStops();
+    // The plugins hear a session's name and starter as they change.
+    const stopTelling = tellPluginsOfSessions();
     // No key types its own name into a field.
     const stopStray = followStrayKeys();
     // The open sessions move when the setting of how their agent's
@@ -166,6 +169,7 @@
       stopGoals();
       stopAccount();
       stopStops();
+      stopTelling();
       stopStray();
       stopMoves();
       stopOpening();

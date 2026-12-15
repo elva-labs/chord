@@ -244,6 +244,8 @@ struct Run {
     made_worktree: bool,
     /// The request of the plugin's start this session is, if it is one.
     plugin_start: Option<String>,
+    /// What the session's row reads as in the window, for the plugins.
+    name: Option<String>,
     /// The team a lead is started with, by name: its run begins with the
     /// session.
     team: Option<String>,
@@ -786,6 +788,42 @@ impl Core {
     /// told nothing.
     pub fn plugin_start_settled(&self, request: &str, started: bool) -> Result<(), String> {
         self.plugins()?.start_settled(request, started);
+        Ok(())
+    }
+
+    /// What the window says of sessions of a project after their start: what
+    /// each is called now and which session started it. The plugins hear a
+    /// session again where either changed, and a run started again here
+    /// starts with both.
+    pub fn plugin_sessions_told(
+        &self,
+        project: &str,
+        sessions: &[crate::plugins::SessionNews],
+    ) -> Result<(), String> {
+        let plugins = self.plugins()?;
+        for news in sessions {
+            let branch = news
+                .ended
+                .as_ref()
+                .filter(|ended| ended.made_worktree)
+                .and_then(|ended| git::made_branch(Path::new(project), Path::new(&ended.cwd)));
+            let on = plugins.session_told(project, news, branch.as_deref());
+            let mut runs = self
+                .runs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for id in on {
+                let Some(run) = runs.get_mut(&id) else {
+                    continue;
+                };
+                if news.name.is_some() {
+                    run.name.clone_from(&news.name);
+                }
+                if news.starter.is_some() {
+                    run.starter.clone_from(&news.starter);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1898,6 +1936,7 @@ impl Core {
         starter: Option<&str>,
         made_worktree: bool,
         plugin_start: Option<&str>,
+        name: Option<&str>,
         harness_agent: Option<&str>,
         settings: &crate::integrated::AgentValues,
         cols: u16,
@@ -2007,6 +2046,7 @@ impl Core {
                     worktree: made.is_some(),
                     branch: made.as_deref(),
                     by: plugin_start,
+                    name,
                 },
             );
         }
@@ -2261,6 +2301,7 @@ impl Core {
         starter: Option<&str>,
         made_worktree: bool,
         plugin_start: Option<&str>,
+        name: Option<&str>,
         team: Option<&str>,
         again: bool,
         from_here: bool,
@@ -2298,6 +2339,7 @@ impl Core {
                 .map(str::to_string),
             made_worktree,
             plugin_start: plugin_start.map(str::to_string),
+            name: name.map(str::to_string),
             team: team
                 .map(str::trim)
                 .filter(|team| !team.is_empty())
@@ -2834,7 +2876,7 @@ impl Core {
         };
         let (starting, ending) = (self.plugins.clone(), self.plugins.clone());
         let (folder, starter) = (project.to_string_lossy().to_string(), run.starter.clone());
-        let by = run.plugin_start.clone();
+        let (by, name) = (run.plugin_start.clone(), run.name.clone());
         let made = cwd
             .filter(|_| run.made_worktree)
             .and_then(|cwd| git::made_branch(Path::new(&opened), cwd));
@@ -2894,6 +2936,7 @@ impl Core {
                             worktree: made.is_some(),
                             branch: made.as_deref(),
                             by: by.as_deref(),
+                            name: name.as_deref(),
                         },
                     );
                 }
@@ -6303,6 +6346,7 @@ pub(crate) mod tests {
                 false,
                 None,
                 None,
+                None,
                 false,
                 false,
                 Default::default(),
@@ -6499,6 +6543,7 @@ pub(crate) mod tests {
             made_worktree: false,
             account: None,
             plugin_start: None,
+            name: None,
             team: None,
             again: false,
             from_here: false,
@@ -6636,6 +6681,7 @@ pub(crate) mod tests {
             false,
             None,
             false,
+            None,
             None,
             None,
             &crate::integrated::NO_AGENT_SETTINGS,
@@ -7206,6 +7252,7 @@ pub(crate) mod tests {
                     false,
                     None,
                     None,
+                    None,
                     false,
                     false,
                     Default::default(),
@@ -7269,6 +7316,7 @@ pub(crate) mod tests {
             made_worktree: false,
             account: None,
             plugin_start: None,
+            name: None,
             team: None,
             again: false,
             from_here: false,
@@ -7345,6 +7393,7 @@ pub(crate) mod tests {
             made_worktree: false,
             account: None,
             plugin_start: None,
+            name: None,
             team: Some(team.into()),
             again: true,
             from_here: false,
@@ -7475,6 +7524,7 @@ pub(crate) mod tests {
             starter: None,
             made_worktree: false,
             plugin_start: None,
+            name: None,
             team: Some(team.into()),
             again: false,
             from_here: true,
@@ -7624,6 +7674,7 @@ pub(crate) mod tests {
             made_worktree: false,
             account: None,
             plugin_start: None,
+            name: None,
             team: team.map(str::to_string),
             again: false,
             from_here: false,
@@ -7855,6 +7906,7 @@ pub(crate) mod tests {
             made_worktree: false,
             account: None,
             plugin_start: None,
+            name: None,
             team: Some(team.into()),
             joining: None,
             wrap_up_at: None,
@@ -8007,6 +8059,7 @@ pub(crate) mod tests {
                 false,
                 None,
                 None,
+                None,
                 false,
                 false,
                 Default::default(),
@@ -8058,6 +8111,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                None,
                 None,
                 team,
                 false,
@@ -9049,6 +9103,7 @@ pub(crate) mod tests {
             made_worktree: false,
             account: None,
             plugin_start: None,
+            name: None,
             team: None,
             again: false,
             from_here: false,
@@ -9134,6 +9189,7 @@ pub(crate) mod tests {
                 false,
                 None,
                 None,
+                None,
                 false,
                 false,
                 LastChosen::default(),
@@ -9173,6 +9229,7 @@ pub(crate) mod tests {
             made_worktree: false,
             account: None,
             plugin_start: None,
+            name: None,
             team: None,
             again: false,
             from_here: false,
@@ -9270,6 +9327,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                None,
                 None,
                 None,
                 false,
@@ -9588,6 +9646,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                None,
                 None,
                 None,
                 false,
@@ -10290,6 +10349,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                None,
                 None,
                 None,
                 false,
@@ -13377,6 +13437,52 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_run_started_again_has_the_name_and_the_starter_the_window_said_last() {
+        let home = Scratch::new("api-sessions-told");
+        let mut core = core_at(&home);
+        core.plugins = Some(crate::plugins::Plugins::new(
+            &home,
+            Arc::new(Recorder::default()),
+        ));
+        core.runs
+            .lock()
+            .unwrap()
+            .insert("int-1".into(), run_of("claude-code"));
+        core.plugins().unwrap().session_started(
+            "int-1",
+            Started {
+                session: Some("kid-1"),
+                token: None,
+                project: "/p",
+                cwd: "/p",
+                name: None,
+                starter: Some("lead-1"),
+                worktree: false,
+                branch: None,
+                by: None,
+            },
+        );
+        let told = |sessions: serde_json::Value| {
+            let sessions: Vec<crate::plugins::SessionNews> =
+                serde_json::from_value(sessions).unwrap();
+            core.plugin_sessions_told("/p", &sessions).unwrap();
+            let runs = core.runs.lock().unwrap();
+            (runs["int-1"].name.clone(), runs["int-1"].starter.clone())
+        };
+        let both = (Some("Jitter".to_string()), Some("lead-2".to_string()));
+        assert_eq!(
+            told(json!([{ "id": "kid-1", "name": "Jitter", "starter": "lead-2" }])),
+            both
+        );
+        // What is not said stands, and another session's news is not its.
+        assert_eq!(
+            told(json!([{ "id": "kid-1" }, { "id": "kid-2", "name": "Docs" }])),
+            both
+        );
+    }
+
     /// A run of `agent`, as the core keeps one for a session it started.
     #[cfg(unix)]
     fn run_of(agent: &str) -> Run {
@@ -13402,6 +13508,7 @@ pub(crate) mod tests {
             starter: None,
             made_worktree: false,
             plugin_start: None,
+            name: None,
             team: None,
             again: false,
             from_here: false,
@@ -13655,6 +13762,7 @@ pub(crate) mod tests {
             made_worktree: false,
             account: None,
             plugin_start: None,
+            name: None,
             team: None,
             again: false,
             from_here: false,

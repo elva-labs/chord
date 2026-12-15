@@ -532,6 +532,9 @@ export interface SpawnOptions {
       the session is that plugin's to send to, this run and every run of it
       after. */
   pluginStart?: string;
+  /** What the session's row reads as, for the plugins to be told. Absent
+      while nothing names it. */
+  name?: string;
   /** The harness's own agent the session runs as, by name: one of the
       user's own installed agents that runs as itself. The core refuses the
       start for any other. Absent for the harness's default agent. */
@@ -614,6 +617,9 @@ export interface IntegratedStartOptions {
   /** The plugin's request the user allowed this session for, as for
       `spawn`. */
   pluginStart?: string;
+  /** What the session's row reads as, for the plugins to be told. Absent
+      while nothing names it. */
+  name?: string;
   /** The harness's own agent the session runs as, by name: one of the
       user's own installed agents that runs as itself. The core refuses the
       start for any other. Absent for the harness's default agent. */
@@ -2028,6 +2034,22 @@ export interface PluginSendEvent {
 /** What came of a plugin's line: the session has it, the session can no
     longer come back to have it, or the window would not give it. */
 export type PluginSentOutcome = "delivered" | "gone" | "refused";
+
+/** What a session is called now and which session started it, for the
+    plugins, each by the agent's id it goes by now. */
+export interface SessionNews {
+  id: string;
+  /** What its row reads as. Absent, what was said before stands. */
+  name?: string;
+  /** The session that started it. Absent, what was said before stands. */
+  starter?: string;
+  /** Where it ran, for one that has ended. */
+  ended?: {
+    cwd: string;
+    /** Whether `cwd` is a worktree made for that session. */
+    madeWorktree?: boolean;
+  };
+}
 
 /** A plugin tells a session it heard from a line, unasked. `session` is
     the agent's id the plugin names it by, and `project` where it was
@@ -4402,6 +4424,9 @@ export interface Core {
   pluginTold(project: string, request: string, outcome: PluginToldOutcome): Promise<void>;
   /** A plugin that tells sessions heard from one. */
   onPluginHeard(handler: (event: PluginHeardEvent) => void): Promise<() => void>;
+  /** Says what sessions of a project are called now and which session
+      started each, for the plugins to be told again where either changed. */
+  pluginSessionsTold(project: string, sessions: SessionNews[]): Promise<void>;
   /** Tells the core whether a plugin's start began a session, so it keeps
       the request only for one that did. The plugin hears nothing of it. */
   pluginStartSettled(project: string, request: string, started: boolean): Promise<void>;
@@ -5418,6 +5443,8 @@ const tauriCore: Core = {
       handler(event.payload),
     );
   },
+  pluginSessionsTold: (project, sessions) =>
+    invoke<void>("plugin_sessions_told", { project, sessions }),
   pluginStartSettled: (project, request, started) =>
     invoke<void>("plugin_start_settled", { project, request, started }),
 
@@ -6108,6 +6135,7 @@ const detachedCore: Core = {
   async onPluginHeard() {
     return () => {};
   },
+  async pluginSessionsTold() {},
   async pluginStartSettled() {},
   async ptyCwd() {
     return null;

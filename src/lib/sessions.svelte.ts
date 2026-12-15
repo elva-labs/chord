@@ -3319,6 +3319,7 @@ export async function launch(
         profile: session.profile ?? undefined,
         ...told,
         ...originOf(session),
+        name: rowName(session) ?? undefined,
         ...aboutOf(session, "terminal", resume),
         cols,
         rows,
