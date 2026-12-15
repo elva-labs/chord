@@ -38,6 +38,7 @@ tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 chord-core = { path = "crates/core", features = ["test-support"] }
+tauri = { version = "2", features = ["unstable", "test"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

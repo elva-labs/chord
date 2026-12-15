@@ -104,7 +104,7 @@ pub fn quit<R: Runtime>(app: &AppHandle<R>) {
     }
     let leaving = Arc::clone(&app.state::<Arc<Leaving>>());
     if leaving.holds() {
-        if let Some(main) = app.get_webview_window("main") {
+        if let Some(main) = crate::welcome::main_window(app) {
             let _ = main.show();
             let _ = main.set_focus();
         }
@@ -137,7 +137,7 @@ fn go<R: Runtime>(app: &AppHandle<R>, leaving: &Leaving, kind: Kind) {
     leaving.allowed.store(true, Ordering::SeqCst);
     match kind {
         Kind::Window => {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = crate::welcome::main_window(app) {
                 let _ = window.close();
             }
         }

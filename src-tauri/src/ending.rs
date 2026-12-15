@@ -28,7 +28,7 @@ pub const APP_ENDING: &str = "app_ending";
 /// are gone.
 pub fn vanish(app: &AppHandle) {
     let _ = app.emit(APP_ENDING, ());
-    for window in app.webview_windows().values() {
+    for window in app.windows().values() {
         let _ = window.hide();
     }
     #[cfg(target_os = "macos")]
