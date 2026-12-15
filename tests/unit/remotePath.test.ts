@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hostOf, isFromSsh, isRemote, parentOf, pathOn } from "$lib/remotePath";
+import { asSeenFrom, besideProject, hostOf, isFromSsh, isRemote, parentOf, pathOn } from "$lib/remotePath";
 
 describe("where a path points", () => {
   it("reads a plain path as one here", () => {
@@ -24,6 +24,22 @@ describe("where a path points", () => {
   it("reads a pty id's host up to its #", () => {
     expect(hostOf("chord://m-lab#pty-3")).toBe("chord://m-lab");
     expect(pathOn("chord://m-lab")).toBe("/");
+  });
+
+  it("names a path of a project's machine with that machine, once", () => {
+    const project = "chord://m-lab/srv/api";
+    const tree = "chord://m-lab/srv/api/.claude/worktrees/fix";
+    expect(besideProject(project, "/srv/api/.claude/worktrees/fix")).toBe(tree);
+    expect(besideProject(project, tree)).toBe(tree);
+    expect(besideProject("/srv/api", "/srv/api/.claude/worktrees/fix")).toBe("/srv/api/.claude/worktrees/fix");
+  });
+
+  it("gives a path bare to an agent on its own machine, and with its host to any other", () => {
+    const tree = "chord://m-lab/srv/api/.claude/worktrees/fix";
+    expect(asSeenFrom("chord://m-lab/home/ada", tree)).toBe("/srv/api/.claude/worktrees/fix");
+    expect(asSeenFrom("chord://m-den/home/ada", tree)).toBe(tree);
+    expect(asSeenFrom("/home/ada", tree)).toBe(tree);
+    expect(asSeenFrom("/home/ada", "/srv/api")).toBe("/srv/api");
   });
 
   it("never takes a path kept from ssh for one here", () => {

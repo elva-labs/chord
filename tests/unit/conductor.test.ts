@@ -198,6 +198,8 @@ const TAKEN: TakenWork = {
 let answerRefused: string | null = null;
 /** A pty the core cannot write to, as one whose process has gone. */
 let writeFails: string | null = null;
+/** Where a take puts the work, when not where it usually does. */
+let takenInto: string | null = null;
 /** The worktrees each project has, as the core lists them. */
 let standing: Record<string, string[]> = {};
 /** The team run the calling session leads, as the core reads it; null
@@ -239,7 +241,7 @@ vi.mock("$lib/core", () => ({
     async takeWork(from: string, into: string, name: string, uncommitted: string, message: string | null) {
       takes.push({ from, into, name, uncommitted, message });
       if (takeFails !== null) throw new Error(takeFails);
-      return TAKEN;
+      return { ...TAKEN, worktree: takenInto ?? TAKEN.worktree };
     },
     async worktrees(project: string) {
       return (standing[project] ?? []).map((path) => ({
@@ -468,6 +470,7 @@ beforeEach(() => {
   answerRefused = null;
   writeFails = null;
   standing = {};
+  takenInto = null;
   teamRun = null;
   accountsHere = null;
   accountsAsked = 0;
@@ -4372,6 +4375,99 @@ describe("taking a session's work", () => {
     await handle(call("take", {}));
     expect(last().error).toBe("Taking needs a session to take the work of.");
     expect(takes).toHaveLength(0);
+  });
+
+  describe("that ran on another machine", () => {
+    const THERE = "chord://lab/srv/api";
+    const BARE = "/srv/api/.claude/worktrees/fix-it";
+
+    beforeEach(() => {
+      workspace.open.push(repo(THERE));
+      localStorage.setItem(
+        "chord.started",
+        JSON.stringify({
+          [tok(ME)]: [{ id: "far", project: THERE, worktree: BARE, agent: "claude-code", name: "Fix it", account: null }],
+        }),
+      );
+      loadStarted();
+    });
+
+    it("takes it on that machine, from a worktree on record as that machine names it", async () => {
+      await handle(call("take", { session: "far" }));
+      expect(last().error).toBeNull();
+      expect(takes.at(-1)).toMatchObject({ from: `chord://lab${BARE}`, into: C });
+    });
+
+    it("finds the worktree standing there on a resume, and takes from the row", async () => {
+      standing = { [THERE]: [`chord://lab${BARE}`] };
+      const resuming = handle(call("start", { session: "far" }));
+      await settle();
+      const row = forProject(THERE).at(-1)!;
+      expect(row.startIn).toBe(`chord://lab${BARE}`);
+      started(row.key, "chord://lab#pty-1", "far");
+      flushSync();
+      await resuming;
+      expect(last().error).toBeNull();
+      await handle(call("take", { session: "far" }));
+      expect(takes.at(-1)).toMatchObject({ from: `chord://lab${BARE}`, into: C });
+    });
+
+    it("keeps a worktree a start made there on record as that machine names it", async () => {
+      const row = await startAllowed(call("start", { project: THERE, prompt: "Fix it", worktree: true }), "chord://lab#pty-1", "sid-1");
+      const tree = `${THERE}/.worktrees/fix-it`;
+      expect(row.startIn).toBe(tree);
+      expect(conductor.started[tok(ME)].at(-1)?.worktree).toBe(tree);
+      expect(JSON.parse(localStorage.getItem("chord.started")!)[tok(ME)].at(-1).worktree).toBe("/srv/api/.worktrees/fix-it");
+      expect(JSON.parse(localStorage.getItem("chord.trees")!)[tok(ME)]).toEqual([
+        { project: THERE, path: "/srv/api/.worktrees/fix-it", id: "sid-1" },
+      ]);
+      loadStarted();
+      expect(conductor.trees[tok(ME)]).toEqual([{ project: THERE, path: tree, id: "sid-1" }]);
+    });
+
+    describe("tells a caller where the worktree is as the caller's machine names it", () => {
+      const TREE_THERE = "/srv/api/.worktrees/fix-it";
+      const callers = [
+        { on: "that machine", cwd: THERE, tree: TREE_THERE, far: BARE },
+        { on: "this machine", cwd: C, tree: `chord://lab${TREE_THERE}`, far: `chord://lab${BARE}` },
+        { on: "a third machine", cwd: "chord://den/srv/api", tree: `chord://lab${TREE_THERE}`, far: `chord://lab${BARE}` },
+      ];
+
+      it.each(callers)("on $on, from a start and the listing", async ({ cwd, tree, far }) => {
+        const row = await startAllowed(
+          call("start", { project: THERE, prompt: "Fix it", worktree: true }, { cwd }),
+          "chord://lab#pty-1",
+          "sid-1",
+        );
+        expect(last().content).toContain(` in ${THERE}, in ${tree}`);
+        expect(row.startIn).toBe(`chord://lab${TREE_THERE}`);
+        await handle(call("sessions", {}, { cwd }));
+        expect(last().content).toContain(`  worktree ${tree}  `);
+        // The one on record that is no row is listed by its record.
+        expect(last().content).toContain(`  worktree ${far}  `);
+      });
+
+      it.each(callers)("on $on, from a resume", async ({ cwd, far }) => {
+        await handle(call("start", { session: "far" }, { cwd }));
+        expect(last().error).toContain(`ran in the worktree ${far}, which is gone`);
+        standing = { [THERE]: [`chord://lab${BARE}`] };
+        const resuming = handle(call("start", { session: "far" }, { cwd }));
+        await settle();
+        const row = forProject(THERE).at(-1)!;
+        started(row.key, "chord://lab#pty-1", "far");
+        flushSync();
+        await resuming;
+        expect(last().content).toContain(` in ${THERE}, in ${far}.`);
+        expect(row.startIn).toBe(`chord://lab${BARE}`);
+      });
+
+      it.each(callers)("on $on, from a take into a project there", async ({ cwd, tree }) => {
+        takenInto = `chord://lab${TREE_THERE}`;
+        await handle(call("take", { session: "far", project: THERE }, { cwd }));
+        expect(last().error).toBeNull();
+        expect(last().content).toContain(`Worktree: ${tree}\n`);
+      });
+    });
   });
 
   it("says why nothing was taken when the core refuses", async () => {

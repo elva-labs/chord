@@ -38,6 +38,22 @@ export function pathOn(path: string): string {
   return rest.startsWith("/") ? rest : "/";
 }
 
+/** A path as a project's machine names it, as the window names it: with the
+    project's host put on it. One that names its machine already is as it
+    was. */
+export function besideProject(project: string, path: string): string {
+  const host = hostOf(project);
+  if (host === null || isRemote(path)) return path;
+  return path.startsWith("/") ? `${host}${path}` : `${host}/${path}`;
+}
+
+/** A path as an agent running at `from` can use it: bare where both are on
+    one machine, and with its host where it is on another. */
+export function asSeenFrom(from: string, path: string): string {
+  const host = hostOf(path);
+  return host !== null && host === hostOf(from) ? pathOn(path) : path;
+}
+
 /** One directory up, staying on the machine; null at its root. */
 export function parentOf(path: string): string | null {
   const host = hostOf(path);

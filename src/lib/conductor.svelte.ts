@@ -118,7 +118,7 @@ import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
 import type { HarnessId, ReviewStep, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
-import { hostOf } from "$lib/remote.svelte";
+import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
 import { accountThere, asksThere } from "$lib/accountThere";
 import { forgetNotes } from "$lib/notes";
 import { moveStartedFold } from "$lib/startedFolds.svelte";
@@ -639,7 +639,8 @@ export type Choice = "allow" | "once" | "no";
 export interface Started {
   id: string;
   project: string;
-  /** The worktree it ran in, when it did not run in the project itself. */
+  /** The worktree it ran in, when it did not run in the project itself,
+      with its machine where that is another, as the project's path has. */
   worktree: string | null;
   agent: HarnessId;
   /** The name the caller gave the work, when it gave one. */
@@ -773,7 +774,7 @@ export interface Woken {
 }
 
 /** A worktree a caller's start made: the project it is under, where it
-    is, and the agent id of the session it was made for once that session
+    is, with its machine where that is another, and the agent id of the session it was made for once that session
     has one. A version that does not know the id reads the record without
     it. */
 export interface MadeTree {
@@ -807,7 +808,7 @@ function loadTrees() {
       if (kept.length > 0)
         trees[caller] = kept.map(({ project, path, id }) => ({
           project,
-          path,
+          path: besideProject(project, path),
           ...(typeof id === "string" ? { id } : {}),
         }));
     }
@@ -817,9 +818,14 @@ function loadTrees() {
   }
 }
 
+/** Stored as the project's machine names each, which every version reads. */
 function saveTrees() {
   try {
-    localStorage.setItem(TREES_KEY, JSON.stringify(conductor.trees));
+    const stored = Object.entries(conductor.trees).map(([caller, list]) => [
+      caller,
+      list.map((tree) => ({ ...tree, path: pathOn(tree.path) })),
+    ]);
+    localStorage.setItem(TREES_KEY, JSON.stringify(Object.fromEntries(stored)));
   } catch {
     // Non-fatal: the trees stay where they are, and no board offers them.
   }
@@ -875,7 +881,11 @@ function loadStartedList() {
     for (const [caller, entries] of Object.entries(stored)) {
       if (!Array.isArray(entries)) continue;
       const kept = entries.filter(isStarted);
-      if (kept.length > 0) started[caller] = kept;
+      if (kept.length > 0)
+        started[caller] = kept.map((entry) => ({
+          ...entry,
+          worktree: entry.worktree === null ? null : besideProject(entry.project, entry.worktree),
+        }));
     }
     conductor.started = started;
   } catch {
@@ -953,9 +963,15 @@ function isStarted(entry: unknown): entry is Started {
   );
 }
 
+/** Stored with each worktree as the project's machine names it, which every
+    version reads. */
 function saveStarted() {
   try {
-    localStorage.setItem(STARTED_KEY, JSON.stringify(conductor.started));
+    const stored = Object.entries(conductor.started).map(([caller, list]) => [
+      caller,
+      list.map((entry) => ({ ...entry, worktree: entry.worktree === null ? null : pathOn(entry.worktree) })),
+    ]);
+    localStorage.setItem(STARTED_KEY, JSON.stringify(Object.fromEntries(stored)));
   } catch {
     // Non-fatal: what was started does not survive a restart.
   }
@@ -2771,8 +2787,8 @@ function sessionLines(request: Placed): string {
         ? `Your ${one.what} waits on the user's answer; wait tells you how it went.`
         : `Your ${one.what} is still under way; wait tells you how it went.`,
     ),
-    ...listed.map(describe),
-    ...sinceRestart.map((entry) => describeGone(caller, entry)),
+    ...listed.map((session) => describe(request, session)),
+    ...sinceRestart.map((entry) => describeGone(request, entry)),
     ...shown.map((entry) => describeOver(caller, entry)),
     ...(more > 0
       ? [`${more} more that are over, from longer ago: call sessions with all: true to list them, or with find and words of a name. ${wayBack}`]
@@ -2786,10 +2802,10 @@ function sessionLines(request: Placed): string {
   return lines.join("\n");
 }
 
-function describe(session: Session): string {
+function describe(request: Placed, session: Session): string {
   const parts = [idText(session.id!), quotedName(label(session)), session.project];
   const tree = session.worktree ?? session.startIn;
-  if (tree !== null && tree !== session.project) parts.push(`worktree ${oneLine(tree)}`);
+  if (tree !== null && tree !== session.project) parts.push(`worktree ${oneLine(asSeenFrom(request.cwd, tree))}`);
   parts.push(session.agent);
   const place = placeOf(session.key);
   if (place !== null) parts.push(placeText(place));
@@ -2808,13 +2824,13 @@ function describe(session: Session): string {
 const lineBack = (id: string) => `a line you send it resumes it, as start naming session ${idText(id)} does`;
 
 /** A remembered session that is not open as a row, in the same words. */
-function describeGone(owner: string, entry: Started): string {
+function describeGone(request: Placed, entry: Started): string {
   // A session nothing names is told by its id alone.
   const name = sessions.names[entry.id] ?? entry.name;
   const parts = [idText(entry.id), ...(name === null ? [] : [quotedName(name)]), entry.project];
-  if (entry.worktree !== null) parts.push(`worktree ${oneLine(entry.worktree)}`);
+  if (entry.worktree !== null) parts.push(`worktree ${oneLine(asSeenFrom(request.cwd, entry.worktree))}`);
   parts.push(entry.agent);
-  const at = placed(owner, entry.id);
+  const at = placed(callerOf(request), entry.id);
   if (at !== null) parts.push(placeText(at));
   parts.push(
     goneState(entry),
@@ -3156,7 +3172,7 @@ async function startFitted(
   // Kept by the session's id as well, as any name is, so the row is called
   // so after a restart; unless the agent named it meanwhile.
   if (called !== null && byKey(session.key)?.title === called) nameRow(session.key, called);
-  const where = startIn === null ? project : `${project}, in ${startIn}`;
+  const where = startIn === null ? project : `${project}, in ${asSeenFrom(request.cwd, startIn)}`;
   const notCalled = you
     ? ` It is not called ${quotedName(name!)}: a conversation shows the user's own words under that name, so the session is named by its prompt.`
     : taken
@@ -3920,7 +3936,7 @@ async function resumeSession(
     }
     if (worktree !== null && !(await treeStands(project, worktree)))
       return refused(
-        `Session ${id} ran in the worktree ${worktree}, which is gone. Start a new session for the work instead.`,
+        `Session ${id} ran in the worktree ${asSeenFrom(request.cwd, worktree)}, which is gone. Start a new session for the work instead.`,
       );
 
     // A row left from before a restart starts in its row, with the call's
@@ -3980,7 +3996,7 @@ async function resumeSession(
     const own = fresh ? (byKey(session.key)?.id ?? null) : null;
     const named = own ?? id;
     if (goesOn !== null && goesOn !== at) place(caller, named, goesOn);
-    const where = worktree === null ? project : `${project}, in ${worktree}`;
+    const where = worktree === null ? project : `${project}, in ${asSeenFrom(request.cwd, worktree)}`;
     const round =
       goesOn !== null && goesOn !== at ? ` for ${placeText(goesOn)}` : "";
     if (fresh) {
@@ -4578,13 +4594,14 @@ async function takeWork(request: Placed): Promise<Answered> {
   ].filter((path): path is string => typeof path === "string");
   if (shared.some((path) => samePlace(path, from)))
     return refused(
-      `Nothing was taken from session ${idText(id)}: it worked in the shared checkout ${oneLine(from)}, not a worktree of its own, so its work is already there and there is nothing to take.`,
+      `Nothing was taken from session ${idText(id)}: it worked in the shared checkout ${oneLine(asSeenFrom(request.cwd, from))}, not a worktree of its own, so its work is already there and there is nothing to take.`,
     );
   const name = entry?.name ?? (session === null ? null : label(session)) ?? id;
   const working = session !== null && midTurn(session);
   try {
     const taken = await core().takeWork(from, into, name, uncommitted, text(request, "message"));
-    return said(takenText(idText(id), taken, working));
+    const seen = { ...taken, worktree: asSeenFrom(request.cwd, taken.worktree) };
+    return said(takenText(idText(id), seen, working));
   } catch (error) {
     const why = String(error).replace(/^Error: /, "").replace(/\.$/, "");
     return refused(`Nothing was taken from session ${idText(id)}: ${why}.`);

@@ -135,6 +135,32 @@ where
     }
 }
 
+/// [`routed`], for an answer that names paths: one from another machine goes
+/// through `homeward`, which puts its host back on them.
+async fn routed_homeward<T, F>(
+    core: Arc<Core>,
+    remotes: Arc<Remotes>,
+    route: Route,
+    method: &'static str,
+    params: impl FnOnce(String) -> Value + Send + 'static,
+    homeward: fn(&str, Value) -> Value,
+    local: F,
+) -> Result<Value, String>
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(&Core, &str) -> Result<T, String> + Send + 'static,
+{
+    let host = match &route {
+        Route::Local(_) => None,
+        Route::Remote { host, .. } => Some(host.clone()),
+    };
+    let answer = routed(core, remotes, route, method, params, local).await?;
+    Ok(match host {
+        Some(host) => homeward(&host, answer),
+        None => answer,
+    })
+}
+
 /// What the app found on the machine: the agents, git, and how to install
 /// each that is missing. `fresh` reads the login shell again first.
 #[tauri::command]
@@ -1547,12 +1573,13 @@ async fn sessions_list(
     config_dir: Option<String>,
 ) -> Result<Value, String> {
     let for_local = (agent.clone(), config_dir.clone());
-    routed(
+    routed_homeward(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
         "sessions_list",
         move |rest| json!({ "project": rest, "agent": agent, "configDir": config_dir }),
+        remote::transcripts_homeward,
         move |core, project| {
             Ok(core.sessions_list(Path::new(project), &for_local.0, for_local.1.as_deref()))
         },
@@ -1625,10 +1652,14 @@ async fn sessions_list_many(
                     .collect()
             },
             move |host, rests| {
-                remotes.connection(host)?.call(
+                let mut lists = remotes.connection(host)?.call(
                     "sessions_list_many",
                     json!({ "projects": rests, "agent": agent, "configDir": config_dir }),
-                )
+                )?;
+                for list in lists.as_array_mut().into_iter().flatten() {
+                    *list = remote::transcripts_homeward(host, list.take());
+                }
+                Ok(lists)
             },
         )
     })
@@ -2457,7 +2488,7 @@ async fn usage_log(
         move |rest| {
             let (token, entry, transcript) = sent;
             let transcript = transcript.map(|of| {
-                json!({ "agent": of.agent, "project": rest, "cwd": of.cwd, "session": of.session, "configDir": of.config_dir })
+                json!({ "agent": of.agent, "project": rest, "cwd": of.cwd.as_deref().map(remote::on_machine), "session": of.session, "configDir": of.config_dir })
             });
             json!({ "token": token, "entry": entry, "transcript": transcript })
         },
@@ -2893,12 +2924,13 @@ async fn worktree_add(
     accounts: Vec<Dirs>,
 ) -> Result<Value, String> {
     let wanted = (name.clone(), accounts.clone());
-    routed(
+    routed_homeward(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
         "worktree_add",
         move |rest| json!({ "project": rest, "name": name, "accounts": accounts }),
+        remote::worktree_homeward,
         move |core, project| core.worktree_add(Path::new(project), &wanted.0, &wanted.1),
     )
     .await
@@ -2914,12 +2946,13 @@ async fn worktrees(
     names: Option<Vec<String>>,
 ) -> Result<Value, String> {
     let wanted = names.clone();
-    routed(
+    routed_homeward(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
         "worktrees",
         move |rest| json!({ "project": rest, "names": names }),
+        remote::worktrees_homeward,
         move |core, project| core.worktrees(Path::new(project), wanted.as_deref()),
     )
     .await
