@@ -706,8 +706,13 @@ impl Running {
                 }
                 Out::Lines { session, lines } => match self.link.lines(session, lines) {
                     Some(Asked::Restart) => {
+                        // Only a newer build on the disk is worth ending the
+                        // sessions for; a hello asking again once that build
+                        // runs restarts nothing.
                         if let Some(restart) = &self.runner.restart {
-                            restart();
+                            if self.runner.served.waiting().is_some() {
+                                restart();
+                            }
                         }
                     }
                     Some(Asked::Update(id)) => self.update(session, id),
