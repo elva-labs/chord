@@ -26,6 +26,7 @@ import {
 } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
 import { hostOf, isFromSsh, isRemote } from "$lib/remote.svelte";
+import { compareVersions } from "$lib/version";
 import {
   isOpen,
   restoredInFront,
@@ -389,21 +390,8 @@ function ranHere(session: Session): { ran?: true; cut?: true } {
     for the same version or an older one, as a release taking over from a
     pre-release of the next. */
 export function newerVersion(was: string | null, now: string | null): string | null {
-  if (was === null || now === null || was === now) return null;
-  const parts = (version: string) => {
-    const [main, pre] = version.split("-", 2) as [string, string | undefined];
-    return { main: main.split(".").map((part) => Number.parseInt(part, 10) || 0), pre };
-  };
-  const a = parts(was);
-  const b = parts(now);
-  for (let i = 0; i < Math.max(a.main.length, b.main.length); i++) {
-    const diff = (b.main[i] ?? 0) - (a.main[i] ?? 0);
-    if (diff !== 0) return diff > 0 ? now : null;
-  }
-  // The same release: a pre-release comes before the release itself.
-  if (a.pre === undefined) return null;
-  if (b.pre === undefined) return now;
-  return b.pre.localeCompare(a.pre, undefined, { numeric: true }) > 0 ? now : null;
+  if (was === null || now === null) return null;
+  return compareVersions(now, was) > 0 ? now : null;
 }
 
 /** Each row the start may take up, settled once it is known whether it

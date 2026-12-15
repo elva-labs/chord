@@ -24,6 +24,7 @@ use chord_core::desktop_host::{self, HostingSettings, KeepAwake, PowerHold};
 use chord_core::relay::mqtt::Carrier;
 use chord_core::relay_client::{
     map_path, removals_path, rows, Attached, Hosting, Listed, RelayClient, Standing,
+    DESKTOP_UPDATES,
 };
 use chord_core::relay_host::ClientAccount;
 use chord_core::remote_path::relay_host;
@@ -290,7 +291,7 @@ impl Relay {
     /// its own, a hello with `update: true`, which a host answers whatever
     /// protocol it speaks. Answers `{ updated }` with the version put there
     /// or `{ current }` with the one it runs; the machine is listed again as
-    /// it comes back. A desktop is not updated this way.
+    /// it comes back. A desktop is not updated this way: `{ desktop: true }`.
     pub fn update_there(
         &self,
         app: &AppHandle,
@@ -337,17 +338,7 @@ impl Relay {
             why if why.is_empty() => "the machine did not answer".to_string(),
             why => why,
         })?;
-        if let Some(error) = answer["error"].as_str() {
-            return Err(error.to_string());
-        }
-        // A desktop of this build refuses the update with why; one of a
-        // build before answers it as any hello, and its Chord updates
-        // itself.
-        let result = &answer["result"];
-        if result.get("updated").is_none() && result.get("current").is_none() {
-            return Err("Chord on that machine updates itself; update it there".to_string());
-        }
-        Ok(result.clone())
+        update_said(&answer)
     }
 
     /// The machine `machine` said it is going to sleep: it is listed asleep
@@ -397,6 +388,28 @@ impl Relay {
     }
 }
 
+/// What a machine's answer to a hello with `update: true` says: `{ updated
+/// }`, `{ current }`, or `{ desktop: true }` for a desktop, whose Chord
+/// updates itself. A desktop refuses the update in words of its own, or
+/// answers as it does any hello where its build does not know the ask;
+/// that answer says nothing of how it was installed, as a daemon's does.
+fn update_said(answer: &Value) -> Result<Value, String> {
+    if let Some(error) = answer["error"].as_str() {
+        if error == DESKTOP_UPDATES {
+            return Ok(json!({ "desktop": true }));
+        }
+        return Err(error.to_string());
+    }
+    let result = &answer["result"];
+    if result.get("updated").is_some() || result.get("current").is_some() {
+        return Ok(result.clone());
+    }
+    if answer["about"]["installed"].is_null() {
+        return Ok(json!({ "desktop": true }));
+    }
+    Err("Chord on that machine does not update from here; update it there".to_string())
+}
+
 /// Keeps when each device attached now was first seen attached, and
 /// forgets those no longer attached.
 fn note_since(since: &mut HashMap<String, u64>, attached: &[Attached], now: u64) {
@@ -438,6 +451,31 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_is_told_from_a_daemon_by_its_answer_to_an_update() {
+        let desktop = Ok(json!({ "desktop": true }));
+        assert_eq!(
+            update_said(&json!({ "id": 1, "error": DESKTOP_UPDATES })),
+            desktop
+        );
+        // A build that does not know the ask answers as any hello.
+        assert_eq!(
+            update_said(&json!({ "id": 1, "result": { "protocol": 3 } })),
+            desktop
+        );
+        assert!(update_said(
+            &json!({ "id": 1, "result": { "protocol": 3 }, "about": { "installed": "relay" } })
+        )
+        .is_err());
+        assert_eq!(
+            update_said(&json!({ "id": 1, "error": "no room on the disk" })),
+            Err("no room on the disk".to_string())
+        );
+        for said in [json!({ "updated": "1.0.0" }), json!({ "current": "1.0.0" })] {
+            assert_eq!(update_said(&json!({ "id": 1, "result": said })), Ok(said));
+        }
+    }
 
     fn attached(devices: &[&str]) -> Vec<Attached> {
         devices

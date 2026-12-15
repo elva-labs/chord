@@ -81,7 +81,8 @@ Chord account when this app is signed out.
 
 Settings › Remote machines says at its head whether the relay is on for the
 account and, when it is not, why. Under it are the account's machines with
-where each stands, its Chord version, what runs there and what to do, those
+where each stands, its Chord version, what runs there and what to do, as
+[versions](#versions) describes, those
 that do not let themselves be opened greyed with how to turn it on there, and
 a project here on a machine the account no longer lists. The last row opens
 the same dialog. Settings › Chord account says of each machine whether it can
@@ -411,6 +412,20 @@ do:
   update`, the command to run there, with Copy, Update there and Try again.
 - **Needs this app updated.** The machine runs a newer Chord than this app,
   so Chord here is the one to update.
+
+A machine that connects but runs an older release than this app says Update
+available in its row in Settings, and offers the same `chord-remote update`
+and Update there under it. Releases are ordered as semantic versions, a
+pre-release before its release, so 1.0.0-beta.22 is older than 1.0.0-beta.24
+and both are older than 1.0.0. A desktop reached through the account updates
+itself as an app and refuses Update there, so its row says to update Chord on
+that machine instead, without the command or Update there. The app tells one
+apart by its answer to `hello`, which says how a daemon was installed and says
+nothing of it for a desktop, or by its refusal of Update there. It keeps which
+machines are desktops across starts, by device id. A desktop that was never
+opened from here is offered Update there once, and its refusal changes the row.
+A machine on this app's release or a newer one says Up to date. One whose
+version is missing or does not read as a version has no such word.
 
 The daemon was called `agent-workbench-remote` before Chord, and kept its files in `~/.agent-workbench`. On a machine with that folder, the daemon moves it over the way the desktop does its own, as [settings](reference/settings.md#an-install-from-before-chord) describes. It does so when the install script puts it there, when it is asked with `chord-remote migrate`, and whenever the daemon starts. When the move cannot finish, `chord-remote migrate` says why and exits with an error.
 
