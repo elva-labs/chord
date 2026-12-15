@@ -54,6 +54,7 @@ pub mod account_keys;
 ))]
 pub mod account_signin;
 pub mod account_store;
+pub mod account_sync;
 pub mod protocol;
 pub mod relay;
 #[cfg(any(

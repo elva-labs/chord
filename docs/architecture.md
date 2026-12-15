@@ -33,15 +33,18 @@ the relay's client, which finds the account's machines and opens sessions
 to them. The client takes the device's hosting as something plugged into
 it: the desktop plugs in its own, which lets the account's other machines
 open it over the same connection, and a phone plugs in one that never
-hosts. The core builds on the link and gives it to the rest of the code
-under the same names, so the core's hosting, sync and terminals use it as
-they would their own. A phone app builds on the link alone. It has no git,
-ptys, file watching or databases, on any platform, which CI checks along
-with builds for Android and iOS. The account's files, its lock and the log
-of token refreshes, go in a folder its caller names: the app's folder in
-the user's home on the desktop, the app's own data folder on a phone.
-Nothing in it initialises the platform when it loads; on Android the app
-gives the keychain and the trust store its context before the first call.
+hosts. It also opens the records the account syncs and reads their bodies,
+while what each kind of record holds and keeping a machine's records in
+sync stay in the core. The core builds on the link and gives it to the rest
+of the code under the same names, so the core's hosting, sync and terminals
+use it as they would their own. A phone app builds on the link alone. It
+has no git, ptys, file watching or databases, on any platform, which CI
+checks along with builds for Android and iOS. The account's files, its lock
+and the log of token refreshes, go in a folder its caller names: the app's
+folder in the user's home on the desktop, the app's own data folder on a
+phone. Nothing in it initialises the platform when it loads; on Android the
+app gives the keychain and the trust store its context before the first
+call.
 
 The git the core runs, for projects and for plugins, always works on the
 repository in the folder it is run in. It clears the variables that name a

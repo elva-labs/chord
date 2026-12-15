@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 
+use super::body::{Body, Entry, Stamp};
+use super::clock::{Clock, MARGIN_MS};
 use crate::account_crypto::wire::Id;
-use crate::account_sync::body::{Body, Entry, Stamp};
-use crate::account_sync::clock::{Clock, MARGIN_MS};
 
 fn id(n: u8) -> Id {
     Id::from([n; 16])
