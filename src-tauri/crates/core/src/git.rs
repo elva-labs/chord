@@ -2232,7 +2232,7 @@ pub fn moved_base(dir: &Path, start: Option<&str>) -> Option<String> {
 /// plain identifier, and a worktree that is already there is left alone.
 /// The name itself when nothing has it, else the first of `name-2`,
 /// `name-3` and so on that is free, as a path and as a branch.
-fn free_worktree_name(project: &Path, name: &str) -> Result<String, String> {
+pub(crate) fn free_worktree_name(project: &Path, name: &str) -> Result<String, String> {
     let taken = |candidate: &str| {
         project.join(WORKTREES).join(candidate).exists()
             || run(

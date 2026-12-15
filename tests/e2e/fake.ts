@@ -2525,6 +2525,9 @@ export async function installFakeCore(
         },
         worktreeAdd: async (project: string, name: string) =>
           `${project}/.claude/worktrees/${name}`,
+        takeWork: async () => {
+          throw new Error("The fake core takes no work");
+        },
         orchestratorDir: async () => orchestratorFolder,
         chatsDir: async () => {
           if (chatsError !== null) throw chatsError;
