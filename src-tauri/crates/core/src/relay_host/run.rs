@@ -148,6 +148,9 @@ struct Up {
     connection: Connection,
     number: u64,
     renew_at: Instant,
+    /// A renewal of this connection failed, so the next one cannot count
+    /// on it having stayed open.
+    renewal_failed: bool,
     token: String,
 }
 
@@ -422,6 +425,7 @@ impl Running {
             connection,
             number: self.number,
             renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
+            renewal_failed: false,
             token: token.access.to_string(),
         })
     }
@@ -544,6 +548,9 @@ impl Running {
             return;
         };
         let (account, device) = (host.identity().account, host.identity().device);
+        // Without a failed renewal before it, the connection is still open
+        // and nothing was missed; after one, every device is asked.
+        let renewing = !old.renewal_failed;
         let token = match self.runner.account.token(Some(&stale)) {
             Ok(token) => token,
             Err(_) => {
@@ -551,6 +558,7 @@ impl Running {
                 // when the token runs out and the backoff takes over.
                 if let Some(up) = &mut self.up {
                     up.renew_at = Instant::now() + Duration::from_secs(15);
+                    up.renewal_failed = true;
                 }
                 return;
             }
@@ -561,12 +569,13 @@ impl Running {
                 // The old connection goes once the new one holds the id.
                 self.up = Some(up);
                 let now = Instant::now();
-                let out = self.host_mut().connected(number, unix_now(), true, now);
+                let out = self.host_mut().connected(number, unix_now(), renewing, now);
                 self.apply(out);
             }
             Err(_) => {
                 if let Some(up) = &mut self.up {
                     up.renew_at = Instant::now() + Duration::from_secs(15);
+                    up.renewal_failed = true;
                 }
             }
         }

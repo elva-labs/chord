@@ -813,6 +813,13 @@ fn close_relay_sessions_on_signal(served: &Arc<Served>) {
         return;
     }
     let [read, write] = ends;
+    // The agents the daemon starts do not inherit either end.
+    for end in ends {
+        // SAFETY: end is a descriptor pipe just opened.
+        unsafe {
+            libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
     ENDING_PIPE.store(write, std::sync::atomic::Ordering::SeqCst);
     let served = Arc::clone(served);
     let watching = std::thread::Builder::new()

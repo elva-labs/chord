@@ -496,8 +496,11 @@ large request is going out ahead of it. Any frame of the session counts,
 including one part of a large answer. Its connection is then lost and
 reconnects as any other: a daemon that kept its sessions takes it up where it
 was, and a new one is another instance, so what ran on the machine shows as
-ended and can be resumed. A machine renewing its connection before its token
-runs out says so, and is not probed: it is the same daemon.
+ended and can be resumed. A machine renewing its connection on time before
+its token runs out says so, and is not probed: it is the same daemon, and its
+connection before was open throughout. A renewal on waking, or one tried again
+after a renewal failed, asks every device to answer instead, as the connection
+before may have dropped and missed who came online meanwhile.
 
 A daemon its service stops or restarts, or that is stopped with Ctrl+C,
 closes its sessions over the relay first, saying it is quitting, so each

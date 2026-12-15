@@ -166,6 +166,9 @@ struct Up {
     connection: Connection,
     number: u64,
     renew_at: Instant,
+    /// A renewal of this connection failed, so the next one cannot count
+    /// on it having stayed open.
+    renewal_failed: bool,
     token: String,
     config: RelayConfig,
 }
@@ -440,6 +443,7 @@ impl Running {
             connection,
             number: self.number,
             renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
+            renewal_failed: false,
             token: token.access.to_string(),
             config,
         })
@@ -527,15 +531,16 @@ impl Running {
                     // A connection made now takes the client id over from
                     // one that may have died in the sleep, and the sessions
                     // go on across it, so nothing waits for keep-alive to
-                    // notice.
-                    self.renew();
+                    // notice. The old one may have died, so every device is
+                    // asked to answer.
+                    self.renew(false);
                 }
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
-                        self.renew();
+                        self.renew(true);
                     }
                     if now >= self.peers_read + PEERS_EVERY
                         || (self.reread_due && now >= self.peers_read + REREAD_SOONEST)
@@ -1117,14 +1122,18 @@ impl Running {
 
     /// Connects again with a fresh token before the one the connection was
     /// made with runs out. The new connection takes the client id over;
-    /// the sessions go on across the change.
-    fn renew(&mut self) {
+    /// the sessions go on across the change. Only a `timed` renewal whose
+    /// connection had none fail says `here` without asking for answers, as
+    /// only then is the connection before it known to be open.
+    fn renew(&mut self, timed: bool) {
         let Some(old) = self.up.as_ref() else { return };
         let stale = old.token.clone();
         let config = old.config.clone();
+        let renewing = timed && !old.renewal_failed;
         let retry = |up: &mut Option<Up>| {
             if let Some(up) = up {
                 up.renew_at = Instant::now() + Duration::from_secs(15);
+                up.renewal_failed = true;
             }
         };
         let Ok(token) = self.account.token(Some(&stale)) else {
@@ -1138,7 +1147,7 @@ impl Running {
             Ok(up) => {
                 let number = up.number;
                 self.up = Some(up);
-                self.say_here(number, true);
+                self.say_here(number, renewing);
             }
             Err(_) => retry(&mut self.up),
         }

@@ -1052,4 +1052,42 @@ mod through_the_broker {
         let answer = connection.call("ping", json!({ "blob": noise(6_000_000) }));
         assert!(answer.is_ok(), "{answer:?}");
     }
+    /// A hosting desktop that slept while the other came online hears it
+    /// once it wakes, as waking asks every device to answer.
+    #[test]
+    fn a_hosting_desktop_hears_after_waking_who_came_while_it_slept() {
+        let world = desktops();
+        world.host();
+        let online = || {
+            world
+                .hosting
+                .heard()
+                .get(&world.there.id)
+                .is_some_and(|h| h.online)
+        };
+        until("the client is connected", || {
+            world.opening.standing() == Standing::Connected
+        });
+        until("there is heard", online);
+        world.opening.stop();
+        until("there is gone", || !online());
+        world._broker.deafen(world.here.id);
+        world._broker.allow(account(), world.there.id, "host-token");
+        let again = start_host(
+            &world.there,
+            world._broker.port,
+            &listed(&[&world.here, &world.there]),
+            &Scratch::new("relay-again"),
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!online(), "heard while asleep");
+        world.hosting.woke();
+        let start = Instant::now();
+        while !online() && start.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let heard = online();
+        again.stop();
+        assert!(heard, "still listed offline after waking");
+    }
 }

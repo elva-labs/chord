@@ -117,6 +117,18 @@ impl Broker {
             .insert(device.to_string(), (token.into(), account));
     }
 
+    /// Nothing more reaches `device`, as while it sleeps.
+    pub(crate) fn deafen(&self, device: Id) {
+        self.state
+            .lock()
+            .unwrap()
+            .clients
+            .get_mut(&device.to_string())
+            .unwrap()
+            .filters
+            .clear();
+    }
+
     /// Closes a device's connection as the broker does when its policy's
     /// refresh is refused.
     pub(crate) fn refuse(&self, device: Id) {
