@@ -675,3 +675,24 @@ fn a_session_archived_or_pruned_off_the_list_takes_its_records_and_the_work_only
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].token, second);
 }
+
+#[test]
+fn a_dropped_lease_frees_its_stripe_while_a_forked_child_still_has_the_file_open() {
+    let world = World::new();
+    let machine = world.machine(2).started(T0);
+    let stream = id(9);
+    machine.engine.add_pending_delete_stream(stream).unwrap();
+    let lease = machine.engine.lease_stream(stream).unwrap();
+    assert!(machine.engine.pending_delete_streams().unwrap().is_empty());
+
+    // What a child forked on another thread holds until it execs.
+    let forked = lease.copied();
+    drop(lease);
+    assert_eq!(machine.engine.pending_delete_streams().unwrap(), [stream]);
+    let claimed = machine
+        .engine
+        .claim_pending_stream_delete(stream, T0, None)
+        .unwrap();
+    assert!(claimed.is_some());
+    drop(forked);
+}

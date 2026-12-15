@@ -494,9 +494,26 @@ pub struct Engine {
     harnesses_removed: Mutex<BTreeMap<String, Id>>,
 }
 
-/// A file lock protecting an upload from cleanup in any local process.
+/// A file lock protecting an upload from cleanup in any local process. It is
+/// let go of as the lease drops, whoever else has the file open: a child
+/// process forked on another thread holds a copy of the descriptor until it
+/// execs, and closing the file here would leave the lock with that copy.
 pub struct StreamLease {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+#[cfg(test)]
+impl StreamLease {
+    /// Another descriptor of the lock's open file, as a forked child has.
+    pub(super) fn copied(&self) -> std::fs::File {
+        self.file.try_clone().unwrap()
+    }
+}
+
+impl Drop for StreamLease {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// One read of the persistent stream scheduler state.
@@ -1141,7 +1158,13 @@ impl Engine {
     pub fn lease_stream(&self, id: Id) -> Result<StreamLease, Error> {
         let file = self.stream_lock(id)?;
         file.lock().map_err(|e| state::Error::Io(e.to_string()))?;
-        Ok(StreamLease { _file: file })
+        Ok(StreamLease { file })
+    }
+
+    /// The lease of `id`'s stripe, or none while someone else holds it.
+    fn try_lease_stream(&self, id: Id) -> Result<Option<StreamLease>, Error> {
+        let file = self.stream_lock(id)?;
+        Ok(file.try_lock().is_ok().then(|| StreamLease { file }))
     }
 
     fn stream_lock(&self, id: Id) -> Result<std::fs::File, Error> {
@@ -1168,8 +1191,7 @@ impl Engine {
     ) -> Result<Vec<Id>, Error> {
         let mut available = Vec::new();
         for id in ids {
-            let file = self.stream_lock(id)?;
-            if file.try_lock().is_ok() {
+            if self.try_lease_stream(id)?.is_some() {
                 available.push(id);
             }
         }
@@ -1187,10 +1209,9 @@ impl Engine {
         now: u64,
         fed: Option<u64>,
     ) -> Result<Option<StreamLease>, Error> {
-        let file = self.stream_lock(id)?;
-        if file.try_lock().is_err() {
+        let Some(lease) = self.try_lease_stream(id)? else {
             return Ok(None);
-        }
+        };
         let state = self.folder.peek()?;
         if !state.pending_delete_streams.contains(&id)
             || state.stream_delete_retry.0.is_some_and(|at| now < at)
@@ -1205,7 +1226,7 @@ impl Engine {
             }
             return Ok(None);
         }
-        Ok(Some(StreamLease { _file: file }))
+        Ok(Some(lease))
     }
 
     /// Completes one cleanup pass without overwriting a newer pass's backoff.
