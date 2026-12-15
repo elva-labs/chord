@@ -70,8 +70,8 @@
 {#if shown !== null}
   <img src={shown} {alt} />
 {:else if failed}
-  <span class="frame failed" role="img" aria-label={alt === "" ? "Could not be read" : `${alt} could not be read`} title="It could not be read" data-testid="image-unread"
-    >Not read</span
+  <span class="frame failed" role="img" aria-label={alt === "" ? "Could not be read" : `${alt} could not be read`} data-testid="image-unread"
+    >Could not be read</span
   >
 {:else}
   <span class="frame" role="img" aria-label={alt} aria-busy="true" bind:this={frame} data-testid="image-reading"></span>
@@ -86,6 +86,9 @@
     border-radius: var(--radius-sm);
     background: var(--surface-2);
     box-shadow: inset 0 0 0 1px var(--rule);
+    padding: 4px;
+    box-sizing: border-box;
+    text-align: center;
     font-size: var(--conv-fine);
     color: var(--ink-3);
   }
