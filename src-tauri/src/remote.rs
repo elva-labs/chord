@@ -517,6 +517,14 @@ trait Reach: Send + Sync {
     fn switches(&self) -> Option<Value>;
     /// Tells the window where a host's connection stands.
     fn tell(&self, host: &str, state: Value);
+    /// The name the account's device list has for the machine at `host`,
+    /// where it has one.
+    fn name(&self, host: &str) -> Option<String>;
+    /// What errors call the machine at `host`: its name, or the host where
+    /// no name is known.
+    fn called(&self, host: &str) -> String {
+        self.name(host).unwrap_or_else(|| host.to_string())
+    }
     /// Tells the window what an opening heard of a host's daemon.
     fn tell_daemon(&self, _host: &str, _seen: Value) {}
     /// Whether there is no network to try on.
@@ -534,15 +542,22 @@ impl Reach for AppReach {
         Connection::unopened(heard(self.app.clone(), host.to_string(), lost))
     }
 
+    fn name(&self, host: &str) -> Option<String> {
+        let relay = self.app.try_state::<Arc<crate::relay::Relay>>()?;
+        relay.name(chord_core::remote_path::machine_of(host)?)
+    }
+
     fn reopen(&self, host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
         if let Some(command) = stand_in(host) {
             return match command.and_then(|mut command| connection.reopen(&mut command)) {
-                Ok(()) => greet(host, connection, restart),
+                Ok(()) => greet(&self.called(host), connection, restart),
                 Err(error) => (Err(error), None),
             };
         }
         match chord_core::remote_path::machine_of(host) {
-            Some(machine) => open_relay(&self.app, machine, connection, restart),
+            Some(machine) => {
+                open_relay(&self.app, machine, &self.called(host), connection, restart)
+            }
             None => (Err(NO_SSH.into()), None),
         }
     }
@@ -643,6 +658,11 @@ impl Remotes {
         })
     }
 
+    /// What errors call the machine at `host`.
+    pub fn called(&self, host: &str) -> String {
+        self.reach.called(host)
+    }
+
     /// Returns an already-open connection to `host` without opening one.
     pub fn live_connection(&self, host: &str) -> Option<Arc<Connection>> {
         let hosts = self.hosts.lock().expect("hosts lock");
@@ -731,7 +751,7 @@ impl Remotes {
             // Let go of or forgotten while it opened.
             Ok(()) => {
                 connection.close();
-                Err(format!("Disconnected from {host}."))
+                Err(format!("Disconnected from {}.", self.reach.called(host)))
             }
             Err(error) if opening && keep => {
                 if let Some(known) = hosts.get_mut(host) {
@@ -756,12 +776,14 @@ impl Remotes {
     fn standing_connection(&self, host: &str) -> Result<Arc<Connection>, String> {
         let hosts = self.hosts.lock().expect("hosts lock");
         let Some(known) = hosts.get(host) else {
-            return Err(format!("{host} could not be reached."));
+            return Err(format!("{} could not be reached.", self.reach.called(host)));
         };
         match known.standing {
             Standing::Connected if known.connection.is_alive() => Ok(Arc::clone(&known.connection)),
-            Standing::Disconnected => Err(format!("Disconnected from {host}.")),
-            _ => Err(format!("Reconnecting to {host}.")),
+            Standing::Disconnected => {
+                Err(format!("Disconnected from {}.", self.reach.called(host)))
+            }
+            _ => Err(format!("Reconnecting to {}.", self.reach.called(host))),
         }
     }
 
@@ -861,11 +883,12 @@ impl Remotes {
         let standing = {
             let mut hosts = self.hosts.lock().expect("hosts lock");
             let Some(known) = hosts.get_mut(host) else {
-                return Err(format!("{host} is not connected."));
+                return Err(format!("{} is not connected.", self.reach.called(host)));
             };
             if known.standing == Standing::Opening {
                 return Err(format!(
-                    "{host} is still connecting. Restart it once it is connected."
+                    "{} is still connecting. Restart it once it is connected.",
+                    self.reach.called(host)
                 ));
             }
             known.restart = Some(Instant::now());
@@ -898,7 +921,7 @@ impl Remotes {
     pub fn retire(&self, host: &str) -> Result<bool, String> {
         let connection = self
             .live_connection(host)
-            .ok_or_else(|| format!("{host} is not connected."))?;
+            .ok_or_else(|| format!("{} is not connected.", self.reach.called(host)))?;
         let answer = connection.call_within("daemon_retire", Value::Null, RETIRE_WAIT)?;
         Ok(answer["retired"] == true)
     }
@@ -1242,8 +1265,10 @@ impl Remotes {
         {
             Some(Standing::Connected) if connection.is_alive() => return Ok(connection),
             Some(Standing::Reconnecting) => {}
-            Some(Standing::Connected) => return Err(format!("Reconnecting to {host}.")),
-            _ => return Err(format!("Disconnected from {host}.")),
+            Some(Standing::Connected) => {
+                return Err(format!("Reconnecting to {}.", self.reach.called(host)))
+            }
+            _ => return Err(format!("Disconnected from {}.", self.reach.called(host))),
         }
         let before = connection.instance();
         // A connection never opened this run had nothing shown here, so
@@ -1301,7 +1326,7 @@ impl Remotes {
                 // Let go of while the try ran.
                 _ => {
                     connection.close();
-                    return Err(format!("Disconnected from {host}."));
+                    return Err(format!("Disconnected from {}.", self.reach.called(host)));
                 }
             }
         }
@@ -1457,12 +1482,12 @@ fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEv
 fn open_relay(
     app: &AppHandle,
     machine: &str,
+    name: &str,
     connection: &Arc<Connection>,
     restart: bool,
 ) -> Opened {
     let relay = app.state::<Arc<crate::relay::Relay>>();
     let core = app.state::<Arc<chord_core::Core>>();
-    let name = relay.name(machine);
     let client = match relay.client(app, &core) {
         Ok(client) => client,
         Err(error) => return (Err(format!("{name}: {error}")), None),
@@ -1475,7 +1500,7 @@ fn open_relay(
         Ok(carried) => connection.reopen_carried(carried),
         Err(error) => return (Err(format!("{name}: {error}")), None),
     }
-    let (answer, seen) = greet(&name, connection, restart);
+    let (answer, seen) = greet(name, connection, restart);
     let answer = answer.and_then(|said| {
         if said["machine"].as_str() == Some(machine) {
             client.machines().learn(machine, device);
@@ -2514,6 +2539,8 @@ mod standing_tests {
         let_go: Arc<Mutex<Vec<String>>>,
         /// Whether each opening asked for a restart, in turn.
         restarts: Arc<Mutex<Vec<bool>>>,
+        /// The names the device list has, by host.
+        names: Mutex<HashMap<String, String>>,
     }
 
     impl Fake {
@@ -2582,6 +2609,10 @@ mod standing_tests {
     }
 
     impl Reach for Fake {
+        fn name(&self, host: &str) -> Option<String> {
+            self.names.lock().unwrap().get(host).cloned()
+        }
+
         fn unopened(&self, _: &str, lost: OnLost) -> Arc<Connection> {
             Connection::unopened(Box::new(move |event, payload| {
                 if event == CLOSED {
@@ -2749,6 +2780,38 @@ mod standing_tests {
             Err("chord://lab is not connected.".to_string())
         );
         assert_eq!(opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn errors_call_a_machine_by_its_name_where_one_is_known() {
+        let fake = Fake {
+            plans: Mutex::new(vec![Plan::Fails("no route to host")].into()),
+            ..Fake::default()
+        };
+        fake.names
+            .lock()
+            .unwrap()
+            .insert("chord://lab".into(), "Studio".into());
+        let remotes = Remotes::with(Box::new(fake));
+        assert_eq!(
+            remotes.restart("chord://lab"),
+            Err("Studio is not connected.".to_string())
+        );
+        assert_eq!(
+            remotes.restart("chord://box"),
+            Err("chord://box is not connected.".to_string())
+        );
+        assert!(remotes.connection("chord://lab").is_err());
+        assert_eq!(
+            remotes.connection("chord://lab").err().unwrap(),
+            "Reconnecting to Studio."
+        );
+        remotes.disconnect("chord://lab");
+        assert_eq!(
+            remotes.connection("chord://lab").err().unwrap(),
+            "Disconnected from Studio."
+        );
+        remotes.forget("chord://lab");
     }
 
     #[test]
