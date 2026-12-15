@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { flushSync } from "svelte";
 import type { ConductRequest } from "$lib/core";
-import { allow, conductor, handle, offeredRanAnswer, refuse, resetConductor, START_WAIT, STOP_WHEN_DONE, stopStarted, unheard, USER_WROTE, WAKE_AFTER, WAKES_MAX, watchStops } from "$lib/conductor.svelte";
+import { allow, conductor, handle, offeredRanAnswer, PUT_AWAY_AFTER, refuse, resetConductor, START_WAIT, STOP_WHEN_DONE, stopStarted, unheard, USER_WROTE, WAKE_AFTER, WAKES_MAX, watchStops } from "$lib/conductor.svelte";
 import { conversationOf, handleOf, launch, linkFor, listenIntegrated, offeredWaiting, resetIntegrated, resume, run, send, userWaiting } from "$lib/integrated.svelte";
 import { byKey, close, create, ended as endedTerminal, failed, forProject, identified as identifiedRow, keepName, label, reopenOtherWay, reset as resetSessions, sessions, started, titled, type Session } from "$lib/sessions.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows } from "$lib/workflows.svelte";
@@ -348,6 +348,47 @@ describe("the orchestrator's tools with an integrated session", () => {
     flushSync();
     await waited;
     expect(answerTo(waiting)?.content).toBe(`Session ${id} stopped working. Its last line: "All done."\n${STOP_WHEN_DONE}`);
+  });
+
+  it("is not put away while a command it left running in the background runs, and is once its next turn ends", async () => {
+    const { key, id, handle: core } = await own();
+    await handle(call("send", { session: id, text: "run the suite" }));
+    const waiting = call("wait", { session: id, seconds: 5 });
+    const waited = handle(waiting);
+    await settle();
+    fake.startTurn(core);
+    const suite = fake.task(core, null, { kind: "shell", description: "Run the unit suite" });
+    fake.emit(core, { type: "text", block: "a", parent: null, text: "Waiting on the test run.", done: true });
+    fake.endTurn(core);
+    flushSync();
+    await waited;
+    expect(answerTo(waiting)?.content).toBe(
+      `Session ${id} ended its turn with work still running in the background, "Run the unit suite"; when it finishes, the session takes it up in a turn of its own. Its last line: "Waiting on the test run."`,
+    );
+    sessions.active = null;
+    flushSync();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER * 2);
+    expect(byKey(key)).not.toBeNull();
+    expect(fake.calls.some((made) => made.method === "stop" && made.id === core)).toBe(false);
+    // The command finishes and the agent takes its result up in a turn of
+    // its own; once that ends with nothing left running, the usual rest
+    // applies.
+    fake.finishTask(core, suite, "completed", "exit code 0");
+    fake.turn(core, "The suite passed.");
+    flushSync();
+    expect(byKey(key)!.background).toEqual([]);
+    // Its starter hears of the rest by a listing.
+    const listing = call("sessions");
+    const listed = handle(listing);
+    await vi.advanceTimersByTimeAsync(0);
+    await listed;
+    expect(answerTo(listing)?.content).not.toContain("background");
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(key)).toBeNull();
   });
 
   it("tells a wait why a session failed to start, and that a line sent meanwhile did not reach it", async () => {

@@ -61,7 +61,7 @@ import {
   type ReviewTarget,
   type SignInOutcome,
 } from "$lib/core";
-import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
+import { Conversation, type Command, type Message, type Part, type Ready, type Task } from "$lib/conversation.svelte";
 import { earlierAtStart, earlierOfFork, layEarlier, runFrom } from "$lib/earlier";
 import {
   keepTeamLine,
@@ -707,10 +707,15 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       link.limitReached = { window: body.window, resetsAt: body.resetsAt };
       break;
     case "state":
+      if (body.state === "idle" && session.turnEnd !== "cut" && session.turnEnd !== "failed")
+        session.background = leftRunning(link.conversation.tasks);
       settle(session, body.state, before, link);
       if (body.state === "idle") void weighFigure(key);
       break;
     case "taskFinished":
+      // What it left running no longer names what has finished; the turn
+      // that takes the result up says the rest again as it ends.
+      if (!session.working && session.background.length > 0) session.background = leftRunning(link.conversation.tasks);
       // A rest a subagent held is weighed once it is done.
       void weighFigure(key);
       break;
@@ -724,6 +729,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       // Interrupted is the user's stop; a turn that failed ended on an
       // error, a usage limit among them, which is said for what it is.
       session.turnEnd = body.outcome === "done" ? "done" : body.outcome === "interrupted" ? "cut" : "failed";
+      session.background = body.outcome === "done" ? leftRunning(link.conversation.tasks) : [];
       session.failure = body.outcome === "failed" ? failureOf(null, body.error === null ? null : shown(body.error)) : null;
       logUsage(session, "turn", {
         outcome: body.outcome,
@@ -743,6 +749,17 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       ended(session, link, body.code, body.clean);
       break;
   }
+}
+
+/** The work a run leaves going in its background as its turn ends, each
+    by what it says it does: a shell command or another task of the
+    agent's still running, which it takes up in a turn of its own once it
+    finishes. A subagent at work keeps the run working, and housekeeping
+    the agent does on its own account is no work of the session's. */
+export function leftRunning(tasks: Task[]): string[] {
+  return tasks
+    .filter((task) => task.status === "running" && !task.ambient && task.kind !== "agent")
+    .map((task) => task.description?.trim() || (task.kind === "shell" ? "a command" : "a task"));
 }
 
 /** The words of what allowing a request for the session keeps, while the

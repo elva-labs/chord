@@ -1045,6 +1045,12 @@ timing or hooks:
   dev server, does not keep a session working, nor does a command of the
   user's, nor housekeeping the agent does on its own account.
 
+A session that comes to rest with commands or other tasks of the agent's
+still running in its background keeps their descriptions on its row, as a
+terminal session's stop does, until the turn that takes them up begins.
+While it keeps any, a session another session started is not put away
+(see [when the work is over](orchestrator.md#when-the-work-is-over)).
+
 Claude Code says which tasks run in the background as a whole list, in no
 promised order with the start and the end of each. A task the list leaves
 out is lost only if it is still left out, with no word of its end, when the

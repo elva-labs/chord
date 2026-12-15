@@ -386,7 +386,12 @@ to be woken for them; it is not the session on screen; the
 user has read it; and the user has no words in its terminal or its
 composer. Once that has held for at least five minutes without a break,
 its row closes and the session goes among the earlier sessions to resume,
-as a stopped one does. Anything that breaks it, the session at work again,
+as a stopped one does. Claude Code says what it leaves running in the
+background, in a terminal through its stop hook and in Chord through its
+events, so a session of it waiting on a command it started is not put away
+until a turn ends with nothing left running. Codex and Antigravity CLI say
+nothing of work left in the background, and a session of theirs is put
+away on the rest alone. Anything that breaks it, the session at work again,
 the user selecting it or marking it unread, starts the five minutes over,
 and so does the end of a call that names it. The window keeps the time,
 so a reload starts it over too. A start that would pass the cap, or a work
