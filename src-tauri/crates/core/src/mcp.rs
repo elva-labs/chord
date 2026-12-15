@@ -3356,6 +3356,9 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
     if let Some(held) = state.uncommitted_held() {
         lines.push(held);
     }
+    if let Some(commits) = state.commits_held() {
+        lines.push(commits);
+    }
     for gate in &state.gates {
         lines.push(gate_line(gate));
         if gate.folders.len() > 1 {

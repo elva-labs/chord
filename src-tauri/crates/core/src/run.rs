@@ -32,7 +32,10 @@
 //! and all of it is in the followed remote's default branch, as a fetch, a
 //! pull or a clone last set it, at or after the commit the change there
 //! began at: with nothing uncommitted, its commit is that branch's, comes
-//! before it, or has its tree. A gate on the change is
+//! before it, or has its tree, or each file changed there has the
+//! contents it has on that branch. A file whose contents are already on
+//! that branch is left out of the change, unless that leaves nothing
+//! changed; see [`git::without_landed`]. A gate on the change is
 //! judged in each place something changed in that is not merged, or in
 //! the lead's folder, as it stands, while there is none. A push or a pull
 //! request is judged in the places on the branches it names, in the
@@ -588,8 +591,15 @@ pub struct Place {
     pub changed: Result<Vec<String>, String>,
     /// Whether something changed there and all of it is in the default
     /// branch of the remote the folder follows, as a fetch last set it,
-    /// after the commit the change there began at; see [`git::merged`].
+    /// after the commit the change there began at: by its commits, see
+    /// [`git::merged`], or by each file it changed having the contents it
+    /// has on that branch, see [`git::without_landed`].
     pub merged: bool,
+    /// The tree the change is measured to: the folder's, with the files
+    /// whose contents are already on that branch as the base has them,
+    /// unless that leaves nothing changed.
+    #[serde(skip)]
+    pub counted: Result<String, String>,
 }
 
 /// A reading that may have failed, as `{"ok": ...}` or `{"error": why}`.
@@ -618,11 +628,12 @@ impl Place {
     /// it.
     fn read(folder: &Path, from: &str, start: Option<&str>) -> Place {
         let mut place = Place::of_tree(folder, from, start, git::tree_hash(folder));
-        place.merged = place.changed_any()
-            && place
-                .tree
-                .as_deref()
-                .is_ok_and(|tree| git::merged(folder, tree, start));
+        place.merged = place.merged
+            || place.changed_any()
+                && place
+                    .tree
+                    .as_deref()
+                    .is_ok_and(|tree| git::merged(folder, tree, start));
         place
     }
 
@@ -643,6 +654,11 @@ impl Place {
         Place::from_base(folder, from, start, start.map(str::to_string), tree)
     }
 
+    /// The place a folder with the tree `tree` is, its change counted from
+    /// `base`. Files whose contents are already on the followed remote's
+    /// default branch are left out of the change, as another's branch
+    /// merged there by a squash has them; where that leaves nothing
+    /// changed, the change is the whole of it and the place is merged.
     fn from_base(
         folder: &Path,
         from: &str,
@@ -650,11 +666,36 @@ impl Place {
         base: Option<String>,
         tree: Result<String, String>,
     ) -> Place {
-        let change = tree
+        let counted = tree
+            .clone()
+            .and_then(|tree| git::without_landed(folder, base.as_deref(), start, &tree));
+        if counted == tree {
+            return Place::measured(folder, from, start, base, tree, counted);
+        }
+        let without = Place::measured(folder, from, start, base.clone(), tree.clone(), counted);
+        if !without.changed.as_ref().is_ok_and(|paths| paths.is_empty()) {
+            return without;
+        }
+        let mut whole = Place::measured(folder, from, start, base, tree.clone(), tree);
+        whole.merged = whole.changed_any();
+        whole
+    }
+
+    /// The place a folder with the tree `tree` is, its change counted from
+    /// `base` to the tree `counted`.
+    fn measured(
+        folder: &Path,
+        from: &str,
+        start: Option<&str>,
+        base: Option<String>,
+        tree: Result<String, String>,
+        counted: Result<String, String>,
+    ) -> Place {
+        let change = counted
             .clone()
             .and_then(|tree| git::change_hash(folder, base.as_deref(), base.as_deref(), &tree))
             .map_err(|e| format!("the change in {} cannot be read: {e}", folder.display()));
-        let changed = tree
+        let changed = counted
             .clone()
             .and_then(|tree| git::changed_paths(folder, from, base.as_deref(), &tree))
             .map_err(|e| {
@@ -672,6 +713,7 @@ impl Place {
             change,
             changed,
             merged: false,
+            counted,
         }
     }
 
@@ -681,7 +723,7 @@ impl Place {
         if anchor == self.base.as_deref() {
             return self.change.clone();
         }
-        self.tree.clone().and_then(|tree| {
+        self.counted.clone().and_then(|tree| {
             git::change_hash(&self.folder, anchor, self.base.as_deref(), &tree).map_err(|e| {
                 format!(
                     "the change in {} cannot be read: {e}",
@@ -866,10 +908,46 @@ impl State {
             .map(|gate| format!("Building is held: {}.", gate.reason))
     }
 
-    /// Why handing over is held, while any gate is open.
+    /// Why handing over is held, while any gate is open, with what clears
+    /// a gate on the change held on commits; see [`State::commits_held`].
     pub fn handing_over_held(&self) -> Option<String> {
-        self.first_open(None)
-            .map(|gate| format!("Handing over is held: {}.", gate.reason))
+        self.first_open(None).map(|gate| {
+            let held = format!("Handing over is held: {}.", gate.reason);
+            match self.commits_held() {
+                Some(commits) => format!("{held} {commits}"),
+                None => held,
+            }
+        })
+    }
+
+    /// What clears a gate on the change open in a folder whose work holds
+    /// commits since its base, where its agent still takes verdicts. Every
+    /// such commit counts as the run's, whoever made it, unless it is on
+    /// the followed remote's default branch, so the gate can hold on a
+    /// commit the run did not make, such as the user's own branch checked
+    /// out there. The gate's agent reading the change and approving it
+    /// clears it, with no waiver from the user. None where no gate on the
+    /// change is open in such a folder.
+    pub fn commits_held(&self) -> Option<String> {
+        let place = self
+            .gates
+            .iter()
+            .filter(|gate| gate.gate.when == When::Change && gate.standing.open())
+            .flat_map(|gate| &gate.folders)
+            .filter(|folder| folder.standing.open() && !folder.at_limit)
+            .find_map(|folder| {
+                let place = self
+                    .places
+                    .iter()
+                    .find(|place| same(&place.folder, &folder.folder))?;
+                let head = git::head(&place.folder)?;
+                (Some(&head) != place.base.as_ref()).then_some(place)
+            })?;
+        Some(format!(
+            "The commits in {} since {} count as the run's, whoever made them, as they are not on the remote's default branch; where some are not the run's, ask the gate's agent to read the change, as its approval clears the gate with no waiver from the user.",
+            place.folder.display(),
+            place.base.as_deref().unwrap_or("its first commit"),
+        ))
     }
 
     /// Whether a hand-over stands: no gate is open, and the plan and the

@@ -176,6 +176,31 @@ changed is not taken either, so work that has reached the remote's default
 branch counts from where it did: it keeps its approval when it got there
 unrebased, and goes out of date when it was rebased first.
 
+So a commit in a folder of the run counts as the run's, whoever made it
+and however it got there, unless it is on the followed remote's default
+branch. Nothing else tells the run's commits from others: a commit made in
+a worktree or clone of its own and brought in by a merge, a reset or a
+fetch counts, and so does one the user made.
+
+A file the change touches is left out of it where its contents and mode in
+the checkout are already those on that branch, as last fetched and where
+it comes after the commit the change began at, and a file taken away is
+left out where that branch has none. That covers a branch the user checks
+out in a folder of the run after it was merged as a squash, its commits
+never on the default branch while its files are. A file the run changed
+otherwise still counts, the rest of the change with it. Where that leaves
+nothing changed in a folder, the folder is merged, as above, and holds no
+gate; its change is still the whole of it, so an approval of work that
+reached the default branch stands. What the remote holds counts only once
+fetched.
+
+A gate held on commits that are not the run's, such as the user's branch
+not yet merged, is cleared as any other: the lead asks the gate's agent to
+read the change, and its approval passes the gate, with no waiver from the
+user. While a gate on the change holds in a folder with commits since its
+base, the hand-over's refusal, the lead's held stop and the gates tool
+tell the lead that the gate's agent approving clears it.
+
 Measuring the change by its lines has two weaknesses:
 
 - where main, after the approval, puts lines of its own into a file
@@ -785,7 +810,10 @@ What the holds do not see:
   `git fetch origin feature:refs/remotes/origin/main`, or by the remote
   pointed elsewhere with `git remote set-url` or another one named with
   `git config remote.pushDefault`. Moved onto part of the work, it moves
-  the change's base there and leaves that part out of the change. Moved
+  the change's base there and leaves that part out of the change, and
+  files of the work it holds are left out of the change. A session that
+  pushes its work straight to the remote's default branch and fetches it
+  does the same. Moved
   onto all of a folder's committed work, it leaves that folder out of the
   run, except by `git update-ref` alone: only with a message that reads
   as a fetch's, or with the branch's log removed and git's log of the

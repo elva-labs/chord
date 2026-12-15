@@ -2091,6 +2091,69 @@ pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
     .unwrap_or(false)
 }
 
+/// The tree `tree` with each file it changed since the commit `base` set
+/// back to what `base` has where its contents and mode are already those
+/// on the default branch of the remote the folder follows, as a fetch, a
+/// pull or a clone last set it, where [`fetched_tip`] says it was not
+/// moved by hand, so a change measured to it leaves those files out. A
+/// file taken away counts as already there where that branch has none.
+/// That branch counts only where it is `start`, the commit the folder's
+/// work began at, or comes after it, so a file put back to what it was
+/// before the work began is never left out. The tree as given where there
+/// is no such branch, no base or start, or any of them cannot be read.
+pub fn without_landed(
+    dir: &Path,
+    base: Option<&str>,
+    start: Option<&str>,
+    tree: &str,
+) -> Result<String, String> {
+    let landed = (|| -> Option<String> {
+        let repo = open(dir).ok()?;
+        let start = git2::Oid::from_str(start?).ok()?;
+        let tip = fetched_tip(&repo)?;
+        if !from_start(&repo, tip, start) {
+            return None;
+        }
+        let on_main = repo.find_commit(tip).ok()?.tree().ok()?;
+        let base = repo
+            .find_commit(git2::Oid::from_str(base?).ok()?)
+            .ok()?
+            .tree()
+            .ok()?;
+        let now = repo.find_tree(git2::Oid::from_str(tree).ok()?).ok()?;
+        let diff = repo.diff_tree_to_tree(Some(&base), Some(&now), None).ok()?;
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        let mut any = false;
+        for delta in diff.deltas() {
+            let (old, new) = (delta.old_file(), delta.new_file());
+            let path = new.path().or(old.path())?;
+            let there = on_main.get_path(path).ok();
+            let landed = match there {
+                None => !new.exists(),
+                Some(entry) => {
+                    new.exists()
+                        && entry.id() == new.id()
+                        && entry.filemode() == i32::from(new.mode())
+                }
+            };
+            if !landed {
+                continue;
+            }
+            if old.exists() {
+                update.upsert(path, old.id(), old.mode());
+            } else {
+                update.remove(path);
+            }
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        Some(update.create_updated(&repo, &now).ok()?.to_string())
+    })();
+    Ok(landed.unwrap_or_else(|| tree.to_string()))
+}
+
 /// The git directory of the folder's repository that all of its
 /// worktrees share, where its branches are, as an absolute path; none for
 /// a folder that is not in a repository.
