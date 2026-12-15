@@ -377,6 +377,9 @@ pub const ASK_AS_POLICY_SAYS: &[&str] = &[
     // Type into or stop the caller's own sessions.
     "send",
     "stop",
+    // Takes a session's work onto a new branch in a new worktree of the
+    // caller's project.
+    "take",
     // Runs a shell command with the caller's secrets, as a shell command
     // of the agent's own is run.
     "secret_run",
@@ -1126,6 +1129,7 @@ pub fn conductor_tools(registry: &crate::adapter::Registry) -> Vec<Value> {
         stop_tool(),
         wait_tool(),
         read_tool(),
+        take_tool(),
     ]
 }
 
@@ -1275,6 +1279,24 @@ pub fn read_tool() -> Value {
             "properties": {
                 "session": { "type": "string", "description": "The session's id, as sessions or start gives it, or enough of its start to tell it from your other sessions, eight characters at least." },
                 "lines": { "type": "integer", "minimum": 1, "maximum": 200, "description": "How many of the last lines to read. Forty by default." }
+            },
+            "required": ["session"]
+        }
+    })
+}
+
+/// The take tool as the agent sees it.
+pub fn take_tool() -> Value {
+    json!({
+        "name": "take",
+        "description": "Takes the work of a session you started into a new worktree of your project on this machine, so you commit, push and open the pull request yourself and the machine the session ran on needs no credentials for the remote. The session's commits that no remote has come as they are, on a new local branch named after the session with no upstream; its uncommitted changes are left out unless you ask for them. The session keeps running and its checkout is not touched, and nothing is fetched or pushed. Answers with the branch, the worktree's path, the commits and the files changed. Refused when the session's project is another repository than yours, or yours lacks commits the work is built on, which a fetch brings. Take it once the session has finished its turn, then review, commit and push from the worktree.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": { "type": "string", "description": "The session's id, as sessions or start gives it, or enough of its start to tell it from your other sessions, eight characters at least." },
+                "uncommitted": { "type": "string", "enum": ["leave", "stage", "commit"], "description": "What becomes of the session's uncommitted changes: leave them out, lay them into the worktree staged, or make them one more commit on the branch. leave when left out." },
+                "message": { "type": "string", "description": "The message of the commit uncommitted set to commit makes. One naming the session when left out." },
+                "project": { "type": "string", "description": "The open project to take the work into, by its path as the projects tool gives it. Yours when left out." }
             },
             "required": ["session"]
         }
@@ -1579,12 +1601,13 @@ fn conduct_call(
     // A wait sits for as long as it asked. A start, or a line to a review
     // past its limit, can be put to the user, and the window answers it
     // within a moment all the same, saying it waits on them; it is given as
-    // long as a wait gets by default, for a window slow to answer.
+    // long as a wait gets by default, for a window slow to answer. Taking a
+    // session's work reads and carries all of it, and is given as long.
     let watching = name == show::CONDUCT_WAIT;
     let asked = name == "start" || name == "send";
     let wait = if watching {
         waiting_for(arguments, &waits)
-    } else if asked {
+    } else if asked || name == "take" {
         waits.watching
     } else {
         waits.answer
@@ -1633,7 +1656,14 @@ fn conduct_call(
         } else if asked {
             format!("the app did not answer the {name} tool in time. It may have put it to the user, and it goes ahead only if they allow it: call wait, which tells you how it went, and do not ask for it again.")
         } else {
-            format!("the app did not answer the {name} tool within a minute")
+            format!(
+                "the app did not answer the {name} tool within {}",
+                if name == "take" {
+                    "ten minutes"
+                } else {
+                    "a minute"
+                }
+            )
         });
     };
     if let Some(error) = answer.error {
@@ -4435,7 +4465,7 @@ mod tests {
             .unwrap();
             listed["result"]["tools"].as_array().unwrap().clone()
         };
-        assert_eq!(ask(&home).len(), 32);
+        assert_eq!(ask(&home).len(), 33);
         publish_a_tool(&home);
         let listed = ask(&home);
         let names: Vec<&str> = listed
@@ -4477,15 +4507,16 @@ mod tests {
                 "stop",
                 "wait",
                 "read",
+                "take",
                 "github_pr"
             ]
         );
-        assert_eq!(listed[32]["description"], "The branch's pull request.");
+        assert_eq!(listed[33]["description"], "The branch's pull request.");
         assert_eq!(
-            listed[32]["inputSchema"]["properties"]["state"]["type"],
+            listed[33]["inputSchema"]["properties"]["state"]["type"],
             "string"
         );
-        assert!(listed[32].get("annotations").is_none());
+        assert!(listed[33].get("annotations").is_none());
     }
 
     /// A plugin's tool the plugin said only reads is listed read-only, as
@@ -4773,7 +4804,8 @@ mod tests {
                 "send",
                 "stop",
                 "wait",
-                "read"
+                "read",
+                "take"
             ]
         );
     }
@@ -4880,7 +4912,7 @@ mod tests {
         )
         .unwrap();
         let listed = listed["result"]["tools"].as_array().unwrap().clone();
-        assert_eq!(listed.len(), 32);
+        assert_eq!(listed.len(), 33);
         let named = |name: &str| {
             listed
                 .iter()
@@ -5024,7 +5056,7 @@ mod tests {
                 "{tool}"
             );
         }
-        for tool in ["send", "stop", "read"] {
+        for tool in ["send", "stop", "read", "take"] {
             assert!(
                 named(tool)["inputSchema"]["properties"]["session"]["description"]
                     .as_str()
@@ -5039,6 +5071,15 @@ mod tests {
             .unwrap()
             .contains("Where Chord knows your permission mode, the session begins in it"));
         assert_eq!(named("read")["inputSchema"]["required"], json!(["session"]));
+        // Taking names the session, and what becomes of its uncommitted
+        // changes is one of three.
+        let take = named("take");
+        assert_eq!(take["inputSchema"]["required"], json!(["session"]));
+        assert_eq!(
+            take["inputSchema"]["properties"]["uncommitted"]["enum"],
+            json!(["leave", "stage", "commit"])
+        );
+        assert!(take.get("annotations").is_none());
         assert_eq!(named("projects")["inputSchema"]["properties"], json!({}));
         assert_eq!(
             named("sessions")["inputSchema"]["properties"]["project"]["type"],
@@ -6474,7 +6515,7 @@ mod tests {
             "no gate of the Developer's"
         );
         assert!(run_tools_of(Some("other")).is_empty());
-        assert_eq!(listed_names(&home, Some("other")).len(), 32);
+        assert_eq!(listed_names(&home, Some("other")).len(), 33);
     }
 
     #[test]

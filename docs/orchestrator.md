@@ -6,8 +6,8 @@ you talk to it the way you talk to any agent. Every session has a set of
 tools for the sessions around it: it can see the open projects, start a
 session in one of them with a prompt, send a running session a line, wait
 until one of them stops or asks for something, read what one has on
-screen, and stop them. So any session becomes an orchestrator by being
-asked to start others.
+screen, take one's work into a worktree of its own, and stop them. So any
+session becomes an orchestrator by being asked to start others.
 
 To have a session direct the work rather than do it, start it under a
 workflow: with agents and teams off, a new session in a project that follows
@@ -59,7 +59,7 @@ describe.
 
 ## The tools
 
-The seven tools reach Chord through the same tool server the app's
+The eight tools reach Chord through the same tool server the app's
 own tools use. A session that follows a workflow has them whatever the
 projects were told about live updates: it is pointed at the server when it
 starts where its project's configuration does not point at it already. Any
@@ -312,6 +312,53 @@ session started runs under its starter's when both run Codex under the
 same account on the same machine, where the same file is found by the
 same name, and under none otherwise.
 
+### Taking a session's work
+
+`take` brings the work of a session the caller started into a new
+worktree of the caller's project, on the caller's machine, so the caller
+reviews it, commits, pushes and opens the pull request itself, as it does
+for its own work. The machine the session ran on needs no key or token for
+the remote, which is what a session in a project on another machine is
+spared. A call can name another open project to take the work into.
+
+The work is read where the session's checkout is, at the moment of the
+call: its commits that no remote has, and its uncommitted changes, staged
+or not, new files among them. They are read into one git bundle the way a
+work snapshot for continuing a session elsewhere is, and the same files
+stay out of it: files git ignores, files that look like secrets such as
+`.env` files and keys, files over 10 MB, absolute links, nested
+repositories and files that cannot be read. Untracked files are dropped,
+the largest first, to keep the bundle within 64 MB compressed, and work
+whose commits and changed tracked files alone come to more is refused. So
+is work with a commit no remote has that holds a file that looks like a
+secret, since a commit cannot be carried without it. Reading the checkout
+writes nothing to it. For a session in a project on another machine the
+bundle comes across that machine's connection in pieces. The session goes
+on running and is not moved. Work taken while it is still in a turn is the
+work as it stood then, and the answer says so, so it is best taken once the
+session has finished its turn. A session put away or closed can be taken
+from as well, since its checkout stays.
+
+In the caller's project the bundle's commits are added to the repository
+without moving any branch, and a worktree is made in the project's
+worktrees folder on a new branch named after the session with `-taken`
+after it, numbered when that name is in use, at the session's last commit,
+with no upstream. The session's commits come as they are. Its uncommitted
+changes are left out unless the call asks for them: `stage` lays them into
+the worktree staged, and `commit` makes them one more commit, under the
+caller's own git identity, with the message the call gives or one naming
+the session. Nothing is fetched or pushed, and the caller's own checkout
+and its branch stay as they are.
+
+The answer names the branch, the session's own branch, the worktree's
+path, the commits the caller's remote-tracking branches lack, oldest first,
+the files they change, what became of the uncommitted changes and which
+files were held back. `take` refuses, with why, a session the caller did
+not start, work from another repository than the caller's project, told by
+the identity of their remotes, a project with no remote to tell it by, a
+repository that lacks commits the work is built on, which a fetch from the
+remote brings, and a session with nothing a remote lacks.
+
 ## When the work is over
 
 A session another session started is put away by Chord once its
@@ -396,7 +443,7 @@ stops, and its next start gives it a token.
 
 A call whose token names a session Chord is not running, one it
 never had or one that has stopped, cannot come from one of its sessions,
-and every one of the seven tools refuses it, with the reason, asking
+and every one of the eight tools refuses it, with the reason, asking
 nothing. A call that names an agent's id is refused the same way. The
 other tools never take either for that session's: show, diff, terminal,
 notify and present act as for an agent Chord did not start, the

@@ -7,7 +7,7 @@ import type { MovedAway } from "$lib/core";
 import { canSend } from "$lib/orchestrator.svelte";
 import { flushSync } from "svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
-import type { ConductRequest, HarnessId } from "$lib/core";
+import type { ConductRequest, HarnessId, TakenWork } from "$lib/core";
 import { byKey as shellByKey, create as createShell, reset as resetShells } from "$lib/terminals.svelte";
 import {
   typeLine,
@@ -75,6 +75,7 @@ import {
   PUT_AWAY_AFTER,
   cameBackOver,
   workOver,
+  takenText,
 } from "$lib/conductor.svelte";
 import {
   byKey,
@@ -162,6 +163,33 @@ const killed: string[] = [];
 const notesForgotten: { project: string; tokens: string[] }[] = [];
 const worktrees: [string, string][] = [];
 let worktreeFails: string | null = null;
+/** The takes the core was asked for, and why it refuses one, if it does. */
+const takes: { from: string; into: string; name: string; uncommitted: string; message: string | null }[] = [];
+let takeFails: string | null = null;
+/** What the core answers a take with. */
+const TAKEN: TakenWork = {
+  branch: "fix-it-taken",
+  worktree: "/home/ada/dev/lead/.claude/worktrees/fix-it-taken",
+  sessionBranch: "fix-it",
+  commits: [
+    { id: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b", subject: "meter" },
+    { id: "0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a", subject: "meter reads" },
+  ],
+  commitsMore: 0,
+  files: [
+    { path: "gone.txt", mark: "removed" },
+    { path: "meter.rs", mark: "added" },
+  ],
+  filesMore: 0,
+  uncommitted: "leave",
+  uncommittedFiles: [
+    { path: "README.md", mark: "changed" },
+    { path: "notes.md", mark: "added" },
+  ],
+  uncommittedMore: 0,
+  leftOut: [],
+  leftOutMore: 0,
+};
 /** An answer the core will not leave, as for a prompt hook that stopped
     waiting. */
 let answerRefused: string | null = null;
@@ -193,6 +221,11 @@ vi.mock("$lib/core", () => ({
       worktrees.push([project, name]);
       if (worktreeFails !== null) throw worktreeFails;
       return `${project}/.worktrees/${name}`;
+    },
+    async takeWork(from: string, into: string, name: string, uncommitted: string, message: string | null) {
+      takes.push({ from, into, name, uncommitted, message });
+      if (takeFails !== null) throw new Error(takeFails);
+      return TAKEN;
     },
     async worktrees(project: string) {
       return (standing[project] ?? []).map((path) => ({
@@ -414,6 +447,8 @@ beforeEach(() => {
   notesForgotten.length = 0;
   worktrees.length = 0;
   worktreeFails = null;
+  takes.length = 0;
+  takeFails = null;
   answerRefused = null;
   writeFails = null;
   standing = {};
@@ -4086,6 +4121,100 @@ describe("reading", () => {
   it("refuses a session it does not have", async () => {
     await handle(call("read", { session: "nope" }));
     expect(last().error).toBe("Chord has no session nope.");
+  });
+});
+
+describe("taking a session's work", () => {
+  it("takes it from the session's checkout into the caller's project and answers with what it took", async () => {
+    own(A, "pty-1", "sid-1");
+    await handle(call("take", { session: "sid-1" }));
+    expect(last().error).toBeNull();
+    expect(takes).toEqual([{ from: A, into: C, name: expect.any(String), uncommitted: "leave", message: null }]);
+    expect(last().content).toBe(
+      [
+        "Took the work of session sid-1 into a new worktree.",
+        'Branch: fix-it-taken, with no upstream. The session\'s own branch is "fix-it".',
+        "Worktree: /home/ada/dev/lead/.claude/worktrees/fix-it-taken",
+        "Commits that your remote-tracking branches lack, 2, oldest first:",
+        '  1a2b3c4d5e6f "meter"',
+        '  0b9a8f7e6d5c "meter reads"',
+        "Files changed, 2:",
+        "  D gone.txt",
+        "  A meter.rs",
+        "It had 2 files uncommitted, which were not taken; take again with uncommitted set to commit or stage to have them:",
+        "  M README.md",
+        "  A notes.md",
+        "The session and its checkout are as they were. Review the work in the worktree, then commit, push and open the pull request from there as for your own work.",
+      ].join("\n"),
+    );
+  });
+
+  it("passes on what becomes of the uncommitted changes, the message and the project named", async () => {
+    own(A, "pty-1", "sid-1");
+    await handle(call("take", { session: "sid-1", uncommitted: "commit", message: "Finish it", project: B }));
+    expect(takes.at(-1)).toMatchObject({ into: B, uncommitted: "commit", message: "Finish it" });
+    await handle(call("take", { session: "sid-1", uncommitted: "push" }));
+    expect(last().error).toBe('uncommitted takes leave, stage or commit, not "push".');
+    await handle(call("take", { session: "sid-1", project: "/somewhere/else" }));
+    expect(last().error).toContain("is not a project open in Chord");
+    expect(takes).toHaveLength(1);
+  });
+
+  it("takes from a session that was put away, whose checkout stays", async () => {
+    own(A, "pty-1", "sid-1");
+    conductor.started[tok(ME)] = [
+      { id: "old-session", project: B, worktree: `${B}/.claude/worktrees/fix-it`, agent: "claude-code", name: "Fix it", account: null, left: "done" },
+    ];
+    await handle(call("take", { session: "old-session" }));
+    expect(last().error).toBeNull();
+    expect(takes.at(-1)).toMatchObject({ from: `${B}/.claude/worktrees/fix-it`, into: C, name: "Fix it" });
+  });
+
+  it("refuses a session the caller did not start, and one it does not have", async () => {
+    live(A, "pty-9", "sid-9");
+    await handle(call("take", { session: "sid-9" }));
+    expect(last().error).toContain("Session sid-9 was not started by you.");
+    await handle(call("take", { session: "nope" }));
+    expect(last().error).toBe("Chord has no session nope.");
+    await handle(call("take", {}));
+    expect(last().error).toBe("Taking needs a session to take the work of.");
+    expect(takes).toHaveLength(0);
+  });
+
+  it("says why nothing was taken when the core refuses", async () => {
+    own(A, "pty-1", "sid-1");
+    takeFails = "The session's project is another repository than yours: its remote is github.com/a/b, yours is github.com/c/d";
+    await handle(call("take", { session: "sid-1" }));
+    expect(last().error).toBe(
+      "Nothing was taken from session sid-1: The session's project is another repository than yours: its remote is github.com/a/b, yours is github.com/c/d.",
+    );
+  });
+
+  it("says when the session was still working, and what became of its uncommitted changes and held-back files", () => {
+    const committed = takenText(
+      "sid-1",
+      {
+        ...TAKEN,
+        uncommitted: "commit",
+        commits: [],
+        commitsMore: 0,
+        files: [],
+        leftOut: [{ path: ".env", reason: "neverCarry" }],
+        leftOutMore: 2,
+      },
+      true,
+    );
+    expect(committed).toContain("The session was still working, so this is its work as it stood at this moment.");
+    expect(committed).toContain("Commits: none that your remote-tracking branches lack.");
+    expect(committed).toContain("Files changed: none.");
+    expect(committed).toContain("Its uncommitted changes to 2 files are the branch's last commit.");
+    expect(committed).toContain("off a machine (secrets, ignored, too large or unreadable files): .env, 2 more.");
+    const staged = takenText("sid-1", { ...TAKEN, uncommitted: "stage" }, false);
+    expect(staged).toContain("Its uncommitted changes to 2 files are staged in the worktree, not committed.");
+    expect(staged).not.toContain("still working");
+    const clean = takenText("sid-1", { ...TAKEN, uncommittedFiles: [], sessionBranch: null }, false);
+    expect(clean).toContain("It had nothing uncommitted.");
+    expect(clean).toContain("Branch: fix-it-taken, with no upstream.\n");
   });
 });
 

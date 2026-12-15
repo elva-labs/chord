@@ -209,7 +209,7 @@ pub struct ToolRequest {
 /// The tools an agent directs the other sessions with. The window owns
 /// what a session is, so each of these is a question for it.
 pub const CONDUCT_TOOLS: &[&str] = &[
-    "projects", "sessions", "start", "send", "stop", "wait", "read",
+    "projects", "sessions", "start", "send", "stop", "wait", "read", "take",
 ];
 
 /// The conductor's call that is no tool of the agent's: a session's prompt

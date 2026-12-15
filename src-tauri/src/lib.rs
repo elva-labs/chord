@@ -2924,6 +2924,101 @@ async fn worktree_remove(
     .await
 }
 
+/// How long packing a session's work, or taking it, may take on a host.
+const TAKING_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Takes the work of the session whose checkout is at `from` into a new
+/// worktree of the project at `into`. The work is packed where the session
+/// runs and taken where the project is; between two machines the app
+/// carries the pack across in pieces, and the pack on the session's machine
+/// is dropped once it has.
+#[tauri::command]
+async fn take_work(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    from: String,
+    into: String,
+    name: String,
+    uncommitted: String,
+    message: Option<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let call = |at: &Route, method: &str, params: Value| -> Result<Value, String> {
+            match at {
+                Route::Local(_) => {
+                    chord_core::protocol::dispatch(&core, method, params, |_| Box::new(|_| true))
+                }
+                Route::Remote { host, .. } => remotes
+                    .connection(host)?
+                    .call_within(method, params, TAKING_WAIT)
+                    .map_err(|error| {
+                        if error.contains(chord_core::protocol::NO_SUCH_METHOD) {
+                            "The Chord on the other machine is too old to hand over work; update it there".to_string()
+                        } else {
+                            error
+                        }
+                    }),
+            }
+        };
+        let rest = |at: &Route| match at {
+            Route::Local(path) | Route::Remote { rest: path, .. } => path.clone(),
+        };
+        let host = |at: &Route| match at {
+            Route::Local(_) => None,
+            Route::Remote { host, .. } => Some(host.clone()),
+        };
+        let (source, target) = (route(&from), route(&into));
+        let mut packed = call(&source, "work_pack", json!({ "checkout": rest(&source) }))?;
+        let made = packed["pack"].as_str().unwrap_or_default().to_string();
+        if host(&source) != host(&target) {
+            let carried = (|| {
+                let mut at = 0u64;
+                let mut copy: Option<String> = None;
+                loop {
+                    let piece = call(
+                        &source,
+                        "work_pack_read",
+                        json!({ "pack": made, "from": at }),
+                    )?;
+                    let piece = piece.as_str().unwrap_or_default();
+                    if piece.is_empty() {
+                        break;
+                    }
+                    at += (piece.len() / 4 * 3) as u64
+                        - piece.bytes().rev().take_while(|b| *b == b'=').count() as u64;
+                    let written = call(
+                        &target,
+                        "work_pack_write",
+                        json!({ "pack": copy, "data": piece }),
+                    )?;
+                    copy = written.as_str().map(str::to_string);
+                }
+                copy.ok_or_else(|| "The session's work came across empty".to_string())
+            })();
+            let _ = call(&source, "work_pack_drop", json!({ "pack": made }));
+            packed["pack"] = json!(carried?);
+        }
+        let mut taken = call(
+            &target,
+            "work_take",
+            json!({
+                "into": rest(&target),
+                "pack": packed,
+                "name": name,
+                "uncommitted": uncommitted,
+                "message": message,
+            }),
+        )?;
+        if let (Some(host), Some(path)) = (host(&target), taken["worktree"].as_str()) {
+            taken["worktree"] = json!(chord_core::remote_path::with_host(&host, path));
+        }
+        Ok(taken)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn git_content(
     core: State<'_, Arc<Core>>,
@@ -4835,6 +4930,7 @@ pub fn run() {
             worktree_add,
             worktrees,
             worktree_remove,
+            take_work,
             remote_disconnect,
             remote_retry,
             remote_restart,

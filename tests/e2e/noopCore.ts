@@ -149,6 +149,7 @@ export const noopCore = (): Core => {
     onSettingsRequest: listening,
     settingsAnswer: nothing,
     worktreeAdd: nothing,
+    takeWork: nothing,
     orchestratorDir: nothing,
     chatsDir: nothing,
     worktrees: nothing,
