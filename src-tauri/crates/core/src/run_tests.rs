@@ -5800,35 +5800,26 @@ fn the_gate_reasons_the_window_rewords_are_those_in_the_shared_fixture() {
     );
 }
 
-/// A commit made outside the run: on a branch named `name` begun at
-/// `from`, in a worktree of the owner's own that is gone again, as one
-/// whose pull request was merged elsewhere is. Says the commit.
+/// A folder beside `dir`, named for it and `what`, for work kept outside
+/// the run's folders.
+fn beside(dir: &Path, what: &str) -> PathBuf {
+    dir.with_file_name(format!(
+        "{}-{what}",
+        dir.file_name().unwrap().to_string_lossy()
+    ))
+}
+
+/// A commit on a branch named `name` begun at `from`, made in a worktree
+/// that is gone again and was never a folder of the run, writing `file`.
+/// Says the commit.
 fn made_outside(dir: &Path, from: &str, name: &str, file: &str) -> String {
-    let path = dir
-        .with_file_name(format!(
-            "{}-outside",
-            dir.file_name().unwrap().to_string_lossy()
-        ))
-        .join(name);
-    git(
-        dir,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            name,
-            &path.to_string_lossy(),
-            from,
-        ],
-    );
-    write(&path, file, "fn owners() {}\n");
+    let path = beside(dir, "outside").join(name);
+    let at = path.to_string_lossy();
+    git(dir, &["worktree", "add", "-q", "-b", name, &at, from]);
+    write(&path, file, "fn elsewhere() {}\n");
     commit(&path);
     let made = git(&path, &["rev-parse", "HEAD"]);
-    git(
-        dir,
-        &["worktree", "remove", "--force", &path.to_string_lossy()],
-    );
+    git(dir, &["worktree", "remove", "--force", &at]);
     made
 }
 
@@ -5850,22 +5841,42 @@ fn place_in<'a>(now: &'a State, folder: &Path) -> &'a Place {
         .unwrap()
 }
 
-#[test]
-fn the_owners_branch_checked_out_in_a_folder_of_the_run_holds_no_gate() {
-    let (home, dir) = started("owners-branch", QUICK_FIX, &[("rev", "Reviewer", true)]);
+/// A run begun in a folder that follows a remote whose default branch a
+/// fetch set at the commit the run began at, the folder then on a branch
+/// of its own, and a developer of the run building in a worktree, its work
+/// approved. Says the commit the run began at and the worktree.
+fn following(label: &str) -> (Scratch, Scratch, String, PathBuf) {
+    let (home, dir) = started(label, QUICK_FIX, &[("rev", "Reviewer", true)]);
     let base = git(&dir, &["rev-parse", "HEAD"]);
+    git(
+        &dir,
+        &["remote", "add", "origin", "https://example.invalid/p.git"],
+    );
+    git(&dir, &["checkout", "-q", "-b", "lead"]);
+    fetched(&dir, "lead");
     let tree_dir = built_in_a_worktree(home.path(), &dir, "built");
     assert_eq!(change_standing(home.path()), Standing::Approved);
+    (home, dir, base, tree_dir)
+}
 
+/// Whether the gate on the change holds the lead: not approved, and its
+/// stop held.
+fn holds(home: &Path) -> bool {
+    change_standing(home) != Standing::Approved && test_stop_held(home, "lead").is_some()
+}
+
+#[test]
+fn the_owners_merged_branch_checked_out_in_a_folder_of_the_run_holds_no_gate() {
+    let (home, dir, base, tree_dir) = following("owners-branch");
     made_outside(&dir, &base, "mine", "src/owners.rs");
+    fetched(&dir, "mine");
     git(&dir, &["checkout", "-q", "mine"]);
     let now = state(home.path(), "lead").unwrap().unwrap();
-    let lead = place_in(&now, &dir);
-    assert_eq!(
-        lead.changed,
-        Ok(vec![]),
-        "the owner's commit is no change of the run's"
+    assert!(
+        place_in(&now, &dir).merged,
+        "the owner's branch is on the remote's default branch"
     );
+    assert_eq!(now.judged().len(), 1, "only the developer's work is judged");
     assert_eq!(change_standing(home.path()), Standing::Approved);
     assert_eq!(test_stop_held(home.path(), "lead"), None);
     test_hand_over(home.path(), "lead", "the pull request").unwrap();
@@ -5873,13 +5884,36 @@ fn the_owners_branch_checked_out_in_a_folder_of_the_run_holds_no_gate() {
 }
 
 #[test]
-fn a_reset_by_the_owner_onto_commits_made_elsewhere_holds_no_gate() {
-    let (home, dir) = started("owners-reset", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    let base = git(&dir, &["rev-parse", "HEAD"]);
-    let tree_dir = built_in_a_worktree(home.path(), &dir, "built");
-    let theirs = made_outside(&dir, &base, "theirs", "src/theirs.rs");
+fn a_pull_of_main_by_the_owner_leaves_only_the_runs_work_counted() {
+    let (home, dir, base, tree_dir) = following("owners-pull");
+    write(&dir, "src/main.rs", "fn main() { work() }\n");
+    commit(&dir);
+    given_in(home.path(), Some(&dir)).unwrap();
+    assert_eq!(change_standing(home.path()), Standing::Approved);
 
-    git(&dir, &["reset", "-q", "--hard", &theirs]);
+    made_outside(&dir, &base, "theirs", "src/theirs.rs");
+    fetched(&dir, "theirs");
+    git(&dir, &["merge", "-q", "--no-edit", "origin/main"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(
+        place_in(&now, &dir).changed,
+        Ok(vec!["src/main.rs".to_string()]),
+        "main's commit is not the run's"
+    );
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+#[test]
+fn a_reset_to_main_by_the_owner_holds_no_gate_until_something_changes() {
+    let (home, dir, base, tree_dir) = following("owners-reset");
+    made_outside(&dir, &base, "theirs", "src/theirs.rs");
+    fetched(&dir, "theirs");
+    git(&dir, &["reset", "-q", "--hard", "origin/main"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(place_in(&now, &dir).merged);
+    assert_eq!(now.judged().len(), 1);
     assert_eq!(change_standing(home.path()), Standing::Approved);
     assert_eq!(test_stop_held(home.path(), "lead"), None);
 
@@ -5888,203 +5922,119 @@ fn a_reset_by_the_owner_onto_commits_made_elsewhere_holds_no_gate() {
     assert_eq!(
         place_in(&now, &dir).changed,
         Ok(vec!["src/main.rs".to_string()]),
-        "what is not committed after the reset still counts"
+        "what is not committed after the reset counts"
     );
-    assert_eq!(change_standing(home.path()), Standing::Waiting);
+    assert!(holds(home.path()));
     let _ = std::fs::remove_dir_all(&tree_dir);
 }
 
 #[test]
-fn a_folder_the_owner_took_back_from_the_run_holds_no_gate() {
-    let (home, dir) = started("taken-back", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    let base = git(&dir, &["rev-parse", "HEAD"]);
-    git(&dir, &["checkout", "-q", "-b", "early"]);
-    write(&dir, "src/early.rs", "fn early() {}\n");
+fn the_runs_own_amended_commit_holds_its_gate() {
+    let (home, dir, _, tree_dir) = following("own-amend");
+    write(&dir, "src/main.rs", "fn main() { work() }\n");
     commit(&dir);
     given_in(home.path(), Some(&dir)).unwrap();
-    let tree_dir = built_in_a_worktree(home.path(), &dir, "built");
     assert_eq!(change_standing(home.path()), Standing::Approved);
-
-    made_outside(&dir, &base, "mine", "src/owners.rs");
-    git(&dir, &["checkout", "-q", "mine"]);
-    let now = state(home.path(), "lead").unwrap().unwrap();
-    assert_eq!(place_in(&now, &dir).changed, Ok(vec![]));
-    assert_eq!(
-        now.judged().len(),
-        1,
-        "only the worktree the run works in is judged"
-    );
-    assert_eq!(change_standing(home.path()), Standing::Approved);
-    assert_eq!(test_stop_held(home.path(), "lead"), None);
-    let _ = std::fs::remove_dir_all(&tree_dir);
-}
-
-#[test]
-fn the_owners_commit_on_top_of_the_runs_leaves_its_approval_standing() {
-    let (home, dir) = started("owners-on-top", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    git(&dir, &["checkout", "-q", "-b", "work"]);
-    write(&dir, "src/main.rs", "fn main() { work() }\n");
-    commit(&dir);
-    approved_now(home.path());
-    let own = git(&dir, &["rev-parse", "HEAD"]);
-
-    made_outside(&dir, &own, "mine", "src/owners.rs");
-    git(&dir, &["merge", "-q", "--ff-only", "mine"]);
-    let now = state(home.path(), "lead").unwrap().unwrap();
-    assert_eq!(now.places[0].changed, Ok(vec!["src/main.rs".to_string()]));
-    assert_eq!(change_standing(home.path()), Standing::Approved);
-    assert_eq!(test_stop_held(home.path(), "lead"), None);
-
-    write(&dir, "src/main.rs", "fn main() { more() }\n");
-    assert_eq!(
-        change_standing(home.path()),
-        Standing::OutOfDate,
-        "work not committed on top of the owner's commit counts with all of it"
-    );
-    git(&dir, &["checkout", "-q", "--", "src/main.rs"]);
-    write(&dir, "src/main.rs", "fn main() { more() }\n");
-    commit(&dir);
-    let now = state(home.path(), "lead").unwrap().unwrap();
-    assert!(
-        now.places[0]
-            .changed
-            .as_ref()
-            .unwrap()
-            .contains(&"src/owners.rs".to_string()),
-        "a commit made in the run's folder counts, with what it comes after"
-    );
-    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
-    approved_now(home.path());
-}
-
-#[test]
-fn the_runs_own_amended_commit_holds_its_gate_and_the_owners_below_it_does_not() {
-    let (home, dir) = started("own-amend", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    let base = git(&dir, &["rev-parse", "HEAD"]);
-    made_outside(&dir, &base, "mine", "src/owners.rs");
-    git(&dir, &["checkout", "-q", "mine"]);
-    write(&dir, "src/main.rs", "fn main() { work() }\n");
-    commit(&dir);
-    let now = state(home.path(), "lead").unwrap().unwrap();
-    assert_eq!(
-        now.places[0].changed,
-        Ok(vec!["src/main.rs".to_string()]),
-        "the owner's commit below the run's is not the run's"
-    );
-    approved_now(home.path());
 
     write(&dir, "src/main.rs", "fn main() { amended() }\n");
     git(&dir, &["commit", "-q", "-a", "--amend", "--no-edit"]);
-    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
-    assert!(test_stop_held(home.path(), "lead").is_some());
-    approved_now(home.path());
-
-    git(&dir, &["reset", "-q", "--soft", "HEAD~1"]);
-    git(&dir, &["commit", "-q", "-m", "again"]);
-    assert_eq!(
-        change_standing(home.path()),
-        Standing::Approved,
-        "the same work committed again is what was approved"
-    );
+    assert!(holds(home.path()));
+    given_in(home.path(), Some(&dir)).unwrap();
     write(&dir, "src/main.rs", "fn main() { rebased() }\n");
     git(&dir, &["commit", "-q", "-a", "-m", "fixup"]);
-    git(&dir, &["reset", "-q", "--soft", "HEAD~2"]);
-    git(&dir, &["commit", "-q", "-m", "squashed"]);
-    assert_eq!(change_standing(home.path()), Standing::OutOfDate);
-}
-
-#[test]
-fn commits_another_session_of_the_run_made_count_wherever_they_are_checked_out() {
-    let (home, dir) = started("run-elsewhere", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    let tree_dir = worktree(&dir, "theirs");
-    join(
-        home.path(),
-        "lead",
-        "dev",
-        "Developer",
-        &tree_dir,
-        None,
-        false,
-        "",
-    )
-    .unwrap();
-    write(&tree_dir, "src/work.rs", "fn work() {}\n");
-    commit(&tree_dir);
-    given_in(home.path(), Some(&tree_dir)).unwrap();
-    git(&tree_dir, &["checkout", "-q", "--detach"]);
-
-    git(&dir, &["checkout", "-q", "theirs"]);
-    write(&dir, "src/work.rs", "fn work() { changed() }\n");
-    commit(&dir);
-    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
-    let now = state(home.path(), "lead").unwrap().unwrap();
-    assert_eq!(
-        place_in(&now, &dir).changed,
-        Ok(vec!["src/work.rs".to_string()]),
-        "the developer's commit is the run's in the lead's folder too"
-    );
-    assert_eq!(now.judged().len(), 2);
-    assert_eq!(change_standing(home.path()), Standing::Waiting);
-
-    std::fs::remove_dir_all(&tree_dir).unwrap();
-    let now = state(home.path(), "lead").unwrap().unwrap();
-    assert_eq!(
-        now.places[0].changed,
-        Ok(vec!["src/work.rs".to_string()]),
-        "with a folder of the run gone, any commit may be the run's"
-    );
-}
-
-#[test]
-fn a_commit_made_in_a_folder_of_the_run_is_cleared_by_the_gates_agent() {
-    let (home, dir) = started("made-here", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    let tree_dir = built_in_a_worktree(home.path(), &dir, "built");
-    write(&dir, "src/owners.rs", "fn owners() {}\n");
-    commit(&dir);
-    assert_eq!(change_standing(home.path()), Standing::Waiting);
-    given_in(home.path(), Some(&dir)).unwrap();
-    assert_eq!(change_standing(home.path()), Standing::Approved);
+    git(&dir, &["rebase", "-q", "--root", "--exec", "true"]);
+    assert!(holds(home.path()));
     let _ = std::fs::remove_dir_all(&tree_dir);
 }
 
 #[test]
-fn a_reflog_line_is_read_by_its_action_and_a_cleared_reflog_places_nothing_outside() {
-    assert!(git::moves_only_for_test(
-        "checkout: moving from main to mine"
-    ));
-    assert!(git::moves_only_for_test("merge mine: Fast-forward"));
-    assert!(git::moves_only_for_test(
-        "rebase (start): checkout origin/main"
-    ));
-    assert!(!git::moves_only_for_test("commit: Fast-forward"));
-    assert!(!git::moves_only_for_test(
-        "commit: reset: moving to the new api"
-    ));
-    assert!(!git::moves_only_for_test("rebase (pick): fix (start)"));
+fn a_commit_made_outside_the_runs_folders_and_brought_into_one_counts() {
+    let (home, dir, base, tree_dir) = following("brought-in");
+    made_outside(&dir, &base, "scratch", "src/scratch.rs");
+    git(&dir, &["merge", "-q", "--ff-only", "scratch"]);
+    assert!(
+        holds(home.path()),
+        "a commit from a scratch worktree is not on the remote's default branch"
+    );
 
-    let (home, dir) = started("reflog-cleared", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    let base = git(&dir, &["rev-parse", "HEAD"]);
-    let tree_dir = built_in_a_worktree(home.path(), &dir, "built");
+    git(&dir, &["reset", "-q", "--hard", &base]);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    let clone = beside(&dir, "clone");
+    let at = clone.to_string_lossy();
+    git(&dir, &["clone", "-q", &dir.to_string_lossy(), &at]);
+    git(&clone, &["config", "user.email", "test@example.com"]);
+    git(&clone, &["config", "user.name", "Test"]);
+    write(&clone, "src/cloned.rs", "fn cloned() {}\n");
+    commit(&clone);
+    git(&dir, &["fetch", "-q", &at, "HEAD"]);
+    git(&dir, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+    assert!(
+        holds(home.path()),
+        "a commit fetched from a clone is not on the remote's default branch"
+    );
+    let _ = std::fs::remove_dir_all(&clone);
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+#[test]
+fn a_commit_set_by_plumbing_with_no_reflog_message_counts() {
+    let (home, dir, _, tree_dir) = following("no-message");
+    write(&dir, "src/plumbed.rs", "fn plumbed() {}\n");
+    git(&dir, &["add", "src/plumbed.rs"]);
+    let tree = git(&dir, &["write-tree"]);
+    let made = git(&dir, &["commit-tree", &tree, "-p", "HEAD", "-m", "plumbed"]);
+    git(&dir, &["update-ref", "HEAD", &made]);
+    assert!(holds(home.path()));
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+#[test]
+fn a_commit_whose_reflog_line_is_deleted_counts() {
+    let (home, dir, _, tree_dir) = following("reflog-deleted");
+    write(&dir, "src/hidden.rs", "fn hidden() {}\n");
+    commit(&dir);
+    git(&dir, &["reflog", "delete", "HEAD@{0}"]);
+    assert!(holds(home.path()));
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+#[test]
+fn a_commit_in_a_folder_whose_reflog_was_cleared_counts() {
+    let (home, dir, _, tree_dir) = following("reflog-cleared");
+    write(&dir, "src/cleared.rs", "fn cleared() {}\n");
+    commit(&dir);
+    git(&dir, &["reflog", "expire", "--expire=all", "HEAD"]);
+    let began = Runs::open(home.path())
+        .unwrap()
+        .run("lead")
+        .unwrap()
+        .unwrap()
+        .at;
+    let moved = Command::new("git")
+        .args(["checkout", "-q", "-b", "after"])
+        .current_dir(&dir)
+        .env("GIT_COMMITTER_DATE", format!("@{began} +0000"))
+        .output()
+        .unwrap();
+    assert!(moved.status.success(), "{moved:?}");
+    assert!(
+        holds(home.path()),
+        "a record begun again in the second the run began is no proof"
+    );
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+#[test]
+fn the_owners_branch_not_yet_on_main_holds_until_the_gates_agent_reads_it() {
+    let (home, dir, base, tree_dir) = following("owners-unmerged");
     made_outside(&dir, &base, "mine", "src/owners.rs");
     git(&dir, &["checkout", "-q", "mine"]);
-    assert_eq!(change_standing(home.path()), Standing::Approved);
-
-    git(&dir, &["reflog", "expire", "--expire=all", "--all"]);
-    write(&dir, "src/pad.rs", "");
-    git(&dir, &["add", "src/pad.rs"]);
-    git(
-        &dir,
-        &["commit", "-q", "-m", "after the record was cleared"],
-    );
-    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
-    let now = state(home.path(), "lead").unwrap().unwrap();
     assert!(
-        place_in(&now, &dir)
-            .changed
-            .as_ref()
-            .unwrap()
-            .contains(&"src/owners.rs".to_string()),
-        "a record that no longer reaches the run's start places no commit outside"
+        holds(home.path()),
+        "nothing proves the commit is not the run's"
     );
+    given_in(home.path(), Some(&dir)).unwrap();
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
     let _ = std::fs::remove_dir_all(&tree_dir);
 }

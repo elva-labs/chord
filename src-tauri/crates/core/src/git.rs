@@ -7,7 +7,7 @@
 //! worktrees are the exception: adding one and taking one away change what
 //! is on disk, and they run git itself rather than libgit2.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -2070,12 +2070,6 @@ fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid) -> bool {
 /// commit is the branch's or comes before it. False where there is no
 /// such branch, no start, or either cannot be read.
 pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
-    merged_at(dir, None, tree, start)
-}
-
-/// [`merged`] for the folder's work as it stands at the commit `at`, or
-/// at its `HEAD` when none is named.
-pub fn merged_at(dir: &Path, at: Option<&str>, tree: &str, start: Option<&str>) -> bool {
     (|| -> Option<bool> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
@@ -2084,7 +2078,7 @@ pub fn merged_at(dir: &Path, at: Option<&str>, tree: &str, start: Option<&str>) 
             return Some(false);
         }
         let tip = repo.find_commit(tip).ok()?;
-        let head = at_commit(&repo, at)?;
+        let head = repo.head().ok()?.peel_to_commit().ok()?;
         if head.tree_id().to_string() != tree {
             return Some(false);
         }
@@ -2145,213 +2139,16 @@ pub fn branch(dir: &Path) -> Option<String> {
 /// it, so committing work or merging it into a local branch does not take
 /// it out of the change.
 pub fn moved_base(dir: &Path, start: Option<&str>) -> Option<String> {
-    moved_base_at(dir, None, start)
-}
-
-/// [`moved_base`] for the folder's work as it stands at the commit `at`,
-/// or at its `HEAD` when none is named.
-pub fn moved_base_at(dir: &Path, at: Option<&str>, start: Option<&str>) -> Option<String> {
     let start_text = start?;
     let moved = (|| -> Option<String> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start_text).ok()?;
-        let head = at_commit(&repo, at)?.id();
+        let head = repo.head().ok()?.peel_to_commit().ok()?.id();
         let tip = followed_tip(&repo)?;
         let base = repo.merge_base(head, tip).ok()?;
         from_start(&repo, base, start).then(|| base.to_string())
     })();
     Some(moved.unwrap_or_else(|| start_text.to_string()))
-}
-
-/// The commit `at` names, or the one `HEAD` is on when it names none.
-fn at_commit<'r>(repo: &'r Repository, at: Option<&str>) -> Option<git2::Commit<'r>> {
-    match at {
-        Some(at) => repo.find_commit(git2::Oid::from_str(at).ok()?).ok(),
-        None => repo.head().ok()?.peel_to_commit().ok(),
-    }
-}
-
-/// The tree of the commit `commit`, by its hash.
-pub fn commit_tree(dir: &Path, commit: &str) -> Result<String, String> {
-    let repo = open(dir)?;
-    let oid = git2::Oid::from_str(commit).map_err(|e| e.message().to_string())?;
-    let commit = repo
-        .find_commit(oid)
-        .map_err(|e| format!("{commit} is no commit here: {}", e.message()))?;
-    Ok(commit.tree_id().to_string())
-}
-
-/// The commits git's record of the folder's `HEAD`, its reflog, says were
-/// written there: the commit of each entry that wrote one, such as a
-/// commit, an amend, a merge that is no fast-forward, a cherry-pick, a
-/// revert, or a step of a rebase. An entry that only moved `HEAD` to a
-/// commit already there, a checkout or switch, a reset, a clone, a
-/// fast-forward, the start or end of a rebase, or a worktree's first,
-/// adds none, and an entry of any other kind adds its commit. None where
-/// the folder keeps no such record, it cannot be read, or it does not
-/// reach back to `since`, in seconds, by an entry from then or before or
-/// by the folder's own first, since a record cleared since could leave
-/// out commits written there.
-pub fn made_in(dir: &Path, since: i64) -> Option<HashSet<String>> {
-    let repo = open(dir).ok()?;
-    if !repo.path().join("logs").join("HEAD").is_file() {
-        return None;
-    }
-    let log = repo.reflog("HEAD").ok()?;
-    let first = log.get(log.len().checked_sub(1)?)?;
-    if first.committer().when().seconds() > since && !first.id_old().is_zero() {
-        return None;
-    }
-    Some(
-        log.iter()
-            .filter(|entry| {
-                let message = entry.message_bytes().unwrap_or_default();
-                !moves_only(&String::from_utf8_lossy(message))
-            })
-            .map(|entry| entry.id_new().to_string())
-            .collect(),
-    )
-}
-
-/// Whether a reflog entry, by its message, moved `HEAD` to a commit that
-/// was already there rather than writing one. Its action, before the first
-/// `: `, says so; a commit's own subject after it never does, so a subject
-/// that reads like a move still counts as a commit written.
-fn moves_only(message: &str) -> bool {
-    let message = message.trim();
-    if message.is_empty() {
-        return true;
-    }
-    let Some((action, body)) = message.split_once(": ") else {
-        return false;
-    };
-    let word = action.split_whitespace().next().unwrap_or_default();
-    matches!(word, "checkout" | "switch" | "reset" | "clone")
-        || (matches!(word, "merge" | "pull") && body.trim() == "Fast-forward")
-        || (matches!(word, "rebase" | "pull")
-            && ["(start)", "(finish)", "(abort)"]
-                .iter()
-                .any(|end| action.ends_with(end)))
-}
-
-#[cfg(test)]
-pub(crate) fn moves_only_for_test(message: &str) -> bool {
-    moves_only(message)
-}
-
-/// The most commits [`own_line`] looks through between a folder's start
-/// and its `HEAD`; past it the folder counts from its start.
-const LINE_MOST: usize = 5_000;
-
-/// Where a folder's own part of its history lies: the commit its change
-/// counts from, and the commit its committed work ends at where commits
-/// made elsewhere came on top of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Line {
-    pub start: Option<String>,
-    /// The newest commit of the work's own, where every commit after it
-    /// up to `HEAD` was made elsewhere; none where `HEAD` is the work's.
-    pub tip: Option<String>,
-}
-
-/// The part of the folder's history, from `start` to its `HEAD`, that is
-/// the work's, given the commits `made` says were written in the work's
-/// folders; it is asked only when there are commits after `start`, and
-/// none from it leaves the folder counting from `start`. A commit after
-/// `start` written in none of them was made elsewhere and brought in, by
-/// a checkout, a reset, a fast-forward or a fetch. Where those are all of
-/// the commits up to one of them, the work counts from that one. Where
-/// they are all of the commits after one of the work's own, the work ends
-/// at that one. Otherwise, or where the history cannot be read, the work
-/// counts from `start` to `HEAD`, those commits with it.
-pub fn own_line(
-    dir: &Path,
-    start: Option<&str>,
-    made: impl FnOnce() -> Option<HashSet<String>>,
-) -> Line {
-    let whole = Line {
-        start: start.map(str::to_string),
-        tip: None,
-    };
-    let line = (|| -> Option<Line> {
-        let repo = open(dir).ok()?;
-        let start = repo
-            .find_commit(git2::Oid::from_str(start?).ok()?)
-            .ok()?
-            .id();
-        let head = repo.head().ok()?.peel_to_commit().ok()?.id();
-        let after = commits_between(&repo, head, start)?;
-        if after.is_empty() {
-            return None;
-        }
-        let made = made()?;
-        let elsewhere: HashSet<git2::Oid> = after
-            .iter()
-            .copied()
-            .filter(|commit| !made.contains(&commit.to_string()))
-            .collect();
-        if elsewhere.is_empty() {
-            return None;
-        }
-        let parents = |commits: &mut dyn Iterator<Item = git2::Oid>| -> HashSet<git2::Oid> {
-            commits
-                .filter_map(|commit| repo.find_commit(commit).ok())
-                .flat_map(|commit| commit.parent_ids().collect::<Vec<_>>())
-                .collect()
-        };
-        let below = parents(&mut elsewhere.iter().copied());
-        let tips: Vec<git2::Oid> = elsewhere
-            .iter()
-            .copied()
-            .filter(|commit| !below.contains(commit))
-            .collect();
-        if let [tip] = tips.as_slice() {
-            if commits_between(&repo, *tip, start)?
-                .into_iter()
-                .collect::<HashSet<_>>()
-                == elsewhere
-            {
-                return Some(Line {
-                    start: Some(tip.to_string()),
-                    tip: None,
-                });
-            }
-        }
-        let own: Vec<git2::Oid> = below
-            .into_iter()
-            .filter(|commit| after.contains(commit) && !elsewhere.contains(commit))
-            .collect();
-        if let [own] = own.as_slice() {
-            if commits_between(&repo, head, *own)?
-                .into_iter()
-                .collect::<HashSet<_>>()
-                == elsewhere
-            {
-                return Some(Line {
-                    start: whole.start.clone(),
-                    tip: Some(own.to_string()),
-                });
-            }
-        }
-        None
-    })();
-    line.unwrap_or(whole)
-}
-
-/// The commits `to` comes from that `from` does not, at most
-/// [`LINE_MOST`] of them; none where there are more or they cannot be read.
-fn commits_between(repo: &Repository, to: git2::Oid, from: git2::Oid) -> Option<Vec<git2::Oid>> {
-    let mut walk = repo.revwalk().ok()?;
-    walk.push(to).ok()?;
-    walk.hide(from).ok()?;
-    let mut commits = Vec::new();
-    for commit in walk {
-        commits.push(commit.ok()?);
-        if commits.len() > LINE_MOST {
-            return None;
-        }
-    }
-    Some(commits)
 }
 
 /// Adds a worktree of the project under `.claude/worktrees`, on a new

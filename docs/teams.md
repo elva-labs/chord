@@ -147,38 +147,6 @@ passes on no work. A branch squash-merged on the remote is not merged by
 this measure, and stays in while its commit and files differ from that
 branch's.
 
-Only the run's own part of a folder's history counts. Git keeps a record
-of each folder's `HEAD`, its reflog, which says where each commit came in:
-written there, by a commit, an amend, a merge, a cherry-pick, a revert or
-a step of a rebase, or brought in from elsewhere, by a checkout, a switch,
-a reset, a fast-forward or the start of a rebase. A commit written in the
-lead's folder or the folder of a member that changes files is the run's,
-whoever wrote it, and so is one Chord cannot place. Any other commit was
-made outside the run, such as on the user's own branch in a worktree of
-their own, and is no part of the change:
-
-- where all of a folder's commits since its base were made outside, up
-  to one of them, as when the user checks out a branch of their own there
-  or resets it onto one, the folder counts from that commit, so it holds
-  nothing of the run's unless something is changed there after it;
-- where all of its commits after one of the run's own were made outside,
-  as when the user's commit comes on top of the run's, the change ends at
-  that commit of the run's and is read from its files, while nothing in
-  the folder is uncommitted;
-- otherwise, such as where commits made outside lie between the run's
-  own, the folder counts every commit since its base.
-
-A folder the run no longer works in, its commits all made outside and
-nothing uncommitted there, so changes nothing and holds no gate. While a
-folder of a member that changes files is gone, or a folder of the run
-keeps no reflog reaching back to when the run began or to the folder's
-own first entry, no commit can be placed outside the run and every one
-counts. An entry is read by its action alone, never by the commit's
-subject, so a commit whose subject reads like a checkout still counts. A commit the run did not make that still counts, one made in a
-folder of the run among them, is cleared as any other change is: the lead
-asks the gate's agent to read it, and its approval passes the gate, with
-no waiver from the user.
-
 An approval of the change records the commit the change counted from in
 the folder it was read in, and stands while the change, its lines placed in
 that commit's files, is the one approved. Lines main brings in above or
@@ -207,6 +175,18 @@ rebase puts its approval out of date. A base that would leave nothing
 changed is not taken either, so work that has reached the remote's default
 branch counts from where it did: it keeps its approval when it got there
 unrebased, and goes out of date when it was rebased first.
+
+So a commit in a folder of the run counts as the run's, whoever made it
+and however it got there, unless it is on the followed remote's default
+branch. Nothing else tells the run's commits from others: a commit made in
+a worktree or clone of its own and brought in by a merge, a reset or a
+fetch counts, and so does one the user made. Where the user checks out a
+branch of their own in a folder of the run, or resets it, that branch's
+commits count until it is merged into the default branch and fetched;
+then the folder is merged, as above, and holds no gate. A gate held on a
+commit that is not the run's is cleared as any other: the lead asks the
+gate's agent to read the change, and its approval passes the gate, with no
+waiver from the user.
 
 Measuring the change by its lines has two weaknesses:
 
