@@ -12,8 +12,9 @@
 //! counts from its base: the commit the run began at, or for a folder
 //! other than the lead's, the newest commit it shares with the run's, or
 //! where a rebase on the followed remote's default branch moved it, the
-//! newest commit the branch shares with that branch as last fetched,
-//! unless that leaves nothing changed; see [`git::moved_base`]. The change
+//! newest commit the branch shares with that branch as the remote is known
+//! to have it, unless that leaves nothing changed; see
+//! [`crate::default_branch`] and [`git::moved_base`]. The change
 //! is the paths changed since the base and a hash of the lines taken out
 //! and put in there, with no lines around them, each run placed in the
 //! file as the base has it; see [`git::change_hash`]. Paths, in the change
@@ -29,8 +30,8 @@
 //! member that only reads makes no place of its folder; reading there, it
 //! approves the change in the place whose tree, or failing that whose
 //! change, that folder has. A place is merged when something changed there
-//! and all of it is in the followed remote's default branch, as a fetch, a
-//! pull or a clone last set it, at or after the commit the change there
+//! and all of it is in the followed remote's default branch, as the
+//! remote is known to have it, at or after the commit the change there
 //! began at: with nothing uncommitted, its commit is that branch's, comes
 //! before it, or has its tree, or each file changed there has the
 //! contents it has on that branch. A file whose contents are already on
@@ -141,6 +142,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde::{Deserialize, Serialize};
 
 use crate::agents::Agent;
+use crate::default_branch::{self, Followed, Landed, Patience};
 use crate::git;
 use crate::notes::now;
 use crate::stores::{make_own, RUNS};
@@ -255,6 +257,19 @@ pub struct Run {
     /// first commit.
     pub base: Option<String>,
     pub at: i64,
+    /// The default branch of the remote the folder followed when the run
+    /// began, which the run follows from then on; none where it followed
+    /// none, and for a run an earlier Chord began.
+    #[serde(skip)]
+    pub followed: Option<Followed>,
+    /// The newest commit known to be on that branch at the remote, once
+    /// one after the recorded is.
+    #[serde(skip)]
+    pub landed: Option<String>,
+    /// A commit known to have been pushed to that branch from a repository
+    /// of the run.
+    #[serde(skip)]
+    pub pushed: Option<String>,
 }
 
 /// A session the lead started in the run.
@@ -276,6 +291,11 @@ pub struct Member {
     /// there before it joined count in its change. None, counting every
     /// path of the folder, when the two share no history.
     pub base: Option<String>,
+    /// A digest of where its repository's history was cut off when it
+    /// joined; see [`default_branch::cut_off`]. None for a folder in no
+    /// repository, and for a member an earlier Chord recorded.
+    #[serde(skip)]
+    pub shallow: Option<String>,
 }
 
 /// A gate of the run: one of the team's, or one the lead added.
@@ -590,7 +610,7 @@ pub struct Place {
     #[serde(serialize_with = "outcome")]
     pub changed: Result<Vec<String>, String>,
     /// Whether something changed there and all of it is in the default
-    /// branch of the remote the folder follows, as a fetch last set it,
+    /// branch of the remote the run follows, as far as that is known,
     /// after the commit the change there began at: by its commits, see
     /// [`git::merged`], or by each file it changed having the contents it
     /// has on that branch, see [`git::without_landed`].
@@ -626,32 +646,34 @@ impl Place {
     /// the work, leaving nothing changed, is no base: the change counts
     /// from `start`, so a remote's branch moved onto the work never empties
     /// it.
-    fn read(folder: &Path, from: &str, start: Option<&str>) -> Place {
-        let mut place = Place::of_tree(folder, from, start, git::tree_hash(folder));
+    fn read(folder: &Path, from: &str, start: Option<&str>, tip: Option<&str>) -> Place {
+        let mut place = Place::of_tree(folder, from, start, tip, git::tree_hash(folder));
         place.merged = place.merged
             || place.changed_any()
                 && place
                     .tree
                     .as_deref()
-                    .is_ok_and(|tree| git::merged(folder, tree, start));
+                    .is_ok_and(|tree| git::merged(folder, tree, start, tip));
         place
     }
 
-    /// The place a folder with the tree `tree` is.
+    /// The place a folder with the tree `tree` is, `tip` being the newest
+    /// commit known to be on the followed remote's default branch.
     fn of_tree(
         folder: &Path,
         from: &str,
         start: Option<&str>,
+        tip: Option<&str>,
         tree: Result<String, String>,
     ) -> Place {
-        let base = git::moved_base(folder, start);
-        let moved = Place::from_base(folder, from, start, base, tree.clone());
+        let base = git::moved_base(folder, start, tip);
+        let moved = Place::from_base(folder, from, start, tip, base, tree.clone());
         if moved.base.as_deref() == start
             || !moved.changed.as_ref().is_ok_and(|paths| paths.is_empty())
         {
             return moved;
         }
-        Place::from_base(folder, from, start, start.map(str::to_string), tree)
+        Place::from_base(folder, from, start, tip, start.map(str::to_string), tree)
     }
 
     /// The place a folder with the tree `tree` is, its change counted from
@@ -663,12 +685,13 @@ impl Place {
         folder: &Path,
         from: &str,
         start: Option<&str>,
+        tip: Option<&str>,
         base: Option<String>,
         tree: Result<String, String>,
     ) -> Place {
         let counted = tree
             .clone()
-            .and_then(|tree| git::without_landed(folder, base.as_deref(), start, &tree));
+            .and_then(|tree| git::without_landed(folder, base.as_deref(), start, tip, &tree));
         if counted == tree {
             return Place::measured(folder, from, start, base, tree, counted);
         }
@@ -782,6 +805,10 @@ pub struct State {
     /// The lead's hand-over, while the work is what it handed over and no
     /// gate is open.
     pub handed_over: Option<HandOver>,
+    /// What is known of the default branch the run follows, which the
+    /// places are read against.
+    #[serde(skip)]
+    pub landed: Landed,
 }
 
 impl State {
@@ -863,7 +890,13 @@ impl State {
                 .places
                 .iter()
                 .filter_map(|place| {
-                    let mine = Place::of_tree(own, "", place.start.as_deref(), Ok(tree.clone()));
+                    let mine = Place::of_tree(
+                        own,
+                        "",
+                        place.start.as_deref(),
+                        self.landed.tip.as_deref(),
+                        Ok(tree.clone()),
+                    );
                     (mine.change.is_ok() && place.change_from(mine.base.as_deref()) == mine.change)
                         .then_some((place, mine.base))
                 })
@@ -908,19 +941,27 @@ impl State {
             .map(|gate| format!("Building is held: {}.", gate.reason))
     }
 
-    /// Why handing over is held, while any gate is open, with what clears
-    /// a gate on the change that holds first; see [`State::commits_held`].
+    /// Why handing over is held, while any gate is open. Where a gate on
+    /// the change holds first, with why what is new on the remote's default
+    /// branch is held too, and what clears the gate; see
+    /// [`State::landed_held`] and [`State::commits_held`].
     pub fn handing_over_held(&self) -> Option<String> {
         self.first_open(None).map(|gate| {
-            let held = format!("Handing over is held: {}.", gate.reason);
-            match self
-                .commits_held()
-                .filter(|_| gate.gate.when == When::Change)
-            {
-                Some(commits) => format!("{held} {commits}"),
-                None => held,
+            let mut held = vec![format!("Handing over is held: {}.", gate.reason)];
+            if gate.gate.when == When::Change {
+                held.extend(self.landed_held());
+                held.extend(self.commits_held());
             }
+            held.join(" ")
         })
+    }
+
+    /// Why what is new on the remote's default branch is not left out of
+    /// the change, such as that the remote could not be reached, while a
+    /// gate on the change is open; see [`Landed::unsure`].
+    pub fn landed_held(&self) -> Option<String> {
+        self.first_open(Some(When::Change))
+            .and(self.landed.unsure.clone())
     }
 
     /// What clears a gate on the change open in a folder holding commits
@@ -1280,7 +1321,7 @@ impl Runs {
         let row = self
             .conn
             .query_row(
-                "SELECT team, folder, base, at FROM runs
+                "SELECT team, folder, base, at, followed, landed, pushed FROM runs
                  WHERE lead = ?1 AND lead NOT IN (SELECT lead FROM ended)",
                 params![lead],
                 |row| {
@@ -1289,12 +1330,15 @@ impl Runs {
                         row.get::<_, String>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, i64>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
                     ))
                 },
             )
             .optional()
             .map_err(failed)?;
-        let Some((team, folder, base, at)) = row else {
+        let Some((team, folder, base, at, followed, landed, pushed)) = row else {
             return Ok(None);
         };
         let team = team::read_stored(&team, || {
@@ -1313,13 +1357,40 @@ impl Runs {
             folder: PathBuf::from(folder),
             base,
             at,
+            followed: followed.and_then(|kept| serde_json::from_str(&kept).ok()),
+            landed,
+            pushed,
         }))
+    }
+
+    /// What is known of the default branch the lead's run follows, keeping
+    /// what was found out. The remote may be asked, so the caller holds no
+    /// write. `patience` says how long its answer is waited for.
+    fn landed(&self, lead: &str, patience: Patience) -> Result<Landed, String> {
+        let Some(run) = self.run(lead)? else {
+            return Ok(Landed::default());
+        };
+        let members = self.members(lead)?;
+        let landed = default_branch::read(&run, &members, patience);
+        let recorded = run.followed.as_ref().map(|followed| &followed.tip);
+        let known = run.landed.as_ref().or(recorded);
+        // No commit is known while the history cannot be trusted, and the one
+        // kept counts again once it can.
+        let tip = landed.tip.as_ref().or(known);
+        if tip != known || landed.pushed != run.pushed {
+            // Where it cannot be kept, it is found out again.
+            let _ = self.conn.execute(
+                "UPDATE runs SET landed = ?1, pushed = ?2 WHERE lead = ?3 AND at = ?4",
+                params![tip, landed.pushed, lead, run.at],
+            );
+        }
+        Ok(landed)
     }
 
     pub fn member(&self, token: &str) -> Result<Option<Member>, String> {
         self.conn
             .query_row(
-                "SELECT token, lead, agent, session, reads_only, brief, folder, base FROM members
+                "SELECT token, lead, agent, session, reads_only, brief, folder, base, shallow FROM members
                  WHERE token = ?1",
                 params![token],
                 member_from,
@@ -1332,7 +1403,7 @@ impl Runs {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT token, lead, agent, session, reads_only, brief, folder, base FROM members
+                "SELECT token, lead, agent, session, reads_only, brief, folder, base, shallow FROM members
                  WHERE lead = ?1 ORDER BY rowid",
             )
             .map_err(failed)?;
@@ -1734,6 +1805,7 @@ fn member_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         brief: row.get(5)?,
         folder: PathBuf::from(row.get::<_, String>(6)?),
         base: row.get(7)?,
+        shallow: row.get(8)?,
     })
 }
 
@@ -1810,12 +1882,29 @@ pub fn begin(
             folder: folder.to_path_buf(),
             base: git::head(folder),
             at: now(),
+            followed: default_branch::recorded(folder),
+            landed: None,
+            pushed: None,
         };
+        let followed = run
+            .followed
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let team_json = serde_json::to_string(&team::for_file(team)).map_err(|e| e.to_string())?;
         runs.conn
             .execute(
-                "INSERT INTO runs (lead, team, folder, base, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![lead, team_json, folder.to_string_lossy(), run.base, run.at],
+                "INSERT INTO runs (lead, team, folder, base, at, followed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    lead,
+                    team_json,
+                    folder.to_string_lossy(),
+                    run.base,
+                    run.at,
+                    followed
+                ],
             )
             .map_err(failed)?;
         for (index, gate) in team.gates.iter().enumerate() {
@@ -1970,13 +2059,16 @@ impl Runs {
                 .zip(git::head(folder))
                 .and_then(|(base, head)| git::merge_base(folder, base, &head))
         };
+        let shallow = git::open(folder)
+            .ok()
+            .map(|repo| default_branch::cut_off(&repo));
         if let Some(session) = session {
             runs.went_on(token, session)?;
         }
         runs.conn
             .execute(
-                "INSERT INTO members (token, lead, agent, session, reads_only, brief, folder, base)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO members (token, lead, agent, session, reads_only, brief, folder, base, shallow)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (token) DO UPDATE SET session = COALESCE(?4, session)",
                 params![
                     token,
@@ -1986,7 +2078,8 @@ impl Runs {
                     reads_only,
                     brief,
                     folder.to_string_lossy(),
-                    base
+                    base,
+                    shallow
                 ],
             )
             .map_err(failed)?;
@@ -2420,10 +2513,11 @@ pub fn allow_round(
         return Err(ROUND_NOT_SHOWN.into());
     }
     let runs = Runs::existing(home)?.ok_or("That lead has no run.")?;
+    let landed = runs.landed(lead, Patience::Answer)?;
     // The gate is read and the allowances written in one write, so two
     // calls at once cannot both find it waiting and both allow a round.
     runs.at_once(|runs| {
-        let now_state = state_in(runs, lead)?.ok_or("That lead has no run.")?;
+        let now_state = state_in(runs, lead, landed)?.ok_or("That lead has no run.")?;
         let given = to_allow(&now_state, gate, seen)?;
         let at = now();
         let grant: i64 = runs
@@ -2800,8 +2894,9 @@ pub fn hand_over(
         );
     }
     let runs = Runs::existing(home)?.ok_or(ONLY_THE_LEAD)?;
+    let landed = runs.landed(lead, Patience::Answer)?;
     runs.at_once(|runs| {
-        let now_state = state_in(runs, lead)?.ok_or(ONLY_THE_LEAD)?;
+        let now_state = state_in(runs, lead, landed)?.ok_or(ONLY_THE_LEAD)?;
         if let Some(held) = now_state.handing_over_held() {
             return Err(format!(
                 "{held} The gates tool says what each gate waits on; record the hand-over once every gate passes."
@@ -2919,6 +3014,14 @@ pub fn state_of(home: &Path, token: &str) -> Result<Option<State>, String> {
     }
 }
 
+/// [`state_of`], waiting as [`state_at_once`] does.
+pub fn state_of_at_once(home: &Path, token: &str) -> Result<Option<State>, String> {
+    match lead_of(home, token)? {
+        Some(lead) => state_at_once(home, &lead),
+        None => Ok(None),
+    }
+}
+
 /// The lead of the run the session a token names is in, as its lead or a
 /// member, or none.
 pub fn lead_of(home: &Path, token: &str) -> Result<Option<String>, String> {
@@ -2968,14 +3071,25 @@ impl From<State> for View {
 
 /// The run of a lead as it stands now, or none where it has none.
 pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
+    state_by(home, lead, Patience::Answer)
+}
+
+/// [`state`] for what holds an agent up until it returns, so it waits only
+/// a moment on the remote the run follows.
+pub fn state_at_once(home: &Path, lead: &str) -> Result<Option<State>, String> {
+    state_by(home, lead, Patience::Hook)
+}
+
+fn state_by(home: &Path, lead: &str, patience: Patience) -> Result<Option<State>, String> {
     match Runs::existing(home)? {
-        Some(runs) => state_in(&runs, lead),
+        Some(runs) => state_in(&runs, lead, runs.landed(lead, patience)?),
         None => Ok(None),
     }
 }
 
-/// [`state`] read through `runs`, within a write the caller may hold.
-fn state_in(runs: &Runs, lead: &str) -> Result<Option<State>, String> {
+/// [`state`] read through `runs`, within a write the caller may hold, with
+/// what is known of the run's default branch, read before that write.
+fn state_in(runs: &Runs, lead: &str, landed: Landed) -> Result<Option<State>, String> {
     let Some(run) = runs.run(lead)? else {
         return Ok(None);
     };
@@ -3006,7 +3120,7 @@ fn state_in(runs: &Runs, lead: &str) -> Result<Option<State>, String> {
     let from = git::prefix(&run.folder).unwrap_or_default();
     let places: Vec<Place> = folders
         .iter()
-        .map(|(folder, start)| Place::read(folder, &from, *start))
+        .map(|(folder, start)| Place::read(folder, &from, *start, landed.tip.as_deref()))
         .collect();
     let mut paths: Vec<String> = plan
         .as_ref()
@@ -3055,6 +3169,7 @@ fn state_in(runs: &Runs, lead: &str) -> Result<Option<State>, String> {
         gates,
         members,
         handed_over: None,
+        landed,
     };
     state.handed_over = handed.filter(|handed| state.handed_over_stands(handed));
     Ok(Some(state))
@@ -4057,7 +4172,7 @@ pub fn start_held(
     if reads_only || paused(registry, home) {
         return Ok(None);
     }
-    Ok(state_of(home, caller)?.and_then(|state| state.building_held()))
+    Ok(state_of_at_once(home, caller)?.and_then(|state| state.building_held()))
 }
 
 /// Whether the session a token names leads a run that holds: one that has
@@ -4161,7 +4276,7 @@ pub fn stop_hold(
     home: &Path,
     token: &str,
 ) -> Option<StopHold> {
-    let state = state(home, token).ok().flatten()?;
+    let state = state_at_once(home, token).ok().flatten()?;
     if state.waits_for_the_user() || paused(registry, home) {
         return None;
     }
@@ -4222,7 +4337,7 @@ fn sending_held(
     if paused(registry, home) {
         return None;
     }
-    match state_of(home, token) {
+    match state_of_at_once(home, token) {
         Ok(state) => state.and_then(|state| state.sending_held(sent)),
         Err(e) => Some(format!(
             "Handing over is held: the team's run this session is in cannot be read: {e}"

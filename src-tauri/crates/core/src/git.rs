@@ -58,7 +58,7 @@ pub struct FileContent {
     pub truncated: bool,
 }
 
-fn open(path: &Path) -> Result<Repository, String> {
+pub(crate) fn open(path: &Path) -> Result<Repository, String> {
     Repository::discover(path).map_err(|e| format!("not a git repository: {}", e.message()))
 }
 
@@ -1213,9 +1213,25 @@ pub(crate) fn command(dir: &Path) -> std::process::Command {
     command
 }
 
+/// Git as [`command`] builds it, reading every object as its own id names
+/// it. What else may say what a commit or a file is, and any session can
+/// write, is passed over: the replacements under `refs/replace`, the
+/// parents `info/grafts` gives and the commit-graph file.
+fn as_named(dir: &Path) -> std::process::Command {
+    let mut command = command(dir);
+    command.env("GIT_GRAFT_FILE", "/dev/null").args([
+        "--no-replace-objects",
+        "-c",
+        "core.commitGraph=false",
+        "-c",
+        "advice.graftFileDeprecated=false",
+    ]);
+    command
+}
+
 /// Runs git as a program, with what the caller passes as arguments alone
 /// and never as a line for a shell.
-fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
     printed(command(dir).args(args))
 }
 
@@ -1276,7 +1292,7 @@ pub fn head(dir: &Path) -> Option<String> {
 /// `at`, by the date it carries.
 pub fn committed_before(dir: &Path, base: Option<&str>, at: i64) -> bool {
     let range = base.map_or_else(|| "HEAD".to_string(), |base| format!("{base}..HEAD"));
-    run(dir, &["log", "--format=%ct", &range, "--"]).is_ok_and(|dates| {
+    printed(as_named(dir).args(["log", "--format=%ct", &range, "--"])).is_ok_and(|dates| {
         dates
             .lines()
             .filter_map(|date| date.trim().parse::<i64>().ok())
@@ -1285,11 +1301,12 @@ pub fn committed_before(dir: &Path, base: Option<&str>, at: i64) -> bool {
 }
 
 /// The newest commit both commits come from, as the folder's repository
-/// knows them; none when either is not in it or they share no history.
+/// has them by their own objects; none when either is not in it or they
+/// share no history. Both are given by their full ids.
 pub fn merge_base(dir: &Path, one: &str, other: &str) -> Option<String> {
-    run(dir, &["merge-base", "--end-of-options", one, other])
-        .ok()
-        .filter(|hash| !hash.is_empty())
+    let repo = open(dir).ok()?;
+    let [one, other] = [one, other].map(|commit| git2::Oid::from_str(commit).ok());
+    newest_shared(&repo, one?, other?).map(|commit| commit.to_string())
 }
 
 /// The hash of the tree the checkout the folder is in holds now: its
@@ -1309,7 +1326,7 @@ pub fn tree_hash(dir: &Path) -> Result<String, String> {
     let top = PathBuf::from(run(dir, &["rev-parse", "--show-toplevel"])?);
     let index = Path::new(&git_dir).join(format!("chord-index-{}", uuid::Uuid::new_v4()));
     let in_index = |args: &[&str]| -> Result<String, String> {
-        let output = command(&top)
+        let output = as_named(&top)
             .env("GIT_INDEX_FILE", &index)
             .args([
                 "-c",
@@ -1383,7 +1400,7 @@ fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
 /// The tree of the commit the folder's branch is on, none before its first
 /// commit.
 pub fn head_tree(dir: &Path) -> Option<String> {
-    run(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
+    printed(as_named(dir).args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]))
         .ok()
         .filter(|hash| !hash.is_empty())
 }
@@ -1445,30 +1462,24 @@ pub fn changed_paths(
     tree: &str,
 ) -> Result<Vec<String>, String> {
     let listed = match since {
-        Some(commit) => run(
-            dir,
-            &[
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "-z",
-                "--end-of-options",
-                commit,
-                tree,
-            ],
-        )?,
-        None => run(
-            dir,
-            &[
-                "ls-tree",
-                "-r",
-                "--name-only",
-                "--full-tree",
-                "-z",
-                "--end-of-options",
-                tree,
-            ],
-        )?,
+        Some(commit) => printed(as_named(dir).args([
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            "--end-of-options",
+            commit,
+            tree,
+        ]))?,
+        None => printed(as_named(dir).args([
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "--full-tree",
+            "-z",
+            "--end-of-options",
+            tree,
+        ]))?,
     };
     Ok(listed
         .split('\0')
@@ -1855,34 +1866,31 @@ fn is_local_address(url: &str) -> bool {
     }
 }
 
-/// The remote a folder's base follows: the one `remote.pushDefault`
-/// names, else `origin`, when its address is not a path. The remote a
-/// branch tracks is never followed: a branch made from another remote's
-/// branch tracks that remote with nothing said, and its default branch is
-/// not where the work is pushed.
-fn followed_remote(repo: &Repository) -> Option<String> {
+/// The remote a folder follows and its address: the one
+/// `remote.pushDefault` names, else `origin`, when its address is not a
+/// path. The remote a branch tracks is never followed: a branch made from
+/// another remote's branch tracks that remote with nothing said, and its
+/// default branch is not where the work is pushed.
+fn followed_remote(repo: &Repository) -> Option<(String, String)> {
     let name = repo
         .config()
         .ok()?
         .get_string("remote.pushDefault")
         .unwrap_or_else(|_| "origin".to_string());
     let remote = repo.find_remote(&name).ok()?;
-    let followed = !is_local_address(remote.url().ok()?);
-    followed.then_some(name)
+    let url = remote.url().ok()?.to_string();
+    (!is_local_address(&url)).then_some((name, url))
 }
 
-/// The commit the default branch of the remote the repository follows
-/// was at when last fetched: the branch its `HEAD` names, or else its
-/// `main` or `master`. See [`followed_remote`].
-fn followed_tip(repo: &Repository) -> Option<git2::Oid> {
-    followed_ref(repo).map(|(_, _, tip)| tip)
-}
-
-/// The followed remote's name, the reference its default branch is read
+/// The default branch of the remote the repository follows, as last
+/// fetched: the branch its `HEAD` names, or else its `main` or `master`.
+/// Says the remote's name and address, the reference the branch is read
 /// from, with any symbolic one resolved, and the commit there; see
-/// [`followed_tip`].
-fn followed_ref(repo: &Repository) -> Option<(String, git2::Reference<'_>, git2::Oid)> {
-    let remote = followed_remote(repo)?;
+/// [`followed_remote`].
+pub(crate) fn followed_ref(
+    repo: &Repository,
+) -> Option<(String, String, git2::Reference<'_>, git2::Oid)> {
+    let (remote, url) = followed_remote(repo)?;
     ["HEAD", "main", "master"].iter().find_map(|name| {
         let reference = repo
             .find_reference(&format!("refs/remotes/{remote}/{name}"))
@@ -1890,7 +1898,7 @@ fn followed_ref(repo: &Repository) -> Option<(String, git2::Reference<'_>, git2:
             .resolve()
             .ok()?;
         let tip = reference.peel_to_commit().ok()?.id();
-        Some((remote.clone(), reference, tip))
+        Some((remote.clone(), url.clone(), reference, tip))
     })
 }
 
@@ -1946,7 +1954,7 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
     let current = head.as_ref().and_then(|(name, _)| name.clone());
     let local = |name: &str| repo.find_branch(name, git2::BranchType::Local).is_ok();
     let default_branch = followed_ref(&repo)
-        .and_then(|(remote, reference, _)| {
+        .and_then(|(remote, _, reference, _)| {
             let name = reference
                 .name()
                 .ok()?
@@ -2028,65 +2036,145 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
     })
 }
 
-/// The commit [`followed_tip`] reads, where a fetch, a pull or a clone set
-/// it: the reference it is read from is one of the remote's own, and where
-/// git keeps a log of that reference, which it does unless
-/// `core.logAllRefUpdates` says not to, the newest entry there set it to
-/// what it holds and was written by one of those. A reference moved by
-/// hand, with `git update-ref` or by writing its file, or by a push, gives
-/// none.
-fn fetched_tip(repo: &Repository) -> Option<git2::Oid> {
-    let (remote, reference, tip) = followed_ref(repo)?;
-    let name = reference.name().ok()?;
-    if !name.starts_with(&format!("refs/remotes/{remote}/")) {
+/// A commit met on a walk of history.
+struct Met {
+    /// Which of the walk's two commits it comes before, and whether it
+    /// comes before one that both do: [`ONE`], [`OTHER`] and [`OLDER`].
+    marks: u8,
+    /// Whether it waits for its parents to be marked as it is.
+    waits: bool,
+    /// The date it carries, the earliest there is where it is not here.
+    date: i64,
+    parents: Vec<git2::Oid>,
+}
+
+const ONE: u8 = 1;
+const OTHER: u8 = 2;
+const OLDER: u8 = 4;
+
+/// The date and the parents the commit's own object gives, none where it
+/// is not here. The object is read by its id and checked against it, so
+/// what it says cannot be changed. libgit2's own commits are not that: they
+/// have the parents `info/grafts` and `shallow` give, read again each time
+/// a repository is opened, and its walks take the commit-graph file's.
+fn date_and_parents(odb: &git2::Odb, commit: git2::Oid) -> Option<(i64, Vec<git2::Oid>)> {
+    let object = odb.read(commit).ok()?;
+    if object.kind() != git2::ObjectType::Commit {
         return None;
     }
-    let log = repo.reflog(name).ok()?;
-    let Some(newest) = log.get(0) else {
-        return (!logs_remote_refs(repo)).then_some(tip);
-    };
-    let by = newest.message().ok().flatten().unwrap_or("");
-    let fetched = ["fetch", "pull", "clone"].iter().any(|word| {
-        by.strip_prefix(word)
-            .is_some_and(|rest| rest.starts_with([' ', ':']))
-    });
-    (fetched && reference.target() == Some(newest.id_new())).then_some(tip)
-}
-
-/// Whether git logs the updates of the remotes' branches in the
-/// repository: unless `core.logAllRefUpdates` is false, or is not set in
-/// a bare repository.
-fn logs_remote_refs(repo: &Repository) -> bool {
-    match repo.config().ok().and_then(|config| {
-        config
-            .get_string("core.logAllRefUpdates")
-            .ok()
-            .map(|value| value.to_ascii_lowercase())
-    }) {
-        Some(value) => !matches!(value.as_str(), "false" | "no" | "off" | "0"),
-        None => !repo.is_bare(),
+    let mut lines = object.data().split(|byte| *byte == b'\n').skip(1);
+    let mut parents = Vec::new();
+    let mut line = lines.next()?;
+    while let Some(parent) = line.strip_prefix(b"parent ") {
+        parents.push(git2::Oid::from_str(std::str::from_utf8(parent).ok()?).ok()?);
+        line = lines.next()?;
     }
+    let date = std::iter::once(line)
+        .chain(lines)
+        .take_while(|line| !line.is_empty())
+        .find(|line| line.starts_with(b"committer "))
+        .and_then(|line| {
+            let mut words = line.rsplit(|byte| *byte == b' ');
+            std::str::from_utf8(words.nth(1)?).ok()?.parse().ok()
+        });
+    Some((date.unwrap_or(0), parents))
 }
 
-/// Whether `commit` is `start` or comes after it, which anchors what the
-/// followed remote's default branch says to the work the run began at.
-fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid) -> bool {
-    commit == start || repo.graph_descendant_of(commit, start).unwrap_or(false)
+/// The commits both `one` and `other` are or come after, without most of
+/// those that come before another of them. `other` is among them exactly
+/// where it is `one` or comes before it, whatever dates the commits carry:
+/// the newest are read first, which only says how soon the walk ends. It
+/// goes by [`date_and_parents`] alone, and history ends at a commit that is
+/// not here.
+fn shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Vec<git2::Oid> {
+    let Ok(odb) = repo.odb() else {
+        return Vec::new();
+    };
+    let mut met: HashMap<git2::Oid, Met> = HashMap::new();
+    let mut waiting = std::collections::BinaryHeap::new();
+    // How many of those waiting do not come before one found.
+    let mut open = 0usize;
+    let mut found = Vec::new();
+    let mut to_mark = vec![(one, ONE), (other, OTHER)];
+    loop {
+        for (commit, marks) in to_mark.drain(..) {
+            let at = met.entry(commit).or_insert_with(|| {
+                let (date, parents) = date_and_parents(&odb, commit).unwrap_or((i64::MIN, vec![]));
+                Met {
+                    marks: 0,
+                    waits: false,
+                    date,
+                    parents,
+                }
+            });
+            let before = at.marks;
+            at.marks |= marks;
+            if at.marks == before {
+                continue;
+            }
+            let was_open = at.waits && before & OLDER == 0;
+            let is_open = at.marks & OLDER == 0;
+            open = open + usize::from(is_open) - usize::from(was_open);
+            if !at.waits {
+                at.waits = true;
+                waiting.push((at.date, commit));
+            }
+        }
+        if open == 0 {
+            break;
+        }
+        let Some((_, commit)) = waiting.pop() else {
+            break;
+        };
+        let Some(at) = met.get_mut(&commit) else {
+            break;
+        };
+        at.waits = false;
+        let mut marks = at.marks;
+        if marks & OLDER == 0 {
+            open -= 1;
+            if marks == ONE | OTHER {
+                found.push(commit);
+                marks |= OLDER;
+            }
+        }
+        to_mark.extend(at.parents.iter().map(|parent| (*parent, marks)));
+    }
+    found.retain(|commit| met.get(commit).is_some_and(|at| at.marks & OLDER == 0));
+    found
+}
+
+/// Whether `commit` is `start` or comes after it, by the commits' own
+/// objects and nothing else in the repository; see [`shared`].
+pub(crate) fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid) -> bool {
+    commit == start || shared(repo, commit, start).contains(&start)
+}
+
+/// The newest commit both are or come after, by the commits' own objects
+/// and nothing else in the repository; see [`shared`]. None where they
+/// share no history that is here.
+fn newest_shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Option<git2::Oid> {
+    let found = shared(repo, one, other);
+    found.iter().copied().find(|commit| {
+        let before_another = found
+            .iter()
+            .any(|later| later != commit && from_start(repo, *later, *commit));
+        !before_another && repo.odb().is_ok_and(|odb| odb.exists(*commit))
+    })
 }
 
 /// Whether all of the folder's work is in the default branch of the
-/// remote it follows, as a fetch, a pull or a clone last set it, where
-/// [`moved_base`] reads it and [`fetched_tip`] says it was not moved by
-/// hand. That branch is `start`, the commit the folder's work began at,
-/// or comes after it, and the folder's tree, as [`tree_hash`] gives it, is
-/// its commit's, with nothing uncommitted, and is that branch's, or that
-/// commit is the branch's or comes before it. False where there is no
-/// such branch, no start, or either cannot be read.
-pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
+/// remote its run follows, whose newest commit known there is `tip`; see
+/// [`crate::default_branch`]. That branch is `start`, the commit the
+/// folder's work began at, or comes after it, and the folder's tree, as
+/// [`tree_hash`] gives it, is its commit's, with nothing uncommitted, and
+/// is that branch's, or that commit is the branch's or comes before it.
+/// False where there is no such branch, no start, or either cannot be read.
+pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> bool {
     (|| -> Option<bool> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
-        let tip = fetched_tip(&repo)?;
+        let tip = git2::Oid::from_str(tip?).ok()?;
         if !from_start(&repo, tip, start) {
             return Some(false);
         }
@@ -2095,20 +2183,16 @@ pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
         if head.tree_id().to_string() != tree {
             return Some(false);
         }
-        Some(
-            tip.tree_id() == head.tree_id()
-                || head.id() == tip.id()
-                || repo.graph_descendant_of(tip.id(), head.id()).ok()?,
-        )
+        Some(tip.tree_id() == head.tree_id() || from_start(&repo, tip.id(), head.id()))
     })()
     .unwrap_or(false)
 }
 
 /// The tree `tree` with each file it changed since the commit `base` set
 /// back to what `base` has where its contents and mode are already those
-/// on the default branch of the remote the folder follows, as a fetch, a
-/// pull or a clone last set it, where [`fetched_tip`] says it was not
-/// moved by hand, so a change measured to it leaves those files out. A
+/// on the default branch of the remote its run follows, at `tip`, the
+/// newest commit known there, so a change measured to it leaves those
+/// files out; see [`crate::default_branch`]. A
 /// file taken away counts as already there where that branch has none.
 /// That branch counts only where it is `start`, the commit the folder's
 /// work began at, or comes after it, so a file put back to what it was
@@ -2118,12 +2202,13 @@ pub fn without_landed(
     dir: &Path,
     base: Option<&str>,
     start: Option<&str>,
+    tip: Option<&str>,
     tree: &str,
 ) -> Result<String, String> {
     let landed = (|| -> Option<String> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
-        let tip = fetched_tip(&repo)?;
+        let tip = git2::Oid::from_str(tip?).ok()?;
         if !from_start(&repo, tip, start) {
             return None;
         }
@@ -2203,25 +2288,21 @@ pub fn branch(dir: &Path) -> Option<String> {
 
 /// The commit the change in the folder counts from, given the one it
 /// began at: the newest commit the folder's branch shares with the default
-/// branch of the remote it follows, as the folder last fetched it, when
-/// that commit is the one it began at or comes after it, so a rebase on
-/// that branch moves it there; otherwise the one it began at. One remote
-/// is followed and no other: the one `remote.pushDefault` names, else
-/// `origin`, and only when its address is not a path, since a fetch from
-/// a repository at a path takes whatever branch is checked out there for
-/// the default one. The remote's
-/// default branch is the one its `HEAD` names, or else its `main` or
-/// `master`. The folder's own branches, local `main` among them, never move
-/// it, so committing work or merging it into a local branch does not take
-/// it out of the change.
-pub fn moved_base(dir: &Path, start: Option<&str>) -> Option<String> {
+/// branch of the remote its run follows, at `tip`, the newest commit known
+/// there, when that commit is the one it began at or comes after it, so a
+/// rebase on that branch moves it there; otherwise the one it began at. See
+/// [`crate::default_branch`] for how that commit is known. The folder's own
+/// branches, local `main` among them, and its remote-tracking ones never
+/// move it, so committing work or merging it into a local branch does not
+/// take it out of the change.
+pub fn moved_base(dir: &Path, start: Option<&str>, tip: Option<&str>) -> Option<String> {
     let start_text = start?;
     let moved = (|| -> Option<String> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start_text).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?.id();
-        let tip = followed_tip(&repo)?;
-        let base = repo.merge_base(head, tip).ok()?;
+        let tip = git2::Oid::from_str(tip?).ok()?;
+        let base = newest_shared(&repo, head, tip)?;
         from_start(&repo, base, start).then(|| base.to_string())
     })();
     Some(moved.unwrap_or_else(|| start_text.to_string()))
@@ -4152,11 +4233,144 @@ mod tests {
         (dir, start)
     }
 
+    /// The base with the default branch taken as it is here.
+    fn moved_base(dir: &Path, start: Option<&str>) -> Option<String> {
+        let tip = followed_ref(&open(dir).unwrap()).map(|(.., tip)| tip.to_string());
+        super::moved_base(dir, start, tip.as_deref())
+    }
+
+    /// Whether the folder is merged, with the default branch as a run that
+    /// began at `start` knows it, the repository standing in for its own
+    /// remote.
+    fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
+        git(
+            dir,
+            &[
+                "config",
+                crate::default_branch::STANDS_IN,
+                &dir.to_string_lossy(),
+            ],
+        );
+        let mut followed = crate::default_branch::recorded(dir).unwrap();
+        if let Some(start) = start {
+            followed.tip = start.to_string();
+        }
+        let run = crate::run::Run {
+            lead: "lead".into(),
+            team: crate::team::shipped().remove(0),
+            folder: dir.to_path_buf(),
+            base: start.map(str::to_string),
+            at: crate::notes::now(),
+            followed: Some(followed),
+            landed: None,
+            pushed: None,
+        };
+        let known = crate::default_branch::read(&run, &[], crate::default_branch::Patience::Answer);
+        super::merged(dir, tree, start, known.tip.as_deref())
+    }
+
     /// A commit on the work with one file more, by its id.
     fn more(dir: &Path, name: &str) -> String {
         write(dir, name, "x\n");
         commit(dir);
         head(dir).unwrap()
+    }
+
+    #[test]
+    fn no_file_there_as_history_is_read_gives_a_commit_other_parents() {
+        let (dir, start) = followed("history-forged");
+        let theirs = commit_on(&dir, &start, &[("theirs.txt", "x\n")]);
+        git(&dir, &["checkout", "-q", "work"]);
+        let work = more(&dir, "work.txt");
+        let tree = tree_hash(&dir).unwrap();
+        let [first, tip, head] = [&start, &theirs, &work].map(|c| git2::Oid::from_str(c).unwrap());
+        // The default branch after the work, which begins anew.
+        let forged = format!("{theirs} {work}\n{work}\n");
+        let stays = |repo: &Repository, how: &str| {
+            assert!(!from_start(repo, tip, head), "{how}");
+            assert!(from_start(repo, tip, first), "{how}");
+            assert!(
+                !super::merged(&dir, &tree, Some(&start), Some(&theirs)),
+                "{how}"
+            );
+            let base = super::moved_base(&dir, Some(&start), Some(&theirs));
+            assert_eq!(base.as_deref(), Some(start.as_str()), "{how}");
+            let base = merge_base(&dir, &theirs, &work);
+            assert_eq!(base.as_deref(), Some(start.as_str()), "{how}");
+        };
+        for name in ["info/grafts", "shallow"] {
+            let file = dir.join(".git").join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, &forged).unwrap();
+            let repo = open(&dir).unwrap();
+            assert!(
+                repo.graph_descendant_of(tip, head).unwrap(),
+                "libgit2 takes {name} at its word"
+            );
+            stays(&repo, name);
+            std::fs::remove_file(&file).unwrap();
+            stays(&repo, "a repository opened while it was there");
+        }
+        git(&dir, &["replace", "--graft", &theirs, &work]);
+        stays(&open(&dir).unwrap(), "refs/replace");
+    }
+
+    #[test]
+    fn history_is_read_right_whatever_dates_its_commits_carry() {
+        let dir = repo("history-dates");
+        let repo = open(&dir).unwrap();
+        let tree = repo.treebuilder(None).unwrap().write().unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let mut seed = 7u64;
+        let mut any = |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        // Each commit, with itself and all that come before it by place.
+        let mut commits: Vec<(git2::Oid, std::collections::BTreeSet<usize>)> = Vec::new();
+        for n in 0..48usize {
+            let parents: std::collections::BTreeSet<usize> = match n {
+                0 => Default::default(),
+                _ => (0..any(3) + usize::from(n % 9 != 0))
+                    .map(|_| n - 1 - any(n.min(6)))
+                    .collect(),
+            };
+            let when = git2::Time::new(1_000_000 + any(40) as i64, 0);
+            let by = git2::Signature::new("T", "t@example.com", &when).unwrap();
+            let found: Vec<_> = parents
+                .iter()
+                .map(|p| repo.find_commit(commits[*p].0).unwrap())
+                .collect();
+            let found: Vec<_> = found.iter().collect();
+            let id = repo
+                .commit(None, &by, &by, &format!("{n}\n\nparent x"), &tree, &found)
+                .unwrap();
+            let mut before: std::collections::BTreeSet<usize> =
+                parents.iter().flat_map(|p| commits[*p].1.clone()).collect();
+            before.insert(n);
+            commits.push((id, before));
+        }
+        for (one, (id, before)) in commits.iter().enumerate() {
+            for (other, (other_id, other_before)) in commits.iter().enumerate() {
+                assert_eq!(
+                    from_start(&repo, *id, *other_id),
+                    before.contains(&other),
+                    "{one} from {other}"
+                );
+                let both: Vec<usize> = before.intersection(other_before).copied().collect();
+                let best: Vec<git2::Oid> = both
+                    .iter()
+                    .filter(|c| !both.iter().any(|l| l != *c && commits[*l].1.contains(c)))
+                    .map(|c| commits[*c].0)
+                    .collect();
+                match newest_shared(&repo, *id, *other_id) {
+                    Some(found) => assert!(best.contains(&found), "{one} and {other}"),
+                    None => assert!(best.is_empty(), "{one} and {other}"),
+                }
+            }
+        }
     }
 
     #[test]
@@ -4340,7 +4554,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_is_merged_only_into_a_default_branch_a_fetch_set() {
+    fn a_folder_is_merged_only_into_a_default_branch_the_remote_has() {
         let (dir, start) = followed("merged-fetched");
         let work = more(&dir, "work.txt");
         let tree = tree_hash(&dir).unwrap();
@@ -4385,8 +4599,14 @@ mod tests {
         git(&dir, &["update-ref", "refs/remotes/origin/main", &work]);
         assert!(
             !merged(&dir, &tree, Some(&start)),
-            "moved by hand back onto the work"
+            "a record with a gap does not say how the branch got there"
         );
+
+        let (dir, start) = followed("merged-later");
+        let work = more(&dir, "work.txt");
+        let tree = tree_hash(&dir).unwrap();
+        let later = commit_on(&dir, &work, &[("later.txt", "x\n")]);
+        git(&dir, &["checkout", "-q", "work"]);
         git(&dir, &["branch", "-f", "main", &later]);
         fetched_from_itself(&dir);
         assert!(merged(&dir, &tree, Some(&start)));

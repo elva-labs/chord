@@ -2799,7 +2799,7 @@ fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
     let Some(token) = session else {
         return Vec::new();
     };
-    let Ok(Some(state)) = crate::run::state_of(home, token) else {
+    let Ok(Some(state)) = crate::run::state_of_at_once(home, token) else {
         return Vec::new();
     };
     let mut listed = Vec::new();
@@ -3381,9 +3381,8 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
     if let Some(held) = state.uncommitted_held() {
         lines.push(held);
     }
-    if let Some(commits) = state.commits_held() {
-        lines.push(commits);
-    }
+    lines.extend(state.landed_held());
+    lines.extend(state.commits_held());
     for gate in &state.gates {
         lines.push(gate_line(gate));
         if gate.folders.len() > 1 {
@@ -6433,6 +6432,14 @@ mod tests {
                 .output()
                 .expect("git should be installed");
         }
+        let stands_in = folder.to_string_lossy();
+        for args in [
+            &["remote", "add", "origin", "https://example.invalid/p.git"][..],
+            &["config", crate::default_branch::STANDS_IN, &stands_in],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            git_in(&folder, args);
+        }
         crate::run::test_begin(&home, "lead", team, &folder).unwrap();
         crate::run::join(
             &home,
@@ -7115,8 +7122,6 @@ mod tests {
         let git = |args: &[&str]| git_in(&folder, args);
         git(&["config", "user.email", "test@example.com"]);
         git(&["config", "user.name", "Test"]);
-        git(&["remote", "add", "origin", "https://example.invalid/p.git"]);
-        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(&["checkout", "-q", "-b", "work"]);
         std::fs::write(folder.join("list.txt"), LINES.replace("g\n", "G\n")).unwrap();
         std::fs::write(folder.join("logo.png"), b"\x89PNG\0approved\0").unwrap();
