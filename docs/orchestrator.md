@@ -393,9 +393,11 @@ as a stopped one does. Claude Code says what it leaves running in the
 background, in a terminal through its stop hook and in Chord through its
 events, so a session of it waiting on a command it started is not put away
 until a turn ends with nothing left running. A session in Chord that ended
-its turn with a wake-up of its own set, or a timed prompt it never deleted,
-is not put away either; its starter is told it waits on that wake-up. A
-terminal session's wake-ups are not heard of. Codex and Antigravity CLI say
+its turn with a wake-up of its own set and not stopped, or with a timed
+prompt pending, is not put away either: a recurring one it made and never
+deleted, or one that fires once and has not come due; a call that failed
+sets nothing. Its starter is told it waits on that wake-up. A terminal
+session's wake-ups are not heard of. Codex and Antigravity CLI say
 nothing of work left in the background, and a session of theirs is put
 away on the rest alone. Anything that breaks it, the session at work again,
 the user selecting it or marking it unread, starts the five minutes over,

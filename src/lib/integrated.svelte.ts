@@ -2671,23 +2671,77 @@ const WARM_STANDS = 30_000;
 const warmAt = new Map<string, number>();
 
 /** Whether the run has a wake-up of its own pending, which a stop would
-    end: one its last turn scheduled, or a timed prompt no deletion
-    followed. */
-export function wakeUpPending(conversation: Conversation): boolean {
+    end: one its last turn scheduled and did not stop again, or a timed
+    prompt that took, no deletion followed, and, where it fires once, has
+    not come due. */
+export function wakeUpPending(conversation: Conversation, now = Date.now()): boolean {
   const said = conversation.entries.flatMap((entry) => (entry.kind === "agent" ? [entry] : []));
   const last = said.at(-1)?.turn;
-  let timed = 0;
+  const timed: { result: string; once: boolean; due: number | null }[] = [];
+  let woken = false;
   for (const entry of said)
     for (const part of entry.parts) {
-      if (part.kind !== "tool") continue;
-      if (part.name === "CronCreate") timed += 1;
-      else if (part.name === "CronDelete") timed = Math.max(0, timed - 1);
-      else if (part.name === "ScheduleWakeup" && entry.turn === last) {
-        const input = part.input as { stop?: unknown } | null;
-        if (input?.stop !== true) return true;
-      }
+      if (part.kind !== "tool" || part.error) continue;
+      const input = (part.input ?? {}) as { cron?: unknown; recurring?: unknown; id?: unknown; stop?: unknown };
+      if (part.name === "CronCreate") {
+        const once = input.recurring === false;
+        timed.push({
+          result: part.result ?? "",
+          once,
+          due: once && typeof input.cron === "string" ? cronNext(input.cron, part.at) : null,
+        });
+      } else if (part.name === "CronDelete") {
+        const named = typeof input.id === "string" && input.id !== "" ? timed.findIndex((job) => job.result.includes(input.id as string)) : -1;
+        timed.splice(named === -1 ? 0 : named, 1);
+      } else if (part.name === "ScheduleWakeup" && entry.turn === last) woken = input.stop !== true;
     }
-  return timed > 0;
+  return woken || timed.some((job) => !job.once || (job.due !== null && job.due > now));
+}
+
+/** The first minute after `after` that a five-field cron expression, in
+    local time, matches, within a year; null where none does or it does
+    not read. */
+export function cronNext(cron: string, after: number): number | null {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const spans: [number, number][] = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
+  const sets = fields.map((field, at) => cronField(field, ...spans[at]));
+  if (sets.some((set) => set === null)) return null;
+  const [minutes, hours, days, months, weekdays] = sets as Set<number>[];
+  if (weekdays.has(7)) weekdays.add(0);
+  const anyDay = fields[2] === "*";
+  const anyWeekday = fields[4] === "*";
+  const start = new Date(after);
+  start.setSeconds(0, 0);
+  for (let day = 0; day <= 366; day++) {
+    const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + day);
+    if (!months.has(date.getMonth() + 1)) continue;
+    const byDay = days.has(date.getDate());
+    const byWeekday = weekdays.has(date.getDay());
+    if (!(anyDay && anyWeekday ? true : anyDay ? byWeekday : anyWeekday ? byDay : byDay || byWeekday)) continue;
+    for (const hour of [...hours].sort((a, b) => a - b))
+      for (const minute of [...minutes].sort((a, b) => a - b)) {
+        const at = new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour, minute).getTime();
+        if (at > after) return at;
+      }
+  }
+  return null;
+}
+
+/** The values one cron field names between `low` and `high`, or null
+    where it does not read. */
+function cronField(field: string, low: number, high: number): Set<number> | null {
+  const values = new Set<number>();
+  for (const piece of field.split(",")) {
+    const match = /^(\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(piece);
+    if (match === null) return null;
+    const from = match[1] === "*" ? low : Number(match[2]);
+    const to = match[1] === "*" ? high : match[3] !== undefined ? Number(match[3]) : match[4] !== undefined ? high : from;
+    const step = match[4] !== undefined ? Number(match[4]) : 1;
+    if (from < low || to > high || from > to || step < 1) return null;
+    for (let value = from; value <= to; value += step) values.add(value);
+  }
+  return values;
 }
 
 /** When the run's last turn ended, or null where none has. A turn of

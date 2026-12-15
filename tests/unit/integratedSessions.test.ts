@@ -895,16 +895,9 @@ describe("a row at rest whose conversation went cold and large", () => {
   it("leaves a run with a wake-up of its own pending", async () => {
     judging();
     const { key, handle } = await large();
-    fake.emit(handle, { type: "turnStarted", messages: [] });
-    fake.emit(handle, { type: "toolStarted", call: "w-1", parent: null, name: "ScheduleWakeup", kind: "other" });
-    fake.emit(handle, {
-      type: "turnEnded",
-      outcome: "done",
-      error: null,
-      totalCostUsd: null,
-      durationMs: 1,
-      usage: null,
-    });
+    fake.startTurn(handle);
+    fake.tool(handle, "ScheduleWakeup", { delaySeconds: 600, prompt: "again" }, "scheduled");
+    fake.endTurn(handle);
     await settled();
     expect(await goOnIfCold(key, Date.now() + 3_600_000, true)).toBe(false);
     expect(linkFor(key).restarting).toBe(false);
