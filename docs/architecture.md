@@ -16,13 +16,28 @@ of the agent's tools, where a connection to another machine stands).
 Tests install a fake behind that seam and drive the real frontend without
 Tauri, which is how the browser tier works.
 
-The Rust side is two crates. The **core** has no window attached: ptys, git,
+The Rust side is three crates. The **core** has no window attached: ptys, git,
 the watcher, file reads and writes, the transcript indexes, the hooks, the
 session log and the plugin processes, with an event sink and a per-pty output
 that whoever holds the core provides. The **app** is the window: thin Tauri
 commands over one core object, the native menu, the window chrome, and the
 routing that sends a command to the core here or to the same core on another
 machine.
+
+The **link** is what any device of the user's Chord account needs to be one,
+and nothing of the desktop: the account's cryptography, its keys held in the
+platform's keychain, signing in, the account's devices and the keys they
+are added and replaced with, the relay's frames and its connection to the
+broker, and the messages of the protocol a window speaks to a core over it.
+The core builds on it and gives it to the rest of the code under the same
+names, so the core's hosting, sync and terminals use it as they would their
+own. A phone app builds on the link alone. It has no git, ptys, file
+watching or databases, on any platform, which CI checks along with builds
+for Android and iOS. The account's files, its lock and the log of token
+refreshes, go in a folder its caller names: the app's folder in the user's
+home on the desktop, the app's own data folder on a phone. Nothing in it
+initialises the platform when it loads; on Android the app gives the
+keychain and the trust store its context before the first call.
 
 The git the core runs, for projects and for plugins, always works on the
 repository in the folder it is run in. It clears the variables that name a

@@ -42,9 +42,9 @@ their own kind of machine, which the hooks and the agents' tools run. The
 daemons for other machines are attached beside the bundles.
 
 1. Set the version in `package.json`, `tauri.conf.json` and the Cargo
-   manifests of the app and the core, let the lock files follow, add the
-   release's row to the core's table of releases and the protocol each
-   speaks, and commit. The core's tests fail until the row is there.
+   manifests of the app, the core and the link, let the lock files follow,
+   add the release's row to the core's table of releases and the protocol
+   each speaks, and commit. The core's tests fail until the row is there.
 2. Tag it: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The release workflow builds the daemons, then the bundles on all four
    targets, and opens a draft release for the tag with everything attached.
