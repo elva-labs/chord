@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { ContinueWaitingRun, ElsewhereSession, WorkState } from "$lib/core";
+import type { AccountOverview, ContinueWaitingRun, ElsewhereSession, ProjectInfo, WorkState } from "$lib/core";
+import { chordAccount } from "$lib/chordAccount.svelte";
 import { continuing, resetWaiting } from "$lib/continuing.svelte";
 import {
   agoWords,
@@ -23,7 +24,7 @@ import {
   workAsOf,
   workLines,
 } from "$lib/elsewhere.svelte";
-import { sessions } from "$lib/sessions.svelte";
+import { sessions, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 const NOW = Date.UTC(2026, 11, 6, 12, 0, 0);
@@ -571,5 +572,69 @@ describe("the card of another machine's session", () => {
     ]);
     expect(newerWorkTip(stale)).toContain("slept or quit during a turn");
     expect(newerWorkTip(stale)).toContain("have not reached the account");
+  });
+});
+
+describe("which of another machine's sessions this window holds", () => {
+  const CHORD = "/u/sam/chord";
+  const IDENTITY = { remote: "github.com/elva-labs/chord", subpath: null };
+  /** The same project opened on the other machine through the relay. */
+  const THERE = "chord://d2/u/sam/chord";
+
+  function row(token: string, project: string, status: Session["status"]): Session {
+    return { key: `k-${token}`, token, project, status } as Session;
+  }
+
+  const listed = () => elsewhereFor(CHORD).map((one) => one.token);
+
+  const before = chordAccount.overview;
+
+  afterEach(() => {
+    chordAccount.overview = before;
+    sessions.all = [];
+    workspace.open = [];
+  });
+
+  function signedIn() {
+    chordAccount.overview = {
+      ...before,
+      signedIn: true,
+      keys: "held",
+      switches: { ...before.switches, sessions: true },
+      projects: [{ id: "p1", identity: IDENTITY, sync: true } as AccountOverview["projects"][number]],
+      elsewhere: [one({ token: "a" }), one({ token: "b" }), one({ token: "c" })],
+    };
+    workspace.open = [{ path: CHORD, name: "chord", repository: CHORD, isGit: true, identity: IDENTITY } as ProjectInfo];
+  }
+
+  it("keeps listing the other machine's sessions while that machine's project is open here but not live", () => {
+    signedIn();
+    // The other machine lets this one open it: its project reconnects and
+    // brings its sessions back as rows, none of them running here.
+    sessions.all = [row("a", THERE, "dormant"), row("b", THERE, "exited")];
+    expect(listed()).toEqual(["a", "b", "c"]);
+  });
+
+  it("leaves out a session of the other machine only while it is live in this window", () => {
+    signedIn();
+    sessions.all = [row("a", THERE, "running"), row("b", THERE, "dormant")];
+    expect(listed()).toEqual(["b", "c"]);
+  });
+
+  it("leaves the other machine's own rows out of the fold of its project opened here through the relay", () => {
+    signedIn();
+    workspace.open = [
+      ...workspace.open,
+      { path: THERE, name: "chord", repository: THERE, isGit: true, identity: IDENTITY } as ProjectInfo,
+    ];
+    sessions.all = [row("a", THERE, "dormant")];
+    expect(elsewhereFor(THERE).map((one) => one.token)).toEqual(["b", "c"]);
+    expect(listed()).toEqual(["a", "b", "c"]);
+  });
+
+  it("leaves out a session continued here, live or not", () => {
+    signedIn();
+    sessions.all = [row("a", CHORD, "exited"), row("b", CHORD, "running")];
+    expect(listed()).toEqual(["c"]);
   });
 });

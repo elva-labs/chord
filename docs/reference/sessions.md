@@ -3018,7 +3018,9 @@ shows in its project under On other machines. Selecting it shows its card:
 the machine, the agent and its account, when it last ran, its notes and how
 its work stands there. Sessions of Claude Code, Codex and Antigravity CLI
 can be continued. For any other the card says it cannot carry the
-conversation and offers to go on from its notes instead.
+conversation and offers to go on from its notes instead. It stays listed
+while that machine's project is open here through the relay, and leaves the
+list once it was continued here or while it runs live in this window.
 
 Antigravity CLI keeps a conversation bound to the folder it was started
 in, and runs its commands there wherever it is resumed. So its session is
