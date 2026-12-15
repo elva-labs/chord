@@ -163,8 +163,9 @@ fn watch_limit() -> Option<usize> {
 struct Shown {
     given: Mutex<Vec<PathBuf>>,
     known: Mutex<HashSet<PathBuf>>,
-    /// The directories watched for them outside the tree, as given and
-    /// resolved: a change in one of those is not the tree moving.
+    /// The directories outside the tree watched for them, now or earlier
+    /// under the same watcher, as given and resolved: a change in one of
+    /// those is not the tree moving.
     outside: Mutex<HashSet<PathBuf>>,
 }
 
@@ -179,17 +180,12 @@ impl Shown {
         *self.given.lock().expect("shown lock") = files.to_vec();
     }
 
-    fn set_outside(&self, dirs: &HashSet<PathBuf>) {
-        let mut outside = HashSet::new();
-        for dir in dirs {
-            outside.insert(dir.clone());
-            outside.insert(real(dir));
-        }
-        *self.outside.lock().expect("shown lock") = outside;
+    fn set_outside(&self, dirs: HashSet<PathBuf>) {
+        *self.outside.lock().expect("shown lock") = dirs;
     }
 
-    /// Whether every path of an event is in a directory watched only for
-    /// a shown file, outside the tree.
+    /// Whether every path of an event is, or is in, one of the `outside`
+    /// directories.
     fn only_outside(&self, event: &notify::Result<Event>) -> bool {
         let Ok(event) = event else { return false };
         let outside = self.outside.lock().expect("shown lock");
@@ -197,9 +193,10 @@ impl Shown {
             return false;
         }
         event.paths.iter().all(|path| {
-            path.parent()
-                .map(|dir| outside.contains(dir) || outside.contains(&real(dir)))
-                .unwrap_or(false)
+            outside.contains(path)
+                || path
+                    .parent()
+                    .is_some_and(|dir| outside.contains(dir) || outside.contains(&real(dir)))
         })
     }
 
@@ -471,6 +468,7 @@ fn attach_extra(active: &mut Active, also: Option<PathBuf>) {
         .watch(&extra, RecursiveMode::NonRecursive)
         .is_ok()
     {
+        registry.extra = Some(extra.clone());
         active.extra = Some(extra);
     }
 }
@@ -501,6 +499,11 @@ struct Registry {
     sender: Sender<notify::Result<Event>>,
     /// The directories watched for the shown files.
     dirs: HashSet<PathBuf>,
+    /// Every directory outside the tree this watcher has watched for a
+    /// shown file, as given and resolved.
+    outside: HashSet<PathBuf>,
+    /// The hook's file, once it is watched.
+    extra: Option<PathBuf>,
     /// The global excludes file, as configured and resolved, and the
     /// directory it is in, watched so the file is seen when it is made.
     global: Option<(PathBuf, PathBuf)>,
@@ -536,6 +539,8 @@ impl Registry {
             told: None,
             sender,
             dirs: HashSet::new(),
+            outside: HashSet::new(),
+            extra: None,
             global: None,
             global_dir: None,
             global_watched: false,
@@ -729,6 +734,9 @@ impl Registry {
             })
             .map(Path::to_path_buf)
             .collect();
+        // Told before the watches change, so that no event of a new watch
+        // is judged without it.
+        self.tell_outside(shown, &root, &wanted);
         for gone in self.dirs.difference(&wanted) {
             if !self.folders.contains(gone) && self.global_dir.as_ref() != Some(gone) {
                 let _ = self.watcher.unwatch(gone);
@@ -739,13 +747,35 @@ impl Registry {
                 let _ = self.watcher.watch(new, RecursiveMode::NonRecursive);
             }
         }
-        let outside: HashSet<PathBuf> = wanted
-            .iter()
-            .filter(|dir| !real(dir).starts_with(&root))
-            .cloned()
-            .collect();
-        shown.set_outside(&outside);
         self.dirs = wanted;
+    }
+
+    /// Tells `shown` which directories outside the tree are not the tree
+    /// moving: those of the `wanted` ones, and those watched earlier. An
+    /// event of an ended watch may still wait to be read, so a directory
+    /// stays among them after it is let go, unless the tree's own watches
+    /// need what happens in it.
+    fn tell_outside(&mut self, shown: &Shown, root: &Path, wanted: &HashSet<PathBuf>) {
+        let now: HashSet<PathBuf> = wanted
+            .iter()
+            .flat_map(|dir| [dir.clone(), real(dir)])
+            .filter(|dir| !real(dir).starts_with(root))
+            .collect();
+        self.outside.extend(now.iter().cloned());
+        let own: HashSet<PathBuf> = outside_git_dirs(&self.root)
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(self.global_dir.as_deref())
+            .chain(self.extra.as_deref().and_then(Path::parent))
+            .map(real)
+            .collect();
+        shown.set_outside(
+            self.outside
+                .iter()
+                .filter(|dir| now.contains(*dir) || !own.contains(&real(dir)))
+                .cloned()
+                .collect(),
+        );
     }
 }
 
@@ -1844,6 +1874,42 @@ mod tests {
         assert!(!shown.only_outside(&event(&[dir.join("target/b.md")])));
     }
 
+    // An event of an ended watch may be read after the watch ends.
+    #[test]
+    fn a_directory_let_go_is_still_not_the_tree_moving() {
+        let dir = repo_with_ignore("let-go");
+        let dir = real(&dir);
+        let elsewhere = Scratch::new("watch-let-go-elsewhere");
+        let draft = elsewhere.join("draft.md");
+        let late = event(std::slice::from_ref(&draft));
+        let shown = Shown::default();
+        let mut whole = registry(&dir, Mode::Whole, usize::MAX);
+        whole.attach_shown(&shown, std::slice::from_ref(&draft));
+        whole.attach_shown(&shown, &[]);
+        assert!(whole.dirs.is_empty());
+        assert!(shown.only_outside(&late));
+        assert!(shown.only_outside(&event(&[elsewhere.to_path_buf()])));
+        assert!(!shown.only_outside(&event(&[dir.join("a.txt")])));
+
+        // Another watcher starts over.
+        registry(&dir, Mode::Whole, usize::MAX).attach_shown(&shown, &[]);
+        assert!(!shown.only_outside(&late));
+    }
+
+    // What happens in a directory the tree's watches need is the tree's,
+    // once no file in it is shown.
+    #[test]
+    fn a_directory_the_tree_needs_is_the_trees_once_let_go() {
+        let (_dir, tree) = repo_with_worktree("let-go-own");
+        let tree = real(&tree);
+        let admin = real(&admin_dir(&tree).unwrap());
+        let shown = Shown::default();
+        let mut whole = registry(&tree, Mode::Whole, usize::MAX);
+        whole.attach_shown(&shown, &[admin.join("HEAD")]);
+        whole.attach_shown(&shown, &[]);
+        assert!(!shown.only_outside(&event(&[admin.join("index")])));
+    }
+
     use crate::events::testing::Recorder;
     use std::time::Instant;
 
@@ -1892,18 +1958,17 @@ mod tests {
         }
     }
 
-    /// Makes a new file in `dir`, shows it beside the others, writes it,
-    /// and waits for the sink to be told of it. A watcher reports what
-    /// happened in a directory in the order it happened, so by then
-    /// whatever happened in `dir` before has been told as well.
+    /// Shows a file not yet made in `dir` beside the others, makes it, and
+    /// waits for the sink to be told of it. Only the making can tell of it,
+    /// and a watcher reports what happened in a directory in the order it
+    /// happened, so by then whatever happened in `dir` before has been told
+    /// as well. `dir` is named by its real path, which is how the watcher
+    /// names the file.
     fn mark(watchers: &Watchers, recorder: &Recorder, shown: &mut Vec<PathBuf>, dir: &Path) {
         let mark = dir.join(format!("mark-{}", uuid::Uuid::new_v4().simple()));
-        // There before it is shown, so that it resolves to the path the
-        // watcher reports it by.
-        std::fs::write(&mark, "made").unwrap();
         shown.push(mark.clone());
         watch_shown(watchers, shown);
-        std::fs::write(&mark, "written").unwrap();
+        std::fs::write(&mark, "made").unwrap();
         until_told(recorder, &mark);
     }
 
@@ -1913,9 +1978,10 @@ mod tests {
     fn a_change_to_a_shown_file_is_emitted_wherever_it_is() {
         let dir = repo_with_ignore("shown-change");
         let elsewhere = Scratch::new("watch-shown-change-elsewhere");
+        let elsewhere = real(&elsewhere);
         let outside = elsewhere.join("draft.md");
         std::fs::write(&outside, "one\n").unwrap();
-        let target = dir.join("target");
+        let target = real(&dir).join("target");
         std::fs::create_dir_all(&target).unwrap();
         let ignored = target.join("shot.png");
         std::fs::write(&ignored, "x").unwrap();
@@ -1980,23 +2046,15 @@ mod tests {
             .is_empty());
         drop(current);
 
-        // And the system agrees, where a watch ends at once: with only
-        // marks under the tree shown, a write to the draft is no news at
-        // all, the tree's least of all. The first mark is told after
-        // whatever was still on its way from the directory let go; Windows
-        // ends a watch in its own time, so there the set above is the check.
+        // And the system's watcher holds no watch on it, so asking it to end
+        // one fails. Windows' watcher accepts any such request.
         #[cfg(not(windows))]
         {
-            let mut inside = Vec::new();
-            mark(&watchers, &recorder, &mut inside, &target);
-            recorder.events.lock().unwrap().clear();
-            std::fs::write(&outside, "four\n").unwrap();
-            mark(&watchers, &recorder, &mut inside, &target);
-            let seen = recorder.events.lock().unwrap().clone();
+            let current = watchers.current.lock().unwrap();
+            let mut registry = current.as_ref().unwrap().registry.lock().unwrap();
             assert!(
-                told_unmarked(&recorder).is_empty()
-                    && !seen.iter().any(|(name, _)| name == GIT_CHANGED),
-                "the draft's directory is let go, but the sink saw {seen:?}"
+                registry.watcher.unwatch(&elsewhere).is_err(),
+                "the draft's directory is still watched"
             );
         }
         unwatch(&watchers);
