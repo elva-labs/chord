@@ -123,6 +123,7 @@ struct Hosting {
     client: Machine,
     connection: Connection,
     status: Arc<Status>,
+    served: Arc<Served>,
 }
 
 /// Starts the runner once the client is connected, with the client's
@@ -137,6 +138,17 @@ fn hosting_with(
     removed: bool,
     restart: Option<Arc<dyn Fn() + Send + Sync>>,
     update: Option<super::UpdateHere>,
+) -> (Hosting, Handle) {
+    hosting_beside(removed, restart, update, None)
+}
+
+/// [`hosting_with`], beside a daemon whose disk holds the build `disk`
+/// reads.
+fn hosting_beside(
+    removed: bool,
+    restart: Option<Arc<dyn Fn() + Send + Sync>>,
+    update: Option<super::UpdateHere>,
+    disk: Option<crate::daemon::DiskVersion>,
 ) -> (Hosting, Handle) {
     let ask = ask(1);
     let host = machine(0x40, &ask);
@@ -171,6 +183,9 @@ fn hosting_with(
     let served = Served::new(core, hub, Duration::from_secs(60), None);
     let status = Arc::new(Status::default());
     served.host_over_relay(MACHINE, Arc::clone(&status));
+    if let Some(disk) = disk {
+        served.know_disk(disk);
+    }
 
     let scratch = Scratch::new("relay-host-run");
     let fake = FakeAccount {
@@ -183,7 +198,7 @@ fn hosting_with(
     };
     let handle = Runner {
         account: Arc::new(fake),
-        served,
+        served: Arc::clone(&served),
         status: Arc::clone(&status),
         removals: super::removals_path(&scratch),
         carriers: vec![Carrier::PlainTcp],
@@ -199,6 +214,7 @@ fn hosting_with(
         client,
         connection,
         status,
+        served,
     };
     let (_, header, _) = hosting.next_frame(|topic, header| {
         *topic
@@ -283,8 +299,20 @@ impl Hosting {
 
     /// [`Hosting::hello`] with `params`.
     fn hello_with(&self, session: &mut Session, params: Value) -> Value {
-        let hello = json!({ "id": 1, "method": "hello", "params": params }).to_string();
-        for frame in session.send(&outgoing(&hello), Instant::now()).unwrap() {
+        self.call(
+            session,
+            json!({ "id": 1, "method": "hello", "params": params }),
+        )
+    }
+
+    /// Sends `request` over `session` and reads lines until the answer
+    /// to it.
+    fn call(&self, session: &mut Session, request: Value) -> Value {
+        let id = request["id"].clone();
+        for frame in session
+            .send(&outgoing(&request.to_string()), Instant::now())
+            .unwrap()
+        {
             self.connection.publish(Some(self.host.id), frame).unwrap();
         }
         loop {
@@ -292,7 +320,7 @@ impl Hosting {
             let received = session.receive(&header, &body, Instant::now());
             for incoming in received.incoming {
                 let line: Value = serde_json::from_str(&incoming_line(incoming)).unwrap();
-                if line["id"] == 1 {
+                if line["id"] == id {
                     return line;
                 }
             }
@@ -357,6 +385,73 @@ fn a_hello_asking_for_an_update_is_answered_by_the_host_which_then_restarts() {
     restarts
         .recv_timeout(PATIENCE)
         .expect("a restart once answered");
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_daemon_with_a_newer_build_on_its_disk_says_so_over_the_relay_and_steps_aside_once_idle() {
+    let probed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let disk: crate::daemon::DiskVersion = {
+        let probed = Arc::clone(&probed);
+        Box::new(move || {
+            probed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some("999.0.0".to_string())
+        })
+    };
+    let (hosting, handle) = hosting_beside(false, None, None, Some(disk));
+    let mut session = hosting.opened(id(0x5e));
+
+    let answer = hosting.hello(&mut session);
+    assert!(answer["result"]["instance"].is_string(), "{answer}");
+    assert_eq!(answer["about"]["waiting"], "999.0.0", "{answer}");
+    assert_eq!(
+        answer["about"]["running"],
+        json!({ "integrated": 0, "ptys": 0 })
+    );
+    assert_eq!(probed.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // The desktop, counting nothing running there, asks it to step aside.
+    let retired = hosting.call(&mut session, json!({ "id": 2, "method": "daemon_retire" }));
+    assert_eq!(retired["result"], json!({ "retired": true }), "{retired}");
+    assert!(
+        hosting.served.ended_within(PATIENCE),
+        "the daemon ends, for its service to start the build on the disk"
+    );
+    assert_eq!(hosting.served.wait_quit(), crate::daemon::Quit::Asked);
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_hello_asking_for_a_restart_over_the_relay_restarts_the_daemon() {
+    let restarts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (restarted, heard) = mpsc::channel();
+    let restart: Arc<dyn Fn() + Send + Sync> = {
+        let restarts = Arc::clone(&restarts);
+        Arc::new(move || {
+            restarts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = restarted.send(());
+        })
+    };
+    let disk: crate::daemon::DiskVersion = Box::new(|| Some("999.0.0".to_string()));
+    let (hosting, handle) = hosting_beside(false, Some(restart), None, Some(disk));
+
+    // An opening without the restart restarts nothing.
+    let mut first = hosting.opened(id(0x5e));
+    let answer = hosting.hello(&mut first);
+    assert_eq!(answer["about"]["waiting"], "999.0.0", "{answer}");
+    assert_eq!(restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let mut second = hosting.opened(id(0x5f));
+    hosting.hello_with(
+        &mut second,
+        json!({ "protocol": [PROTOCOL_OLDEST, PROTOCOL], "restart": true }),
+    );
+    heard.recv_timeout(PATIENCE).expect("a restart");
+    assert_eq!(restarts.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     stop(handle);
     hosting.connection.disconnect();

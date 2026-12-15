@@ -53,7 +53,8 @@ use sha2::Digest;
 use crate::events::Sink;
 use crate::hub::{Closer, Hub};
 use crate::protocol::{Message, Request, PROTOCOL, PROTOCOL_OLDEST};
-pub use crate::served::{Quit, Served};
+use crate::served::Waiting;
+pub use crate::served::{DiskVersion, Quit, Served};
 use crate::Core;
 
 /// How long an integrated session not at work, a terminal at its prompt, or
@@ -716,6 +717,13 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
         Some(log.clone()),
     );
     served.set_service(service);
+    // Read at the start, while the path still names this build: the build
+    // on the disk is the one at the path the service starts, which for
+    // Homebrew's follows its upgrades.
+    match std::env::current_exe().and_then(std::fs::canonicalize) {
+        Ok(real) => served.know_disk(on_disk(crate::remote_service::service_exe(&real))),
+        Err(error) => eprintln!("no path to this program, so no update is seen waiting: {error}"),
+    }
     if let Some(host) = host {
         served.may_host(host);
     }
@@ -939,16 +947,32 @@ fn first_line(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
 /// Whether the running daemon is older than this build: one this build
 /// did not replace, since it runs something or knows no retiring.
 fn kept_older(place: &Place) -> bool {
-    Record::read(place).is_some_and(|record| older(&record.version, env!("CARGO_PKG_VERSION")))
+    Record::read(place)
+        .is_some_and(|record| newer_waits(&record.version, env!("CARGO_PKG_VERSION")))
 }
 
 /// `heard` with the answer to the hello `id` told that this build waits,
-/// where the daemon is older than it. Anything else is handed back as it
-/// came.
+/// where the daemon is older than it, and told that nothing waits where
+/// it is not: the front's build is the one a restart through it starts,
+/// so its word stands over the daemon's own. Anything else is handed back
+/// as it came.
 fn told_waiting(place: &Place, id: Option<u64>, heard: Vec<u8>) -> Vec<u8> {
-    if !kept_older(place) {
-        return heard;
-    }
+    let waiting = kept_older(place).then(|| Waiting {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        running: match ask(place, STATUS) {
+            Ok(Some(status)) => Some((
+                status["integrated"].as_u64().unwrap_or(0) as usize,
+                status["ptys"].as_u64().unwrap_or(0) as usize,
+            )),
+            _ => None,
+        },
+    });
+    told(id, heard, waiting.as_ref())
+}
+
+/// `heard` with the answer to the hello `id` told `waiting`, or with no
+/// `about.waiting` or `about.running` where it is None.
+fn told(id: Option<u64>, heard: Vec<u8>, waiting: Option<&Waiting>) -> Vec<u8> {
     let Some(end) = heard.iter().position(|&byte| byte == b'\n') else {
         return heard;
     };
@@ -958,23 +982,75 @@ fn told_waiting(place: &Place, id: Option<u64>, heard: Vec<u8>) -> Vec<u8> {
     if id.is_none() || answer["id"].as_u64() != id {
         return heard;
     }
-    let mut about = match answer.get("about") {
-        Some(Value::Object(about)) => Value::Object(about.clone()),
-        _ => json!({}),
-    };
-    about["waiting"] = json!(env!("CARGO_PKG_VERSION"));
-    if let Ok(Some(status)) = ask(place, STATUS) {
-        about["running"] = json!({
-            "integrated": status["integrated"].as_u64().unwrap_or(0),
-            "ptys": status["ptys"].as_u64().unwrap_or(0),
-        });
+    match (waiting, answer.get_mut("about")) {
+        (Some(waiting), Some(about)) if about.is_object() => waiting.tell(about),
+        (Some(waiting), _) => {
+            let mut about = json!({});
+            waiting.tell(&mut about);
+            answer["about"] = about;
+        }
+        (None, Some(Value::Object(about)))
+            if about.contains_key("waiting") || about.contains_key("running") =>
+        {
+            about.remove("waiting");
+            about.remove("running");
+        }
+        (None, _) => return heard,
     }
-    answer["about"] = about;
     let Ok(mut told) = serde_json::to_vec(&answer) else {
         return heard;
     };
     told.extend_from_slice(&heard[end..]);
     told
+}
+
+/// Whether a build of version `disk` on the disk waits to take the place
+/// of the running build of version `running`: it is newer by semantic
+/// versioning's order. One that does not read as a version waits for
+/// nothing.
+pub(crate) fn newer_waits(running: &str, disk: &str) -> bool {
+    older(running, disk)
+}
+
+/// How long the build on the disk has to say its version.
+const DISK_VERSION_DEADLINE: Duration = Duration::from_secs(5);
+
+/// What reads the version of the build at `path`, for
+/// [`Served::know_disk`]: what `<path> version` prints. It is read again
+/// only once the file there changes; a file that is missing says none.
+pub fn on_disk(path: PathBuf) -> DiskVersion {
+    on_disk_with(path, |path| {
+        let mut command = Command::new(path);
+        command.arg("version").stdout(Stdio::piped());
+        let (status, text) = crate::setup::run_until(&mut command, DISK_VERSION_DEADLINE)?;
+        status.success().then_some(text)
+    })
+}
+
+/// [`on_disk`], asking the build with `probe`.
+fn on_disk_with(
+    path: PathBuf,
+    probe: impl Fn(&Path) -> Option<String> + Send + Sync + 'static,
+) -> DiskVersion {
+    type Stamp = (u64, u64, Option<std::time::SystemTime>);
+    let known: std::sync::Mutex<Option<(Stamp, Option<String>)>> = std::sync::Mutex::new(None);
+    Box::new(move || {
+        let meta = std::fs::metadata(&path).ok()?;
+        let stamp = (meta.ino(), meta.len(), meta.modified().ok());
+        let mut known = known
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, version)) = known.as_ref() {
+            if *at == stamp {
+                return version.clone();
+            }
+        }
+        let version = probe(&path)
+            .and_then(|text| Some(text.lines().next()?.trim().to_string()))
+            .filter(|version| !version.is_empty());
+        *known = Some((stamp, version.clone()));
+        version
+    })
 }
 
 /// Starts the daemon through its service, where one is installed; whether
@@ -1412,6 +1488,170 @@ mod tests {
 
     fn hello(params: Value) -> String {
         json!({ "id": 1, "method": "hello", "params": params }).to_string() + "\n"
+    }
+
+    /// The answer a daemon whose disk holds `disk` gives a hello with
+    /// `params`.
+    fn answer_with_disk(disk: Option<&str>, params: Value) -> Value {
+        let served = served();
+        let disk = disk.map(str::to_string);
+        served.know_disk(Box::new(move || disk.clone()));
+        let heard = Lines::default();
+        served.client(
+            io::Cursor::new(hello(params)),
+            Box::new(heard.clone()),
+            None,
+        );
+        heard.until(|lines| !lines.is_empty())[0].clone()
+    }
+
+    #[test]
+    fn a_hello_is_told_of_a_newer_build_on_the_disk_and_of_no_other() {
+        let ours = json!({ "protocol": [PROTOCOL_OLDEST, PROTOCOL] });
+        let answer = answer_with_disk(Some("999.0.0"), ours.clone());
+        assert!(answer["result"]["instance"].is_string(), "{answer}");
+        assert_eq!(answer["about"]["waiting"], "999.0.0");
+        assert_eq!(
+            answer["about"]["running"],
+            json!({ "integrated": 0, "ptys": 0 })
+        );
+        assert!(answer["about"]["installed"].is_string(), "{answer}");
+
+        // A hello refused for its protocol is told as well, so the desktop
+        // offers the restart that brings in a build that takes it.
+        let refused = answer_with_disk(
+            Some("999.0.0"),
+            json!({ "protocol": [PROTOCOL + 1, PROTOCOL + 1] }),
+        );
+        assert!(refused["error"].is_string(), "{refused}");
+        assert_eq!(refused["about"]["waiting"], "999.0.0");
+        assert_eq!(
+            refused["about"]["running"],
+            json!({ "integrated": 0, "ptys": 0 })
+        );
+
+        let same = env!("CARGO_PKG_VERSION");
+        for disk in [Some("0.0.1"), Some(same), None, Some("not a version")] {
+            let answer = answer_with_disk(disk, ours.clone());
+            assert!(answer["result"]["instance"].is_string(), "{answer}");
+            assert!(answer["about"]["waiting"].is_null(), "{disk:?}: {answer}");
+            assert!(answer["about"]["running"].is_null(), "{disk:?}: {answer}");
+            assert!(answer["about"]["installed"].is_string(), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_desktop_s_answer_says_nothing_of_a_build_on_the_disk() {
+        crate::scratch::isolate();
+        let hub = Hub::new(crate::hub::Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        let served = Served::desktop(core, hub);
+        served.know_disk(Box::new(|| Some("999.0.0".into())));
+        let heard = Lines::default();
+        let ours = json!({ "protocol": [PROTOCOL_OLDEST, PROTOCOL] });
+        served.client(io::Cursor::new(hello(ours)), Box::new(heard.clone()), None);
+        let answer = heard.until(|lines| !lines.is_empty())[0].clone();
+        assert!(answer.get("about").is_none(), "{answer}");
+    }
+
+    #[test]
+    fn the_build_on_the_disk_is_asked_its_version_once_for_each_file_there() {
+        let scratch = Scratch::new("daemon-on-disk");
+        let path = scratch.join("chord-remote");
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let says = Arc::new(Mutex::new(Some("9.9.9\n".to_string())));
+        let version = {
+            let (asked, says) = (Arc::clone(&asked), Arc::clone(&says));
+            on_disk_with(path.clone(), move |_| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                says.lock().unwrap().clone()
+            })
+        };
+
+        // Missing: no version, and nothing is run.
+        assert_eq!(version(), None);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+
+        std::fs::write(&path, b"one build").unwrap();
+        assert_eq!(version().as_deref(), Some("9.9.9"));
+        assert_eq!(version().as_deref(), Some("9.9.9"));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        // Another build put there, one that cannot say its version.
+        *says.lock().unwrap() = None;
+        std::fs::write(&path, b"another, longer build").unwrap();
+        assert_eq!(version(), None);
+        assert_eq!(version(), None);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+        // And one that says something else than a version.
+        *says.lock().unwrap() = Some("  \n".into());
+        std::fs::write(&path, b"a third build, longer still").unwrap();
+        assert_eq!(version(), None);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert!(!newer_waits(env!("CARGO_PKG_VERSION"), "garbage"));
+    }
+
+    #[test]
+    fn the_build_on_the_disk_says_its_version_by_running_it() {
+        let scratch = Scratch::new("daemon-on-disk-run");
+        let newer = scratch.join("newer");
+        crate::executable::write(&newer, "#!/bin/sh\n[ \"$1\" = version ] && echo 999.0.0\n")
+            .unwrap();
+        assert_eq!(on_disk(newer)().as_deref(), Some("999.0.0"));
+
+        let failing = scratch.join("failing");
+        crate::executable::write(&failing, "#!/bin/sh\necho 999.0.0; exit 1\n").unwrap();
+        assert_eq!(on_disk(failing)(), None);
+
+        let unreadable = scratch.join("unreadable");
+        std::fs::write(&unreadable, "not a program").unwrap();
+        assert_eq!(on_disk(unreadable)(), None);
+
+        assert_eq!(on_disk(scratch.join("missing"))(), None);
+    }
+
+    #[test]
+    fn the_front_s_word_on_a_waiting_build_stands_over_the_daemon_s() {
+        let line = |about: Value| {
+            let mut heard =
+                serde_json::to_vec(&json!({ "id": 7, "result": {}, "about": about })).unwrap();
+            heard.extend_from_slice(b"\n{\"seq\":1}\n");
+            heard
+        };
+        let first = |heard: &[u8]| -> Value {
+            let end = heard.iter().position(|&b| b == b'\n').unwrap();
+            serde_json::from_slice(&heard[..end]).unwrap()
+        };
+        let daemon_says = json!({
+            "installed": "brew",
+            "waiting": "2.0.0",
+            "running": { "integrated": 1, "ptys": 0 },
+        });
+
+        // Not older than the front: what the daemon said waits is dropped.
+        let told_none = told(Some(7), line(daemon_says.clone()), None);
+        assert_eq!(first(&told_none)["about"], json!({ "installed": "brew" }));
+        assert!(told_none.ends_with(b"\n{\"seq\":1}\n"));
+
+        // Older than the front: the front's build is the one that waits.
+        let front = Waiting {
+            version: "1.5.0".into(),
+            running: Some((3, 2)),
+        };
+        let told_front = first(&told(Some(7), line(daemon_says), Some(&front)));
+        assert_eq!(told_front["about"]["waiting"], "1.5.0");
+        assert_eq!(
+            told_front["about"]["running"],
+            json!({ "integrated": 3, "ptys": 2 })
+        );
+        assert_eq!(told_front["about"]["installed"], "brew");
+
+        // Nothing said and nothing to tell: as it came.
+        let plain = line(json!({ "installed": "script" }));
+        assert_eq!(told(Some(7), plain.clone(), None), plain);
+        // Another answer than the hello's: as it came.
+        assert_eq!(told(Some(8), plain.clone(), Some(&front)), plain);
     }
 
     #[test]

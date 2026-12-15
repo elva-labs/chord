@@ -366,6 +366,24 @@ ends; `chord-remote stop` ends it and its sessions, and the service then
 starts the new build. A `serve` of a newer build that finds an older daemon
 running nothing asks it to exit and starts the new one in its place.
 
+The answer to a `hello` says when a newer build waits on the disk:
+`about.waiting` holds its version, and `about.running` the conversations and
+terminals the daemon runs, which a restart stops. Over SSH, the `serve` that
+answers compares the daemon's version with its own, and its word stands over
+the daemon's. Through the relay, the daemon compares its own version with that
+of the build at the path its service starts, which it asks for its version
+again only when the file there changes. A build there that is older, the
+same, missing or says no version waits for nothing.
+
+The desktop then says an update waits on the machine and offers Restart. Once
+nothing runs there for the window, it asks the daemon to step aside, which the
+daemon does only where it runs nothing itself, and is asked again after the
+next thing there ends. Restart asks first, then opens the machine again with
+a `hello` that has `restart: true`: over SSH the `serve` stops the older
+daemon and every session it runs and starts its own build in its place, and
+through the relay the daemon stops what it runs and ends. Either way the
+service starts the build on the disk and the desktop connects to it again.
+
 The conversations that ran there stay on record through a restart, to be
 resumed on the new daemon; the shells there close.
 
