@@ -594,42 +594,89 @@ fn stopping_the_runner_closes_its_sessions_and_leaves_its_will() {
     hosting.connection.disconnect();
 }
 
-#[test]
-fn a_request_heard_on_the_connection_a_renewal_replaced_is_answered() {
-    let (hosting, handle) = hosting(false);
-    let mut session = hosting.opened(id(0x5e));
-    hosting.hello(&mut session);
+/// Sends `request` over `session` and waits for the broker to hold it for
+/// the host's connection: kept until released, or released once a
+/// renewal's connection is ready.
+fn held(hosting: &Hosting, session: &mut Session, request: &Value, kept: bool) {
     let to_host = Topic::Device {
         account: account(),
         to: hosting.host.id,
         from: hosting.client.id,
     }
     .to_string();
+    if kept {
+        hosting._broker.keep(hosting.host.id);
+    } else {
+        hosting._broker.hold(hosting.host.id);
+    }
+    let sent = hosting.request(session, request);
+    until("the request to be held", || {
+        hosting
+            ._broker
+            .held(hosting.host.id)
+            .iter()
+            .filter(|t| **t == to_host)
+            .count()
+            >= sent
+    });
+}
 
-    hosting._broker.hold(hosting.host.id);
-    let request = json!({ "id": 2, "method": "ping" });
-    let sent = hosting.request(&mut session, &request);
+fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
-    while hosting
-        ._broker
-        .held(hosting.host.id)
-        .iter()
-        .filter(|t| **t == to_host)
-        .count()
-        < sent
-    {
-        assert!(
-            start.elapsed() < PATIENCE,
-            "waited for the request to be held"
-        );
+    while !done() {
+        assert!(start.elapsed() < PATIENCE, "waited for {what}");
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_request_heard_on_the_connection_a_renewal_replaced_is_answered() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(0x5e));
+    hosting.hello(&mut session);
+    let request = json!({ "id": 2, "method": "ping" });
+    held(&hosting, &mut session, &request, false);
 
     // The renewal's connection takes the client id over, and the request
-    // reaches the old one only then.
+    // reaches the old one once the new one is ready.
     handle.renew();
 
     let answer = hosting.answer(&mut session, &request["id"]);
+    assert_eq!(
+        answer["result"]["version"],
+        env!("CARGO_PKG_VERSION"),
+        "{answer}"
+    );
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_frame_heard_on_a_replaced_connection_while_none_is_up_is_taken() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(0x5f));
+    hosting.hello(&mut session);
+    // Its answer would have no connection to go out on.
+    let notification = json!({ "method": "ping" });
+    held(&hosting, &mut session, &notification, true);
+    handle.renew();
+    until("the renewal's connection", || {
+        hosting._broker.kept_and_replaced(hosting.host.id)
+    });
+
+    // The renewal's connection drops, and the notification reaches the old
+    // one while the runner waits to connect again.
+    hosting._broker.refuse(hosting.host.id);
+    until("the drop", || {
+        hosting.status.json()["state"] == "connecting"
+    });
+    hosting._broker.release(hosting.host.id);
+    until("the host to connect again", || {
+        hosting.status.json()["state"] == "connected"
+    });
+
+    // Taken, it leaves no gap ahead of the next request.
+    let answer = hosting.call(&mut session, json!({ "id": 3, "method": "ping" }));
     assert_eq!(
         answer["result"]["version"],
         env!("CARGO_PKG_VERSION"),

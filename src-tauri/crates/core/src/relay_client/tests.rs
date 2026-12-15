@@ -987,6 +987,42 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_close_heard_on_a_replaced_connection_while_none_is_up_ends_the_hosted_session() {
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        until("the hosting desktop lists the other as attached", || {
+            !world.hosting.attached().is_empty()
+        });
+        let to_here = crate::account_crypto::wire::Topic::Device {
+            account: account(),
+            to: world.here.id,
+            from: world.there.id,
+        }
+        .to_string();
+        world._broker.keep(world.here.id);
+        connection.close();
+        until(
+            "the close to wait on the hosting desktop's connection",
+            || world._broker.held(world.here.id).contains(&to_here),
+        );
+        world.hosting.woke();
+        until("the renewal's connection", || {
+            world._broker.kept_and_replaced(world.here.id)
+        });
+
+        // The renewal's connection drops, and the close reaches the old one
+        // while the hosting desktop waits to connect again.
+        world._broker.refuse(world.here.id);
+        until("the drop", || {
+            world.hosting.standing() != Standing::Connected
+        });
+        world._broker.release(world.here.id);
+
+        until("nobody is attached", || world.hosting.attached().is_empty());
+    }
+
+    #[test]
     fn a_desktop_that_does_not_host_refuses_every_device_and_turning_it_off_closes_them() {
         let world = desktops();
         until("both are connected", || {

@@ -3,7 +3,7 @@
 //! relay's policy: a device subscribes only to its own frames and its
 //! account's, and publishes only as itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{mpsc, Arc, Mutex};
@@ -57,7 +57,7 @@ struct Client {
     will: Option<LastWill>,
     pkid: u16,
     /// What reaches the connection is held here, and goes out on it once
-    /// another connection takes its client id over.
+    /// another connection that took its client id over is subscribed.
     held: Option<Vec<Publish>>,
 }
 
@@ -67,6 +67,12 @@ struct State {
     clients: HashMap<String, Client>,
     next_link: u64,
     links: HashMap<String, u64>,
+    /// Connections taken over while they held frames, by client id: each is
+    /// told of the takeover once the connection that took over is
+    /// subscribed, or once released when kept.
+    replaced: HashMap<String, Client>,
+    /// The client ids whose replaced connection waits for a release.
+    kept: HashSet<String>,
 }
 
 pub(crate) struct Broker {
@@ -133,9 +139,9 @@ impl Broker {
     }
 
     /// Holds what reaches `device`'s connection until another connection
-    /// takes its client id over, then sends it on the connection it was
-    /// for, ahead of the takeover: frames a connection had yet to read
-    /// when it was replaced.
+    /// takes its client id over and is subscribed, then sends it on the
+    /// connection it was for, ahead of the takeover: frames a connection
+    /// had yet to read when its replacement was ready.
     pub(crate) fn hold(&self, device: Id) {
         self.state
             .lock()
@@ -144,6 +150,33 @@ impl Broker {
             .get_mut(&device.to_string())
             .unwrap()
             .held = Some(Vec::new());
+    }
+
+    /// As `hold`, and what is held still waits once the new connection is
+    /// subscribed, until `release`.
+    pub(crate) fn keep(&self, device: Id) {
+        self.hold(device);
+        self.state.lock().unwrap().kept.insert(device.to_string());
+    }
+
+    /// Sends what `device`'s replaced connection held, and the takeover.
+    pub(crate) fn release(&self, device: Id) {
+        let mut state = self.state.lock().unwrap();
+        state.kept.remove(&device.to_string());
+        let previous = state
+            .replaced
+            .remove(&device.to_string())
+            .expect("a replaced connection");
+        take_over(&mut state, previous);
+    }
+
+    /// Whether a connection took `device`'s client id over from one kept
+    /// holding frames, and is subscribed.
+    pub(crate) fn kept_and_replaced(&self, device: Id) -> bool {
+        let state = self.state.lock().unwrap();
+        let id = device.to_string();
+        state.replaced.contains_key(&id)
+            && state.clients.get(&id).is_some_and(|c| c.filters.len() == 2)
     }
 
     /// The topics of what is held for `device`'s connection.
@@ -355,19 +388,12 @@ fn serve(
                         },
                     );
                     state.links.insert(connect.client_id.clone(), link_id);
-                    if let Some(previous) = previous {
-                        for publish in previous.held.into_iter().flatten() {
-                            let _ = previous
-                                .out
-                                .send(Out::Packet(Box::new(Packet::Publish(publish))));
+                    match previous {
+                        Some(previous) if previous.held.is_some() => {
+                            state.replaced.insert(connect.client_id.clone(), previous);
                         }
-                        let _ = previous.out.send(Out::Packet(Box::new(disconnect(
-                            DisconnectReasonCode::SessionTakenOver,
-                        ))));
-                        let _ = previous.out.send(Out::Close);
-                        if let Some(will) = previous.will {
-                            route(&mut state, previous.account, &will_publish(will));
-                        }
+                        Some(previous) => take_over(&mut state, previous),
+                        None => {}
                     }
                     me = Some((connect.client_id, link_id));
                     drop(state);
@@ -382,6 +408,7 @@ fn serve(
                 }
                 Packet::Subscribe(subscribe) => {
                     let Some((client_id, _)) = &me else { return };
+                    let state_of = state;
                     let mut state = state.lock().unwrap();
                     let client = state.clients.get_mut(client_id).unwrap();
                     let allowed = [
@@ -397,7 +424,7 @@ fn serve(
                             return_codes.push(SubscribeReasonCode::NotAuthorized);
                         }
                     }
-                    drop(state);
+                    let subscribed = client.filters.len() == allowed.len();
                     let _ = write(
                         &mut *link,
                         &Packet::SubAck(SubAck {
@@ -406,6 +433,15 @@ fn serve(
                             properties: None,
                         }),
                     );
+                    if subscribed && !state.kept.contains(client_id) {
+                        if let Some(previous) = state.replaced.remove(client_id) {
+                            let state = Arc::clone(state_of);
+                            thread::spawn(move || {
+                                thread::sleep(RELEASE_AFTER);
+                                take_over(&mut state.lock().unwrap(), previous);
+                            });
+                        }
+                    }
                 }
                 Packet::Publish(publish) => {
                     let Some((client_id, _)) = &me else { return };
@@ -463,6 +499,28 @@ fn serve(
         }
     }
     end(state, &me, will_goes);
+}
+
+/// How long after the connection that took a client id over is subscribed
+/// the connection it replaced hears what it held: the time a connection
+/// still reads after its replacement is ready.
+const RELEASE_AFTER: Duration = Duration::from_millis(100);
+
+/// Tells `previous` it was taken over, after what it held, and publishes
+/// its will.
+fn take_over(state: &mut State, previous: Client) {
+    for publish in previous.held.into_iter().flatten() {
+        let _ = previous
+            .out
+            .send(Out::Packet(Box::new(Packet::Publish(publish))));
+    }
+    let _ = previous.out.send(Out::Packet(Box::new(disconnect(
+        DisconnectReasonCode::SessionTakenOver,
+    ))));
+    let _ = previous.out.send(Out::Close);
+    if let Some(will) = previous.will {
+        route(state, previous.account, &will_publish(will));
+    }
 }
 
 /// A connection ended: it leaves the broker, and its will goes when it
