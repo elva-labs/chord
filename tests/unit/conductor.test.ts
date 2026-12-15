@@ -4202,6 +4202,55 @@ describe("taking a session's work", () => {
     expect(takes).toHaveLength(0);
   });
 
+  describe("that ran on another machine", () => {
+    const THERE = "chord://lab/srv/api";
+    const BARE = "/srv/api/.claude/worktrees/fix-it";
+
+    beforeEach(() => {
+      workspace.open.push(repo(THERE));
+      localStorage.setItem(
+        "chord.started",
+        JSON.stringify({
+          [tok(ME)]: [{ id: "far", project: THERE, worktree: BARE, agent: "claude-code", name: "Fix it", account: null }],
+        }),
+      );
+      loadStarted();
+    });
+
+    it("takes it on that machine, from a worktree on record as that machine names it", async () => {
+      await handle(call("take", { session: "far" }));
+      expect(last().error).toBeNull();
+      expect(takes.at(-1)).toMatchObject({ from: `chord://lab${BARE}`, into: C });
+    });
+
+    it("finds the worktree standing there on a resume, and takes from the row", async () => {
+      standing = { [THERE]: [`chord://lab${BARE}`] };
+      const resuming = handle(call("start", { session: "far" }));
+      await settle();
+      const row = forProject(THERE).at(-1)!;
+      expect(row.startIn).toBe(`chord://lab${BARE}`);
+      started(row.key, "chord://lab#pty-1", "far");
+      flushSync();
+      await resuming;
+      expect(last().error).toBeNull();
+      await handle(call("take", { session: "far" }));
+      expect(takes.at(-1)).toMatchObject({ from: `chord://lab${BARE}`, into: C });
+    });
+
+    it("keeps a worktree a start made there on record as that machine names it", async () => {
+      const row = await startAllowed(call("start", { project: THERE, prompt: "Fix it", worktree: true }), "chord://lab#pty-1", "sid-1");
+      const tree = `${THERE}/.worktrees/fix-it`;
+      expect(row.startIn).toBe(tree);
+      expect(conductor.started[tok(ME)].at(-1)?.worktree).toBe(tree);
+      expect(JSON.parse(localStorage.getItem("chord.started")!)[tok(ME)].at(-1).worktree).toBe("/srv/api/.worktrees/fix-it");
+      expect(JSON.parse(localStorage.getItem("chord.trees")!)[tok(ME)]).toEqual([
+        { project: THERE, path: "/srv/api/.worktrees/fix-it", id: "sid-1" },
+      ]);
+      loadStarted();
+      expect(conductor.trees[tok(ME)]).toEqual([{ project: THERE, path: tree, id: "sid-1" }]);
+    });
+  });
+
   it("says why nothing was taken when the core refuses", async () => {
     ownInTree();
     takeFails = "The session's project is another repository than yours: its remote is github.com/a/b, yours is github.com/c/d";

@@ -25,7 +25,7 @@ import {
   type Session,
 } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
-import { hostOf, isFromSsh, isRemote } from "$lib/remote.svelte";
+import { besideProject, hostOf, isFromSsh, isRemote, pathOn } from "$lib/remote.svelte";
 import { compareVersions } from "$lib/version";
 import {
   isOpen,
@@ -330,7 +330,12 @@ function read(): { open: Open[]; active: string | null } & Writer {
     if (typeof stored !== "object" || stored === null) return none;
     const { open, active, version, run } = stored as Record<string, unknown>;
     return {
-      open: Array.isArray(open) ? open.filter(isOpenEntry) : [],
+      open: Array.isArray(open)
+        ? open.filter(isOpenEntry).map((entry) => ({
+            ...entry,
+            startIn: entry.startIn === null ? null : besideProject(entry.project, entry.startIn),
+          }))
+        : [],
       active: typeof active === "string" ? active : null,
       version: typeof version === "string" ? version : null,
       run: typeof run === "string" ? run : null,
@@ -343,13 +348,14 @@ function read(): { open: Open[]; active: string | null } & Writer {
 /** Writes the record. Its flag says this version also keeps, under a key
     of its own, what waits on the user in each row: a version before writes
     the record without it, which tells the next start that what is kept of
-    the rows' waiting is older than the rows. */
+    the rows' waiting is older than the rows. Where each row runs is
+    written as its project's machine names it, which every version reads. */
 function write(open: Open[], active: string | null, { version, run }: Writer) {
   try {
     localStorage.setItem(
       KEY,
       JSON.stringify({
-        open,
+        open: open.map((entry) => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) })),
         active,
         waiting: true,
         ...(version === null ? {} : { version }),

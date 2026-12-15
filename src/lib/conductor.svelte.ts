@@ -117,7 +117,7 @@ import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
 import type { HarnessId, ReviewStep, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
-import { hostOf } from "$lib/remote.svelte";
+import { besideProject, hostOf, pathOn } from "$lib/remote.svelte";
 import { forgetNotes } from "$lib/notes";
 import { moveStartedFold } from "$lib/startedFolds.svelte";
 import { onWentOn, wentOn, wentOnFrom, wentOnTo } from "$lib/goingOn.svelte";
@@ -637,7 +637,8 @@ export type Choice = "allow" | "once" | "no";
 export interface Started {
   id: string;
   project: string;
-  /** The worktree it ran in, when it did not run in the project itself. */
+  /** The worktree it ran in, when it did not run in the project itself,
+      with its machine where that is another, as the project's path has. */
   worktree: string | null;
   agent: HarnessId;
   /** The name the caller gave the work, when it gave one. */
@@ -771,7 +772,7 @@ export interface Woken {
 }
 
 /** A worktree a caller's start made: the project it is under, where it
-    is, and the agent id of the session it was made for once that session
+    is, with its machine where that is another, and the agent id of the session it was made for once that session
     has one. A version that does not know the id reads the record without
     it. */
 export interface MadeTree {
@@ -805,7 +806,7 @@ function loadTrees() {
       if (kept.length > 0)
         trees[caller] = kept.map(({ project, path, id }) => ({
           project,
-          path,
+          path: besideProject(project, path),
           ...(typeof id === "string" ? { id } : {}),
         }));
     }
@@ -815,9 +816,14 @@ function loadTrees() {
   }
 }
 
+/** Stored as the project's machine names each, which every version reads. */
 function saveTrees() {
   try {
-    localStorage.setItem(TREES_KEY, JSON.stringify(conductor.trees));
+    const stored = Object.entries(conductor.trees).map(([caller, list]) => [
+      caller,
+      list.map((tree) => ({ ...tree, path: pathOn(tree.path) })),
+    ]);
+    localStorage.setItem(TREES_KEY, JSON.stringify(Object.fromEntries(stored)));
   } catch {
     // Non-fatal: the trees stay where they are, and no board offers them.
   }
@@ -873,7 +879,11 @@ function loadStartedList() {
     for (const [caller, entries] of Object.entries(stored)) {
       if (!Array.isArray(entries)) continue;
       const kept = entries.filter(isStarted);
-      if (kept.length > 0) started[caller] = kept;
+      if (kept.length > 0)
+        started[caller] = kept.map((entry) => ({
+          ...entry,
+          worktree: entry.worktree === null ? null : besideProject(entry.project, entry.worktree),
+        }));
     }
     conductor.started = started;
   } catch {
@@ -951,9 +961,15 @@ function isStarted(entry: unknown): entry is Started {
   );
 }
 
+/** Stored with each worktree as the project's machine names it, which every
+    version reads. */
 function saveStarted() {
   try {
-    localStorage.setItem(STARTED_KEY, JSON.stringify(conductor.started));
+    const stored = Object.entries(conductor.started).map(([caller, list]) => [
+      caller,
+      list.map((entry) => ({ ...entry, worktree: entry.worktree === null ? null : pathOn(entry.worktree) })),
+    ]);
+    localStorage.setItem(STARTED_KEY, JSON.stringify(Object.fromEntries(stored)));
   } catch {
     // Non-fatal: what was started does not survive a restart.
   }

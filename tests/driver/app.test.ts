@@ -1447,6 +1447,21 @@ describe("the real app", () => {
       await type(driver, "echo shell-in-$PWD\n");
       await waitForText(driver, `shell-in-${repo}`);
       await driver.actions().keyDown(key).sendKeys("j").keyUp(key).perform();
+
+      // A worktree made there is named with its machine, as the project is,
+      // both by the call that makes it and by the one that lists it.
+      const trees = (await driver.executeAsyncScript((project: string, done: (value: unknown) => void) => {
+        const { invoke } = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } })
+          .__TAURI_INTERNALS__;
+        void (async () => {
+          const made = await invoke("worktree_add", { project, name: "named-there", accounts: [] });
+          const listed = (await invoke("worktrees", { project, names: ["named-there"] })) as { path: string }[];
+          await invoke("worktree_remove", { project, name: "named-there", accounts: [] });
+          return { made, listed: listed.map((tree) => tree.path) };
+        })().then(done, (error) => done({ error: String(error) }));
+      }, remote)) as { made: string; listed: string[] };
+      expect(trees.made).toMatch(/^chord:\/\/test\/.*\/named-there$/);
+      expect(trees.listed).toEqual([trees.made]);
     },
   );
 

@@ -193,8 +193,9 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
                 );
             }
         }
-        chord_core::show::SHOW_REQUEST => {
+        chord_core::show::SHOW_REQUEST | chord_core::show::DIFF_REQUEST => {
             put_back(&mut payload, "path", |path| with_host(host, path));
+            put_back(&mut payload, "root", |path| with_host(host, path));
             put_back(&mut payload, "cwd", |path| with_host(host, path));
         }
         chord_core::show::TERMINAL_REQUEST
@@ -205,10 +206,6 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
         | chord_core::show::BROWSER_REQUEST
         | chord_core::show::SETTINGS_REQUEST
         | chord_core::secrets::SECRET_REQUEST => {
-            put_back(&mut payload, "cwd", |path| with_host(host, path));
-        }
-        chord_core::show::DIFF_REQUEST => {
-            put_back(&mut payload, "path", |path| with_host(host, path));
             put_back(&mut payload, "cwd", |path| with_host(host, path));
         }
         chord_core::show::PRESENT_REQUEST => {
@@ -257,7 +254,7 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
 
 /// What a start said of a session or terminal on a remote core, as
 /// `running` lists it and `started` tells it, with the host put back on its
-/// id and on the project its start named.
+/// id, on the project its start named and on where it runs in it.
 ///
 /// The host's word is not trusted for where the run is: where its project
 /// is not an absolute path there, the entry says nothing of itself.
@@ -268,6 +265,7 @@ pub fn running_homeward(host: &str, mut entry: Value) -> Value {
             None | Some(Value::Null) => {}
             Some(Value::String(path)) if is_path_on_host(path) => {
                 put_back(about, "project", |path| with_host(host, path));
+                put_back(about, "startIn", |path| with_host(host, path));
             }
             Some(_) => *about = Value::Null,
         }
@@ -281,11 +279,15 @@ fn is_path_on_host(path: &str) -> bool {
 }
 
 /// What a window says of a session or terminal it starts on a machine,
-/// with the project as that machine names it.
+/// with the project, and where in it the session runs, as that machine
+/// names them.
 pub fn about_outward(about: Option<Value>, rest: &str) -> Value {
     match about {
         Some(Value::Object(mut fields)) => {
             fields.insert("project".into(), Value::String(rest.to_string()));
+            if let Some(Value::String(path)) = fields.get_mut("startIn") {
+                *path = on_machine(path);
+            }
             Value::Object(fields)
         }
         _ => Value::Null,
@@ -297,6 +299,40 @@ pub fn project_homeward(host: &str, mut project: Value) -> Value {
     put_back(&mut project, "path", |path| with_host(host, path));
     put_back(&mut project, "repository", |path| with_host(host, path));
     project
+}
+
+/// A path as the machine it is on names it, with or without the host on it.
+pub fn on_machine(path: &str) -> String {
+    match route(path) {
+        Route::Local(rest) | Route::Remote { rest, .. } => rest,
+    }
+}
+
+/// The path of a worktree a remote core made, with the host put back.
+pub fn worktree_homeward(host: &str, made: Value) -> Value {
+    match made {
+        Value::String(path) => Value::String(with_host(host, &path)),
+        other => other,
+    }
+}
+
+/// The worktrees a remote core lists for a project, with the host put back
+/// on where each is.
+pub fn worktrees_homeward(host: &str, trees: Value) -> Value {
+    each_homeward(host, trees, "path")
+}
+
+/// The past sessions a remote core lists for a project, with the host put
+/// back on where each ran.
+pub fn transcripts_homeward(host: &str, transcripts: Value) -> Value {
+    each_homeward(host, transcripts, "cwd")
+}
+
+fn each_homeward(host: &str, mut list: Value, key: &str) -> Value {
+    for entry in list.as_array_mut().into_iter().flatten() {
+        put_back(entry, key, |path| with_host(host, path));
+    }
+    list
 }
 
 fn strip_host(host: &str, path: &str) -> Option<String> {
@@ -1932,8 +1968,13 @@ mod tests {
             on_box(&homeward("chord://box", watch::GIT_CHANGED, path.clone()));
             on_box(&homeward("chord://box", watch::SHOWN_CHANGED, files.clone())[0]);
             for kind in [show::SHOW_REQUEST, show::DIFF_REQUEST] {
-                let asked = homeward("chord://box", kind, json!({"path": path, "cwd": path}));
+                let asked = homeward(
+                    "chord://box",
+                    kind,
+                    json!({"path": path, "cwd": path, "root": path}),
+                );
                 on_box(&asked["path"]);
+                on_box(&asked["root"]);
                 on_box(&asked["cwd"]);
             }
             on_box(&homeward("chord://box", show::TERMINAL_REQUEST, json!({"cwd": path}))["cwd"]);
@@ -2377,6 +2418,47 @@ mod tests {
             assert_eq!(asked["project"], "chord://lab/srv/api", "{event}");
             assert_eq!(asked["session"], "s-1", "{event}");
         }
+    }
+
+    #[test]
+    fn a_remote_project_s_worktrees_and_past_sessions_do_too() {
+        let tree = "/r/.claude/worktrees/fix";
+        let there = "chord://lab/r/.claude/worktrees/fix";
+        assert_eq!(worktree_homeward("chord://lab", json!(tree)), json!(there));
+        assert_eq!(
+            worktrees_homeward("chord://lab", json!([{"name": "fix", "path": tree}])),
+            json!([{"name": "fix", "path": there}])
+        );
+        assert_eq!(
+            transcripts_homeward(
+                "chord://lab",
+                json!([{"id": "a", "cwd": tree}, {"id": "b", "cwd": null}, {"id": "c"}])
+            ),
+            json!([{"id": "a", "cwd": there}, {"id": "b", "cwd": null}, {"id": "c"}])
+        );
+    }
+
+    #[test]
+    fn where_a_start_runs_goes_out_as_its_machine_names_it_and_comes_back_with_the_host() {
+        let tree = "/r/.claude/worktrees/fix";
+        let there = "chord://lab/r/.claude/worktrees/fix";
+        for said in [there, tree] {
+            let out = about_outward(Some(json!({"startIn": said})), "/r");
+            assert_eq!(out, json!({"project": "/r", "startIn": tree}));
+        }
+        let back = running_homeward(
+            "chord://lab",
+            json!({"id": "int-1", "about": {"project": "/r", "startIn": tree}}),
+        );
+        assert_eq!(
+            back["about"],
+            json!({"project": "chord://lab/r", "startIn": there})
+        );
+        let none = running_homeward(
+            "chord://lab",
+            json!({"id": "int-1", "about": {"project": "/r", "startIn": null}}),
+        );
+        assert_eq!(none["about"]["startIn"], Value::Null);
     }
 
     #[test]

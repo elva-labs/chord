@@ -361,6 +361,18 @@ describe("terminals on another machine", () => {
     expect(spawned.length).toBe(runs);
   });
 
+  it("brings a session back in its worktree there, on record as that machine names it", () => {
+    const tree = "/srv/x/.claude/worktrees/fix";
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({ open: [{ project: R, id: "conv-7", agent: "claude-code", startIn: tree, model: null, pty: PTY }], active: null }),
+    );
+    stop = reopen();
+    flushSync();
+    expect(forProject(R)[0].startIn).toBe(`chord://lab${tree}`);
+    expect(JSON.parse(localStorage.getItem(KEY)!).open[0].startIn).toBe(tree);
+  });
+
   it("waits to be resumed when the machine runs it no longer, and then starts a run", async () => {
     localStorage.setItem(
       KEY,

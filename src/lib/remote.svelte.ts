@@ -15,7 +15,7 @@ import { ensureSessionStore } from "$lib/sessionStore";
 import { CHORD, SSH, isFromSsh } from "$lib/remotePath";
 import { openPath } from "$lib/workspace.svelte";
 
-export { CHORD, hostOf, isFromSsh, isRemote, parentOf, pathOn } from "$lib/remotePath";
+export { besideProject, CHORD, hostOf, isFromSsh, isRemote, parentOf, pathOn } from "$lib/remotePath";
 
 export type Step = "pick" | "browse";
 
