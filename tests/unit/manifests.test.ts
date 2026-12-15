@@ -308,6 +308,17 @@ describe("a harness file's row", () => {
     });
   });
 
+  it("says that a shell or interpreter runs the arguments as code, and nothing of a harness binary", () => {
+    expect(manifestRow({ ...WREN, binary: "bash", interpreter: "bash" }, null)).toMatchObject({
+      code: "`bash` is a shell or interpreter, so the arguments below are code it runs.",
+    });
+    expect(manifestRow({ ...WREN, binary: "env", interpreter: "python3" }, null)).toMatchObject({
+      code: "`env` starts `python3`, a shell or interpreter, so the arguments below are code it runs.",
+    });
+    expect(manifestRow(WREN, null)).toMatchObject({ code: null });
+    expect(manifestRow({ ...WREN, interpreter: null }, null)).toMatchObject({ code: null });
+  });
+
   it("shows one removed on another machine by its name alone, with no switch, commands or Remove", () => {
     const removed = manifestRow(
       {
@@ -340,6 +351,7 @@ describe("a harness file's row", () => {
       },
       commands: [],
       can: null,
+      code: null,
       on: false,
       switchable: false,
       remove: null,

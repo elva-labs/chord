@@ -236,6 +236,9 @@
             {row.say.before}{#if row.say.code}<code>{row.say.code}</code>{/if}{row.say.after ?? ""}
           </p>
         {/if}
+        {#if row.code}
+          <p class="say" data-testid="manifest-code">{@render spans(row.code)}</p>
+        {/if}
         <!-- The ask stands in for the commands while it is open. -->
         {#if !asking && row.commands.length > 0}
           <div class="cmds">

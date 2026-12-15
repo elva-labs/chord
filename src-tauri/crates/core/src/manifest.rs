@@ -465,6 +465,28 @@ impl Manifest {
         locate(vars, &self.binary, self.identity().as_ref())
     }
 
+    /// The shell or interpreter that runs code from the arguments of one of
+    /// the manifest's commands, as the manifest names it: its program, or
+    /// the one `env` starts. None where every command runs a plain program.
+    pub fn interpreter(&self) -> Option<String> {
+        let sign_in = [
+            self.sign_in.terminal.as_deref(),
+            Some(self.sign_in.browser.as_slice()),
+            Some(self.sign_in.status.as_slice()),
+        ];
+        let terminal = [
+            Some(self.terminal.new.as_slice()),
+            self.terminal.resume.as_deref(),
+        ];
+        let conversation = self.conversation.as_ref().map(|c| c.args.as_slice());
+        std::iter::once(Some(self.version.as_slice()))
+            .chain(sign_in)
+            .chain(terminal)
+            .chain(std::iter::once(conversation))
+            .flatten()
+            .find_map(|args| code_runner(&self.binary, args))
+    }
+
     /// The command its version is checked with, as the settings show it.
     pub fn version_command(&self) -> String {
         shown(&self.binary, &self.version)
@@ -1296,6 +1318,107 @@ fn is_program_name(binary: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
 }
 
+/// Shells and script interpreters, by the name they run under. A program
+/// named here reads some of its arguments as code, so a manifest that names
+/// one holds code in its commands.
+const INTERPRETERS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ash",
+    "ksh",
+    "csh",
+    "tcsh",
+    "nu",
+    "elvish",
+    "xonsh",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "python",
+    "pypy",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "osascript",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "luajit",
+    "tclsh",
+    "wish",
+    "rscript",
+    "julia",
+    "wscript",
+    "cscript",
+    "mshta",
+    "awk",
+    "gawk",
+    "mawk",
+    "expect",
+    "groovy",
+    "swift",
+];
+
+/// Whether `program` is a shell or script interpreter: its name, with any
+/// directory and a Windows `.exe`, `.cmd`, `.bat` or `.com` ending removed
+/// and a version such as `python3.12` or `ruby3.2` read as the name alone,
+/// is one of those in [`INTERPRETERS`]. Case does not matter.
+pub fn is_interpreter(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let lower = name.to_ascii_lowercase();
+    let stem = [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|ending| lower.strip_suffix(ending))
+        .unwrap_or(&lower);
+    let base = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+    INTERPRETERS.contains(&base)
+}
+
+/// The shell or interpreter that runs code from `args` when `program` is
+/// run with them: `program` itself where it is one, or where it is `env`,
+/// the program `env` starts (after its options, the values of `-u` and
+/// `-C`, and its `NAME=value` settings, or the first word of `-S`), where
+/// that is one.
+pub fn code_runner(program: &str, args: &[String]) -> Option<String> {
+    if is_interpreter(program) {
+        return Some(program.to_string());
+    }
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.to_ascii_lowercase();
+    if name != "env" && name != "env.exe" {
+        return None;
+    }
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let split = match arg.as_str() {
+            "--" => return rest.next().and_then(|started| code_runner(started, &[])),
+            "-u" | "--unset" | "-C" | "--chdir" => {
+                rest.next();
+                continue;
+            }
+            "-S" | "--split-string" => rest.next().map(String::as_str),
+            _ => arg
+                .strip_prefix("--split-string=")
+                .or_else(|| arg.strip_prefix("-S").filter(|value| !value.is_empty())),
+        };
+        if let Some(split) = split {
+            let words: Vec<String> = split.split_whitespace().map(str::to_string).collect();
+            let (first, more) = words.split_first()?;
+            return code_runner(first, more);
+        }
+        if arg.starts_with('-') || arg.contains('=') {
+            continue;
+        }
+        return code_runner(arg, &[]);
+    }
+    None
+}
+
 /// Whether `path` is a relative path that stays inside the folder it is
 /// joined to: only names, with no `..`, root, drive or backslash.
 fn is_inside(path: &str) -> bool {
@@ -1819,6 +1942,9 @@ pub struct Listed {
     /// What its conversation sets in the environment, as `KEY=value`
     /// entries, where it sets anything.
     pub env: Option<String>,
+    /// The shell or interpreter its commands start, as the file names it,
+    /// whose arguments are code that program runs.
+    pub interpreter: Option<String>,
     /// Where its program is on the PATH, for one that reads.
     pub found: Option<String>,
     /// Where a program of its name is on the PATH when its version output
@@ -1913,6 +2039,7 @@ pub fn list(
                     .and_then(|manifest| manifest.hooks.as_ref())
                     .map(|hooks| hooks.file.clone()),
                 env: manifest.and_then(Manifest::env_line),
+                interpreter: manifest.and_then(Manifest::interpreter),
                 error,
                 hash: found.hash,
                 file: found.file,

@@ -342,6 +342,10 @@ export interface ManifestHarness {
   /** Whether the running core offers it. A switch that differs takes
       effect when Chord starts again. */
   running: boolean;
+  /** The shell or interpreter its commands start, as the file names it:
+      its program, or the one `env` starts. Its arguments are code that
+      program runs. */
+  interpreter?: string | null;
   /** Where its program is on the PATH, for a file that reads. */
   found?: string | null;
   /** Where a program of its name is on the PATH when its version output does
