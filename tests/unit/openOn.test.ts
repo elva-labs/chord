@@ -11,6 +11,8 @@ const fake = {
   /** The tokens of the sessions another computer runs there, taken up
       as rows once the window asks. */
   running: [] as string[],
+  /** The tokens of rows of that machine's sessions whose run has stopped. */
+  stopped: [] as string[],
   refuse: null as string | null,
   /** The conversations the machine's history lists, by id with when each
       was last written. */
@@ -70,7 +72,12 @@ vi.mock("$lib/clients.svelte", () => ({
   adoptFrom: async (host: string) => {
     fake.calls.push(`adopt ${host}`);
     const { reopened } = await import("$lib/sessions.svelte");
-    for (const token of fake.running) reopened(THERE, `conv-${token}`, "claude-code", null, null, null, "integrated", null, true, token);
+    // A run another computer started there is live in its row; a row
+    // whose run has stopped stays, stopped.
+    for (const token of [...fake.running, ...fake.stopped]) {
+      const row = reopened(THERE, `conv-${token}`, "claude-code", null, null, null, "integrated", null, true, token);
+      if (fake.running.includes(token)) row.status = "running";
+    }
   },
 }));
 
@@ -124,6 +131,7 @@ beforeEach(() => {
   fake.calls.length = 0;
   fake.store = {};
   fake.running = [];
+  fake.stopped = [];
   fake.refuse = null;
   fake.history = {};
   fake.hostRuns = [];
@@ -277,7 +285,7 @@ describe("the fold once the machine's project is open", () => {
     chordAccount.overview = { ...chordAccount.overview, signedIn: false, projects: [], elsewhere: [] };
   });
 
-  it("drops the sessions shown as live rows of the opened project, and lists them again once it closes", () => {
+  function synced() {
     workspace.open = [{ path: CHORD, name: "chord", repository: CHORD, isGit: true, identity: IDENTITY }];
     chordAccount.overview = {
       ...chordAccount.overview,
@@ -287,15 +295,27 @@ describe("the fold once the machine's project is open", () => {
       projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
       elsewhere: [one(), one({ token: "t-hosting", title: "Hosting switch copy" }), one({ token: "t-think", machineId: "m-think", machine: "ThinkPad" })],
     } as typeof chordAccount.overview;
-    const listed = () => elsewhereFor(CHORD).map((session) => session.token);
-    expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
+  }
+  const listed = () => elsewhereFor(CHORD).map((session) => session.token);
 
+  it("drops the sessions shown as live rows of the opened project, and lists them again once it closes", async () => {
+    synced();
+    expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
     fake.running = ["t-relay", "t-hosting"];
-    return import("$lib/clients.svelte").then(async ({ adoptFrom }) => {
-      await adoptFrom(STUDIO);
-      expect(listed()).toEqual(["t-think"]);
-      closeProject(THERE);
-      expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
-    });
+    const { adoptFrom } = await import("$lib/clients.svelte");
+    await adoptFrom(STUDIO);
+    expect(listed()).toEqual(["t-think"]);
+    closeProject(THERE);
+    expect(listed()).toEqual(["t-relay", "t-hosting", "t-think"]);
+  });
+
+  it("keeps a session whose row of the opened project has stopped", async () => {
+    synced();
+    fake.running = ["t-relay"];
+    fake.stopped = ["t-hosting"];
+    const { adoptFrom } = await import("$lib/clients.svelte");
+    await adoptFrom(STUDIO);
+    expect(sessions.all.map((session) => session.token).sort()).toEqual(["t-hosting", "t-relay"]);
+    expect(listed()).toEqual(["t-hosting", "t-think"]);
   });
 });

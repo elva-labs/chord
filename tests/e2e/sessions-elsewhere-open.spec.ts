@@ -141,4 +141,7 @@ test("an asleep machine keeps Open on off beside Continue here, saying when it w
   await expect(page.getByTestId("open-on")).toBeDisabled();
   await expect(page.getByTestId("continue-here")).toHaveClass(/\bpri\b/);
   await expect(page.getByTestId("open-on-line")).toHaveText(/^Studio is asleep, last seen .+\. Open on Studio comes back when it wakes\.$/);
+  // The line stands in line with the buttons above it.
+  const left = async (testid: string) => (await page.getByTestId(testid).boundingBox())!.x;
+  expect(await left("open-on-line")).toBe(await left("continue-here"));
 });

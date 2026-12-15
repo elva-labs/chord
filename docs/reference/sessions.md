@@ -3019,12 +3019,12 @@ the machine, the agent and its account, when it last ran, its notes and how
 its work stands there. Sessions of Claude Code, Codex and Antigravity CLI
 can be continued. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead. It stays listed
-while that machine's project is open here through the relay, and leaves the
-list once it was continued here or while it runs live in this window.
-
-Where the session's machine lets other machines open it, the card can
-also open the session live there instead, as [opening a session on its
-machine](#opening-a-session-on-its-machine) says.
+while that machine's project is open here through the relay, except in
+that project's own fold, where its row stands for it. It leaves the list
+once it was continued here, and while it runs live in this window, as it
+does once [opened on its machine](#opening-a-session-on-its-machine): a
+live row stands for it, so it is listed once. When its run stops or that
+project is closed here, it is listed again.
 
 Antigravity CLI keeps a conversation bound to the folder it was started
 in, and runs its commands there wherever it is resumed. So its session is
@@ -3155,14 +3155,16 @@ token with the project it is listed under there. That project opens here
 as any project on another machine does, and its session is selected with
 the focus in its composer: the row another computer runs there, or else
 the conversation taken up from the machine's history, as picking it under
-Earlier would. A session whose turn runs in that machine's own window is
-not taken up, so as not to run it twice; the card says so and the project
-stays open. While it opens the button says Opening and the other ways are
+Earlier would. Of the conversations the store keeps for the
+session's token, one each after a /clear or a resume, the newest in that
+history is taken up. A session that machine's own window holds open, idle
+or running, is not taken up, so as not to run it twice: its running list
+names it without a start from another computer. The card says so and the
+project stays open. While it opens the button says Opening and the other ways are
 off; a failure keeps the card and says why under the buttons.
 
-The fold leaves out every session that is on screen as a row, so a
-session open live is listed once. When the machine's project is closed
-here, its sessions come back to the fold.
+Once open, the session leaves the fold while its row is live, as
+[continuing a session here](#continuing-a-session-here) says.
 
 ### After a session goes on on another machine
 
