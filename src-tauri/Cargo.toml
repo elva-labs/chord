@@ -38,7 +38,13 @@ tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 chord-core = { path = "crates/core", features = ["test-support"] }
-tauri = { version = "2", features = ["unstable", "test"] }
+
+# Tauri's mock runtime, for the tests that need a window. Using it links
+# TaskDialogIndirect, which only version 6 of the Windows common controls
+# has, and a program gets that version by its application manifest. A test
+# binary has no manifest, so on Windows it would not start.
+[target.'cfg(not(windows))'.dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

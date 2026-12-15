@@ -414,11 +414,15 @@ pub fn about_info(app: AppHandle) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tauri::webview::WebviewBuilder;
-    use tauri::{LogicalPosition, LogicalSize};
 
+    /// Not on Windows, where the test binary cannot link the mock runtime;
+    /// `Cargo.toml` says why.
+    #[cfg(not(windows))]
     #[test]
     fn the_main_window_is_found_with_a_browser_tab_inside_it() {
+        use tauri::webview::WebviewBuilder;
+        use tauri::{LogicalPosition, LogicalSize};
+
         let app = tauri::test::mock_app();
         let main = WebviewWindowBuilder::new(&app, MAIN, WebviewUrl::default())
             .build()
