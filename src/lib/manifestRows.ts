@@ -22,6 +22,9 @@
  * whose file a removal from another machine deleted shows only its name,
  * where it was removed and that it runs until Chord starts again.
  *
+ * A harness whose program is a shell or an interpreter says that the
+ * arguments of its commands are code that program runs.
+ *
  * The row shows everything its switch approves that runs: the commands,
  * the arguments added to a start, the checks and sign-in commands, and the
  * hooks file it writes in each project.
@@ -81,6 +84,9 @@ export type ManifestRow =
       /** The line above the commands, for one that wants something done. */
       say: { before: string; code?: string; after?: string } | null;
       commands: ManifestCommand[];
+      /** For a program that is a shell or interpreter, the line saying its
+          arguments are code it runs, with the program in backticks. */
+      code: string | null;
       /** What it can do, in one line, none for one whose file is gone. */
       can: string | null;
       /** Where its switch is. */
@@ -244,6 +250,7 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
         before: `${name} was removed on ${where}, so its file is gone from this machine too and it is off. Chord keeps running it until it starts again.`,
       },
       commands: [],
+      code: null,
       can: null,
       on: false,
       switchable: false,
@@ -259,6 +266,7 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     binary,
     hash: harness.hash ?? null,
     commands: approved(harness),
+    code: harness.runsCode ? `\`${binary}\` is a shell or interpreter, so the arguments below are code it runs.` : null,
     can: ability(harness),
     on: harness.on,
     switchable: true,

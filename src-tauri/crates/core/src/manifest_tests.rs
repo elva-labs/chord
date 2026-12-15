@@ -111,6 +111,90 @@ fn the_least_manifest_the_docs_give_loads_terminal_only() {
     );
 }
 
+#[test]
+fn shells_and_interpreters_are_known_by_name_path_and_extension() {
+    for program in [
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "python",
+        "python3",
+        "python3.12",
+        "node",
+        "osascript",
+        "ruby",
+        "perl",
+        "pwsh",
+        "powershell",
+        "/bin/sh",
+        "/usr/bin/python3",
+        "C:\\Windows\\System32\\cmd.exe",
+        "bash.exe",
+        "PowerShell.EXE",
+        "pwsh.exe",
+        "NODE",
+    ] {
+        assert!(is_interpreter(program), "{program}");
+    }
+    for program in [
+        "claude",
+        "codex",
+        "grok",
+        "kestrel",
+        "gemini",
+        "opencode",
+        "/usr/local/bin/claude",
+        "claude.exe",
+        "shellcheck",
+        "bashful",
+        "pythonista",
+        "nodemon",
+        "env",
+        "",
+        "/",
+    ] {
+        assert!(!is_interpreter(program), "{program}");
+    }
+}
+
+#[test]
+fn env_runs_code_only_when_it_starts_an_interpreter() {
+    let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    assert!(runs_arguments_as_code(
+        "env",
+        &args(&["python3", "-c", "print()"])
+    ));
+    assert!(runs_arguments_as_code(
+        "/usr/bin/env",
+        &args(&["-i", "FOO=1", "bash", "-c", "x"])
+    ));
+    assert!(runs_arguments_as_code("env.exe", &args(&["node", "x.js"])));
+    assert!(!runs_arguments_as_code(
+        "env",
+        &args(&["FOO=1", "claude", "--resume"])
+    ));
+    assert!(!runs_arguments_as_code("env", &args(&[])));
+    assert!(runs_arguments_as_code("sh", &args(&[])));
+    assert!(!runs_arguments_as_code("claude", &args(&["python"])));
+}
+
+#[test]
+fn a_manifest_says_whether_its_program_runs_its_arguments_as_code() {
+    let shell = TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"bash\"");
+    assert!(parse(&shell, "wren").unwrap().runs_code());
+    assert!(!parse(TERMINAL_ONLY, "wren").unwrap().runs_code());
+    assert!(!parse(FULL, "kestrel").unwrap().runs_code());
+    let through_env = TERMINAL_ONLY
+        .replace("binary = \"wren\"", "binary = \"env\"")
+        .replace("new = [", "new = [\"python3\", \"-c\", ");
+    assert!(parse(&through_env, "wren").unwrap().runs_code());
+    let env_harness = TERMINAL_ONLY
+        .replace("binary = \"wren\"", "binary = \"env\"")
+        .replace("new = [", "new = [\"WREN=1\", \"wren\", ");
+    assert!(!parse(&env_harness, "wren").unwrap().runs_code());
+}
+
 fn error(text: &str, stem: &str) -> String {
     parse(text, stem).unwrap_err()
 }
@@ -457,6 +541,31 @@ fn write(home: &Path, file: &str, text: &str) {
     let dir = folder(home);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(file), text).unwrap();
+}
+
+#[test]
+fn the_listing_says_which_manifests_run_their_arguments_as_code() {
+    let home = Scratch::new("manifest-runs-code");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    write(
+        &home,
+        "shell.toml",
+        &TERMINAL_ONLY
+            .replace("binary = \"wren\"", "binary = \"bash\"")
+            .replace("id = \"wren\"", "id = \"shell\""),
+    );
+    write(&home, "broken.toml", "id = ");
+    let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
+    let runs = |file: &str| {
+        listed
+            .iter()
+            .find(|row| row.file == file)
+            .unwrap()
+            .runs_code
+    };
+    assert!(runs("shell.toml"));
+    assert!(!runs("wren.toml"));
+    assert!(!runs("broken.toml"));
 }
 
 #[test]

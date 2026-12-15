@@ -169,6 +169,11 @@ syncs. Only the files sync, never the switches:
   nothing anywhere. Files that change afterwards on another machine arrive
   again, off.
 
+A harness whose program is a shell or an interpreter, such as `sh`,
+`bash`, `python`, `node` or `osascript`, or `env` starting one, runs the
+arguments of its commands as code. Its row says so above the commands, so
+read them with that in mind.
+
 The machine a row names is a label. Any machine holding the account's key
 can write any file and name itself as it likes, so the name is never a
 reason to turn a file on: read the commands.

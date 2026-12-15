@@ -465,6 +465,27 @@ impl Manifest {
         locate(vars, &self.binary, self.identity().as_ref())
     }
 
+    /// Whether any command the manifest runs hands its arguments to a shell
+    /// or interpreter as code: its program is one, or `env` starts one.
+    pub fn runs_code(&self) -> bool {
+        let sign_in = [
+            self.sign_in.terminal.as_deref(),
+            Some(self.sign_in.browser.as_slice()),
+            Some(self.sign_in.status.as_slice()),
+        ];
+        let terminal = [
+            Some(self.terminal.new.as_slice()),
+            self.terminal.resume.as_deref(),
+        ];
+        let conversation = self.conversation.as_ref().map(|c| c.args.as_slice());
+        std::iter::once(Some(self.version.as_slice()))
+            .chain(sign_in)
+            .chain(terminal)
+            .chain(std::iter::once(conversation))
+            .flatten()
+            .any(|args| runs_arguments_as_code(&self.binary, args))
+    }
+
     /// The command its version is checked with, as the settings show it.
     pub fn version_command(&self) -> String {
         shown(&self.binary, &self.version)
@@ -1296,6 +1317,84 @@ fn is_program_name(binary: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
 }
 
+/// Shells and script interpreters, by the name they run under. A program
+/// named here reads some of its arguments as code, so a manifest that names
+/// one holds code in its commands.
+const INTERPRETERS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ash",
+    "ksh",
+    "csh",
+    "tcsh",
+    "nu",
+    "elvish",
+    "xonsh",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "python",
+    "pypy",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "osascript",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "luajit",
+    "tclsh",
+    "wish",
+    "rscript",
+    "julia",
+    "wscript",
+    "cscript",
+    "mshta",
+    "awk",
+    "gawk",
+    "mawk",
+    "expect",
+    "groovy",
+    "swift",
+];
+
+/// Whether `program` is a shell or script interpreter: its name, with any
+/// directory and a Windows `.exe`, `.cmd`, `.bat` or `.com` ending removed
+/// and a version such as `python3.12` or `ruby3.2` read as the name alone,
+/// is one of those in [`INTERPRETERS`]. Case does not matter.
+pub fn is_interpreter(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let lower = name.to_ascii_lowercase();
+    let stem = [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|ending| lower.strip_suffix(ending))
+        .unwrap_or(&lower);
+    let base = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+    INTERPRETERS.contains(&base)
+}
+
+/// Whether running `program` with `args` runs code the arguments hold: the
+/// program is a shell or interpreter, or it is `env`, which starts the
+/// first argument that is not an option or a `NAME=value`, and that is one.
+pub fn runs_arguments_as_code(program: &str, args: &[String]) -> bool {
+    if is_interpreter(program) {
+        return true;
+    }
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.to_ascii_lowercase();
+    if name != "env" && name != "env.exe" {
+        return false;
+    }
+    args.iter()
+        .find(|arg| !arg.starts_with('-') && !arg.contains('='))
+        .is_some_and(|started| runs_arguments_as_code(started, &[]))
+}
+
 /// Whether `path` is a relative path that stays inside the folder it is
 /// joined to: only names, with no `..`, root, drive or backslash.
 fn is_inside(path: &str) -> bool {
@@ -1819,6 +1918,9 @@ pub struct Listed {
     /// What its conversation sets in the environment, as `KEY=value`
     /// entries, where it sets anything.
     pub env: Option<String>,
+    /// Whether its program is a shell or interpreter, so the arguments of
+    /// its commands are code that program runs.
+    pub runs_code: bool,
     /// Where its program is on the PATH, for one that reads.
     pub found: Option<String>,
     /// Where a program of its name is on the PATH when its version output
@@ -1913,6 +2015,7 @@ pub fn list(
                     .and_then(|manifest| manifest.hooks.as_ref())
                     .map(|hooks| hooks.file.clone()),
                 env: manifest.and_then(Manifest::env_line),
+                runs_code: manifest.is_some_and(Manifest::runs_code),
                 error,
                 hash: found.hash,
                 file: found.file,
