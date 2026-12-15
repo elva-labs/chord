@@ -3611,6 +3611,33 @@ impl Core {
         ))
     }
 
+    /// The accounts of those given, by name, that a session of the harness
+    /// can start under on this machine: each whose directory for the
+    /// harness is here, and each that gives it none it takes, which runs
+    /// on the harness's own. A window keeps the accounts by its own
+    /// machine, so a directory it names may not be on this one, where the
+    /// harness would find no login and no trust of its own.
+    pub fn accounts_here(
+        &self,
+        agent: &str,
+        accounts: &std::collections::BTreeMap<String, account::Dirs>,
+    ) -> Vec<String> {
+        let harness = self.registry.adapter_for(agent);
+        accounts
+            .iter()
+            .filter(|(_, dirs)| {
+                let Some(dir) = harness.and_then(|h| h.describe().account_dir(dirs.of(agent)))
+                else {
+                    return true;
+                };
+                self.home
+                    .as_deref()
+                    .is_some_and(|home| account::expand(home, dir).is_dir())
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// The agents installed for each harness, harness by harness in the
     /// order they are offered, each as its adapter reads them under the
     /// harness's directory for the account, or its own, and each naming
@@ -10187,6 +10214,46 @@ pub(crate) mod tests {
                 .push((self.0.id.to_string(), ctx.config_dir.map(str::to_string)));
             Err("recorded".into())
         }
+    }
+
+    /// An account is here for a harness where its directory for the harness
+    /// is on the machine, or where it names none for it.
+    #[test]
+    fn the_accounts_here_are_those_whose_directory_is_on_the_machine() {
+        let home = Scratch::new("api-accounts-here");
+        std::fs::create_dir_all(home.join(".claude-work")).unwrap();
+        std::fs::write(home.join(".claude-file"), "").unwrap();
+        let core = core_at(&home);
+        let accounts = std::collections::BTreeMap::from([
+            (
+                "Work".to_string(),
+                account::Dirs::one("claude-code", "~/.claude-work"),
+            ),
+            (
+                "Away".to_string(),
+                account::Dirs::one("claude-code", "~/.claude-away"),
+            ),
+            (
+                "File".to_string(),
+                account::Dirs::one("claude-code", "~/.claude-file"),
+            ),
+            ("Blank".to_string(), account::Dirs::one("claude-code", " ")),
+            (
+                "Codex".to_string(),
+                account::Dirs::one("codex", "~/.codex-away"),
+            ),
+        ]);
+        assert_eq!(
+            core.accounts_here("claude-code", &accounts),
+            ["Blank", "Codex", "Work"]
+        );
+        assert_eq!(
+            core.accounts_here("codex", &accounts),
+            ["Away", "Blank", "File", "Work"]
+        );
+        assert!(core
+            .accounts_here("claude-code", &Default::default())
+            .is_empty());
     }
 
     /// A window describes a harness by its own machine, so one whose

@@ -1,4 +1,5 @@
 import { SvelteMap } from "svelte/reactivity";
+import { accountThere, asksThere } from "$lib/accountThere";
 import { heldHere } from "$lib/movedAway.svelte";
 import {
   core,
@@ -28,8 +29,8 @@ import {
   sessionStoreDisconnected,
 } from "$lib/sessionStore";
 import { SvelteSet } from "svelte/reactivity";
-import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
-import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
+import { accountToStart, dirFor, loadPicked, names, pickAccount } from "$lib/accounts.svelte";
+import { loadPickedProfiles, profileOf, profileToStartHeard, profilesKnown, readProfiles } from "$lib/codexProfiles.svelte";
 import { agentStartsAt, loadPickedAgents, ownStartsAt, runsAsOn } from "$lib/sessionAgents.svelte";
 import { HARNESS_DEFAULT, commandModel } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
@@ -68,7 +69,7 @@ import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte
 import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
-import { chosenFor, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
+import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
 import { carriedOver } from "$lib/modeFit";
 import { starterOf } from "$lib/senders.svelte";
 import { forgetPluginStart, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
@@ -179,6 +180,9 @@ export interface Session {
       one was chosen for the session, or the session that started it
       handed its own on. Null for the agents' own directories. */
   account: string | null;
+  /** The start named the account, so a machine whose folder for it is
+      not there refuses the start rather than running it under another. */
+  accountNamed: boolean;
   /** The Codex profile the session runs under, by a name listed for its
       account, whose settings lie over the account's own. Null for none,
       and for any other harness. */
@@ -2502,7 +2506,72 @@ export async function toldAtStart(key: string): Promise<Told | null> {
     takeUp(session, resumed);
     if (session.status !== "starting") return null;
   }
+  // A new session on another machine starts under an account that machine
+  // has, or is refused where its start named one the machine lacks.
+  const check = onStart.get(key);
+  onStart.delete(key);
+  if (
+    check !== "settled" &&
+    session.resumedFrom === null &&
+    session.id === null &&
+    asksThere(session.project, session.agent, session.account)
+  ) {
+    const there = await accountThere(session.project, session.agent, session.account, session.accountNamed);
+    session = byKey(key);
+    if (session === null || session.status !== "starting") return null;
+    if ("refusal" in there) {
+      failed(key, there.refusal);
+      return null;
+    }
+    if (there.instead !== undefined) {
+      session = await gaveWay(session, there.account, there.instead);
+      if (session === null) return null;
+    }
+  }
+  if (check === "pick") pickAccount(session.project, session.account);
   return toldFor(session);
+}
+
+/** A new row starts under another account than it was given: it runs on
+    a model and a profile that account has, and its row says which account
+    it runs under. Null when the row is gone or no longer starting. */
+async function gaveWay(session: Session, account: string | null, line: string): Promise<Session | null> {
+  const { key, project, agent, profile, model } = session;
+  session.account = account;
+  if (model !== null && !modelOffered(agent, account, model)) session.model = modelToStart(agent, account);
+  if (profile !== null) {
+    if (!profilesKnown(project, account, agent)) await readProfiles(project, account, agent);
+    const now = byKey(key);
+    if (now === null || now.status !== "starting") return null;
+    session = now;
+    if (profileOf(project, account, profile, agent) === null) session.profile = await profileToStartHeard(project, account, agent);
+    const after = byKey(key);
+    if (after === null || after.status !== "starting") return null;
+    session = after;
+  }
+  leaveLine(session, line);
+  changed(session);
+  return session;
+}
+
+/** What a new row's start does about its account on another machine, by
+    key, until it starts: one whose account was settled before the row was
+    made is not asked about again, and one whose account the user picked
+    keeps it as the project's last pick once the start is not refused. */
+const onStart = new Map<string, "settled" | "pick">();
+
+/** The new row's account on another machine was settled as it was made. */
+export function accountSettled(key: string) {
+  onStart.set(key, "settled");
+}
+
+/** The user picked the new row's account: the start named it, and it is
+    the project's last pick once the start is not refused. */
+export function pickedForStart(key: string) {
+  const session = byKey(key);
+  if (session === null) return;
+  session.accountNamed = true;
+  onStart.set(key, "pick");
 }
 
 /** What the agent behind a row is told of the workflow the row follows
@@ -2971,6 +3040,7 @@ function row(
     model,
     runsOn: null,
     account,
+    accountNamed: false,
     profile: null,
     workflow:
       workflow === null ? null : (structuredClone($state.snapshot(workflow)) as Workflow),
@@ -3748,6 +3818,7 @@ export function close(key: string, keepShells = false, pruned = false) {
   runUp(key);
   endings.delete(key);
   bringingBack.delete(key);
+  onStart.delete(key);
   // A lead's run is ended only once the core has its stop, since the core
   // keeps the run of a lead it still runs.
   const stopping = Promise.resolve(session.kind === "integrated" ? stopIntegrated(session) : undefined);
@@ -4781,6 +4852,7 @@ export function reset() {
   reopening.clear();
   quietly.clear();
   bringingBack.clear();
+  onStart.clear();
   endings.clear();
   closedRuns.clear();
   pressed.clear();
