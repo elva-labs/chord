@@ -2086,6 +2086,7 @@ fn a_place_that_cannot_be_read_says_why_in_its_own_field() {
         change: Err("no such folder".into()),
         changed: Err("no such folder".into()),
         merged: false,
+        counted: Err("no such folder".into()),
     };
     let value = serde_json::to_value(&place).unwrap();
     assert_eq!(
@@ -6033,8 +6034,174 @@ fn the_owners_branch_not_yet_on_main_holds_until_the_gates_agent_reads_it() {
         holds(home.path()),
         "nothing proves the commit is not the run's"
     );
+    let clears = "ask the gate's agent to read the change, as its approval clears the gate with no waiver from the user";
+    let refused = test_hand_over(home.path(), "lead", "the pull request").unwrap_err();
+    assert!(refused.contains(clears), "{refused}");
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    let told = crate::mcp::gates_text(&now);
+    assert!(told.contains(clears), "{told}");
+    assert!(test_stop_held(home.path(), "lead")
+        .unwrap()
+        .contains(clears));
     given_in(home.path(), Some(&dir)).unwrap();
     assert_eq!(change_standing(home.path()), Standing::Approved);
     assert_eq!(test_stop_held(home.path(), "lead"), None);
     let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+/// Runs git in `dir` with the remote's address standing for the bare
+/// repository `bare`, as a fetch or a push over the network would reach it.
+fn at_remote(dir: &Path, bare: &Path, args: &[&str]) -> String {
+    let instead = format!(
+        "url.{}.insteadOf=https://example.invalid/p.git",
+        bare.display()
+    );
+    let mut all = vec!["-c", &instead];
+    all.extend_from_slice(args);
+    git(dir, &all)
+}
+
+/// A run as [`following`] has it, its remote a bare repository beside the
+/// folder that the folder pushed its first commit to and fetched from.
+/// Says the bare repository too.
+fn following_a_remote(label: &str) -> (Scratch, Scratch, String, PathBuf, PathBuf) {
+    let (home, dir) = started(label, QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let base = git(&dir, &["rev-parse", "HEAD"]);
+    let bare = beside(&dir, "remote.git");
+    let _ = std::fs::remove_dir_all(&bare);
+    git(
+        &dir,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            &bare.to_string_lossy(),
+        ],
+    );
+    git(
+        &dir,
+        &["remote", "add", "origin", "https://example.invalid/p.git"],
+    );
+    at_remote(&dir, &bare, &["push", "-q", "origin", "main"]);
+    git(&dir, &["checkout", "-q", "-b", "lead"]);
+    at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
+    let tree_dir = built_in_a_worktree(home.path(), &dir, "built");
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    (home, dir, base, tree_dir, bare)
+}
+
+/// A clone of the bare repository `bare` beside `dir`, named for `what`,
+/// as another machine has it, its own remote-tracking branches apart from
+/// the folder's.
+fn elsewhere(dir: &Path, bare: &Path, what: &str) -> PathBuf {
+    let path = beside(dir, what);
+    let _ = std::fs::remove_dir_all(&path);
+    git(
+        dir,
+        &[
+            "clone",
+            "-q",
+            &bare.to_string_lossy(),
+            &path.to_string_lossy(),
+        ],
+    );
+    git(&path, &["config", "user.email", "owner@example.com"]);
+    git(&path, &["config", "user.name", "Owner"]);
+    path
+}
+
+/// The owner's branch `mine`, two commits on the remote's default branch
+/// writing src/owners.rs and src/more.rs, pushed from another clone and
+/// squash-merged there into the default branch as one commit of its own,
+/// as a host merges a pull request.
+fn squash_merged(dir: &Path, bare: &Path) {
+    let path = elsewhere(dir, bare, "owner");
+    git(&path, &["checkout", "-q", "-b", "mine"]);
+    write(&path, "src/owners.rs", "fn owners() {}\n");
+    commit(&path);
+    write(&path, "src/more.rs", "fn more() {}\n");
+    commit(&path);
+    git(&path, &["push", "-q", "origin", "mine"]);
+    git(&path, &["checkout", "-q", "main"]);
+    git(&path, &["merge", "-q", "--squash", "mine"]);
+    git(&path, &["commit", "-qm", "mine, squashed"]);
+    git(&path, &["push", "-q", "origin", "main"]);
+    let _ = std::fs::remove_dir_all(&path);
+}
+
+#[test]
+fn the_owners_branch_squash_merged_and_fetched_holds_no_gate() {
+    let (home, dir, base, tree_dir, bare) = following_a_remote("owners-squashed");
+    squash_merged(&dir, &bare);
+    at_remote(&dir, &bare, &["fetch", "-q", "origin", "mine:mine"]);
+    let fetched_main = git(&dir, &["rev-parse", "origin/main"]);
+    assert_eq!(fetched_main, base, "only the owner's branch is fetched");
+    git(&dir, &["checkout", "-q", "mine"]);
+    assert!(holds(home.path()), "the squash is not fetched yet");
+
+    at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    let lead = place_in(&now, &dir);
+    assert!(lead.merged, "its files are on the remote's default branch");
+    assert_eq!(now.judged().len(), 1, "only the developer's work is judged");
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
+    test_hand_over(home.path(), "lead", "the pull request").unwrap();
+
+    write(&dir, "src/main.rs", "fn main() { run() }\n");
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(
+        place_in(&now, &dir).changed,
+        Ok(vec!["src/main.rs".to_string()]),
+        "the run's own file counts and the owner's do not"
+    );
+    let _ = std::fs::remove_dir_all(&tree_dir);
+    let _ = std::fs::remove_dir_all(&bare);
+}
+
+#[test]
+fn a_run_change_to_a_file_main_has_otherwise_still_counts() {
+    let (home, dir, _, tree_dir, bare) = following_a_remote("squashed-touched");
+    squash_merged(&dir, &bare);
+    at_remote(&dir, &bare, &["fetch", "-q", "origin", "mine:mine"]);
+    git(&dir, &["checkout", "-q", "mine"]);
+    at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+
+    write(&dir, "src/owners.rs", "fn owners() { changed() }\n");
+    commit(&dir);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(
+        place_in(&now, &dir).changed,
+        Ok(vec!["src/owners.rs".to_string()]),
+        "the file differs from main's, and src/more.rs does not"
+    );
+    assert!(holds(home.path()));
+    let _ = std::fs::remove_dir_all(&tree_dir);
+    let _ = std::fs::remove_dir_all(&bare);
+}
+
+#[test]
+fn a_run_change_on_main_but_not_fetched_counts() {
+    let (home, dir, _, tree_dir, bare) = following_a_remote("same-unfetched");
+    write(&dir, "src/same.rs", "fn same() {}\n");
+    commit(&dir);
+    let path = elsewhere(&dir, &bare, "theirs");
+    write(&path, "src/same.rs", "fn same() {}\n");
+    commit(&path);
+    git(&path, &["push", "-q", "origin", "main"]);
+    let _ = std::fs::remove_dir_all(&path);
+    assert!(
+        holds(home.path()),
+        "what the remote holds counts only once fetched"
+    );
+
+    at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(place_in(&now, &dir).merged);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+    let _ = std::fs::remove_dir_all(&tree_dir);
+    let _ = std::fs::remove_dir_all(&bare);
 }
