@@ -154,6 +154,66 @@ test("stands a button's icon in the middle of the button, in either mode", async
   centred(editor);
 });
 
+test("stands the × of each dialog in the settings' look in the middle of its button", async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "fake.relay",
+      JSON.stringify({
+        relay: { state: "connected" },
+        machines: [
+          { device: "d-lab", machine: "m-lab", name: "lab", platform: "linux", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: 0 },
+        ],
+      }),
+    ),
+  );
+  await installFakeCore(page, {
+    open: [PROJECT],
+    settings: { appearance: "dark", look: "modern" },
+    transcripts: [{ id: "earlier-1", modified: Date.now() - 3_600_000, size: 100, title: "earlier work" }],
+  });
+  await page.goto("/");
+  await expect(page.locator("section[data-pane='agent']")).toBeVisible();
+  const off = (testid: string) =>
+    page.getByTestId(testid).evaluate((button) => {
+      const a = button.getBoundingClientRect();
+      const b = button.querySelector("svg")!.getBoundingClientRect();
+      return Math.max(
+        Math.abs(a.left + a.width / 2 - b.left - b.width / 2),
+        Math.abs(a.top + a.height / 2 - b.top - b.height / 2),
+      );
+    });
+
+  await page.getByTestId("earlier-fold").click();
+  expect(await off("resume-close")).toBeLessThanOrEqual(0.5);
+  await page.getByTestId("resume-close").click();
+
+  await page.getByTestId("sessions-nav").focus();
+  await page.getByTestId("sessions-menu").click();
+  await page.getByTestId("open-remote").click();
+  expect(await off("remote-close")).toBeLessThanOrEqual(0.5);
+  await page.getByTestId("remote-close").click();
+
+  await page.evaluate(
+    (project) =>
+      (window as unknown as { __pluginSection: (event: unknown) => void }).__pluginSection({
+        source: "src-1",
+        plugin: "github",
+        section: "Pull request",
+        title: "Pull request",
+        detail: null,
+        project,
+        rows: [],
+        actions: [{ id: "note", label: "Note", input: [{ id: "body", label: "Note", kind: "text", options: null, placeholder: null }] }],
+        folded: false,
+        order: 0,
+      }),
+    PROJECT,
+  );
+  await page.getByTestId("plugin-fold").click();
+  await page.getByTestId("plugin-section-action").click();
+  expect(await off("action-close")).toBeLessThanOrEqual(0.5);
+});
+
 test("stands the close icon of a machine's offline card in the middle of its button", async ({ page }) => {
   const STUDIO = "chord://m-studio";
   await installFakeCore(page, { open: [`${STUDIO}/home/ada/notes`], settings: { appearance: "dark", look: "modern" } });
