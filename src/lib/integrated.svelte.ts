@@ -2188,6 +2188,13 @@ export function sendAsWorkbench(key: string, text: string, lost: () => void): st
 
 /** Sends the user's message under an id of the window's own. A row with no
     name yet takes the first line of its first message. */
+/**
+ * By run, the send still reading an image of an earlier message before it
+ * goes, settled once that send has gone or failed. A send to the run waits
+ * behind it, so the agent takes messages in the order they were sent.
+ */
+const readingBefore = new Map<string, Promise<void>>();
+
 /** Sends a message to the agent: the user's, or with `from` another
     session's, which the thread then shows under that session's name. The
     user's goes with the workbench's note on the sessions it started ahead
@@ -2340,10 +2347,24 @@ export function send(
   const go = (handle: string) => {
     const answering = from === null && !command ? questionsAMessageAnswers(link) : [];
     // An image of an earlier message that came apart from its history goes
-    // whole: it is read from there first.
-    const going = sent.some(apart)
-      ? allWhole(sent).then((images) => core().integratedSend(handle, id, text, images, answering))
-      : core().integratedSend(handle, id, text, sent, answering);
+    // whole: it is read from there first, and what is sent after it waits.
+    const ahead = readingBefore.get(handle);
+    let going: Promise<unknown>;
+    if (ahead === undefined && !sent.some(apart)) going = core().integratedSend(handle, id, text, sent, answering);
+    else {
+      const issued = (ahead ?? Promise.resolve())
+        .then(() => allWhole(sent))
+        .then((images) => ({ sending: core().integratedSend(handle, id, text, images, answering) }));
+      const turn = issued.then(
+        () => undefined,
+        () => undefined,
+      );
+      readingBefore.set(handle, turn);
+      void turn.then(() => {
+        if (readingBefore.get(handle) === turn) readingBefore.delete(handle);
+      });
+      going = issued.then(({ sending }) => sending);
+    }
     going
       .then(() => {
         if (briefing !== null) briefingGone(key, briefing);

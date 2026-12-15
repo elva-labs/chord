@@ -1503,7 +1503,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         for (const item of items)
           if (item.event.type === "message")
             for (const [at, image] of item.event.images.entries())
-              Object.assign(image, { data: "", ref: `${item.event.message}/${at}` });
+              if (image.data !== "") Object.assign(image, { data: "", ref: `${item.event.message}/${at}` });
       return { items, cut: false };
     },
 
@@ -1518,7 +1518,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         for (const item of items)
           if (item.event.type === "message" && item.event.message === message && item.event.images.length > 0) {
             const image = item.event.images[at];
-            return image === undefined ? null : { mediaType: image.mediaType, data: image.data };
+            return image === undefined || image.data === "" ? null : { mediaType: image.mediaType, data: image.data };
           }
         return null;
       });

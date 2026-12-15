@@ -2612,6 +2612,31 @@ describe("what a resumed session said before", () => {
     expect(conversation.entries.findIndex((entry) => entry.key === line.after)).toBe(1);
   });
 
+  it("goes on in the order sent when a message carries an earlier image that is read first", async () => {
+    const { session, handle } = await started();
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    let answer: (found: IntegratedImage[]) => void = () => {};
+    seam.historyImages = () => new Promise<IntegratedImage[]>((resolve) => (answer = resolve));
+    const earlier: IntegratedImage = {
+      mediaType: "image/png",
+      data: "",
+      ref: "u-0/0",
+      from: { agent: "claude-code", project: PROJECT, session: "old-conversation" },
+    };
+    send(session.key, "This again", [earlier]);
+    send(session.key, "And this");
+    await settled();
+    const sent = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string; images: IntegratedImage[] }[];
+    expect(sent()).toEqual([]);
+    answer([{ mediaType: "image/png", data: "aW1hZ2U=" }]);
+    await vi.waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => [call.id, call.text, call.images])).toEqual([
+      [handle, "This again", [{ mediaType: "image/png", data: "aW1hZ2U=" }]],
+      [handle, "And this", []],
+    ]);
+    delete seam.historyImages;
+  });
+
   it("of an orchestrator, is drawn above as for any session, and the orchestrator is told its workflow afresh", async () => {
     // It was first told other instructions than the workflow has now.
     adoptWorkflows({ list: [defaultWorkflow()], default: null, overrides: {} });
