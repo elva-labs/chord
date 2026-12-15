@@ -477,8 +477,12 @@ first try: Asleep, with when it was last seen and that its sessions wait
 there; Offline, with when it was last seen; Not open, with where to turn
 opening on there; or Relay off, when the relay is off for the account, wants a
 newer build or this app is signed out, with Settings to see why. Its composer
-and terminals say the same. A machine the relay lists as there is tried and
-shown as any other. The moment the relay hears an asleep or offline machine
+and terminals say the same. The Asleep and Offline lines have a close button:
+a line closed stays away, in later runs of the app too, until the relay lists
+the machine as there again, and a later spell asleep or offline shows it anew.
+Its rows and its name beside the project stay as they were, and the machine
+can still be tried again from Settings › Remote machines. A machine the relay
+lists as there is tried and shown as any other. The moment the relay hears an asleep or offline machine
 again, its connection is tried at once rather than after the wait between
 tries.
 
