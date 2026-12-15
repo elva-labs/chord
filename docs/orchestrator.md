@@ -302,7 +302,13 @@ or under the one for every project, hands nothing on, and the session runs
 under the account of the project it starts in. The project's account is
 used as well when the starter's chosen account cannot be handed on: when
 the project is on another machine than the starter, where the starter's
-login may not be, and when the account is no longer in the settings. An
+login may not be, and when the account is no longer in the settings. On
+another machine the account must be one that machine has, its directory
+for the harness there: a start that names none, under an account the
+machine lacks, runs under the project's account where the machine has it,
+else under Default, and the answer says which. A start that names one the
+machine lacks is refused with a line naming it and the accounts there are,
+Default among them. An
 account handed on that keeps no directory for the harness being started runs
 that harness on its own directory, as a blank directory does anywhere. A
 session resumed comes back under the account it ran under.

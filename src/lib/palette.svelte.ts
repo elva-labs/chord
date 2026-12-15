@@ -61,6 +61,7 @@ import {
   otherWay,
   create,
   everyPast,
+  namedAccount,
   loadMissingHistories,
   rowName,
   sessions,
@@ -1350,6 +1351,7 @@ function startOn(steps: Step[], picked: (step: Step) => boolean) {
     undefined,
     profile === undefined ? profileToStart(path, accountOfSteps(steps, path), harnessOfSteps(steps, path)) : profile.profile,
   );
+  if (live !== null && account !== undefined && picked(account)) namedAccount(live.key);
   if (live === null || as === undefined || live.kind !== "integrated" || !asksAs(steps, path)) return;
   if (as.team !== null) {
     lead(live.key, as.team);

@@ -83,6 +83,8 @@ import {
   close,
   create,
   ended,
+  namedAccount,
+  toldAtStart,
   exact,
   failed,
   forProject,
@@ -205,8 +207,15 @@ const allowedRounds: { lead: string; gate: number }[] = [];
 /** The past sessions each project's agents list. */
 let past: Record<string, { id: string; title: string; modified: number; size: number; cwd: null }[]> = {};
 
+/** The accounts the project's machine has, as the core answers for one
+    elsewhere; null for every account asked about. */
+let accountsHere: string[] | null = null;
+
 vi.mock("$lib/core", () => ({
   core: () => ({
+    async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
+      return accountsHere ?? Object.keys(given);
+    },
     async conductAsking() {},
     async conductAnswer(
       id: string,
@@ -415,6 +424,8 @@ async function startAllowed(
   id: string,
 ) {
   const answering = handle(request);
+  // A start elsewhere asks that machine for its accounts before the user.
+  await settle();
   if (conductor.asking !== null) allow();
   await settle();
   const row = forProject(String(request.arguments.project)).at(-1)!;
@@ -453,6 +464,7 @@ beforeEach(() => {
   writeFails = null;
   standing = {};
   teamRun = null;
+  accountsHere = null;
   allowedRounds.length = 0;
   past = {};
   calls = 0;
@@ -1130,6 +1142,7 @@ describe("the account a started session runs under", () => {
     from: Partial<ConductRequest> = { session: "caller-1" },
   ) {
     void handle(call("start", { project: A, prompt: "Fix it", ...args }, from));
+    await settle();
     expect(conductor.asking).not.toBeNull();
     const named = conductor.asking!.named;
     refuse();
@@ -1267,6 +1280,98 @@ describe("the account a started session runs under", () => {
       // answer say it.
       accounts.overrides[B] = "Home";
       expect(await question({ project: B, account: "default" })).toBe("Under the Default account, not the project's own.");
+    });
+  });
+
+  describe("an account the project's machine lacks", () => {
+    beforeEach(() => {
+      workspace.open.push(repo(REMOTE), repo(`${REMOTE}-too`));
+    });
+
+    it("gives way to Default where the machine lacks the project's account too, and says so", async () => {
+      accounts.everywhere = "Work";
+      accountsHere = ["Home"];
+      caller(A, "Work");
+      const row = await start({ project: REMOTE });
+      expect(last().error).toBeNull();
+      expect(row.account).toBeNull();
+      expect(last().content).toContain(`in ${REMOTE}, under the Default account.`);
+    });
+
+    it("gives way to the project's account where the machine has it", async () => {
+      accounts.overrides[`${REMOTE}-too`] = "Home";
+      accountsHere = ["Home"];
+      caller(REMOTE, "Work");
+      const row = await start({ project: `${REMOTE}-too` });
+      expect(row.account).toBe("Home");
+      expect(last().content).toContain(`in ${REMOTE}-too, under the project's account, Home.`);
+    });
+
+    it("is refused where the start names it, with the accounts the machine has", async () => {
+      accountsHere = ["Home"];
+      caller(A, null);
+      await handle(call("start", { project: REMOTE, prompt: "Fix it", account: "Work" }, { session: "caller-1" }));
+      expect(conductor.asking).toBeNull();
+      expect(last().error).toBe(
+        "There is no account called Work on another machine for Claude Code: ~/.claude-work is not there. The accounts there are Home, and Default for the harnesses' own login.",
+      );
+      expect(forProject(REMOTE)).toHaveLength(0);
+    });
+
+    it("is refused where the start names it on a machine with no accounts of its own", async () => {
+      accountsHere = [];
+      await handle(call("start", { project: REMOTE, prompt: "Fix it", account: "Home" }));
+      expect(last().error).toBe(
+        "There is no account called Home on another machine for Claude Code: ~/.claude-home is not there. The only account there is Default for the harnesses' own login.",
+      );
+    });
+
+    it("starts under one it names that the machine has", async () => {
+      accountsHere = ["Home"];
+      const row = await start({ project: REMOTE, account: "Home" });
+      expect(last().error).toBeNull();
+      expect(row.account).toBe("Home");
+    });
+
+    it("goes on under the account given where the machine cannot be asked", async () => {
+      accountsHere = "not a list" as unknown as string[];
+      const row = await start({ project: REMOTE, account: "Work" });
+      expect(row.account).toBe("Work");
+    });
+  });
+
+  describe("a new row on another machine as it starts", () => {
+    beforeEach(() => {
+      workspace.open.push(repo(REMOTE));
+      accountsHere = ["Home"];
+    });
+
+    it("gives way to an account the machine has where its start named none", async () => {
+      accounts.overrides[REMOTE] = "Home";
+      const row = create(REMOTE, null, "claude-code", null, null, null, "Work");
+      expect(await toldAtStart(row.key)).not.toBeNull();
+      expect(byKey(row.key)!.account).toBe("Home");
+      const other = create(REMOTE, null, "claude-code", null, null, null, "Work");
+      delete accounts.overrides[REMOTE];
+      expect(await toldAtStart(other.key)).not.toBeNull();
+      expect(byKey(other.key)!.account).toBeNull();
+    });
+
+    it("fails, naming the accounts the machine has, where its start named one it lacks", async () => {
+      const row = create(REMOTE, null, "claude-code", null, null, null, "Work");
+      namedAccount(row.key);
+      expect(await toldAtStart(row.key)).toBeNull();
+      expect(byKey(row.key)!.status).toBe("failed");
+      expect(byKey(row.key)!.error).toBe(
+        "There is no account called Work on another machine for Claude Code: ~/.claude-work is not there. The accounts there are Home, and Default for the harnesses' own login.",
+      );
+    });
+
+    it("leaves a row on this machine as it is", async () => {
+      const row = create(A, null, "claude-code", null, null, null, "Work");
+      namedAccount(row.key);
+      expect(await toldAtStart(row.key)).not.toBeNull();
+      expect(byKey(row.key)!.account).toBe("Work");
     });
   });
 

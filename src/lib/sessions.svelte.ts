@@ -1,4 +1,5 @@
 import { SvelteMap } from "svelte/reactivity";
+import { accountThere, asksThere } from "$lib/accountThere";
 import { heldHere } from "$lib/movedAway.svelte";
 import {
   core,
@@ -2502,7 +2503,28 @@ export async function toldAtStart(key: string): Promise<Told | null> {
     takeUp(session, resumed);
     if (session.status !== "starting") return null;
   }
+  // A new session on another machine starts under an account that machine
+  // has, or is refused where its start named one the machine lacks.
+  if (session.resumedFrom === null && session.id === null && asksThere(session.project, session.agent, session.account)) {
+    const there = await accountThere(session.project, session.agent, session.account, accountNamed.delete(key));
+    session = byKey(key);
+    if (session === null || session.status !== "starting") return null;
+    if ("refusal" in there) {
+      failed(key, there.refusal);
+      return null;
+    }
+    session.account = there.account;
+  }
   return toldFor(session);
+}
+
+/** The new rows whose start named their account, which a machine that
+    lacks it refuses rather than starting them under another. */
+const accountNamed = new Set<string>();
+
+/** Says the start of a new row named its account. */
+export function namedAccount(key: string) {
+  accountNamed.add(key);
 }
 
 /** What the agent behind a row is told of the workflow the row follows

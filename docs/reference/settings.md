@@ -1014,7 +1014,16 @@ shows, and how one session can go another way, is in
 
 On a remote project the directories are on the remote machine, spelled
 with `~` for its home; the accounts themselves are kept with the settings
-of the machine the window runs on.
+of the machine the window runs on. A new session there starts under an
+account only where its directory for the harness is on that machine, since
+the harness would find no login and no folder it trusts in one that is
+not. A session whose start named no account, and would run under one the
+machine lacks, runs under the project's account where the machine has it,
+else under Default. A start that named the account, in the palette or
+through the [start tool](../orchestrator.md#the-tools), fails
+with a line naming the account and the ones the machine has. A machine
+running an older Chord cannot be asked, and the session starts under the
+account it was given.
 
 In the settings file an account keeps its directories under `directories`,
 by the id of the harness. Chord also writes Claude Code's and Codex's

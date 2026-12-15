@@ -118,6 +118,7 @@ import type { HarnessId, ReviewStep, Workflow, WorkflowStep, WorkStep } from "$l
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
 import { hostOf } from "$lib/remote.svelte";
+import { accountThere, asksThere } from "$lib/accountThere";
 import { forgetNotes } from "$lib/notes";
 import { moveStartedFold } from "$lib/startedFolds.svelte";
 import { onWentOn, wentOn, wentOnFrom, wentOnTo } from "$lib/goingOn.svelte";
@@ -2984,7 +2985,14 @@ async function startFitted(
   // The caller waits on the session's turns and is answered through
   // Chord's tools, so a harness whose turns are not heard is not started.
   if (!capsOf(agent).heard) return refused(unheardReason(agent));
-  const { account, say } = underFor(request, project, agent, wanted);
+  const under = underFor(request, project, agent, wanted);
+  // On another machine the account is one that machine has.
+  const there = asksThere(project, agent, under.account)
+    ? await accountThere(project, agent, under.account, wanted !== null)
+    : { account: under.account };
+  if ("refusal" in there) return refused(there.refusal);
+  const account = there.account;
+  const say = under.say || (hasAccounts() && account !== under.account);
   const bare =
     account !== null && dirFor(account, agent) === undefined ? agent : null;
   // The account is said to the user in the question and to the caller in
