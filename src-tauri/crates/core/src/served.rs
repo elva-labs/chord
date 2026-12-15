@@ -469,7 +469,7 @@ impl Served {
 #[cfg(not(unix))]
 impl Served {
     /// No build waits on the disk where no daemon runs.
-    fn waiting(&self) -> Option<Waiting> {
+    pub(crate) fn waiting(&self) -> Option<Waiting> {
         None
     }
 }
@@ -539,7 +539,7 @@ impl Served {
     /// The newer build waiting on the disk, with what this daemon runs,
     /// where the build there is newer than this one. A build there that is
     /// older, the same, missing or says no version waits for nothing.
-    fn waiting(&self) -> Option<Waiting> {
+    pub(crate) fn waiting(&self) -> Option<Waiting> {
         if !self.daemon {
             return None;
         }

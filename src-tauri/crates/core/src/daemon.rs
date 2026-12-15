@@ -1015,11 +1015,16 @@ pub(crate) fn newer_waits(running: &str, disk: &str) -> bool {
 /// How long the build on the disk has to say its version.
 const DISK_VERSION_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How long a build on the disk that said no version, as one that timed
+/// out on a loaded machine, is taken at its word before it is asked again.
+const DISK_VERSION_RETRY: Duration = Duration::from_secs(60);
+
 /// What reads the version of the build at `path`, for
 /// [`Served::know_disk`]: what `<path> version` prints. It is read again
-/// only once the file there changes; a file that is missing says none.
+/// once the file there changes, or a minute after it said none; a file
+/// that is missing says none.
 pub fn on_disk(path: PathBuf) -> DiskVersion {
-    on_disk_with(path, |path| {
+    on_disk_with(path, DISK_VERSION_RETRY, |path| {
         let mut command = Command::new(path);
         command.arg("version").stdout(Stdio::piped());
         let (status, text) = crate::setup::run_until(&mut command, DISK_VERSION_DEADLINE)?;
@@ -1027,28 +1032,31 @@ pub fn on_disk(path: PathBuf) -> DiskVersion {
     })
 }
 
-/// [`on_disk`], asking the build with `probe`.
+/// [`on_disk`], asking the build with `probe`, and again `retry` after it
+/// said none.
 fn on_disk_with(
     path: PathBuf,
+    retry: Duration,
     probe: impl Fn(&Path) -> Option<String> + Send + Sync + 'static,
 ) -> DiskVersion {
     type Stamp = (u64, u64, Option<std::time::SystemTime>);
-    let known: std::sync::Mutex<Option<(Stamp, Option<String>)>> = std::sync::Mutex::new(None);
+    let known: std::sync::Mutex<Option<(Stamp, Option<String>, Instant)>> =
+        std::sync::Mutex::new(None);
     Box::new(move || {
         let meta = std::fs::metadata(&path).ok()?;
         let stamp = (meta.ino(), meta.len(), meta.modified().ok());
         let mut known = known
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((at, version)) = known.as_ref() {
-            if *at == stamp {
+        if let Some((at, version, read)) = known.as_ref() {
+            if *at == stamp && (version.is_some() || read.elapsed() < retry) {
                 return version.clone();
             }
         }
         let version = probe(&path)
             .and_then(|text| Some(text.lines().next()?.trim().to_string()))
             .filter(|version| !version.is_empty());
-        *known = Some((stamp, version.clone()));
+        *known = Some((stamp, version.clone(), Instant::now()));
         version
     })
 }
@@ -1562,7 +1570,7 @@ mod tests {
         let says = Arc::new(Mutex::new(Some("9.9.9\n".to_string())));
         let version = {
             let (asked, says) = (Arc::clone(&asked), Arc::clone(&says));
-            on_disk_with(path.clone(), move |_| {
+            on_disk_with(path.clone(), DISK_VERSION_RETRY, move |_| {
                 asked.fetch_add(1, Ordering::SeqCst);
                 says.lock().unwrap().clone()
             })
@@ -1590,6 +1598,32 @@ mod tests {
         assert_eq!(version(), None);
         assert_eq!(asked.load(Ordering::SeqCst), 3);
         assert!(!newer_waits(env!("CARGO_PKG_VERSION"), "garbage"));
+    }
+
+    #[test]
+    fn a_build_that_said_no_version_is_asked_again_once_the_retry_is_due() {
+        let scratch = Scratch::new("daemon-on-disk-retry");
+        let path = scratch.join("chord-remote");
+        std::fs::write(&path, b"one build").unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let says = Arc::new(Mutex::new(None::<String>));
+        let version = {
+            let (asked, says) = (Arc::clone(&asked), Arc::clone(&says));
+            on_disk_with(path.clone(), Duration::ZERO, move |_| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                says.lock().unwrap().clone()
+            })
+        };
+
+        // A read that failed, as one that timed out, is not kept.
+        assert_eq!(version(), None);
+        *says.lock().unwrap() = Some("9.9.9".into());
+        assert_eq!(version().as_deref(), Some("9.9.9"));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+        // One that said a version is kept until the file changes.
+        assert_eq!(version().as_deref(), Some("9.9.9"));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
     #[test]

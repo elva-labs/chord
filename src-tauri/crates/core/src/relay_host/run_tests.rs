@@ -458,6 +458,35 @@ fn a_hello_asking_for_a_restart_over_the_relay_restarts_the_daemon() {
 }
 
 #[test]
+fn a_hello_asking_for_a_restart_restarts_nothing_where_no_newer_build_waits() {
+    let restarts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let restart: Arc<dyn Fn() + Send + Sync> = {
+        let restarts = Arc::clone(&restarts);
+        Arc::new(move || {
+            restarts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    // The build on the disk is the one running, as once a restart took it.
+    let disk: crate::daemon::DiskVersion = Box::new(|| Some(env!("CARGO_PKG_VERSION").to_string()));
+    let (hosting, handle) = hosting_beside(false, Some(restart), None, Some(disk));
+
+    let mut asking = hosting.opened(id(0x5e));
+    let answer = hosting.hello_with(
+        &mut asking,
+        json!({ "protocol": [PROTOCOL_OLDEST, PROTOCOL], "restart": true }),
+    );
+    assert!(answer["about"].get("waiting").is_none(), "{answer}");
+    // A later opening is answered only after the host dealt with the
+    // first, so by then a restart would have been asked for.
+    let mut later = hosting.opened(id(0x5f));
+    hosting.hello(&mut later);
+    assert_eq!(restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
 fn a_second_update_asked_while_one_runs_is_refused_and_the_first_goes_on() {
     let (restarted, restarts) = mpsc::channel();
     let restart: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
