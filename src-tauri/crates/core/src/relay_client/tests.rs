@@ -1039,7 +1039,8 @@ mod through_the_broker {
 
     #[test]
     fn a_large_request_outlives_the_host_renewing_its_connection_while_it_goes_out() {
-        // Waking connects again as a renewal, which probes nothing.
+        // Waking connects again, taking the client id over from the
+        // connection the request's first frames reached.
         a_large_request_outlives(6_000_000, |world| world.hosting.woke());
     }
 

@@ -485,21 +485,22 @@ impl Running {
                 .recv_timeout(deadline.saturating_duration_since(now));
             let now = Instant::now();
             match event {
-                Ok(Event::Heard(seq, heard)) => {
-                    if self.up.as_ref().is_none_or(|up| up.seq != seq) {
-                        continue;
+                // A frame heard on a connection renewed since is taken as
+                // well: it was sent to this device, and the sessions go on
+                // across the change. Only the end of the connection that is
+                // up ends the serving.
+                Ok(Event::Heard(seq, heard)) => match heard {
+                    Got::Frame { topic, frame } => {
+                        self.host_heard(&topic, &frame, now);
+                        self.heard(&topic, &frame, now);
                     }
-                    match heard {
-                        Got::Frame { topic, frame } => {
-                            self.host_heard(&topic, &frame, now);
-                            self.heard(&topic, &frame, now);
-                        }
-                        Got::Ended(ending) => {
+                    Got::Ended(ending) => {
+                        if self.up.as_ref().is_some_and(|up| up.seq == seq) {
                             self.up = None;
                             return Ended::Dropped(ending);
                         }
                     }
-                }
+                },
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
                 Ok(Event::Quit(done)) => {
                     self.quitting = Some(done);

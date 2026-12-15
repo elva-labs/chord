@@ -449,21 +449,22 @@ impl Running {
                 .recv_timeout(deadline.saturating_duration_since(now));
             let now = Instant::now();
             match event {
-                Ok(Event::Heard(seq, heard)) => {
-                    if self.up.as_ref().is_none_or(|up| up.seq != seq) {
-                        continue;
+                // A frame heard on a connection renewed since is taken as
+                // well: it was sent to this device, and the sessions go on
+                // across the change. Only the end of the connection that is
+                // up ends the serving.
+                Ok(Event::Heard(seq, heard)) => match heard {
+                    Heard::Frame { topic, frame } => {
+                        let out = self.host_mut().heard(&topic, &frame, now, unix_now());
+                        self.apply(out);
                     }
-                    match heard {
-                        Heard::Frame { topic, frame } => {
-                            let out = self.host_mut().heard(&topic, &frame, now, unix_now());
-                            self.apply(out);
-                        }
-                        Heard::Ended(ending) => {
+                    Heard::Ended(ending) => {
+                        if self.up.as_ref().is_some_and(|up| up.seq == seq) {
                             self.up = None;
                             return Ended::Dropped(ending);
                         }
                     }
-                }
+                },
                 #[cfg(test)]
                 Ok(Event::Die) => {
                     if let Some(up) = self.up.take() {
