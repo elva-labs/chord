@@ -117,6 +117,7 @@
     actOnReach,
     askStopSessions,
     awayNote,
+    closeReach,
     disconnect,
     machineName,
     offFor,
@@ -1565,6 +1566,9 @@
       if (startedFor(key) !== null || session === null) return;
       if (isChat(session)) void closeSessionAsking(session);
       else if (!tuckedRow(id)) moveToEarlier(session);
+    } else if (id.startsWith("reach:")) {
+      const reach = reachOf(id.slice("reach:".length));
+      if (reach !== null) closeReach(reach);
     } else if (id.startsWith("past:") && screenProject !== null && !isChatsFolder(screenProject)) {
       disown(screenProject, id.slice("past:".length));
     }
@@ -3064,7 +3068,23 @@
 {#snippet reachLine(path: string)}
   {@const reach = reachOf(path)}
   {#if reach !== null}
-    <div class="reach" class:cursor={current === `reach:${path}`} data-row="reach:{path}" data-testid="reach-line">
+    <div
+      class="reach"
+      class:closable={reach.closable}
+      class:cursor={current === `reach:${path}`}
+      data-row="reach:{path}"
+      data-testid="reach-line"
+    >
+      {#if reach.closable}
+        <button
+          class="reach-close"
+          tabindex="-1"
+          onclick={() => closeReach(reach)}
+          aria-label="Close"
+          title="Close"
+          data-testid="reach-close"><Icon name="x" size={10} /></button
+        >
+      {/if}
       <p class="reach-text">{reach.text}</p>
       <div class="reach-foot">
         {#if reach.status !== null}
@@ -4213,6 +4233,7 @@
   }
 
   .reach {
+    position: relative;
     margin: 2px var(--row-inset) 6px;
     padding: 8px 10px;
     border-radius: var(--radius);
@@ -4224,6 +4245,32 @@
 
   .reach-text {
     margin: 0;
+  }
+
+  /* The text keeps clear of the close button in the card's corner. */
+  .reach.closable .reach-text {
+    padding-right: 16px;
+  }
+
+  /* Its middle stands on the first line of the text. */
+  .reach-close {
+    position: absolute;
+    top: 6px;
+    right: 4px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .reach-close:hover {
+    color: var(--ink);
   }
 
   .reach-foot {

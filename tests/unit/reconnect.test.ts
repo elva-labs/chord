@@ -71,7 +71,9 @@ import {
   whatRuns,
   awayFoot,
   awayNote,
+  closeReach,
   composerOff,
+  forgetSeenOnline,
   heardIdleStopped,
   heardState,
   heardTruncated,
@@ -294,6 +296,82 @@ describe("one of the account's machines out of reach", () => {
       action: "try",
     });
     expect(offWord("reconnecting", ON_STUDIO)).toBe("Not open");
+  });
+
+  describe("its asleep or offline line put away", () => {
+    const KEY = "chord.machines.awayCardsClosed";
+    const seen = at(14, 2) / 1000;
+
+    beforeEach(() => localStorage.removeItem(KEY));
+
+    it("stays away while the machine is away, asleep or offline", () => {
+      listed({ state: "offline", choosable: false });
+      droppedStudio();
+      const reach = reachOf(ON_STUDIO)!;
+      expect(reach.closable).toBe(true);
+      closeReach(reach);
+      expect(reachOf(ON_STUDIO)).toBeNull();
+      // The rows still say why.
+      expect(offWord("reconnecting", ON_STUDIO)).toBe("Offline");
+      // Gone to sleep from offline, without being seen, it is the same
+      // spell away.
+      listed({ state: "asleep", choosable: false });
+      expect(reachOf(ON_STUDIO)).toBeNull();
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ [STUDIO]: seen });
+    });
+
+    it("comes back once the machine is seen online and goes away again", () => {
+      listed({ state: "asleep", choosable: false });
+      droppedStudio();
+      closeReach(reachOf(ON_STUDIO)!);
+      listed({ state: "online" });
+      forgetSeenOnline();
+      expect(reconnect.putAway).toEqual({});
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({});
+      listed({ state: "asleep", choosable: false });
+      expect(reachOf(ON_STUDIO)?.closable).toBe(true);
+    });
+
+    it("comes back for a later spell away the window did not see begin", () => {
+      listed({ state: "offline", choosable: false });
+      droppedStudio();
+      closeReach(reachOf(ON_STUDIO)!);
+      listed({ state: "offline", choosable: false, lastSeen: seen + 3600 });
+      expect(reachOf(ON_STUDIO)?.text).toContain("studio is offline.");
+    });
+
+    it("stays away while the relay does not list the machine", () => {
+      listed({ state: "offline", choosable: false });
+      droppedStudio();
+      closeReach(reachOf(ON_STUDIO)!);
+      relay.machines = [];
+      forgetSeenOnline();
+      listed({ state: "offline", choosable: false });
+      expect(reachOf(ON_STUDIO)).toBeNull();
+    });
+
+    it("holds across app starts, and keeps what it does not know", async () => {
+      localStorage.setItem(KEY, JSON.stringify({ [STUDIO]: seen, "chord://m-later": { since: 1, how: "later" } }));
+      listed({ state: "offline", choosable: false });
+      droppedStudio();
+      const stop = await followReconnect();
+      expect(reconnect.putAway).toEqual({ [STUDIO]: seen });
+      expect(reachOf(ON_STUDIO)).toBeNull();
+      listed({ state: "online" });
+      await vi.waitFor(() => expect(reconnect.putAway).toEqual({}));
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ "chord://m-later": { since: 1, how: "later" } });
+      stop();
+    });
+
+    it("cannot put away a line that asks for something", () => {
+      listed({ state: "closed", choosable: false });
+      droppedStudio();
+      const reach = reachOf(ON_STUDIO)!;
+      expect(reach.closable).toBe(false);
+      closeReach(reach);
+      expect(reachOf(ON_STUDIO)).not.toBeNull();
+      expect(reconnect.putAway).toEqual({});
+    });
   });
 
   it("points at the settings where the relay is off or this app is signed out", async () => {

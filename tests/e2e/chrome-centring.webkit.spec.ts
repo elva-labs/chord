@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { PROJECT, dropped, installFakeCore, startNew, tellRemote } from "./fake";
 
 /**
  * The words of the window's chrome stand in the middle of their row, in
@@ -114,30 +114,33 @@ for (const look of ["modern", "terminal"])
       });
     });
 
+/** Each button with nothing but one icon in it, and how far that icon is
+    from the button's middle, by the button's name. */
+const iconOffsets = (page: Page) =>
+  page.evaluate(() => {
+    const out: Record<string, number> = {};
+    for (const button of document.querySelectorAll("button")) {
+      if (button.children.length !== 1 || (button.textContent ?? "").trim() !== "") continue;
+      const icon = button.firstElementChild!;
+      if (icon.tagName !== "svg") continue;
+      const a = button.getBoundingClientRect();
+      const b = icon.getBoundingClientRect();
+      if (a.width === 0 || b.width === 0) continue;
+      out[button.dataset.testid ?? button.className] = Math.max(
+        Math.abs(a.left + a.width / 2 - b.left - b.width / 2),
+        Math.abs(a.top + a.height / 2 - b.top - b.height / 2),
+      );
+    }
+    return out;
+  });
+
+const centred = (found: Record<string, number>) => {
+  for (const [name, by] of Object.entries(found)) expect(by, `${name} off by ${by}`).toBeLessThanOrEqual(0.5);
+};
+
 test("stands a button's icon in the middle of the button, in either mode", async ({ page }) => {
   await open(page, "modern", false);
-  // A button with nothing but one icon in it, and how far that icon is
-  // from the button's middle, by the button's name.
-  const off = () =>
-    page.evaluate(() => {
-      const out: Record<string, number> = {};
-      for (const button of document.querySelectorAll("button")) {
-        if (button.children.length !== 1 || (button.textContent ?? "").trim() !== "") continue;
-        const icon = button.firstElementChild!;
-        if (icon.tagName !== "svg") continue;
-        const a = button.getBoundingClientRect();
-        const b = icon.getBoundingClientRect();
-        if (a.width === 0 || b.width === 0) continue;
-        out[button.dataset.testid ?? button.className] = Math.max(
-          Math.abs(a.left + a.width / 2 - b.left - b.width / 2),
-          Math.abs(a.top + a.height / 2 - b.top - b.height / 2),
-        );
-      }
-      return out;
-    });
-  const centred = (found: Record<string, number>) => {
-    for (const [name, by] of Object.entries(found)) expect(by, `${name} off by ${by}`).toBeLessThanOrEqual(0.5);
-  };
+  const off = () => iconOffsets(page);
   const agent = await off();
   expect(Object.keys(agent)).toEqual(expect.arrayContaining(["project-more", "project-new-session"]));
   centred(agent);
@@ -149,4 +152,30 @@ test("stands a button's icon in the middle of the button, in either mode", async
   const editor = await off();
   expect(Object.keys(editor)).toContain("tree-new-file");
   centred(editor);
+});
+
+test("stands the close icon of a machine's offline card in the middle of its button", async ({ page }) => {
+  const STUDIO = "chord://m-studio";
+  await installFakeCore(page, { open: [`${STUDIO}/home/ada/notes`], settings: { appearance: "dark", look: "modern" } });
+  const studio = {
+    device: "d-studio",
+    machine: "m-studio",
+    name: "studio",
+    platform: "macos",
+    state: "offline",
+    choosable: false,
+    chordVersion: "1.0.0",
+    lastSeen: Math.floor(Date.now() / 1000) - 3600,
+  };
+  await page.addInitScript(
+    (machine) => localStorage.setItem("fake.relay", JSON.stringify({ relay: { state: "connected" }, machines: [machine] })),
+    studio,
+  );
+  await page.goto("/");
+  await expect(page.getByTestId("project-host")).toHaveText("studio");
+  await tellRemote(page, dropped(STUDIO, { trying: false }));
+  await expect(page.getByTestId("reach-close")).toBeVisible();
+  const found = await iconOffsets(page);
+  expect(Object.keys(found)).toContain("reach-close");
+  centred(found);
 });
