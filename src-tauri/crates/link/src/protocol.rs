@@ -1,0 +1,175 @@
+//! The wire between a window and a core that is somewhere else: the
+//! messages each side sends and the protocol numbers they agree on.
+//!
+//! One JSON object a line, both ways. The window sends requests; the core
+//! answers each by id and, in between, sends events, the same ones it would
+//! emit to a window of its own, plus one more for a pty's bytes. Method
+//! names and parameters are the desktop app's own command names and
+//! arguments, so the app can forward what its window asked for as it is.
+//! The core's dispatcher answers them.
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// The event that carries a pty's bytes, base64 in `data`, since a line of
+/// JSON cannot hold them raw.
+pub const PTY_OUTPUT: &str = "pty_output";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Request {
+    pub id: u64,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+/// What the core sends: an answer to a request, or news.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Message {
+    Response {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Event {
+        event: String,
+        payload: Value,
+        /// The event's number where a hub numbered it: a client resumes
+        /// from the last one it applied.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+    },
+}
+
+impl Message {
+    pub fn ok(id: u64, result: Value) -> Self {
+        Message::Response {
+            id,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    pub fn err(id: u64, error: impl Into<String>) -> Self {
+        Message::Response {
+            id,
+            result: None,
+            error: Some(error.into()),
+        }
+    }
+
+    pub fn event(event: &str, payload: Value) -> Self {
+        Message::Event {
+            event: event.to_string(),
+            payload,
+            seq: None,
+        }
+    }
+
+    /// The event for a pty's bytes.
+    pub fn output(id: &str, bytes: &[u8]) -> Self {
+        Message::event(
+            PTY_OUTPUT,
+            json!({ "id": id, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }),
+        )
+    }
+}
+
+/// The bytes of a `pty_output` event, or None for anything else.
+pub fn output_bytes(event: &str, payload: &Value) -> Option<(String, Vec<u8>)> {
+    if event != PTY_OUTPUT {
+        return None;
+    }
+    let id = payload.get("id")?.as_str()?.to_string();
+    let data = payload.get("data")?.as_str()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    Some((id, bytes))
+}
+
+/// The protocol this build speaks best. It is its own number, not the
+/// app's version: it changes only when a method, an event or a field
+/// changes shape or goes, never when one is added.
+pub const PROTOCOL: u32 = 1;
+
+/// The oldest protocol this build still speaks, so that a machine nobody
+/// has updated for a while still connects.
+pub const PROTOCOL_OLDEST: u32 = 1;
+
+const _: () = assert!(PROTOCOL_OLDEST <= PROTOCOL);
+
+/// The protocol a `hello` agreed, from its answer; None for any other
+/// method or a refusal.
+pub fn agreed(method: &str, answer: &Result<Value, String>) -> Option<u32> {
+    if method != "hello" {
+        return None;
+    }
+    let picked = answer.as_ref().ok()?.get("protocol")?.as_u64()?;
+    u32::try_from(picked).ok()
+}
+
+/// The start of the error for a method this core does not have. A caller
+/// of a method that a peer may not have yet reads it as "not there".
+pub const NO_SUCH_METHOD: &str = "no such method";
+
+/// Whether an error says the far end does not have the method asked for.
+pub fn unknown_method(error: &str) -> bool {
+    error.starts_with(NO_SUCH_METHOD)
+}
+
+/// The side of a connection that runs the build to update, when the two
+/// speak no protocol in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    /// The daemon on the machine reached.
+    Daemon,
+    /// The app that reached it.
+    App,
+}
+
+/// The protocol a daemon and an app speak, the highest number in both
+/// ranges, each given as its oldest and newest. Ranges that do not meet
+/// say which side is behind.
+pub fn pick(daemon: [u32; 2], app: [u32; 2]) -> Result<u32, Behind> {
+    let oldest = daemon[0].max(app[0]);
+    let newest = daemon[1].min(app[1]);
+    if oldest <= newest {
+        Ok(newest)
+    } else if daemon[1] < app[0] {
+        Err(Behind::Daemon)
+    } else {
+        Err(Behind::App)
+    }
+}
+
+/// Why a daemon and an app do not connect, as the app's user reads it:
+/// both ranges and the side to update.
+pub fn refusal(version: &str, daemon: [u32; 2], app: [u32; 2], behind: Behind) -> String {
+    let update = match behind {
+        Behind::Daemon => "update chord-remote there",
+        Behind::App => "update this app",
+    };
+    format!(
+        "chord-remote {version} there speaks protocol {} to {} and this app speaks {} to {}; {update}",
+        daemon[0], daemon[1], app[0], app[1]
+    )
+}
+
+/// The daemon's version and the side to update that a [`refusal`] names,
+/// read back from its words; None for any other error.
+pub fn refused(error: &str) -> Option<(String, Behind)> {
+    let (version, _) = error.strip_prefix("chord-remote ")?.split_once(' ')?;
+    let behind = if error.ends_with("; update chord-remote there") {
+        Behind::Daemon
+    } else if error.ends_with("; update this app") {
+        Behind::App
+    } else {
+        return None;
+    };
+    Some((version.to_string(), behind))
+}
