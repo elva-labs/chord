@@ -222,6 +222,15 @@ impl Account {
         self.device_keys.as_ref()
     }
 
+    /// Every set of device keys the record holds: the device's own, and
+    /// those of keys and a registration still pending.
+    pub(super) fn all_device_keys(&self) -> impl Iterator<Item = &DeviceKeys> {
+        self.device_keys
+            .iter()
+            .chain(self.pending.iter().map(|pending| &pending.device_keys))
+            .chain(self.pending_device.iter().map(|pending| &pending.keys))
+    }
+
     /// The ASPK this machine trusts and the epoch it was verified at.
     pub fn trusted(&self) -> Option<&ChainEnd> {
         self.trusted.as_ref()

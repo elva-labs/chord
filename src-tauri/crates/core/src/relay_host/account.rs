@@ -9,7 +9,6 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::account_api::Error as ApiError;
-use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalPage, SigningPublicKey};
 use crate::account_keys::{self, Keys};
 use crate::account_signin::{Client, Error as SignInError};
@@ -60,7 +59,7 @@ impl HostAccount for ClientAccount {
         Ok(Identity {
             account: *record.id(),
             device: *device,
-            keys: DeviceKeys::from_secrets(&keys.secrets()),
+            keys: keys.clone(),
             aspks: vec![trusted.aspk.clone()],
         })
     }
