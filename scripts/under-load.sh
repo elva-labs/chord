@@ -32,7 +32,9 @@ plain() {
 }
 
 waited=0
-until plain | grep -Eq -- "$ready"; do
+# grep reads the whole log: one that stopped at the match would end sed on
+# a broken pipe, which pipefail takes as no match once the log is long.
+until plain | grep -E -- "$ready" > /dev/null; do
   if ! kill -0 "$loader" 2> /dev/null || [ "$waited" -ge 600 ]; then
     echo "::error::The load never started:"
     plain
