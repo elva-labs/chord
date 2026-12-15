@@ -2204,7 +2204,7 @@ async fn session_store_update(
         Route::Remote { host, .. } => {
             let conn = remotes
                 .live_connection(&host)
-                .ok_or_else(|| format!("{host} is not connected"))?;
+                .ok_or_else(|| format!("{} is not connected", remotes.called(&host)))?;
             let stripped = remote::session_store_change_remote(&host, change);
             let outcome = conn.call(
                 "session_store_update",
