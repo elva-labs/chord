@@ -10,6 +10,9 @@
  * it is back the daemon sends what was missed, and the window carries on;
  * where it cannot, each session on screen is read again, and those that
  * ended meanwhile say so. A machine let go of stays dimmed, with Connect.
+ * The line of a machine the relay says is asleep or offline can be put
+ * away, and stays away, across app starts too, until the machine is seen
+ * online again.
  *
  * A machine whose Chord this app cannot speak to stays dimmed too, saying
  * which side needs updating, with no line under its projects. A machine the
@@ -20,6 +23,7 @@
  * once they are taken up again.
  */
 
+import { untrack } from "svelte";
 import { core, type IdleStopped, type RemoteState } from "$lib/core";
 import { activeSession, ended as sessionEnded, retakeTerminals, sessions } from "$lib/sessions.svelte";
 import { ended as shellEnded, retakeShells, terminals } from "$lib/terminals.svelte";
@@ -82,7 +86,15 @@ export const reconnect = $state({
   /** Shells that closed as their machine restarted for an update, by
       shell key. */
   closed: {} as Record<string, true>,
+  /** The asleep and offline cards put away, by host: when the relay last
+      saw the machine as the card was closed, which names the spell away
+      it was closed for. Kept across app starts. */
+  putAway: {} as Record<string, number>,
 });
+
+/** Where the cards put away are kept. A version before this one does not
+    read it. */
+const PUT_AWAY_KEY = "chord.machines.awayCardsClosed";
 
 let clock: () => number = Date.now;
 let ticker: ReturnType<typeof setInterval> | null = null;
@@ -255,6 +267,9 @@ export interface Reach {
   action: "try" | "connect" | "account" | "machines";
   /** The action rests while a try runs. */
   resting: boolean;
+  /** The card can be put away: it says only that the machine is asleep or
+      offline, which stays so until it is back. */
+  closable: boolean;
 }
 
 export function reachOf(path: string): Reach | null {
@@ -264,7 +279,10 @@ export function reachOf(path: string): Reach | null {
   if (standing === undefined || restartingOn(host) || blockedOn(host) !== null) return null;
   const name = machineName(host);
   const why = relayWhy(host);
-  if (why !== null && standing.state === "reconnecting") return relayReach(host, why, name, standing.trying);
+  if (why !== null && standing.state === "reconnecting") {
+    if ((why.why === "asleep" || why.why === "offline") && reconnect.putAway[host] === why.since) return null;
+    return relayReach(host, why, name, standing.trying);
+  }
   if (standing.state === "disconnected")
     return {
       host,
@@ -273,6 +291,7 @@ export function reachOf(path: string): Reach | null {
       turning: false,
       action: "connect",
       resting: false,
+      closable: false,
     };
   if (standing.tries === 0) return null;
   const text = standing.offline
@@ -286,7 +305,7 @@ export function reachOf(path: string): Reach | null {
     const seconds = Math.max(1, Math.ceil((standing.nextAt - reconnect.now) / 1000));
     status = `Next try in ${seconds} s`;
   }
-  return { host, text, status, turning: standing.trying, action: "try", resting: standing.trying };
+  return { host, text, status, turning: standing.trying, action: "try", resting: standing.trying, closable: false };
 }
 
 /** What a reach line's button says. */
@@ -299,6 +318,59 @@ export function actOnReach(reach: Reach) {
   if (reach.action === "account") openChordAccount();
   else if (reach.action === "machines") openRemoteMachines();
   else void tryNow(reach.host);
+}
+
+/** Puts away the asleep or offline card of a reach line's machine: it
+    stays away until the machine is seen online again, and a later spell
+    away shows it anew. The machine's rows and its chip stay as they are. */
+export function closeReach(reach: Reach) {
+  if (!reach.closable) return;
+  const why = relayWhy(reach.host);
+  if (why === null || (why.why !== "asleep" && why.why !== "offline")) return;
+  reconnect.putAway[reach.host] = why.since;
+  keepPutAway(reach.host);
+}
+
+/** Forgets the cards put away of the machines the relay lists as there:
+    seen online, a machine's card shows again the next time it is away. */
+export function forgetSeenOnline() {
+  for (const host of Object.keys(reconnect.putAway)) {
+    const machine = relayMachine(host.slice(CHORD.length));
+    if (machine === null || machine.state === "asleep" || machine.state === "offline") continue;
+    delete reconnect.putAway[host];
+    keepPutAway(host);
+  }
+}
+
+/** The cards put away as the last run left them. An entry of a shape this
+    version does not know is passed over. */
+function readPutAway(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [host, since] of Object.entries(storedPutAway())) if (typeof since === "number") out[host] = since;
+  return out;
+}
+
+function storedPutAway(): Record<string, unknown> {
+  try {
+    const kept = JSON.parse(localStorage.getItem(PUT_AWAY_KEY) ?? "{}") as unknown;
+    return kept !== null && typeof kept === "object" && !Array.isArray(kept) ? (kept as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Writes one machine's entry, leaving the others as they are kept, those
+    of a shape this version does not know among them. */
+function keepPutAway(host: string) {
+  const kept = storedPutAway();
+  const since = reconnect.putAway[host];
+  if (since === undefined) delete kept[host];
+  else kept[host] = since;
+  try {
+    localStorage.setItem(PUT_AWAY_KEY, JSON.stringify(kept));
+  } catch {
+    // The card then stays away for this run only.
+  }
 }
 
 /** What the composer of a machine out of reach for a reason of the
@@ -324,7 +396,8 @@ function relayTerminal(why: RelayWhy, name: string): string {
 function relayReach(host: string, why: RelayWhy, name: string, trying: boolean): Reach {
   const reach = (text: string, status: string | null, action: Reach["action"] = "try"): Reach => {
     const turning = trying && action === "try";
-    return { host, text, status: turning ? "Trying now" : status, turning, action, resting: turning };
+    const closable = why.why === "asleep" || why.why === "offline";
+    return { host, text, status: turning ? "Trying now" : status, turning, action, resting: turning, closable };
   };
   switch (why.why) {
     case "asleep":
@@ -834,6 +907,7 @@ function tick() {
 
 /** Listens for as long as the window is open. */
 export async function followReconnect(): Promise<() => void> {
+  reconnect.putAway = { ...readPutAway(), ...reconnect.putAway };
   // What is heard before the app says where each machine stands is newer
   // than what it says, so it is held, and taken in after.
   let early: RemoteState[] | null = [];
@@ -855,6 +929,12 @@ export async function followReconnect(): Promise<() => void> {
   // one on screen as it stopped says so until another is opened first.
   let shownBefore: string | null = sessions.active;
   const stopSeen = $effect.root(() => {
+    // Seen online, a machine's card put away shows again when it is next
+    // away.
+    $effect(() => {
+      void relay.machines;
+      untrack(forgetSeenOnline);
+    });
     $effect(() => {
       const shown = activeSession();
       const key = shown?.key ?? null;
@@ -883,5 +963,6 @@ export function resetReconnect(now: () => number = Date.now) {
   reconnect.truncated = {};
   reconnect.stopping = null;
   reconnect.closed = {};
+  reconnect.putAway = {};
   reconnect.now = now();
 }
