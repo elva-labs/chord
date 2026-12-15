@@ -755,12 +755,17 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     by what it says it does: a shell command or another task of the
     agent's still running, which it takes up in a turn of its own once it
     finishes. A subagent at work keeps the run working, and housekeeping
-    the agent does on its own account is no work of the session's. */
+    the agent does on its own account is no work of the session's. At
+    most the first three are named, as a terminal session's stop gives. */
 export function leftRunning(tasks: Task[]): string[] {
   return tasks
     .filter((task) => task.status === "running" && !task.ambient && task.kind !== "agent")
+    .slice(0, BACKGROUND_MOST)
     .map((task) => task.description?.trim() || (task.kind === "shell" ? "a command" : "a task"));
 }
+
+/** How many tasks left running in the background a session names. */
+const BACKGROUND_MOST = 3;
 
 /** The words of what allowing a request for the session keeps, while the
     request is open: null for a request this run did not ask, and for a
@@ -2014,6 +2019,9 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       // A fresh run from notes not briefed yet is briefed with its first
       // message still.
       if (session.id !== null) rejoinedRun(key, session.id);
+      // What the run still has going in its background holds the rest as
+      // its turn's end did before the reload.
+      if (snapshot.state === "idle") session.background = leftRunning(link.conversation.tasks);
       settle(session, snapshot.state, before, link, true);
       // A fresh run whose briefing had not gone before the reload is
       // briefed with its next message still.
@@ -2665,7 +2673,7 @@ const warmAt = new Map<string, number>();
 /** Whether the run has a wake-up of its own pending, which a stop would
     end: one its last turn scheduled, or a timed prompt no deletion
     followed. */
-function wakeUpPending(conversation: Conversation): boolean {
+export function wakeUpPending(conversation: Conversation): boolean {
   const said = conversation.entries.flatMap((entry) => (entry.kind === "agent" ? [entry] : []));
   const last = said.at(-1)?.turn;
   let timed = 0;

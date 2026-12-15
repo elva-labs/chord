@@ -391,6 +391,109 @@ describe("the orchestrator's tools with an integrated session", () => {
     expect(byKey(key)).toBeNull();
   });
 
+  it("names what is left running in the background as each task finishes without a turn, and is put away once none is", async () => {
+    const { key, id, handle: core } = await own();
+    await handle(call("send", { session: id, text: "run the suites" }));
+    await settle();
+    fake.startTurn(core);
+    const unit = fake.task(core, null, { kind: "shell", description: "Run the unit suite" });
+    const e2e = fake.task(core, null, { kind: "shell", description: "Run the e2e suite" });
+    fake.emit(core, { type: "text", block: "a", parent: null, text: "Waiting on both runs.", done: true });
+    fake.endTurn(core);
+    flushSync();
+    expect(byKey(key)!.background).toEqual(["Run the unit suite", "Run the e2e suite"]);
+    sessions.active = null;
+    flushSync();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    // Each finishes with no turn taking it up.
+    fake.finishTask(core, unit, "completed", "exit code 0", { reports: false });
+    flushSync();
+    expect(byKey(key)!.background).toEqual(["Run the e2e suite"]);
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER * 2);
+    expect(byKey(key)).not.toBeNull();
+    fake.finishTask(core, e2e, "completed", "exit code 0", { reports: false });
+    flushSync();
+    expect(byKey(key)!.background).toEqual([]);
+    // Its starter hears of the rest by a listing.
+    const listing = call("sessions");
+    const listed = handle(listing);
+    await vi.advanceTimersByTimeAsync(0);
+    await listed;
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(key)).toBeNull();
+  });
+
+  it("names at most three of the tasks it left running in the background", async () => {
+    const { id, handle: core } = await own();
+    await handle(call("send", { session: id, text: "run everything" }));
+    const waiting = call("wait", { session: id, seconds: 5 });
+    const waited = handle(waiting);
+    await settle();
+    fake.startTurn(core);
+    for (const name of ["one", "two", "three", "four"]) fake.task(core, null, { kind: "shell", description: `Run ${name}` });
+    fake.emit(core, { type: "text", block: "a", parent: null, text: "Waiting.", done: true });
+    fake.endTurn(core);
+    flushSync();
+    await waited;
+    expect(answerTo(waiting)?.content).toBe(
+      `Session ${id} ended its turn with work still running in the background, "Run one", "Run two", "Run three"; as each finishes, the session takes it up in a turn of its own. Its last line: "Waiting."`,
+    );
+  });
+
+  it("is not put away while a wake-up it set is pending, and is once a turn ends without one", async () => {
+    const { key, id, handle: core } = await own();
+    await handle(call("send", { session: id, text: "check back later" }));
+    const waiting = call("wait", { session: id, seconds: 5 });
+    const waited = handle(waiting);
+    await settle();
+    fake.startTurn(core);
+    fake.tool(core, "ScheduleWakeup", { delaySeconds: 1200, prompt: "check", reason: "watching CI" }, "ok");
+    fake.emit(core, { type: "text", block: "a", parent: null, text: "Checking again in a while.", done: true });
+    fake.endTurn(core);
+    flushSync();
+    await waited;
+    expect(answerTo(waiting)?.content).toBe(
+      `Session ${id} ended its turn with a wake-up of its own set; when it wakes, the session takes its work up again in a turn of its own. Its last line: "Checking again in a while."`,
+    );
+    sessions.active = null;
+    flushSync();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER * 2);
+    expect(byKey(key)).not.toBeNull();
+    // It wakes, and its next turn ends with no wake-up set.
+    fake.turn(core, "CI passed.");
+    flushSync();
+    const listing = call("sessions");
+    const listed = handle(listing);
+    await vi.advanceTimersByTimeAsync(0);
+    await listed;
+    expect(answerTo(listing)?.content).not.toContain("wake-up");
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(key)).toBeNull();
+  });
+
+  it("forgets what a run left in the background when the row is reopened the other way", async () => {
+    const row = create(A, null, "claude-code", null, null, null, null, undefined, "terminal");
+    conductor.startedBy[row.key] = callerToken();
+    started(row.key, "pty-kid", "kid-1");
+    byKey(row.key)!.turns = 1;
+    byKey(row.key)!.turnEnd = "done";
+    byKey(row.key)!.background = ["Run the unit suite"];
+    flushSync();
+    const reopening = reopenOtherWay(row.key);
+    await settle();
+    endedTerminal({ id: "pty-kid", code: 0, clean: true });
+    flushSync();
+    expect(await reopening).toBe(true);
+    expect(byKey(row.key)).toMatchObject({ kind: "integrated", background: [] });
+  });
+
   it("tells a wait why a session failed to start, and that a line sent meanwhile did not reach it", async () => {
     const { key, id } = await own();
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;

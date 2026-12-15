@@ -3721,6 +3721,8 @@ function swap(row: Session, to: SessionKind, bySetting: boolean) {
   row.ptyId = null;
   row.working = false;
   row.needs = null;
+  // What the stopped run left running in its background ended with it.
+  row.background = [];
   row.engaged = false;
   row.startedAt = null;
   row.error = null;

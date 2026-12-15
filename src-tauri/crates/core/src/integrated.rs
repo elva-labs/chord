@@ -1696,10 +1696,11 @@ pub struct Settings {
 /// images; `limits` the account's limits as the last limits event told
 /// them, null before one went out; `resumedAt` when this run of a
 /// conversation it resumed began, in milliseconds since the epoch, null for
-/// a conversation it began; `tasks` every subagent still at work, in the
-/// order they started, each as its start went out; `commands` every
-/// command of the user's queued or running, in the order sent, each as
-/// its last event told it, the running one with its output so far.
+/// a conversation it began; `tasks` every task still running, subagent or
+/// shell or other, in the order they started, each as its start went out;
+/// `commands` every command of the user's queued or running, in the order
+/// sent, each as its last event told it, the running one with its output
+/// so far.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -1961,8 +1962,9 @@ struct Tracker {
     asking: Vec<Event>,
     /// Subagents at work, with the tool call that started each.
     subagents: BTreeMap<String, Option<String>>,
-    /// The start of each subagent at work, as it went out, in the order
-    /// they started: what no transcript holds of them.
+    /// The start of each task still running, subagent or other, as it
+    /// went out, in the order they started: what no transcript holds of
+    /// them.
     started: Vec<Event>,
     /// Tool calls started and not finished, with the subagent call each
     /// belongs to.
@@ -2328,6 +2330,10 @@ impl Tracker {
                 ..
             } => {
                 self.subagents.insert(task.clone(), call.clone());
+                self.started.retain(|known| task_of(known) != Some(task));
+                self.started.push(event.clone());
+            }
+            Event::TaskStarted { task, .. } => {
                 self.started.retain(|known| task_of(known) != Some(task));
                 self.started.push(event.clone());
             }
@@ -7711,7 +7717,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_snapshot_holds_the_subagents_still_at_work_as_they_started() {
+    fn the_snapshot_holds_the_tasks_still_running_as_they_started() {
         let start = |task: &str, kind, ambient| Event::TaskStarted {
             task: task.into(),
             call: Some(format!("call-{task}")),
@@ -7744,10 +7750,12 @@ pub(crate) mod tests {
         assert_eq!(
             tracker.snapshot().tasks,
             [
+                start("shell", TaskKind::Shell, false),
+                start("chores", TaskKind::Agent, true),
                 start("two", TaskKind::Agent, false),
                 start("three", TaskKind::Agent, false)
             ],
-            "only subagents, in the order they started, and none that finished"
+            "every task still running, in the order they started, and none that finished"
         );
         assert_eq!(
             serde_json::to_value(tracker.snapshot()).unwrap()["tasks"][0]["type"],

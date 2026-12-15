@@ -3006,6 +3006,26 @@ describe("a session the core still runs after a reload", () => {
     expect(session.needs).toBeNull();
   });
 
+  it("keeps what it left running in its background, so a later turn's end with it still running keeps it so", async () => {
+    const before = await started();
+    send(before.key, "run the suite");
+    fake.startTurn(before.handle);
+    fake.task(before.handle, null, { kind: "shell", description: "Run the unit suite" });
+    fake.endTurn(before.handle);
+    expect(byKey(before.key)!.background).toEqual(["Run the unit suite"]);
+    resetSessions();
+    resetIntegrated();
+    stopListening();
+    stopListening = await listenIntegrated();
+    const row = reopened(PROJECT, "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, before.handle)).toBe("up");
+    expect(byKey(row.key)!.background).toEqual(["Run the unit suite"]);
+    // A turn of the user's ends while the command still runs.
+    send(row.key, "anything else?");
+    fake.turn(before.handle, "Still waiting on the suite.");
+    expect(byKey(row.key)!.background).toEqual(["Run the unit suite"]);
+  });
+
   it("keeps the time the row was last active when the window takes up a request being asked", async () => {
     const before = await started();
     send(before.key, "first");
