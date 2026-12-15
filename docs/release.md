@@ -2,33 +2,44 @@
 
 ## What CI runs
 
-A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests; either one runs the real app on Linux. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. A pull request that adds or changes tests also runs them twenty times under load, as [testing](testing.md#stress-on-pull-requests) describes. Skipped jobs count as passed for `CI passed`. The merge queue, a push to main, a manual run and the release always run everything.
+A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. A pull request that adds or changes tests also runs them twenty times under load, as [testing](testing.md#stress-on-pull-requests) describes. A pull request runs the core's tests on Linux only; on macOS and Windows it stops after the lint, so code only those platforms reject still fails there, and it does not run the real app. Skipped jobs count as passed for `CI passed`. The merge queue, a manual run and the release always run everything, and `CI passed` fails there when a job that must run did not pass, a skipped one included.
 
-The full run is the frontend checks with the unit and
+The full run, which the queue makes, is the frontend checks with the unit and
 browser tiers and the real app through the driver tier on Linux, with a
 screenshot of the window kept as an artifact, and the core's format, lint
 and tests on Linux and macOS. Pull requests merge through the merge queue,
 which runs the same again on each group on top of main, with the core on
-Windows as well, before the group lands; a push to main and a release run
-the core on Windows too, with its tests split into two halves that run
-side by side on two runners. The queue requires one check, `CI passed`,
+Windows as well, before the group lands; a release runs the core on
+Windows too, with its tests split into two halves that run side by side on
+two runners. The browser tests run in parts side by side, the Chromium
+tests split over several runners and the WebKit tests on their own, each
+part on two workers. The queue requires one check, `CI passed`,
 which fails when any job failed or was cancelled. The core's tests run under
 cargo-nextest, each test in its own process with a time limit, so a test
 that hangs is killed and named in the log and a failure does not hide the
 others. The driver tier on Windows takes far longer, so it runs before
 every release, where a failure stops the build, or on request from the
-Actions tab. Every push to main also checks that the organisation's
-signing secrets reach this repository, so a grant lost on the organisation
-side fails the next push and not the next release; pull requests skip that
+Actions tab. The queue also checks that the organisation's signing
+secrets reach this repository, so a grant lost on the organisation side
+fails the next merge and not the next release; pull requests skip that
 check, since a fork never sees secrets.
+
+A push to main runs no tests, since the queue has already tested that
+exact commit. It lints the core and builds its tests on Linux, macOS and
+Windows, builds the real app and the daemon, and installs the frontend's
+packages, then saves the caches that pull requests and the queue restore. A cache saved
+by a queue run is readable only from its own short-lived branch, so these
+builds on main are what keep the caches current. `CI passed` on a push to
+main says that those builds succeeded.
 [Testing](testing.md) says what each tier covers.
 
 ## Cutting a release
 
 Releases are GitHub Releases with the bundles attached: `.dmg` for both Mac
 architectures, `.AppImage`, `.deb` and `.rpm` for Linux, `.msi` and an NSIS
-installer for Windows. Every bundle carries the remote daemon for each
-machine kind it can put one on.
+installer for Windows. The macOS and Linux bundles carry the daemon for
+their own kind of machine, which the hooks and the agents' tools run. The
+daemons for other machines are attached beside the bundles.
 
 1. Set the version in `package.json`, `tauri.conf.json` and the Cargo
    manifests of the app and the core, let the lock files follow, add the
@@ -92,18 +103,28 @@ Moving between them is `brew uninstall --cask` of one and
 they are. The same holds for the two daemon formulas.
 
 The suffix is part of the version wherever versions are compared, in the
-order semantic versioning gives: `1.0.0-beta.1` comes before `1.0.0`. The
-desktop puts its own daemon on a machine its ssh reaches when the one there
-is older, so a pre-release app leaves a stable daemon of the same number in
-place and talks to it across the protocol range. A daemon installed by hand
-follows the beta through the beta formula or through the install script
-with `CHORD_VERSION=v1.0.0-beta.1`.
+order semantic versioning gives: `1.0.0-beta.1` comes before `1.0.0`. A
+daemon on another machine keeps a channel of its own, so a pre-release app
+talks to a stable daemon across the protocol range. A daemon follows the
+beta through the beta formula, through the install script with
+`CHORD_VERSION=v1.0.0-beta.1`, or with
+`chord-remote update --channel beta`.
 
 A pre-release runs on the settings and state of the stable version and
 hands them back to it, so a change to either follows three rules. Settings
 and stored state only grow. A version ignores what it does not know in a
 file it reads and does not reject the file. A change to the shape of
 something stored says how the version before it reads the result.
+A version that writes a JSON file it keeps the user's choices or work in
+also keeps the keys it does not know, with their values untouched, at the
+top of the file and inside the tables and entries it reads. Taking an
+entry away takes all of it. A key a version stops reading is one it does
+not know and stays in the file, so a version that retires a key goes on
+reading it and writes it as absent. A list or a table in such a file is read one
+entry at a time, so an entry of a later shape costs that entry and not the
+file. A test holds the settings file as the last releases wrote it, with
+content made up for it, and a change to the shape of a file adds one.
+[The databases](#the-databases) have rules of their own.
 A version that reads past what it does not know, as the account sync
 reads the account's changes past kinds of record it does not know, notes
 what it knew up to where it read, so a later version takes in what was
@@ -119,6 +140,60 @@ A manual run of the workflow from a branch whose version carries a suffix
 builds the pre-release bundles as artifacts, which is how a change to this
 is tried out without a tag.
 
+## The databases
+
+The runs of teams and the notes sessions keep are each a database of
+Chord's own, used by every Chord on the machine: the app, its daemon, and
+the tool server of each session. An app that has been updated and a session
+started before it have the same database open, and so do a pre-release and
+the stable app.
+
+A database has a numbered list of migrations, and its tables are what those
+make when run in order on an empty one. Opening it runs those it has not
+had, in one transaction, and records each in a table in the database. Two
+processes that open it at once take turns, and a process that is stopped
+midway leaves it as it was. Before a database with something in it is
+changed, what it held is written beside it under its name with `.backup`
+added, in place of the backup before. A migration that fails changes
+nothing, and the message says so and names the migration.
+
+The tables, columns and indexes are then compared with what the migrations
+make. What is missing is added where that is safe: a table, an index, or a
+column that may be empty or has a default. A database left by an unfinished
+build comes right this way. Any other missing column is named in an error
+when the database is opened. Whatever a database holds beyond what is
+expected is left alone.
+
+To change the tables:
+
+- Add a migration with the next number to the database's list, in a file
+  of its own named for the database, the number and the migration's name.
+  One that has been released is never edited, since a database that had it
+  does not have it again.
+- Only add: a table, an index, or a column that may be empty or has a
+  default. The version before goes on reading and writing the database, and
+  its rows come without the new column, so the code reads a row that has
+  only the default.
+- Look before adding. The database may have been opened by a build from
+  before the migration was finished. A migration changed before its release
+  gets a new name, which makes it run again where the first attempt ran.
+- A change that cannot be made by adding is marked as breaking. It raises
+  the database's `user_version`, and a version that knows only a lower one
+  refuses the database and says a later Chord kept it. Releases up to
+  1.0.0-beta.22 check this for the runs and not for the notes. No other
+  migration raises the number, so it says what a version must know to use
+  the database and not how many migrations have run.
+- When a release changes the tables, keep a copy of the database it makes,
+  with a row in every table, with the ones the tests hold.
+
+The core's tests bring the database of each release that changed its
+tables, the runs since 1.0.0-beta.9 and the notes since 1.0.0-beta.6, to
+the current tables and check that its rows are kept and that every table
+can be written and read. They also hold a digest of each migration and of
+the tables it leaves, so they fail when a migration is edited or the tables
+change without a new one. The failure prints the line to record for a new
+migration.
+
 ## The protocol between the desktop and the daemon
 
 The desktop and the daemon each speak a range of protocol numbers, the
@@ -133,11 +208,13 @@ not the app's version, and changes by these rules:
 - Changing what a method, an event or a field means or how it is shaped,
   or removing one, raises the number. The side that knows both numbers
   speaks the older one to a peer that knows only that.
-- Each release speaks at least the newest number of the release before it,
-  so an app and a daemon a release apart always connect.
+- Until the first stable release, 1.0.0, each release speaks every number
+  from the one the relay first shipped with, so any two releases that reach
+  each other through the relay connect. From then on each release speaks
+  every number of the last four releases.
 
-The core's tests hold the last rule: the oldest number a build speaks may
-not pass the newest of the last release in the table. They also compare
+The core's tests hold the last rule against a table of the releases and the
+newest number each speaks. They also compare
 the methods the daemon answers with a list kept beside them, so adding or
 removing a method shows in review, where the first two rules are checked.
 
@@ -154,7 +231,7 @@ missing, as workflow artifacts, for trying the workflow out.
 
 - **macOS**: `MACOS_CERTIFICATE` (the Developer ID Application certificate
   as a base64 `.p12`) and `MACOS_CERTIFICATE_PASSWORD` sign the app and
-  the daemons it carries, with `MACOS_SIGN_IDENTITY` naming the identity or,
+  the daemon it carries, with `MACOS_SIGN_IDENTITY` naming the identity or,
   left empty, the one Developer ID Application identity in the certificate;
   `NOTARY_KEY` (an App Store Connect API key, as the PEM or base64 of it),
   `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` notarize it. These are the
@@ -211,12 +288,11 @@ same way, through `formula_renames.json` at the top of the tap, which
 Homebrew reads as it reads the casks' map: `brew update` sees the old
 formula's file gone, the new one added and the map naming one for the
 other, and moves the installed formula onto the new name, Cellar, links
-and all. The daemon's binary is then `chord-remote`. A machine that was
-paired runs the old binary through its line in `authorized_keys`, so
-`chord-remote migrate` is run there once, which the formula's caveats
-say. The release assets are named `chord-remote-<os>-<arch>`, and an
-install script or formula from before fetches the old name, which only
-releases from before carry.
+and all. The daemon's binary is then `chord-remote`. What the old daemon
+kept on the machine is moved over by running `chord-remote migrate` there
+once, which the formula's caveats say. The release assets are named
+`chord-remote-<os>-<arch>`, and an install script or formula from before
+fetches the old name, which only releases from before carry.
 
 The beta channel's move is one commit and one push, so that `brew update`
 sees the rename and the removal together:

@@ -31,7 +31,8 @@ import {
 import { continuing, runGone } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
-import { create, lastActive, midTurn, named, rowName, sessions, type Session } from "$lib/sessions.svelte";
+import { hostOf } from "$lib/remotePath";
+import { create, isLive, lastActive, midTurn, named, rowName, sessions, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 /** How often the card's times are said again, in milliseconds. */
@@ -84,8 +85,15 @@ export function elsewhereFor(path: string): ElsewhereSession[] {
   const overview = chordAccount.overview;
   const record = overview.projects.find((project) => sameProjectIdentity(project.identity, identity));
   // A session continued here is this machine's from then on, though the
-  // overview may list it a while longer.
-  const here = new Set(sessions.all.map((session) => session.token));
+  // overview may list it a while longer. A row of a project on another
+  // machine holds that machine's session, which stays listed under other
+  // projects until it is live in this window; under its own project its
+  // row stands for it.
+  const here = new Set(
+    sessions.all
+      .filter((session) => session.project === path || hostOf(session.project) === null || isLive(session))
+      .map((session) => session.token),
+  );
   const listed =
     !showsElsewhere(path) || record === undefined
       ? []

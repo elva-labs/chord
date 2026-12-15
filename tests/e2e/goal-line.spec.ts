@@ -73,7 +73,7 @@ test("is set from the plus as one line over the composer, which opens upward on 
   await expect(shown(page, "goal-line")).toHaveCount(0);
   await shown(page, "more-chip").click();
   const offered = page.getByTestId("more-option").filter({ hasText: "Goal" });
-  await expect(offered).toContainText("One thing Claude keeps working on across turns");
+  await expect(offered).toHaveText("Goal…");
   await offered.click();
 
   // The form takes the line's place, says who checks, and Escape puts it away.

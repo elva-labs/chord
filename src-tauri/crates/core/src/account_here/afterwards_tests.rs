@@ -1604,3 +1604,41 @@ fn a_batch_that_leaves_a_later_move_unhandled_takes_in_no_feed() {
         !live(&moved, &took)
     });
 }
+
+#[test]
+fn moves_a_newer_version_wrote_keep_what_is_not_known_here() {
+    let home = crate::scratch::Scratch::new("moved-away-newer");
+    let path = home.join(MOVED_FILE);
+    let of = |at: u64| Move {
+        to: "barn".into(),
+        at,
+        stage: Stage::Done,
+        kept: None,
+        laid: true,
+        offer: false,
+        why: None,
+        seen: Some(at),
+        laid_there: false,
+    };
+    let mut held = serde_json::to_value(of(1)).unwrap();
+    held["route"] = serde_json::json!(["a", "b"]);
+    let odd = serde_json::json!({ "to": "mill", "at": 3, "stage": "resting" });
+    std::fs::write(
+        &path,
+        serde_json::json!({ "t-1": held, "t-2": of(2), "t-3": odd }).to_string(),
+    )
+    .unwrap();
+    // A move at a stage not known here costs no other.
+    let mut moves = read_moves(&path);
+    assert_eq!(
+        moves,
+        BTreeMap::from([("t-1".into(), of(1)), ("t-2".into(), of(2))])
+    );
+
+    moves.remove("t-2");
+    moves.get_mut("t-1").unwrap().at = 9;
+    write_moves(&path, &moves);
+    held["at"] = serde_json::json!(9);
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(kept, serde_json::json!({ "t-1": held, "t-3": odd }));
+}

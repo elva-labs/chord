@@ -80,7 +80,7 @@ test("is offered only where the account has a session window, off until chosen, 
   await expect(page.getByTestId("resume-menu")).toBeVisible();
   await page.keyboard.press("Escape");
   const resume = chip(page);
-  await expect(resume).toHaveText("Auto-resume off");
+  await expect(resume).toHaveText("Resume off");
   // Beside the model, on its line.
   const [model, own] = await Promise.all([chip(page, "model").boundingBox(), resume.boundingBox()]);
   expect(model!.x + model!.width).toBeLessThanOrEqual(own!.x);
@@ -92,7 +92,7 @@ test("is offered only where the account has a session window, off until chosen, 
   await expect(option(page, "Off")).toHaveAttribute("aria-checked", "true");
   await option(page, "On").click();
   await expect(page.getByTestId("resume-menu")).toHaveCount(0);
-  await expect(resume).toHaveText("Auto-resume on");
+  await expect(resume).toHaveText("Resume");
   await expect(page.getByTestId("composer-input")).toBeFocused();
   // Escape puts the menu away and the keyboard back on the chip.
   await resume.click();
@@ -106,7 +106,7 @@ test("is offered only where the account has a session window, off until chosen, 
   await startNew(page);
   await expect(page.locator("[data-testid='composer-input']:visible")).toBeFocused();
   // It is on, so it shows without the plus.
-  await expect(chip(page)).toHaveText("Auto-resume on");
+  await expect(chip(page)).toHaveText("Resume");
 });
 
 test("the row and the chip say when it resumes, until a turn begins or it is turned off", async ({ page }) => {
@@ -133,7 +133,7 @@ test("the row and the chip say when it resumes, until a turn begins or it is tur
   await page.keyboard.press("Enter");
   await agent(page, `f.startTurn("${H}");`);
   await expect(when).toHaveCount(0);
-  await expect(chip(page)).toHaveText("Auto-resume on");
+  await expect(chip(page)).toHaveText("Resume");
   // Refused again, it waits again; turned off, the wait is gone for good.
   await agent(
     page,
@@ -151,7 +151,7 @@ test("the row and the chip say when it resumes, until a turn begins or it is tur
   await expect(chip(page)).toHaveCount(0);
   await reveal(page);
   await option(page, "On").click();
-  await expect(chip(page)).toHaveText("Auto-resume on");
+  await expect(chip(page)).toHaveText("Resume");
   await expect(when).toHaveCount(0);
 });
 
@@ -260,7 +260,7 @@ test("goes on by itself from its notes once the usage reads open after the reset
     /^Went on by itself here after the usage limit reset,/,
   );
   await expect(page.getByTestId("session-resumes")).toHaveCount(0);
-  await expect(chip(page)).toHaveText("Auto-resume on");
+  await expect(chip(page)).toHaveText("Resume");
   // The briefing is not drawn in the thread; the line sent is.
   await expect(page.locator("[data-testid='thread']:visible")).toContainText(GO_ON);
   await expect(page.locator("[data-testid='thread']:visible")).not.toContainText("End of Chord's briefing.");

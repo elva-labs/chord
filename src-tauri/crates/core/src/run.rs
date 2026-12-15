@@ -32,7 +32,10 @@
 //! and all of it is in the followed remote's default branch, as a fetch, a
 //! pull or a clone last set it, at or after the commit the change there
 //! began at: with nothing uncommitted, its commit is that branch's, comes
-//! before it, or has its tree. A gate on the change is
+//! before it, or has its tree, or each file changed there has the
+//! contents it has on that branch. A file whose contents are already on
+//! that branch is left out of the change, unless that leaves nothing
+//! changed; see [`git::without_landed`]. A gate on the change is
 //! judged in each place something changed in that is not merged, or in
 //! the lead's folder, as it stands, while there is none. A push or a pull
 //! request is judged in the places on the branches it names, in the
@@ -140,6 +143,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::Agent;
 use crate::git;
 use crate::notes::now;
+use crate::stores::{make_own, RUNS};
 use crate::team::{self, Gate, Team, When, MOST_GATES};
 
 /// The database's file, in the runs' folder.
@@ -172,9 +176,6 @@ const RUN_TABLES: [&str; 12] = [
     "runs",
 ];
 
-/// How long a write waits for another session's write to finish.
-const BUSY: Duration = Duration::from_secs(5);
-
 /// The runs' folder in the workbench's directory in the user's home. It
 /// and everything in it are the user's alone.
 pub fn folder(home: &Path) -> PathBuf {
@@ -194,28 +195,8 @@ fn make_folder(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("the run could not be kept in {}: {e}", path.display()))
 }
 
-/// Makes the file the user's alone, unless it is there: another session
-/// may have made it, and its tables, a moment before.
-fn make_own(path: &Path) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 /// How long an ended run is kept before it is deleted.
 pub const KEPT_ENDED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-/// The version of the store's tables this build keeps.
-const SCHEMA: i64 = 1;
 
 /// Whether two paths name the same folder, as written or once resolved.
 pub(crate) fn same(a: &Path, b: &Path) -> bool {
@@ -610,8 +591,15 @@ pub struct Place {
     pub changed: Result<Vec<String>, String>,
     /// Whether something changed there and all of it is in the default
     /// branch of the remote the folder follows, as a fetch last set it,
-    /// after the commit the change there began at; see [`git::merged`].
+    /// after the commit the change there began at: by its commits, see
+    /// [`git::merged`], or by each file it changed having the contents it
+    /// has on that branch, see [`git::without_landed`].
     pub merged: bool,
+    /// The tree the change is measured to: the folder's, with the files
+    /// whose contents are already on that branch as the base has them,
+    /// unless that leaves nothing changed.
+    #[serde(skip)]
+    pub counted: Result<String, String>,
 }
 
 /// A reading that may have failed, as `{"ok": ...}` or `{"error": why}`.
@@ -640,11 +628,12 @@ impl Place {
     /// it.
     fn read(folder: &Path, from: &str, start: Option<&str>) -> Place {
         let mut place = Place::of_tree(folder, from, start, git::tree_hash(folder));
-        place.merged = place.changed_any()
-            && place
-                .tree
-                .as_deref()
-                .is_ok_and(|tree| git::merged(folder, tree, start));
+        place.merged = place.merged
+            || place.changed_any()
+                && place
+                    .tree
+                    .as_deref()
+                    .is_ok_and(|tree| git::merged(folder, tree, start));
         place
     }
 
@@ -665,6 +654,11 @@ impl Place {
         Place::from_base(folder, from, start, start.map(str::to_string), tree)
     }
 
+    /// The place a folder with the tree `tree` is, its change counted from
+    /// `base`. Files whose contents are already on the followed remote's
+    /// default branch are left out of the change, as another's branch
+    /// merged there by a squash has them; where that leaves nothing
+    /// changed, the change is the whole of it and the place is merged.
     fn from_base(
         folder: &Path,
         from: &str,
@@ -672,11 +666,36 @@ impl Place {
         base: Option<String>,
         tree: Result<String, String>,
     ) -> Place {
-        let change = tree
+        let counted = tree
+            .clone()
+            .and_then(|tree| git::without_landed(folder, base.as_deref(), start, &tree));
+        if counted == tree {
+            return Place::measured(folder, from, start, base, tree, counted);
+        }
+        let without = Place::measured(folder, from, start, base.clone(), tree.clone(), counted);
+        if !without.changed.as_ref().is_ok_and(|paths| paths.is_empty()) {
+            return without;
+        }
+        let mut whole = Place::measured(folder, from, start, base, tree.clone(), tree);
+        whole.merged = whole.changed_any();
+        whole
+    }
+
+    /// The place a folder with the tree `tree` is, its change counted from
+    /// `base` to the tree `counted`.
+    fn measured(
+        folder: &Path,
+        from: &str,
+        start: Option<&str>,
+        base: Option<String>,
+        tree: Result<String, String>,
+        counted: Result<String, String>,
+    ) -> Place {
+        let change = counted
             .clone()
             .and_then(|tree| git::change_hash(folder, base.as_deref(), base.as_deref(), &tree))
             .map_err(|e| format!("the change in {} cannot be read: {e}", folder.display()));
-        let changed = tree
+        let changed = counted
             .clone()
             .and_then(|tree| git::changed_paths(folder, from, base.as_deref(), &tree))
             .map_err(|e| {
@@ -694,6 +713,7 @@ impl Place {
             change,
             changed,
             merged: false,
+            counted,
         }
     }
 
@@ -703,7 +723,7 @@ impl Place {
         if anchor == self.base.as_deref() {
             return self.change.clone();
         }
-        self.tree.clone().and_then(|tree| {
+        self.counted.clone().and_then(|tree| {
             git::change_hash(&self.folder, anchor, self.base.as_deref(), &tree).map_err(|e| {
                 format!(
                     "the change in {} cannot be read: {e}",
@@ -888,10 +908,46 @@ impl State {
             .map(|gate| format!("Building is held: {}.", gate.reason))
     }
 
-    /// Why handing over is held, while any gate is open.
+    /// Why handing over is held, while any gate is open, with what clears
+    /// a gate on the change that holds first; see [`State::commits_held`].
     pub fn handing_over_held(&self) -> Option<String> {
-        self.first_open(None)
-            .map(|gate| format!("Handing over is held: {}.", gate.reason))
+        self.first_open(None).map(|gate| {
+            let held = format!("Handing over is held: {}.", gate.reason);
+            match self
+                .commits_held()
+                .filter(|_| gate.gate.when == When::Change)
+            {
+                Some(commits) => format!("{held} {commits}"),
+                None => held,
+            }
+        })
+    }
+
+    /// What clears a gate on the change open in a folder holding commits
+    /// since its base dated before the run began, where its agent still
+    /// takes verdicts. Every commit not on the followed remote's default
+    /// branch counts as the run's, whoever made it, so the gate holds on
+    /// such a commit, such as the user's own branch checked out there, and
+    /// the gate's agent approving clears it with no waiver from the user.
+    /// None where no gate on the change is open in such a folder.
+    pub fn commits_held(&self) -> Option<String> {
+        let place = self
+            .gates
+            .iter()
+            .filter(|gate| gate.gate.when == When::Change && gate.standing.open())
+            .flat_map(|gate| &gate.folders)
+            .filter(|folder| folder.standing.open() && !folder.at_limit)
+            .find_map(|folder| {
+                self.places.iter().find(|place| {
+                    same(&place.folder, &folder.folder)
+                        && git::committed_before(&place.folder, place.base.as_deref(), self.run.at)
+                })
+            })?;
+        Some(format!(
+            "Commits in {} since {} that predate the run count as its own until on the remote's default branch; the gate's agent approving them clears the gate, no waiver needed.",
+            place.folder.display(),
+            place.base.as_deref().map_or("its first commit", |base| base.get(..7).unwrap_or(base)),
+        ))
     }
 
     /// Whether a hand-over stands: no gate is open, and the plan and the
@@ -1083,31 +1139,6 @@ pub(crate) fn capitalised(text: &str) -> String {
     }
 }
 
-/// Adds to `table` each of `columns`, a name and its type, it lacks. A
-/// column another Chord added in the meantime counts as added.
-fn gain(conn: &Connection, table: &str, columns: &[(&str, &str)]) -> Result<(), String> {
-    let has = |column: &str| {
-        conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
-            params![table, column],
-            |row| row.get::<_, i64>(0),
-        )
-        .map(|found| found > 0)
-        .map_err(failed)
-    };
-    for (column, kind) in columns {
-        if !has(column)? {
-            let add = format!("ALTER TABLE {table} ADD COLUMN {column} {kind}");
-            if let Err(e) = conn.execute_batch(&add) {
-                if !has(column)? {
-                    return Err(failed(e));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The store, opened for one call.
 pub struct Runs {
     conn: Connection,
@@ -1118,190 +1149,15 @@ impl Runs {
     /// Opens the store in the core's home, made the first time.
     pub fn open(home: &Path) -> Result<Self, String> {
         let dir = folder(home);
+        #[cfg(test)]
+        crate::scratch::own_store(&dir);
         make_folder(&dir)?;
         let file = dir.join(FILE);
         // Made the user's alone before SQLite opens it: its journal files
         // take the database's permissions.
         make_own(&file)
             .map_err(|e| format!("the run could not be kept in {}: {e}", dir.display()))?;
-        let conn = Connection::open(file).map_err(failed)?;
-        conn.busy_timeout(BUSY).map_err(failed)?;
-        let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(failed)?;
-        if version > SCHEMA {
-            return Err(format!(
-                "the runs in {} were kept by a later Chord, and this one cannot read them",
-                dir.display()
-            ));
-        }
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS runs (
-                lead TEXT PRIMARY KEY,
-                team TEXT NOT NULL,
-                folder TEXT NOT NULL,
-                base TEXT,
-                at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS members (
-                token TEXT PRIMARY KEY,
-                lead TEXT NOT NULL,
-                agent TEXT NOT NULL,
-                session TEXT,
-                reads_only INTEGER NOT NULL,
-                brief TEXT NOT NULL,
-                folder TEXT NOT NULL,
-                base TEXT
-            );
-            CREATE INDEX IF NOT EXISTS members_by_lead ON members (lead);
-            CREATE TABLE IF NOT EXISTS earlier_sessions (
-                lead TEXT NOT NULL,
-                token TEXT NOT NULL,
-                session TEXT NOT NULL,
-                PRIMARY KEY (token, session)
-            );
-            CREATE INDEX IF NOT EXISTS earlier_sessions_by_lead ON earlier_sessions (lead);
-            CREATE TABLE IF NOT EXISTS gates (
-                lead TEXT NOT NULL,
-                id INTEGER NOT NULL,
-                who TEXT NOT NULL,
-                time TEXT NOT NULL,
-                touches TEXT,
-                rounds INTEGER NOT NULL,
-                added INTEGER NOT NULL,
-                PRIMARY KEY (lead, id)
-            );
-            CREATE TABLE IF NOT EXISTS plans (
-                lead TEXT NOT NULL,
-                version INTEGER NOT NULL,
-                text TEXT NOT NULL,
-                paths TEXT NOT NULL,
-                hash TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                PRIMARY KEY (lead, version)
-            );
-            CREATE TABLE IF NOT EXISTS verdicts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                token TEXT NOT NULL,
-                agent TEXT NOT NULL,
-                agent_version TEXT,
-                seen TEXT NOT NULL,
-                plan INTEGER,
-                brief TEXT NOT NULL,
-                approved INTEGER NOT NULL,
-                findings TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                folder TEXT,
-                base TEXT
-            );
-            CREATE INDEX IF NOT EXISTS verdicts_by_gate ON verdicts (lead, gate, id);
-            CREATE TABLE IF NOT EXISTS waivers (
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                PRIMARY KEY (lead, gate)
-            );
-            CREATE TABLE IF NOT EXISTS waived (
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                covers TEXT NOT NULL,
-                run_at INTEGER NOT NULL,
-                who TEXT NOT NULL,
-                time TEXT NOT NULL,
-                touches TEXT,
-                PRIMARY KEY (lead, gate)
-            );
-            CREATE TABLE IF NOT EXISTS allowed_rounds (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                folder TEXT,
-                covers TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                grant_of INTEGER NOT NULL,
-                run_at INTEGER NOT NULL,
-                who TEXT NOT NULL,
-                time TEXT NOT NULL,
-                touches TEXT
-            );
-            CREATE INDEX IF NOT EXISTS allowed_rounds_by_gate ON allowed_rounds (lead, gate, id);
-            CREATE TABLE IF NOT EXISTS passes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                folder TEXT,
-                approval INTEGER,
-                waived_at INTEGER,
-                verdict INTEGER NOT NULL,
-                allowance INTEGER NOT NULL,
-                carried TEXT NOT NULL,
-                run_at INTEGER NOT NULL,
-                who TEXT NOT NULL,
-                time TEXT NOT NULL,
-                touches TEXT
-            );
-            CREATE INDEX IF NOT EXISTS passes_by_gate ON passes (lead, gate, id);
-            CREATE TABLE IF NOT EXISTS keeps (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                verdict INTEGER NOT NULL,
-                token TEXT NOT NULL,
-                folder TEXT NOT NULL,
-                seen TEXT NOT NULL,
-                base TEXT,
-                reason TEXT NOT NULL,
-                at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS keeps_by_gate ON keeps (lead, gate, id);
-            CREATE TABLE IF NOT EXISTS handed_over (
-                lead TEXT PRIMARY KEY,
-                line TEXT NOT NULL,
-                covers TEXT NOT NULL,
-                run_at INTEGER NOT NULL,
-                at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS ended (
-                lead TEXT PRIMARY KEY,
-                at INTEGER NOT NULL
-            );",
-        )
-        .map_err(failed)?;
-        // A store made before verdicts recorded their base or follow-ups
-        // gains the columns; its verdicts read as recorded without them.
-        gain(
-            &conn,
-            "verdicts",
-            &[
-                ("base", "TEXT"),
-                ("follow_ups", "TEXT"),
-                ("tree", "TEXT"),
-                ("tree_base", "TEXT"),
-            ],
-        )?;
-        // A store made before waivers named the run and the gate they were
-        // given in gains the columns. Its waivers name run 0, which no run
-        // began at, so they pass no gate.
-        gain(
-            &conn,
-            "waived",
-            &[
-                ("run_at", "INTEGER NOT NULL DEFAULT 0"),
-                ("who", "TEXT NOT NULL DEFAULT ''"),
-                ("time", "TEXT NOT NULL DEFAULT ''"),
-                ("touches", "TEXT"),
-            ],
-        )?;
-        if version < SCHEMA {
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA}"))
-                .map_err(failed)?;
-        }
+        let conn = RUNS.open(&file)?;
         Ok(Self {
             conn,
             home: home.to_path_buf(),
@@ -4198,11 +4054,10 @@ pub fn start_held(
     caller: &str,
     reads_only: bool,
 ) -> Result<Option<String>, String> {
-    if reads_only {
+    if reads_only || paused(registry, home) {
         return Ok(None);
     }
-    let held = state_of(home, caller)?.and_then(|state| state.building_held());
-    Ok(held.filter(|_| !paused(registry, home)))
+    Ok(state_of(home, caller)?.and_then(|state| state.building_held()))
 }
 
 /// Whether the session a token names leads a run that holds: one that has

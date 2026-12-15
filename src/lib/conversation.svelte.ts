@@ -1,4 +1,5 @@
 import type {
+  AgentSetting,
   By,
   IntegratedCommandState,
   IntegratedEventBody,
@@ -370,6 +371,9 @@ export class Conversation {
   readsOnly = $state(false);
   /** The efforts the model it runs on takes. */
   efforts = $state<string[]>([]);
+  /** The agent's own settings, such as Codex's speed, as the agent last
+      told them; none for an agent that has none. */
+  agentSettings = $state<AgentSetting[]>([]);
   /** The session's state, as its last state event said. */
   state = $state<IntegratedState | null>(null);
   entries = $state<Entry[]>([]);
@@ -800,6 +804,7 @@ export class Conversation {
       this.ready = null;
       this.settings = { model, mode: null, effort: null };
       this.efforts = [];
+      this.agentSettings = [];
     }
     this.state = null;
     this.entries = [];
@@ -906,6 +911,7 @@ export class Conversation {
     if (this.ready === null) {
       this.inheritedModels = copy(from.ready?.models ?? from.inheritedModels);
       this.settings = copy(from.settings);
+      this.agentSettings = copy(from.agentSettings);
     }
     this.entries = [...copy(taken), ...this.entries];
     for (const id of said) {
@@ -958,6 +964,33 @@ export class Conversation {
     if (this.#before === null) return;
     this.#before = null;
     this.undoable(false);
+  }
+
+  /**
+   * This run answered nothing, and the session starts again as if it had
+   * not been: the messages sent in it, its turns and the notes the agent
+   * made leave the thread, and what is from before it stays. Answers the
+   * messages that left, in the order sent, the ones that never stood in
+   * the thread among them.
+   */
+  unsaid(): Message[] {
+    this.#changed();
+    const after = this.began?.after ?? null;
+    const from = after === null ? 0 : this.entries.findIndex((entry) => entry.key === after) + 1;
+    const gone = new Set<string>(this.order.filter((id) => this.messages[id]?.placed === false));
+    for (const entry of this.entries.slice(from)) if (entry.kind === "user") gone.add(entry.message);
+    const left = this.order.flatMap((id) => (gone.has(id) && this.messages[id] !== undefined ? [{ ...this.messages[id] }] : []));
+    this.entries = this.entries.filter(
+      (entry, at) => at < from || (entry.kind !== "user" && entry.kind !== "agent" && entry.kind !== "note"),
+    );
+    this.order = this.order.filter((id) => !gone.has(id));
+    this.messages = Object.fromEntries(Object.entries(this.messages).filter(([id]) => !gone.has(id)));
+    const drawn = new Set(this.entries.flatMap((entry) => (entry.kind === "agent" ? [entry.turn] : [])));
+    this.turns = Object.fromEntries(Object.entries(this.turns).filter(([, turn]) => drawn.has(turn.id)));
+    this.current = null;
+    this.stoppedAt = null;
+    this.#before = null;
+    return left;
   }
 
   /** The session starts again after it ended: what ended it is over, and
@@ -1153,6 +1186,9 @@ export class Conversation {
         break;
       case "readsOnly":
         this.readsOnly = event.on;
+        break;
+      case "agentSettings":
+        this.agentSettings = event.settings;
         break;
       case "message":
         this.#message(event, now);
@@ -1479,6 +1515,7 @@ export class Conversation {
     this.settings = { model, mode, effort };
     this.readsOnly = readsOnly ?? false;
     this.efforts = [...snapshot.efforts];
+    this.agentSettings = snapshot.agentSettings ?? [];
     this.state = snapshot.state;
     if (snapshot.turn && this.current === null) this.#adoptTurn();
     else if (!snapshot.turn && this.current !== null) this.#closeTurn(now);

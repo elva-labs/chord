@@ -206,13 +206,15 @@ pub fn register_again(
                 return Err(Error::KeysNotHeld);
             }
             let keys = match &record.pending_device {
-                Some(pending) if pending.device == this => copy(&pending.keys),
+                Some(pending) if pending.device == this => pending.keys.clone(),
                 _ => {
                     record.supersede_pending();
-                    let keys = record.device_keys().map_or_else(DeviceKeys::generate, copy);
+                    let keys = record
+                        .device_keys()
+                        .map_or_else(DeviceKeys::generate, Clone::clone);
                     record.pending_device = Some(account_store::PendingDevice {
                         device: this,
-                        keys: copy(&keys),
+                        keys: keys.clone(),
                     });
                     save(record)?;
                     keys
@@ -284,10 +286,6 @@ pub fn register_again(
             }
         })
     })
-}
-
-fn copy(keys: &DeviceKeys) -> DeviceKeys {
-    DeviceKeys::from_secrets(&keys.secrets())
 }
 
 #[cfg(test)]

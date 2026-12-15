@@ -637,7 +637,6 @@
     box-shadow: inset 0 0 0 1px var(--rule);
     font: inherit;
     font-size: var(--conv-small, var(--row-size));
-    line-height: 1.45;
     color: var(--ink);
     resize: vertical;
   }

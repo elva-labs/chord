@@ -1,4 +1,5 @@
 import { heldHere } from "$lib/movedAway.svelte";
+import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
@@ -18,20 +19,21 @@ import {
   forgetAgentRow,
   keepLastAgent,
   pickAgent,
+  runsAsOn,
   startAtEffort,
   type AgentPurpose,
 } from "$lib/sessionAgents.svelte";
-import type { Agent } from "$lib/agents.svelte";
+import { agentOn, type Agent } from "$lib/agents.svelte";
 import { unsent, type Sent } from "$lib/mention";
 import { mentionedIn, mentionsOf } from "$lib/mentioned.svelte";
 import { reservedName, shown } from "$lib/unseen";
 import { failureOf } from "$lib/turnFailure";
-import { leftOut, leftOutOf, senderOf, sentAt, sentBy, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
+import { leftOut, leftOutOf, senderOf, sentAt, sentBy, sentFrom, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
-import { ranOn } from "$lib/sessionModels";
+import { keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
 import { modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
-import { heardOffers, modelToStart } from "$lib/lastChosen.svelte";
+import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
 import { limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
 import { capsOf, harnessLabel } from "$lib/harness.svelte";
@@ -87,6 +89,7 @@ import {
   identified,
   judgeAtFigure,
   lostAt,
+  neverAnswered,
   rejoinedRun,
   replacedBy,
   spoke,
@@ -149,7 +152,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
-import type { HarnessId } from "$lib/core";
+import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
 import { figureChanged, heardRanWith, type RanWith } from "$lib/compactAt.svelte";
 
@@ -284,6 +287,26 @@ export class Link {
   attaching: Promise<boolean> | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
+  /** The message that carried the first prompt. */
+  promptMessage: string | null = null;
+  /** The run behind the row began a conversation, resuming and forking
+      none, and this window has heard all of it. */
+  beganIt = false;
+  /** The id that run gave the conversation it began, once it has: one
+      refused as it opens gives none, and the row still goes by the
+      conversation before it. */
+  announced: string | null = null;
+  /** The agent has answered something in the run behind the row: said a
+      word, used a tool or asked. Its refusal of a turn for want of a
+      sign-in is no answer. */
+  answered = false;
+  /** The turn was refused for want of a sign-in. */
+  refused = false;
+  /** The note on the agent picked that a message carried, and which. */
+  agentTold: { message: string; note: string } | null = null;
+  /** Messages another session, a plugin or Chord sent that a run never
+      signed in left unanswered: the next run is sent them once it is up. */
+  owed: { text: string; images: IntegratedImage[]; from: string }[] = [];
   /** The run behind the row is being started again under the workflow
       just picked. The session counts as ready meanwhile: a message sent
       waits for the new run, and a change of model or mode is made on it. */
@@ -511,6 +534,31 @@ function isWork(body: IntegratedEventBody): boolean {
   }
 }
 
+/** Follows the id the run gives the conversation it began, and whether it
+    has answered anything. */
+function heardAnswer(link: Link, body: IntegratedEventBody) {
+  switch (body.type) {
+    case "ready":
+      if (link.beganIt) link.announced = body.sessionId;
+      break;
+    case "turnStarted":
+      link.refused = false;
+      break;
+    case "text":
+    case "thinking":
+    case "toolStarted":
+    case "plan":
+    case "permissionAsked":
+    case "questionAsked":
+    case "compacted":
+      if (!link.refused) link.answered = true;
+      break;
+    case "error":
+      if (body.kind === "notLoggedIn") link.refused = true;
+      break;
+  }
+}
+
 function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "rewound") {
     wentBack(key, link, body);
@@ -527,6 +575,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (backRun !== undefined) link.commandsBack.delete(backRun.id);
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   link.conversation.apply(body);
+  heardAnswer(link, body);
   const reviewing = link.conversation.reviewing;
   if (reviewing === null) reviewingNow.delete(key);
   else if (reviewingNow.get(key) !== reviewing) reviewingNow.set(key, reviewing);
@@ -637,6 +686,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       }
       if (session.id !== null) keepRanOn(session, session.id, body.effort);
       keepRunMode(session, link);
+      break;
+    case "agentSettings":
+      if (session.id !== null) keepRunSettings(session.id, session.agent, chosenValues(body.settings));
       break;
     case "titled":
       renamed(key, body.title);
@@ -914,7 +966,13 @@ function runOfStart(
     told what it is told, and takes the run up once it is. */
 async function begin(key: string, link: Link, starting: Session, told: Told) {
   if (starting.team !== null && !switches.agents) startedWithout(link, starting.team, "off");
-  link.ranOn = { agent: starting.agent, told: toldText(told.instructions, told.startOnly), team: starting.team };
+  const runsAs = runsAsOf(starting);
+  link.ranOn = {
+    agent: starting.agent,
+    told: toldText(told.instructions, told.startOnly),
+    team: starting.team,
+    runsAs,
+  };
   link.granted = [];
   settleAutoResume(key);
   const mode = startMode(starting, link);
@@ -947,18 +1005,23 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
       ? null
       : { model: carried.model, effort: effort ?? null, mode: mode === carried.mode ? carried.mode : null };
   const went = wentOn(key);
+  const agentSettings = startAgentSettings(starting);
   // A fork's start forks the conversation of the session it is a fork of,
   // and one nothing was said in yet forks it again.
   const fork = forks.start(key);
   const forked = fork === null ? forks.again(key) : null;
+  // A run that went on from notes starts fresh, unless the row follows
+  // that fresh run itself, taken up again before its briefing went.
+  const from = went === null || went.id === starting.resumedFrom ? (starting.resumedFrom ?? undefined) : undefined;
+  link.beganIt = from === undefined && fork === null && forked === null;
+  link.announced = null;
+  link.answered = false;
+  link.refused = false;
   const started = await core().integratedStart({
     agent: starting.agent,
     project: starting.project,
     cwd: starting.startIn ?? undefined,
-    // A run that went on from notes starts fresh, unless the row follows
-    // that fresh run itself, taken up again before its briefing went.
-    session:
-      went === null || went.id === starting.resumedFrom ? (starting.resumedFrom ?? undefined) : undefined,
+    session: from,
     token: starting.token,
     model: starting.model ?? undefined,
     mode,
@@ -968,16 +1031,19 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     // A row with no agent known leaves it to the core, which keeps a member
     // that reads only reading only.
     readsOnly: switches.agents ? agentOfRow(key, starting.id)?.readsOnly : undefined,
+    ...(runsAs === null ? {} : { harnessAgent: runsAs }),
     profile: starting.profile ?? undefined,
     ...told,
     ...originOf(starting),
     ...aboutOf(starting, "integrated"),
     ...run,
     ...(lastChosen === undefined ? {} : { lastChosen }),
+    ...(Object.keys(agentSettings).length === 0 ? {} : { agentSettings }),
     ...(fork === null ? {} : { fork }),
     ...(forked === null ? {} : { forked }),
   });
   link.busy = false;
+  if (link.beganIt) link.announced = started.sessionId;
   if (run.fromHere === true) startedFromHere(starting.token);
   const owed = keepOwedTeamLine(starting.token);
   if (owed !== null) link.conversation.teamLine(owed.text, owed.at);
@@ -1034,8 +1100,10 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   rememberWorkflow(row);
   if (row.prompt !== null && !link.prompted && link.handle !== null) {
     link.prompted = true;
-    send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
+    link.promptMessage = send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
   }
+  // A run refused as it came up has ended already: the next is sent them.
+  if (link.handle !== null) for (const one of link.owed.splice(0)) send(key, one.text, one.images, one.from);
 }
 
 /** Says in the conversation that a lead's start leads none of its team,
@@ -1100,8 +1168,29 @@ function startFailed(key: string, link: Link, error: unknown) {
   } else failed(key, message(error));
 }
 
-/** A change of the settings a run is on, and of whether it reads only. */
-type Change = { model?: string; mode?: string; effort?: string; readsOnly?: boolean };
+/** A change of the settings a run is on, of whether it reads only, and of
+    the agent's own settings by key. */
+type Change = { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues };
+
+/** The values of the agent's own settings chosen for the session, one
+    chosen at its default among them, and none its configuration sets. */
+function chosenValues(settings: AgentSetting[]): AgentValues {
+  return Object.fromEntries(
+    settings.flatMap((setting) => (setting.chosen === undefined ? [] : [[setting.key, setting.chosen]])),
+  );
+}
+
+/** The agent's own settings a run starts on: those chosen for its
+    conversation where it goes on from one, else for a new session the user
+    started those last chosen for its agent. A session under a Codex
+    profile, whose file says such things, and one another session started
+    take none of those kept for the agent. */
+function startAgentSettings(starting: Session): AgentValues {
+  const id = starting.id ?? starting.resumedFrom;
+  if (id !== null) return ranOn(id, starting.agent)?.agentSettings ?? {};
+  if (carriedFor(starting) === null || starting.profile !== null) return {};
+  return chosenFor(starting.agent).agentSettings ?? {};
+}
 
 /** What a run is started on, to tell whether the run behind a row is the
     one the row says: the agent, the workflow's instructions and whether
@@ -1110,6 +1199,8 @@ interface Run {
   agent: HarnessId;
   told: string | null;
   team: string | null;
+  /** The harness's own agent the run was started as, by name, or null. */
+  runsAs: string | null;
 }
 
 function runOf(session: Session): Run {
@@ -1118,7 +1209,14 @@ function runOf(session: Session): Run {
     agent: session.agent,
     told: workflow === null ? null : toldText(orchestratorPrompt(workflow), startsOnly(workflow)),
     team: session.team,
+    runsAs: runsAsOf(session),
   };
+}
+
+/** The harness's own agent the row's run is started as: its agent's, where
+    that runs as itself on the row's harness and agents are switched on. */
+function runsAsOf(session: Session): string | null {
+  return switches.agents ? runsAsOn(session.key, session.id, session.agent) : null;
 }
 
 function toldText(instructions: string | undefined, startOnly: boolean | undefined): string | null {
@@ -1126,7 +1224,7 @@ function toldText(instructions: string | undefined, startOnly: boolean | undefin
 }
 
 function sameRun(a: Run | null, b: Run): boolean {
-  return a !== null && a.agent === b.agent && a.told === b.told && a.team === b.team;
+  return a !== null && a.agent === b.agent && a.told === b.told && a.team === b.team && a.runsAs === b.runsAs;
 }
 
 /**
@@ -1675,9 +1773,9 @@ export function cancelSignIn(key: string) {
     .catch(() => {});
 }
 
-/** Starts a session that is not signed in again, on its own
-    conversation: a run still up under the account it could not use is
-    stopped first. */
+/** Starts a session that is not signed in again, on its own conversation
+    where it holds anything: a run still up under the account it could not
+    use is stopped first. */
 export async function startAgain(key: string): Promise<void> {
   const link = links.get(key);
   if (link === undefined || link.busy) return;
@@ -1694,14 +1792,52 @@ export async function startAgain(key: string): Promise<void> {
   await resume(key);
 }
 
+/**
+ * The run behind the row began a conversation, ended at the sign-in and
+ * answered nothing. Where it gave that conversation an id, the id holds
+ * nothing to go on with, and the next start passes over it. One refused as
+ * it opened gave none: the row still goes by the conversation before it,
+ * if any, which is taken up as ever. What was sent to the run is not lost
+ * either way. The user's own words go back to the composer, as words no
+ * run came up for do, for the user to send once signed in. A first prompt
+ * is sent by the next run as by any first one, and so is what another
+ * session, a plugin or Chord sent, whose composer nobody looks at.
+ */
+function startsOver(key: string, session: Session, link: Link) {
+  if (!link.conversation.notLoggedIn || !link.beganIt || link.answered) return;
+  if (session.id !== null && session.id === link.announced) neverAnswered(key, session.id);
+  const left = link.conversation.unsaid();
+  for (const said of left) {
+    toldBy.get(said.id)?.();
+    toldBy.delete(said.id);
+    lineBack(session.token, said.id);
+    if (link.agentTold?.message === said.id) agentAheadBack(key, link.agentTold.note);
+  }
+  settleNotes(key, link);
+  for (const said of left.reverse()) {
+    if (said.id === link.promptMessage) {
+      link.prompted = false;
+      continue;
+    }
+    const from = sentFrom(said.id);
+    if (from === null) restore(key, { ...said, placed: true }, "end");
+    else {
+      const text = unsent(spoken(said.text, false).text, mentionsOf(said.id)).draft;
+      link.owed.unshift({ text, images: ownImages(said.text, said.images), from });
+    }
+  }
+}
+
 /** Starts a row that ended or failed again, resuming its conversation when
-    it has one. What the window drew of it stays, and goes on. */
+    it has one, or anew where its only run never got past the sign-in. What
+    the window drew of it stays, and goes on. */
 export async function resume(key: string): Promise<void> {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
   if (link.handle !== null || link.busy) return;
   if (kept.has(key) && (await tookUpKept(key))) return;
+  startsOver(key, session, link);
   if (session.id !== null) {
     const conversation = link.conversation;
     const said = conversation.order.length > 0 || Object.keys(conversation.turns).length > 0;
@@ -1802,6 +1938,9 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
     link.busy = true;
     byHandle.set(handle, key);
     link.held = claim(handle);
+    // What the run said while the window was away is not known here.
+    link.beganIt = false;
+    link.announced = null;
     try {
       const snapshotting = core().integratedSnapshot(handle);
       // What it said before goes above what is heard meanwhile; for a fork
@@ -1944,6 +2083,9 @@ export function endedAway(key: string) {
     turn that was cut off stops working, and the thread stops where it
     stood, as nothing here heard how the turn went. */
 function endedThere(session: Session, link: Link) {
+  // What the run said while the window was away is not known here.
+  link.beganIt = false;
+  link.announced = null;
   link.conversation.apply({ type: "state", state: "idle" });
   link.conversation.endedUnheard();
   ended(session, link, null, false);
@@ -2046,6 +2188,13 @@ export function sendAsWorkbench(key: string, text: string, lost: () => void): st
 
 /** Sends the user's message under an id of the window's own. A row with no
     name yet takes the first line of its first message. */
+/**
+ * By run, the send still reading an image of an earlier message before it
+ * goes, settled once that send has gone or failed. A send to the run waits
+ * behind it, so the agent takes messages in the order they were sent.
+ */
+const readingBefore = new Map<string, Promise<void>>();
+
 /** Sends a message to the agent: the user's, or with `from` another
     session's, which the thread then shows under that session's name. The
     user's goes with the workbench's note on the sessions it started ahead
@@ -2083,7 +2232,7 @@ export function send(
   // goes on from its notes before a message that is not a command, which
   // then carries the briefing; a command goes to the run as it is.
   const fresh = !command && goOnAtFigureNow(key);
-  const anew = fresh ? null : newFigure(key);
+  const anew = fresh ? null : (newFigure(key) ?? newAgentRun(key));
   touched(session);
   const note = from === null && !command ? noteFor(key) : null;
   // Files put back while the conversation stayed are told ahead of the
@@ -2186,6 +2335,7 @@ export function send(
       line === null ? null : line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1)}…` : line;
     if (title !== null && !nameTaken(title, key) && !reservedName(title)) namedForNow(key, title);
   }
+  if (agent !== null) link.agentTold = { message: id, note: agent };
   const missed = (error: unknown) => {
     link.conversation.sendFailed(id, refusedWhy(link, session.project, message(error)));
     settleNotes(key, link);
@@ -2196,8 +2346,26 @@ export function send(
   // behind a restart may have changed.
   const go = (handle: string) => {
     const answering = from === null && !command ? questionsAMessageAnswers(link) : [];
-    core()
-      .integratedSend(handle, id, text, sent, answering)
+    // An image of an earlier message that came apart from its history goes
+    // whole: it is read from there first, and what is sent after it waits.
+    const ahead = readingBefore.get(handle);
+    let going: Promise<unknown>;
+    if (ahead === undefined && !sent.some(apart)) going = core().integratedSend(handle, id, text, sent, answering);
+    else {
+      const issued = (ahead ?? Promise.resolve())
+        .then(() => allWhole(sent))
+        .then((images) => ({ sending: core().integratedSend(handle, id, text, images, answering) }));
+      const turn = issued.then(
+        () => undefined,
+        () => undefined,
+      );
+      readingBefore.set(handle, turn);
+      void turn.then(() => {
+        if (readingBefore.get(handle) === turn) readingBefore.delete(handle);
+      });
+      going = issued.then(({ sending }) => sending);
+    }
+    going
       .then(() => {
         if (briefing !== null) briefingGone(key, briefing);
       })
@@ -2220,6 +2388,30 @@ export function send(
     if (anew !== null) void startAnew(key, link, anew);
   }
   return id;
+}
+
+/**
+ * Whether a message sent to a row now first starts its run again as the
+ * harness's own agent its row now works as, or as none, and what the
+ * thread says of it: a run at rest, started as another than its row's
+ * agent runs as, or as one where its row's agent no longer runs as
+ * itself. Null where the message goes to the run as it is.
+ */
+function newAgentRun(key: string): { said: string } | null {
+  const found = resting(key);
+  if (found === null || found.link.restarting || found.link.ranOn === null) return null;
+  const { session, link } = found;
+  const wanted = runsAsOf(session);
+  if (link.ranOn!.runsAs === wanted) return null;
+  if (link.conversation.tasks.some((task) => task.status === "running" && !task.ambient)) return null;
+  if (wakeUpPending(link.conversation)) return null;
+  const label = harnessLabel(session.agent);
+  return {
+    said:
+      wanted === null
+        ? `${label} started again on this conversation as its own default agent.`
+        : `${label} started again on this conversation as its agent "${wanted}".`,
+  };
 }
 
 /**
@@ -2609,10 +2801,17 @@ async function startFresh(
 /** A row whose run is at rest with nothing on its way, which a stop ends
     no turn of. */
 function atRest(key: string): { session: Session; link: Link } | null {
+  const found = resting(key);
+  return found !== null && capsOf(found.session.agent).restartsOnGoingBack ? found : null;
+}
+
+/** A row whose run is at rest and can be resumed, whatever its harness:
+    running, its conversation known, and nothing on its way or asked. */
+function resting(key: string): { session: Session; link: Link } | null {
   const session = byKey(key);
   const link = links.get(key);
   if (session === null || link === undefined || session.kind !== "integrated") return null;
-  if (!capsOf(session.agent).restartsOnGoingBack || session.id === null || session.status !== "running") return null;
+  if (session.id === null || session.status !== "running") return null;
   if (link.busy || link.handle === null || session.working || link.sendingNow || link.goingBack !== null) return null;
   if (session.needs !== null || link.conversation.working || link.conversation.waiting.length > 0) return null;
   if (link.conversation.commanding) return null;
@@ -3531,7 +3730,11 @@ export async function configure(key: string, change: Change, chosen = true) {
     // Made on the new run once it is up, as one asked while the first run
     // starts is.
     if (link.restarting || (link.busy && session?.status === "starting"))
-      link.after = { ...link.after, ...change };
+      link.after = {
+        ...link.after,
+        ...change,
+        ...(change.agent === undefined ? {} : { agent: { ...link.after?.agent, ...change.agent } }),
+      };
     else if (session !== null && unbegun(link, session)) setChosenBeforeStart(link, session, change);
     return;
   }
@@ -3608,11 +3811,14 @@ function setChosenBeforeStart(link: Link, session: Session, change: Change) {
     they are. The pick is the last for `purpose`, the composer's unless
     another is named, and no purpose's where that is null. What a pick set
     is taken back while agents are switched off, and set again once they
-    are on. */
-export function workAs(key: string, agent: Agent | null, purpose: AgentPurpose | null = "composer") {
+    are on. An installed agent that runs as itself on the session's harness
+    sets none of them: the run is started as it, again where it runs
+    already, before the next message. */
+export function workAs(key: string, picked: Agent | null, purpose: AgentPurpose | null = "composer") {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
+  const agent = picked === null ? null : agentOn(picked, session.agent);
   pickAgent(key, session.id, agent);
   if (purpose !== null) keepLastAgent(purpose, agent?.key ?? null);
   const change: Change = { readsOnly: agent?.readsOnly ?? false };
@@ -3628,7 +3834,13 @@ export function workAs(key: string, agent: Agent | null, purpose: AgentPurpose |
   };
   link.picked = agent === null ? null : { change, before };
   if (waiting) setBeforeStart(key, link, session, change, effort);
-  else void configure(key, change, false);
+  else if (unspoken(session) && !sameRun(link.ranOn, runOf(session))) {
+    // A new conversation whose run was started as another of the harness's
+    // own agents starts again as this one, and takes the rest on the new
+    // run. One already spoken in starts again before its next message.
+    link.after = { ...link.after, ...change };
+    settleRun(key);
+  } else void configure(key, change, false);
 }
 
 /** Agents are switched off or on: a pick still to be told sets nothing

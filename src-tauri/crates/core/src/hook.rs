@@ -1277,6 +1277,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_open_elsewhere_is_written_over_whole() {
+        let dir = Scratch::new("hook-write-open");
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, "{\"old\":true}").unwrap();
+        let held = std::fs::File::open(&path).unwrap();
+        write_whole(&path, "{\"new\":true}").unwrap();
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":true}");
+    }
+
+    #[test]
     fn a_settings_file_that_starts_with_a_byte_order_mark_is_read() {
         let dir = Scratch::new("hook-byte-order-mark");
         let file = dir.join("settings.json");

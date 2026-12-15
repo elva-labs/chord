@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ImageOf from "./ImageOf.svelte";
   import { runs } from "$lib/runs.svelte";
   import { tick, untrack } from "svelte";
   import { core, type IntegratedImage } from "$lib/core";
@@ -39,13 +40,21 @@
     effortName,
     heldModel,
     modeChoices,
+    modeIcon,
     modeName,
+    modeWord,
     modelChoices,
     modelInUse,
+    chooseOwn,
+    ownChoices,
+    ownValueName,
     workflowChoices,
   } from "$lib/settingChoices";
   import { asksFirst } from "$lib/lastChosen.svelte";
-  import type { HarnessId, IntegratedCommand, Workflow } from "$lib/core";
+  import { modeAbout } from "$lib/modeFit";
+  import { fitRow } from "$lib/chipRow";
+  import type { Choice } from "$lib/settingChoices";
+  import type { AgentSetting, HarnessId, IntegratedCommand, Workflow } from "$lib/core";
   import { clock, modelName, offeredModel, tokens } from "$lib/thread";
   import { capsOf, harnessLabel, profileFile } from "$lib/harness.svelte";
   import {
@@ -113,6 +122,8 @@
   import { shown } from "$lib/unseen";
   import { actionOf, chordFromEvent } from "$lib/keys.svelte";
   import { isMac } from "$lib/platform";
+  import { byName, closedName, emojiWord, find as findEmoji, LEAST, type Found as EmojiFound } from "$lib/emoji";
+  import { emojis, loadEmojis } from "$lib/emojiList.svelte";
 
   /**
    * Where the user writes to the agent. It takes several lines, files and
@@ -435,8 +446,9 @@
   let shell = $derived(bangLine(link.draft));
   let field = $state<HTMLTextAreaElement | null>(null);
   let box = $state<HTMLDivElement | null>(null);
-  /** The menu open over the composer's bar, if one is. */
-  type Setting = "agent" | "mode" | "effort" | "workflow" | "resume";
+  /** The menu open over the composer's bar, if one is. A setting of the
+      agent's own goes by its key. */
+  type Setting = "agent" | "mode" | "effort" | "workflow" | "resume" | (string & {});
   let menu = $state<"model" | Setting | "more" | null>(null);
   /** It was opened with the pointer rather than a key. */
   let byPointer = $state(false);
@@ -682,6 +694,93 @@
     return `${count} ${count === 1 ? "file" : "files"}`;
   });
 
+  // ---- emojis named after a colon ----
+
+  /** Only macOS has a palette of emojis an app can open. */
+  const palette = isMac();
+  /** The message and the caret as typing last left them. A name that was
+      pasted, recalled or only passed with the caret opens nothing, so the
+      arrows and Enter keep doing what they do in a message. */
+  let typedTo = $state<{ draft: string; caret: number } | null>(null);
+  /** The name being typed, from its colon alone on. */
+  let naming = $derived(
+    !focused ||
+      composing ||
+      shell !== null ||
+      reviewing !== null ||
+      back.phase !== null ||
+      typedTo === null ||
+      typedTo.draft !== link.draft ||
+      typedTo.caret !== caret
+      ? null
+      : emojiWord(link.draft, caret, 0),
+  );
+  let eword = $derived(naming === null || naming.query.length < LEAST || dismissed === link.draft ? null : naming);
+  // The list is read as the first colon that can start a name is typed, so
+  // a window where none is never reads it.
+  $effect(() => {
+    if (naming !== null) untrack(() => void loadEmojis());
+  });
+  /** A row of the emoji menu: an emoji, or the system's palette. */
+  type EmojiRow = { kind: "emoji"; found: EmojiFound } | { kind: "palette" };
+  let emojiRows = $derived.by((): EmojiRow[] => {
+    if (eword === null || emojis.list === null) return [];
+    const found = findEmoji(emojis.list, eword.query);
+    if (found.length === 0) return [];
+    return [...found.map((one): EmojiRow => ({ kind: "emoji", found: one })), ...(palette ? [{ kind: "palette" } as const] : [])];
+  });
+  let emojiMenu = $derived(emojiRows.length > 0);
+  let emojiGroups = $derived([{ label: "", items: emojiRows }]);
+  let emojiMarking = $derived(
+    eword !== null && marked.query === `:${eword.query}`
+      ? Math.min(marked.index, Math.max(0, emojiRows.length - 1))
+      : 0,
+  );
+  let emojiMenuId = $derived(`emojis-${sessionKey.replace(/[^\w-]/g, "_")}`);
+  let emojiAnnounced = $derived(
+    emojiMenu ? `${emojiRows.length - (palette ? 1 : 0)} ${emojiRows.length - (palette ? 1 : 0) === 1 ? "emoji" : "emojis"}` : "",
+  );
+
+  /** Puts the emoji at that place in the menu in the field in place of the
+      name typed, or opens the system's palette in its place. The menu leaves
+      the keyboard in the field, where the palette puts what is chosen. */
+  function emojiAt(index: number) {
+    const row = emojiRows[index];
+    if (row === undefined || eword === null) return;
+    if (row.kind === "palette") {
+      edit(eword.at, eword.end, "");
+      void core().emojiPalette();
+      return;
+    }
+    edit(eword.at, eword.end, row.found.item.emoji);
+  }
+
+  /** A colon that closes a name typed in full makes the emoji of it. The
+      emoji goes in from a task of its own: WebKit undoes what one key did
+      together with the typing it belongs to, so put in from the colon's own
+      event, one undo would take out the whole message. */
+  async function closeName() {
+    if (field === null || shell !== null || field.selectionStart !== field.selectionEnd) return;
+    const head = field.value.slice(0, field.selectionStart);
+    const closed = closedName(head, head.length);
+    if (closed === null) return;
+    await Promise.all([loadEmojis(), new Promise((done) => setTimeout(done, 0))]);
+    const one = emojis.list === null ? undefined : byName(emojis.list, closed.name);
+    // What was typed since stays, after the emoji; anything else that
+    // happened to the message leaves the name as it is.
+    if (one === undefined || composing || field === null || document.activeElement !== field) return;
+    const at = field.selectionStart;
+    if (at !== field.selectionEnd || at < head.length || !field.value.startsWith(head)) return;
+    edit(closed.at, head.length, one.emoji);
+    if (at > head.length) {
+      const back = at - head.length + closed.at + one.emoji.length;
+      field.setSelectionRange(back, back);
+      caret = back;
+      // A name begun meanwhile is still being typed.
+      typedTo = { draft: field.value, caret };
+    }
+  }
+
   /** Puts the file at that place in the menu in the field as a mention, a
       space after it, with the caret there. */
   function mentionAt(index: number) {
@@ -700,12 +799,19 @@
     edit(mword.at, end, `@${path} `);
   }
 
+  /** The message before the last edit made here and where the caret was in
+      it, for undo to put it back: the browser selects the letters that went
+      instead, and the next letter typed would replace them. */
+  let edited: { text: string; caret: number } | null = null;
+
   /** Puts `text` in place of the field's letters from `from` to `to` as
       typing would, so undo and redo take it back and bring it again. A
       field that cannot is given the new message. */
   function edit(from: number, to: number, text: string) {
     if (field !== null) {
       field.focus();
+      edited =
+        field.selectionStart === field.selectionEnd ? { text: field.value, caret: field.selectionStart } : null;
       field.setSelectionRange(from, to);
       let done = false;
       try {
@@ -746,12 +852,17 @@
       pointer rather than a key moved it last. */
   let selected = { start: 0, end: 0 };
   let selectedByPointer = false;
+  /** A button is down on the field, so a caret may still become a drag. */
+  let pressing = false;
 
   /** Keeps the field's caret and selection out of the inside of a secret's
-      placeholder, which is one thing however many letters it has. */
+      placeholder, which is one thing however many letters it has. A caret
+      the pointer put inside one stays until the button is let go: moved
+      while the button is down, it would become where a drag starts. */
   function keepWhole() {
     if (field === null || composing || document.activeElement !== field) return;
     const now = { start: field.selectionStart, end: field.selectionEnd };
+    if (pressing && now.start === now.end) return;
     const kept = keptWhole(field.value, selected, now, selectedByPointer);
     selected = kept;
     if (kept.start !== now.start || kept.end !== now.end)
@@ -772,15 +883,27 @@
     beforeCut = e.inputType.startsWith("delete") && field !== null ? field.value : null;
   }
 
-  function oninput() {
+  function oninput(e: Event) {
     const before = beforeCut;
     beforeCut = null;
     if (before !== null && field !== null) {
       const left = cutLeft(before, field.value);
       if (left !== null) edit(left.start, left.end, "");
     }
+    const { inputType = "", data } = e as InputEvent;
+    if (inputType === "historyUndo" && field !== null && edited !== null && field.value === edited.text)
+      field.setSelectionRange(edited.caret, edited.caret);
     seen();
+    typedTo =
+      field !== null && TYPING.test(inputType) && (inputType !== "insertText" || [...(data ?? "")].length <= 1)
+        ? { draft: field.value, caret: field.selectionStart }
+        : null;
+    if (inputType === "insertText" && data === ":") void closeName();
   }
+
+  /** The kinds of input that are typing, as against a paste, a drop, an
+      undo or a recalled message. */
+  const TYPING = /^(insertText|insertCompositionText|insertFromComposition|deleteContent|deleteWord)/;
 
   /** Backspace right after a mention takes all of it out. */
   function takeOut(e: KeyboardEvent): boolean {
@@ -815,13 +938,31 @@
     if (backdrop !== null && field !== null) backdrop.scrollTop = field.scrollTop;
   }
 
+  /** The button goes up wherever the pointer is by then, on the field or
+      off it, and the selection is settled once it has. */
+  function pressed() {
+    selectedByPointer = true;
+    pressing = true;
+    const released = () => {
+      window.removeEventListener("pointerup", released, true);
+      window.removeEventListener("pointercancel", released, true);
+      pressing = false;
+      seen();
+    };
+    window.addEventListener("pointerup", released, true);
+    window.addEventListener("pointercancel", released, true);
+  }
+
   function seen() {
     keepWhole();
     if (field !== null) caret = field.selectionStart;
   }
 
   function mark(index: number) {
-    marked = { query: word !== null ? word.query : mword !== null ? `@${mword.query}` : "", index };
+    marked = {
+      query: word !== null ? word.query : mword !== null ? `@${mword.query}` : eword !== null ? `:${eword.query}` : "",
+      index,
+    };
   }
 
   /** Puts the command at that place in the menu in the field, a space
@@ -919,7 +1060,8 @@
 
   /** The keys the `@` menu takes while it is open, as the slash menu's. */
   function fileKey(e: KeyboardEvent): boolean {
-    if (fileMenu === null || e.isComposing || e.keyCode === 229) return false;
+    if (fileMenu === null) return emojiKey(e);
+    if (e.isComposing || e.keyCode === 229) return false;
     const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
     if (e.key === "Escape") {
       e.preventDefault();
@@ -945,6 +1087,31 @@
     if (e.key === "Enter" || e.key === "Tab") {
       e.preventDefault();
       mentionAt(fileMarking);
+      return true;
+    }
+    return false;
+  }
+
+  /** The keys the `:` menu takes while it is open, as the slash menu's. */
+  function emojiKey(e: KeyboardEvent): boolean {
+    if (!emojiMenu || e.isComposing || e.keyCode === 229) return false;
+    const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissed = link.draft;
+      return true;
+    }
+    if (!plain) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      mark((emojiMarking + step + emojiRows.length) % emojiRows.length);
+      return true;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      emojiAt(emojiMarking);
       return true;
     }
     return false;
@@ -1442,6 +1609,7 @@
   let modelLabel = $derived(name === null ? "Default model" : name);
   /** A model chosen during a turn, which the next turn runs on. */
   let after = $derived(conversation.modelAfterTurn);
+  let afterWords = $derived(after === null ? null : `${modelName(conversation, after) ?? after} from the next turn`);
   /** The Codex profile the session runs under, and the model its file
       sets, which the menu says the session started on. */
   let profile = $derived(byKey(sessionKey)?.profile ?? null);
@@ -1498,7 +1666,7 @@
   /** While it waits to go on, the chip says when. */
   let resumes = $derived(resumesWords(row));
   let resumeLabel = $derived(
-    resumes !== null ? `Resumes ${resumes.slice("resumes ".length)}` : resumeOn ? "Auto-resume on" : "Auto-resume off",
+    resumes !== null ? `Resumes ${resumes.slice("resumes ".length)}` : resumeOn ? "Resume" : "Resume off",
   );
   const RESUME_CHOICES = [
     {
@@ -1512,6 +1680,25 @@
       about: "A turn the 5-hour usage limit stops goes on by itself when the limit resets, as a new conversation from its notes.",
     },
   ];
+
+  // ---- the agent's own settings, such as Codex's speed ----
+
+  /** The agent's own settings, each a chip of its own once away from its
+      default. */
+  let own = $derived(conversation.agentSettings);
+  const ownOf = (key: string): AgentSetting | undefined => own.find((setting) => setting.key === key);
+  /** The icon that says which setting a chip is. */
+  const OWN_ICONS: Record<string, string> = { speed: "bolt", summary: "thought", search: "globe" };
+
+  /** Why, or from when, what a setting is set to does not apply now. */
+  const ownNote = (setting: AgentSetting): string | null =>
+    [setting.held, setting.later].filter((line) => line !== undefined).join(". ") || null;
+
+  function pickOwn(setting: AgentSetting, value: string) {
+    menu = null;
+    chooseOwn(sessionKey, setting, value);
+    field?.focus();
+  }
 
   function pickResume(value: string) {
     menu = null;
@@ -1528,7 +1715,6 @@
 
   /** The model a workflow holds the session to, as the chip says it. */
   let heldName = $derived(workflow === null ? null : heldModel(conversation, workflow));
-  let workflowLabel = $derived(workflow?.name ?? "No workflow");
 
   function pickWorkflow(value: string) {
     menu = null;
@@ -1575,7 +1761,7 @@
     const listed = allAgents(projectPath).map((role) => ({
       value: role.key,
       name: role.title,
-      about: null,
+      about: role.runsAs !== undefined && role.harness === harness ? "Runs as itself" : null,
       lock: role.readsOnly,
       on: leading === null && role.key === working?.key,
     }));
@@ -1678,28 +1864,31 @@
       default. The mode's default is the one that asks before anything
       changes, and reading only is away from it; an agent's, a workflow's
       and going on's are none, none and off. The harness names no default
-      effort, so a model's effort always shows. An agent and a workflow are
+      effort, so a model's effort always shows. One of the agent's own
+      settings that waits for the next start shows at its default too, since
+      the session does not run on it yet. An agent and a workflow are
       not both chosen: either one leaves the other off the plus. */
-  let away = $derived({
+  let away = $derived<Record<string, boolean>>({
     agent: (working !== null || leading !== null) && workflow === null,
     mode: mode !== null && (readsOnly || !asksFirst(harness, mode)),
     effort: effort !== null,
     workflow: choosable && workflow !== null,
     resume: resumable && (resumeOn || resumes !== null),
+    ...Object.fromEntries(own.map((setting) => [setting.key, setting.value !== setting.default || setting.later !== undefined])),
   });
 
   /** Chips kept while the pointer or the keyboard is in the row or a menu
       of it is open, so nothing moves under the pointer; they go once the
       row is left. While agents and teams are on, a workflow left has
       nothing to pick, so its chip goes at once. */
-  let kept = $state({ agent: false, mode: false, effort: false, workflow: false, resume: false });
+  let kept = $state<Record<string, boolean>>({ agent: false, mode: false, effort: false, workflow: false, resume: false });
   let pointerIn = $state(false);
   let focusIn = $state(false);
   let inRow = $derived(pointerIn || focusIn);
   $effect(() => {
     const busy = inRow || menu !== null;
-    for (const which of ["agent", "mode", "effort", "workflow", "resume"] as const) {
-      const keep = busy && (away[which] || untrack(() => kept[which]));
+    for (const which of ["agent", "mode", "effort", "workflow", "resume", ...own.map((setting) => setting.key)]) {
+      const keep = busy && (away[which] || untrack(() => kept[which] ?? false));
       if (untrack(() => kept[which]) !== keep) kept[which] = keep;
     }
   });
@@ -1708,30 +1897,278 @@
   const settleFocus = (row: HTMLElement) =>
     setTimeout(() => (focusIn = row.contains(document.activeElement)), 0);
 
-  let showAgent = $derived(switches.agents && (away.agent || kept.agent));
-  let showEffort = $derived(away.effort || kept.effort);
-  let showMode = $derived(away.mode || kept.mode);
-  let showWorkflow = $derived(away.workflow || (kept.workflow && !switches.agents));
-  let showResume = $derived(away.resume || kept.resume);
+  /** A chip of the row: a setting of the session, what it stands at, and
+      how it is drawn. A harness's own switch is one more of these. */
+  interface Chip {
+    key: "model" | Setting;
+    /** The setting, as the plus's menu names it. */
+    name: string;
+    /** What it stands at, as the plus's menu says it. */
+    value: string;
+    /** The chip's own words, and the icon ahead of them. */
+    text: string;
+    icon?: string;
+    tone?: "accent" | "warn";
+    label?: string;
+    title: string;
+    /** It shows, for its value or while the row is in use. */
+    shows: boolean;
+    /** Its value is away from its default. */
+    set: boolean;
+    /** The plus offers it while it does not show. */
+    offered: boolean;
+    /** It cannot be changed yet. */
+    disabled?: boolean;
+    /** It says why it cannot be changed here, and opens nothing. */
+    held?: string;
+    /** Why what it is set to does not apply now: it is drawn greyed. */
+    idle?: string;
+    /** Something is under way that it tells of. */
+    lit?: boolean;
+    data?: Record<string, string | undefined>;
+  }
 
-  /** What the plus offers: the settings the agent and the session take that
-      are not shown. */
-  let more = $derived.by(() => {
-    const list: { value: Setting | "goal" | "review"; name: string; about: string }[] = [];
-    if (workflow === null && !showAgent && switches.agents)
-      list.push({ value: "agent", name: "Agent", about: "Who the session works as" });
-    if (modes.length > 0 && mode !== null && !showMode)
-      list.push({ value: "mode", name: "Mode", about: "What the session may do without asking" });
-    if (goal !== null && !goal.has)
-      list.push({ value: "goal", name: "Goal", about: `One thing ${agent} keeps working on across turns` });
-    if (capsOf(harness).reviews)
-      list.push({ value: "review", name: "Review", about: `${agent} reviews changes, a branch or a commit` });
-    if (choosable && !showWorkflow && working === null && !switches.agents)
-      list.push({ value: "workflow", name: "Workflow", about: "Who directs, works and reviews" });
-    if (resumable && resumeFollows === null && !showResume)
-      list.push({ value: "resume", name: "Auto-resume", about: "Go on by itself when the usage limit resets" });
+  let modelChip = $derived<Chip>(
+    workflow !== null && heldName !== null
+      ? {
+          // The workflow sets the orchestrator's model, so it is not a
+          // choice here: it is reached like the others and says why.
+          key: "model",
+          name: "Model",
+          value: heldName,
+          text: heldName,
+          label: `Model ${heldName}, set by ${workflow.name}`,
+          title: `Set by ${workflow.name}`,
+          shows: true,
+          set: true,
+          offered: false,
+          held: `Set by ${workflow.name}`,
+        }
+      : {
+          key: "model",
+          name: "Model",
+          value: modelLabel,
+          text: modelLabel,
+          title: `${modelLabel}. ${defaultModel ? `${harnessLabel(harness)}'s default model, which the session runs on` : "The model the session runs on"}${afterWords === null ? "" : `. ${afterWords}`}`,
+          shows: true,
+          set: true,
+          offered: false,
+          disabled: models.length === 0 || !ready,
+        },
+  );
+
+  /** Every chip the session has but the model's, in the order they stand
+      in the row, whether or not they show. */
+  let chips = $derived.by((): Chip[] => {
+    const list: Chip[] = [];
+    if (switches.agents && (workflow === null || kept.agent))
+      list.push({
+        key: "agent",
+        name: "Agent",
+        value: leading ?? working?.title ?? "None",
+        text: leading ?? working?.title ?? "No agent",
+        icon: leading === null ? "agent" : "team",
+        label: leading === null ? `Agent: ${working?.title ?? "none"}` : `Team: ${leading}`,
+        title: leading === null ? (workingAgent?.firstLine ?? "Who the session works as") : "The team this session leads",
+        shows: away.agent || kept.agent,
+        set: away.agent,
+        offered: workflow === null,
+        disabled: !ready,
+        data: { "data-team": leading ?? undefined },
+      });
+    if (effort !== null)
+      list.push({
+        key: "effort",
+        name: "Effort",
+        value: effortName(effort),
+        text: effortName(effort),
+        label: `Effort: ${effortName(effort)}`,
+        title: `${effortSetBy === null ? "" : `Set by ${effortSetBy}. `}How hard the model thinks before it answers`,
+        shows: true,
+        set: true,
+        offered: false,
+        disabled: conversation.efforts.length === 0 || !ready,
+      });
+    if (mode !== null) {
+      const word = modeWord(conversation, mode);
+      const icon = readsOnly ? "lock" : modeIcon(harness, mode);
+      list.push({
+        key: "mode",
+        name: "Mode",
+        value: readsOnly ? "Reads only" : modeLabel,
+        text: readsOnly ? "Reads only" : word,
+        icon,
+        tone: icon === "warn" ? "warn" : "accent",
+        label: `Mode: ${readsOnly ? `Reads only, ${modeLabel}` : word === modeLabel ? word : `${word}, ${modeLabel}`}`,
+        title: readsOnly
+          ? `${leading !== null ? `Set by ${leading}. ` : switches.agents && working?.readsOnly ? `Set by ${working.title}. ` : ""}Reads only: file edits are refused and the agent is told to change nothing. A command it runs is left to ${modeLabel}.`
+          : `${modeLabel}. ${modeAbout(harness, mode) ?? "What the session may do without asking"}`,
+        shows: away.mode || kept.mode,
+        set: away.mode,
+        offered: modes.length > 0,
+        disabled: modes.length === 0 || !ready,
+        data: { "data-reads-only": readsOnly ? "" : undefined },
+      });
+    }
+    for (const setting of own) {
+      const word = ownValueName(setting);
+      const about = setting.choices.find((choice) => choice.value === setting.value)?.description ?? null;
+      list.push({
+        key: setting.key,
+        name: setting.name,
+        value: word,
+        text: word,
+        icon: OWN_ICONS[setting.key],
+        label: `${setting.name}: ${word}`,
+        title: [
+          `${setting.name}: ${word}`,
+          ...(about === null ? [] : [about.replace(/\.$/, "")]),
+          ...(ownNote(setting) === null ? [] : [ownNote(setting)]),
+        ].join(". "),
+        shows: away[setting.key] || (kept[setting.key] ?? false),
+        set: away[setting.key],
+        offered: true,
+        disabled: !ready,
+        idle: ownNote(setting) ?? undefined,
+        data: { "data-value": setting.value },
+      });
+    }
+    if (resumable || kept.resume)
+      list.push({
+        key: "resume",
+        name: "Auto-resume",
+        value: resumes !== null ? resumeLabel : resumeOn ? "On" : "Off",
+        text: resumeLabel,
+        icon: "again",
+        label: `Auto-resume: ${resumes ?? (resumeOn ? "on" : "off")}${resumeFollows === null ? "" : ", set on the session that started this one"}`,
+        title:
+          resumeFollows === null
+            ? "Whether the session goes on by itself when the 5-hour usage limit resets"
+            : "Set on the session that started this one",
+        shows: away.resume || kept.resume,
+        set: away.resume,
+        offered: resumable && resumeFollows === null,
+        held: resumeFollows === null ? undefined : "Set on the session that started this one",
+        lit: resumes !== null,
+        data: { "data-on": resumeOn ? "" : undefined },
+      });
+    // While agents and teams are on, a workflow left has nothing to pick.
+    const followable = choosable && working === null && !switches.agents;
+    if (away.workflow || followable)
+      list.push({
+        key: "workflow",
+        name: "Workflow",
+        value: workflow?.name ?? "None",
+        text: workflow?.name ?? "No workflow",
+        icon: "flow",
+        label: `Workflow: ${workflow?.name ?? "none"}`,
+        title: "The workflow this session follows, chosen before its first message",
+        shows: away.workflow || kept.workflow,
+        set: away.workflow,
+        offered: followable,
+      });
     return list;
   });
+
+  // ---- what the context takes ----
+
+  let context = $derived.by(() => {
+    const used = conversation.context?.used ?? null;
+    const size = conversation.context?.size ?? null;
+    if (used === null) return null;
+    if (size === null || size === 0)
+      return { text: `${tokens(used)} tokens`, title: `${used} tokens of context`, label: `${tokens(used)} tokens of context` };
+    const share = `${Math.round((used / size) * 100)}%`;
+    const title = `${tokens(used)} of ${tokens(size)} tokens`;
+    return { text: share, title, label: `${share} of context, ${title}` };
+  });
+  /** The folder a command runs in, by its last name. */
+  let whereName = $derived(lastSegment(dir || root || "") || project);
+
+  // ---- what there is room for ----
+
+  /** How wide each thing in the row is whole, by its key, measured out of
+      sight so that what is behind the plus has a width too. */
+  let widths = $state<Record<string, number>>({});
+  const sizes = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const width = entry.borderBoxSize[0]?.inlineSize ?? 0;
+      const key = (entry.target as HTMLElement).dataset.width;
+      // A conversation out of sight measures nothing, and keeps what it had.
+      if (key !== undefined && width > 0 && widths[key] !== width) widths[key] = width;
+    }
+  });
+  $effect(() => () => sizes.disconnect());
+  function measured(node: HTMLElement) {
+    sizes.observe(node);
+    return { destroy: () => sizes.unobserve(node) };
+  }
+  const wide = (key: string) => widths[key] ?? 0;
+  /** The space between two things in the row. */
+  const GAP = 6;
+
+  /** What stands at the row's end ahead of Send: the folder a command runs
+      in, or what the context takes. */
+  let aside = $derived(shell !== null ? "where" : context !== null ? "context" : null);
+  let actions = $derived((goal !== null && !goal.has) || capsOf(harness).reviews);
+  /** Which of Stop and Send the row ends with: both, once something is
+      written while a turn runs. */
+  let stops = $derived(running && offLine === null);
+  let sends = $derived(!stops || hasWords);
+  let fitted = $derived(
+    fitRow({
+      room: wide("row"),
+      gap: GAP,
+      always: [wide("attach"), ...(stops ? [wide("round")] : []), ...(sends ? [wide("round")] : [])],
+      chips: chips
+        .filter((chip) => chip.shows)
+        .map((chip) => ({ key: chip.key, width: wide(chip.key), set: chip.set })),
+      model: { width: wide("model"), least: wide("least") },
+      plus: { bare: wide("plus"), counting: wide("counting") },
+      offers: actions || (palette && shell === null) || chips.some((chip) => !chip.shows && chip.offered),
+      context: aside === null ? null : wide(aside),
+      after: afterWords === null ? null : wide("after"),
+    }),
+  );
+  /** What the context takes, where the row has no room for it: the plus
+      says it. */
+  let contextBehind = $derived(context !== null && shell === null && !fitted.context ? context.label : null);
+  let inTheRow = $derived(chips.filter((chip) => chip.shows && !fitted.behind.includes(chip.key)));
+  /** The settings set that are behind the plus for want of room. */
+  let tucked = $derived(chips.filter((chip) => chip.shows && chip.set && fitted.behind.includes(chip.key)));
+  /** The setting whose menu opens from the plus, its chip not being in the
+      row. */
+  let fromPlus = $derived(
+    menu === null || menu === "model" || menu === "more" || inTheRow.some((chip) => chip.key === menu) ? null : menu,
+  );
+
+  /** What the plus holds: the settings with no room in the row, each with
+      what it stands at, those that can be added to it, by name alone, and
+      the actions. */
+  let more = $derived.by((): Choice[] => {
+    const entry = (chip: Chip, section: string) => ({ value: chip.key, name: chip.name, about: null, section });
+    const list: Choice[] = [
+      ...tucked.map((chip) => ({
+        ...entry(chip, "Set, no room in the row"),
+        end: chip.value,
+        about: chip.held ?? chip.idle ?? null,
+        ...(chip.held !== undefined || chip.disabled ? { off: true } : {}),
+      })),
+      ...chips
+        .filter((chip) => chip.offered && !tucked.includes(chip) && !inTheRow.includes(chip))
+        .map((chip) => entry(chip, "Add")),
+    ];
+    const acts: Choice[] = [];
+    if (goal !== null && !goal.has) acts.push({ value: "goal", name: "Goal…", about: null });
+    if (capsOf(harness).reviews) acts.push({ value: "review", name: "Review…", about: null });
+    return [...list, ...acts.map((act, at) => ({ ...act, rule: at === 0 }))];
+  });
+  let moreTitle = $derived(
+    [
+      tucked.length === 0 ? "More settings" : `No room in the row: ${tucked.map((chip) => `${chip.name} ${chip.value}`).join(", ")}`,
+      ...(contextBehind === null ? [] : [contextBehind]),
+    ].join(". "),
+  );
 
   function pickMore(value: string) {
     if (value === "goal") {
@@ -1754,7 +2191,13 @@
     menu = null;
     if (how === "escape") {
       focusIn = true;
-      void tick().then(() => box?.querySelector<HTMLButtonElement>(`[data-testid='${which}-chip']`)?.focus());
+      // A setting whose menu opened from the plus goes back to the plus.
+      void tick().then(() =>
+        (
+          box?.querySelector<HTMLButtonElement>(`[data-testid='${which}-chip']`) ??
+          box?.querySelector<HTMLButtonElement>("[data-testid='more-chip']")
+        )?.focus(),
+      );
     }
   }
 
@@ -1773,16 +2216,167 @@
     window.addEventListener("pointerdown", away, true);
     return () => window.removeEventListener("pointerdown", away, true);
   });
-
-  let context = $derived.by(() => {
-    const used = conversation.context?.used ?? null;
-    const size = conversation.context?.size ?? null;
-    if (used === null) return null;
-    if (size === null || size === 0) return { text: `${tokens(used)} tokens`, title: `${used} tokens of context` };
-    const share = Math.round((used / size) * 100);
-    return { text: `${share}% of context`, title: `${tokens(used)} of ${tokens(size)} tokens` };
-  });
 </script>
+
+{#snippet face(chip: Chip)}
+  {#if chip.icon !== undefined}<span class="ic {chip.tone ?? ''}"><Icon name={chip.icon} size={13} /></span>{/if}<span
+    class="text"><Plain text={chip.text} /></span
+  >{#if chip.held === undefined && (chip.key !== "agent" || leading === null || fresh)}<Icon name="down" size={12} />{/if}
+{/snippet}
+
+{#snippet plusFace(count: number)}
+  <Icon name="plus" size={13} />{#if count > 0}<span class="num">{count}</span>{/if}
+{/snippet}
+
+{#snippet whereFace()}<Icon name="folder" size={12} />{whereName}{/snippet}
+
+{#snippet picker(chip: Chip)}
+  <div class="picker" class:short={chip.key === "model" && fitted.short}>
+    {#if chip.held !== undefined}
+      <button
+        class="chip"
+        class:lit={chip.lit}
+        tabindex="0"
+        aria-disabled="true"
+        aria-label={chip.label}
+        title={chip.title}
+        data-testid="{chip.key}-chip"
+        data-held=""
+        {...chip.data}>{@render face(chip)}</button
+      >
+    {:else}
+      <button
+        class="chip"
+        class:lit={chip.lit}
+        class:dim={chip.idle !== undefined}
+        tabindex="0"
+        onclick={(e) => openMenu(chip.key, e)}
+        disabled={chip.disabled}
+        aria-haspopup="menu"
+        aria-expanded={menu === chip.key}
+        aria-label={chip.label}
+        title={chip.title}
+        data-testid="{chip.key}-chip"
+        {...chip.data}>{@render face(chip)}</button
+      >
+      {#if menu === chip.key}{@render menuOf(chip.key, false)}{/if}
+    {/if}
+  </div>
+{/snippet}
+
+<!-- The choices of one setting, over its chip, or over the plus where the
+     chip has no room in the row. -->
+{#snippet menuOf(which: "model" | Setting, end: boolean)}
+  {@const setting = ownOf(which)}
+  {#if setting !== undefined}
+    <ChoiceMenu
+      label={setting.name}
+      heading={setting.name}
+      choices={ownChoices(setting)}
+      note={ownNote(setting)}
+      onpick={(value) => pickOwn(setting, value)}
+      onclose={closeMenu}
+      pointer={byPointer}
+      {end}
+      within={box}
+      testid="{setting.key}-menu"
+      optionTestid="{setting.key}-option"
+    />
+  {:else if which === "agent"}
+    <ChoiceMenu
+      label="Agent"
+      heading={fresh ? "Agents" : "Agent, from your next message"}
+      choices={agentChoices}
+      extra={fresh ? [{ value: NEW_AGENT, name: "New agent…", about: null, icon: "plus" }] : []}
+      onpick={pickRole}
+      onclose={closeMenu}
+      pointer={byPointer}
+      {end}
+      within={box}
+      filter
+      most={fresh || leading !== null ? 9 : 8}
+      testid="agent-menu"
+      optionTestid="agent-option"
+      asides={(value) => value.startsWith(TEAM)}
+    >
+      {#snippet aside(value)}
+        {@const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath))}
+        {#if team !== undefined}<TeamFlow {team} self={!fresh} notes={notesFor(value)} testid="team-preview" />{/if}
+      {/snippet}
+    </ChoiceMenu>
+  {:else if which === "model"}
+    <ChoiceMenu
+      label="Model"
+      heading={profile === null ? `Model · ${harnessLabel(harness)}` : `Models of the ${profile} profile's provider`}
+      choices={modelMenu}
+      note={conversation.current !== null ? "A model chosen now is used from the next turn." : null}
+      onpick={(value) => pick("model", value === PROFILE_DEFAULT && profileModel !== null ? profileModel : value)}
+      onclose={closeMenu}
+      pointer={byPointer}
+      {end}
+      within={box}
+      testid="model-menu"
+      optionTestid="model-option"
+    />
+  {:else if which === "effort"}
+    <ChoiceMenu
+      label="Effort"
+      heading="Effort"
+      choices={effortChoices(conversation)}
+      onpick={(value) => pick("effort", value)}
+      onclose={closeMenu}
+      pointer={byPointer}
+      {end}
+      within={box}
+      testid="effort-menu"
+      optionTestid="effort-option"
+    />
+  {:else if which === "mode"}
+    <ChoiceMenu
+      label="Mode"
+      heading={`Mode · ${harnessLabel(harness)}`}
+      choices={readsOnly
+        ? modeChoices(conversation, harness).map((choice) => ({ ...choice, on: false }))
+        : modeChoices(conversation, harness)}
+      note={readsOnly ? "Picking a mode ends reads only." : null}
+      onpick={(value) => pick("mode", value)}
+      onclose={closeMenu}
+      pointer={byPointer}
+      {end}
+      within={box}
+      testid="mode-menu"
+      optionTestid="mode-option"
+    />
+  {:else if which === "resume"}
+    <ChoiceMenu
+      label="Auto-resume"
+      heading="Auto-resume"
+      choices={RESUME_CHOICES.map((choice) => ({ ...choice, on: (choice.value === "on") === resumeOn }))}
+      note="New sessions start with what is chosen here. Stopping the session or quitting the app ends a wait."
+      onpick={pickResume}
+      onclose={closeMenu}
+      pointer={byPointer}
+      {end}
+      within={box}
+      testid="resume-menu"
+      optionTestid="resume-option"
+    />
+  {:else}
+    <ChoiceMenu
+      label="Workflow"
+      heading="Workflow"
+      choices={workflowChoices(harness, alone, workflow)}
+      note="Chosen before the first message, then kept."
+      onpick={pickWorkflow}
+      onclose={closeMenu}
+      pointer={byPointer}
+      {end}
+      within={box}
+      testid="workflow-menu"
+      optionTestid="workflow-option"
+    />
+  {/if}
+{/snippet}
 
 <div class="composer" class:sh={shell !== null} class:forking bind:this={box} data-drop={sessionKey} data-testid="composer">
   {#if reviewing !== null}
@@ -1975,15 +2569,45 @@
         {/if}
       {/snippet}
     </CompletionMenu>
+  {:else if emojiMenu}
+    <CompletionMenu
+      id={emojiMenuId}
+      label="Emojis"
+      groups={emojiGroups}
+      active={emojiMarking}
+      key={(row) => (row.kind === "palette" ? "palette" : row.found.name)}
+      action="insert"
+      onpick={emojiAt}
+      onpoint={mark}
+      testid="emoji-menu"
+    >
+      {#snippet row(one)}
+        {#if one.kind === "palette"}
+          <span class="emoji-name emoji-more" data-testid="emoji-palette">More emojis…</span>
+        {:else}
+          <span class="emoji-name" data-testid="emoji-name"
+            ><span class="glyph" aria-hidden="true">{one.found.item.emoji}</span
+            >{#each pieces(one.found.name, one.found.marks) as piece, at (at)}{#if piece.hit}<b><Plain text={piece.text} /></b
+                >{:else}<Plain text={piece.text} />{/if}{/each}</span
+          >
+        {/if}
+      {/snippet}
+    </CompletionMenu>
   {/if}
   <p class="sr" role="status" data-testid="slash-announce">
-    {back.phase !== null ? backAnnounced : slashMenu !== null ? announced : fileAnnounced}
+    {back.phase !== null
+      ? backAnnounced
+      : slashMenu !== null
+        ? announced
+        : emojiMenu
+          ? emojiAnnounced
+          : fileAnnounced}
   </p>
   {#if link.images.length > 0 || link.files.length > 0 || reading > 0}
     <div class="attached" data-testid="attachments">
       {#each link.images as image, at (at)}
         <span class="thumb">
-          <img src="data:{image.mediaType};base64,{image.data}" alt="Attached image {at + 1}" />
+          <ImageOf {image} alt="Attached image {at + 1}" />
           <button class="remove" tabindex="0" onclick={() => remove(image)} aria-label="Remove image {at + 1}" data-testid="remove-attachment"
             ><Icon name="x" size={10} /></button
           >
@@ -2043,8 +2667,7 @@
       {onbeforeinput}
       {oninput}
       onkeyup={seen}
-      onpointerdown={() => (selectedByPointer = true)}
-      onpointerup={seen}
+      onpointerdown={pressed}
       onselect={seen}
       onfocus={() => {
         focused = true;
@@ -2070,7 +2693,9 @@
           ? menuId
           : fileMenu === "list"
             ? fileMenuId
-            : undefined}
+            : emojiMenu
+              ? emojiMenuId
+              : undefined}
       aria-activedescendant={back.phase === "list" && back.rows.length > 0
         ? rowId(backId, back.marked)
         : back.phase === "choices"
@@ -2079,8 +2704,10 @@
             ? rowId(menuId, marking)
             : fileMenu === "list"
               ? rowId(fileMenuId, fileMarking)
-              : undefined}
-      data-menu={back.phase !== null || slashMenu !== null || fileMenu !== null || menu !== null ? "" : undefined}
+              : emojiMenu
+                ? rowId(emojiMenuId, emojiMarking)
+                : undefined}
+      data-menu={back.phase !== null || slashMenu !== null || fileMenu !== null || emojiMenu || menu !== null ? "" : undefined}
       data-testid="composer-input"
     ></textarea>
     {#if ghost !== null}
@@ -2129,9 +2756,26 @@
   {/if}
   <!-- Why a message could not be sent now, or taken back, said aloud. -->
   <p class="sr" aria-live="polite" data-testid="composer-now-said">{link.nowError ?? ""}</p>
+  {#if link.configureError !== null}
+    <p class="hint bad" data-testid="configure-error">Not changed: <Plain text={link.configureError} /></p>
+  {/if}
+  {#if link.reviewError !== null}
+    <p class="hint bad" data-testid="review-error">Not reviewed: <Plain text={link.reviewError} /></p>
+  {/if}
+  {#if link.compactError !== null}
+    <p class="hint bad" data-testid="compact-error">Not compacted: <Plain text={link.compactError} /></p>
+  {/if}
+  {#if afterWords !== null && !fitted.after}
+    <p class="hint" data-testid="model-after-turn"><Plain text={afterWords} /></p>
+  {/if}
+  {#if shell !== null && !fitted.context}
+    <p class="hint" title="Runs in {dir || root || project}" data-testid="composer-where">Runs in <Plain text={whereName} /></p>
+  {/if}
   <div
     class="bar"
     role="group"
+    data-width="row"
+    use:measured
     onpointerenter={() => (pointerIn = true)}
     onpointerleave={() => (pointerIn = false)}
     onfocusin={() => (focusIn = true)}
@@ -2144,241 +2788,33 @@
       disabled={shell !== null}
       aria-label="Attach files"
       title={shell !== null ? "A command takes no files" : "Attach files"}
+      data-width="attach"
+      use:measured
       data-testid="attach"><Icon name="clip" /></button
     >
-    {#if showAgent}
-      <div class="picker">
-        <button
-          class="chip"
-          tabindex="0"
-          onclick={(e) => openMenu("agent", e)}
-          disabled={!ready}
-          aria-haspopup="menu"
-          aria-expanded={menu === "agent"}
-          aria-label={leading === null ? `Agent: ${working?.title ?? "none"}` : `Team: ${leading}`}
-          title={leading === null ? (workingAgent?.firstLine ?? "Who the session works as") : "The team this session leads"}
-          data-testid="agent-chip"
-          data-team={leading ?? undefined}
-          ><Icon name={leading === null ? "agent" : "team"} size={13} /><Plain
-            text={leading ?? working?.title ?? "No agent"}
-          />{#if leading === null || fresh}<Icon name="down" size={12} />{/if}</button
-        >
-        {#if menu === "agent"}
-          <ChoiceMenu
-            label="Agent"
-            heading={fresh ? "Agents" : "Agent, from your next message"}
-            choices={agentChoices}
-            extra={fresh ? [{ value: NEW_AGENT, name: "New agent…", about: null, icon: "plus" }] : []}
-            onpick={pickRole}
-            onclose={closeMenu}
-            pointer={byPointer}
-            filter
-            most={fresh || leading !== null ? 9 : 8}
-            testid="agent-menu"
-            optionTestid="agent-option"
-            asides={(value) => value.startsWith(TEAM)}
-          >
-            {#snippet aside(value)}
-              {@const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath))}
-              {#if team !== undefined}<TeamFlow {team} self={!fresh} notes={notesFor(value)} testid="team-preview" />{/if}
-            {/snippet}
-          </ChoiceMenu>
-        {/if}
-      </div>
+    {#each inTheRow.filter((chip) => chip.key === "agent") as chip (chip.key)}{@render picker(chip)}{/each}
+    {@render picker(modelChip)}
+    {#if afterWords !== null && fitted.after}
+      <span class="after" data-testid="model-after-turn"><Plain text={afterWords} /></span>
     {/if}
-    <div class="picker">
-      {#if workflow !== null && heldName !== null}
-        <!-- The workflow sets the orchestrator's model, so it is not a
-             choice here: it is reached like the others, says why, and
-             opens nothing. -->
-        <button
-          class="chip"
-          tabindex="0"
-          aria-disabled="true"
-          aria-label="Model {heldName}, set by {workflow.name}"
-          title="Set by {workflow.name}"
-          data-testid="model-chip"
-          data-held=""><Plain text={heldName} /></button
-        >
-      {:else}
-        <button
-          class="chip"
-          tabindex="0"
-          onclick={(e) => openMenu("model", e)}
-          disabled={models.length === 0 || !ready}
-          aria-haspopup="menu"
-          aria-expanded={menu === "model"}
-          title={defaultModel ? `${harnessLabel(harness)}'s default model, which the session runs on` : "The model the session runs on"}
-          data-testid="model-chip"><Plain text={modelLabel} /><Icon name="down" size={12} /></button
-        >
-      {/if}
-      {#if menu === "model" && workflow === null}
-        <ChoiceMenu
-          label="Model"
-          heading={profile === null ? `Model · ${harnessLabel(harness)}` : `Models of the ${profile} profile's provider`}
-          choices={modelMenu}
-          note={conversation.current !== null ? "A model chosen now is used from the next turn." : null}
-          onpick={(value) => pick("model", value === PROFILE_DEFAULT && profileModel !== null ? profileModel : value)}
-          onclose={closeMenu}
-          pointer={byPointer}
-          testid="model-menu"
-          optionTestid="model-option"
-        />
-      {/if}
-    </div>
-    {#if after !== null}
-      <span class="after" data-testid="model-after-turn"><Plain text={modelName(conversation, after) ?? after} /> from the next turn</span>
-    {/if}
-    {#if showEffort && effort !== null}
-      <div class="picker">
-        <button
-          class="chip"
-          tabindex="0"
-          onclick={(e) => openMenu("effort", e)}
-          disabled={conversation.efforts.length === 0 || !ready}
-          aria-haspopup="menu"
-          aria-expanded={menu === "effort"}
-          aria-label="Effort: {effortName(effort)}"
-          title={`${effortSetBy === null ? "" : `Set by ${effortSetBy}. `}How hard the model thinks before it answers`}
-          data-testid="effort-chip"
-          ><Plain text={effortName(effort)} /><Icon name="down" size={12} /></button
-        >
-        {#if menu === "effort"}
-          <ChoiceMenu
-            label="Effort"
-            choices={effortChoices(conversation)}
-            onpick={(value) => pick("effort", value)}
-            onclose={closeMenu}
-            pointer={byPointer}
-            testid="effort-menu"
-            optionTestid="effort-option"
-          />
-        {/if}
-      </div>
-    {/if}
-    {#if showMode && mode !== null}
-      <div class="picker">
-        <button
-          class="chip"
-          tabindex="0"
-          onclick={(e) => openMenu("mode", e)}
-          disabled={modes.length === 0 || !ready}
-          aria-haspopup="menu"
-          aria-expanded={menu === "mode"}
-          title={readsOnly
-            ? `${leading !== null ? `Set by ${leading}. ` : switches.agents && working?.readsOnly ? `Set by ${working.title}. ` : ""}Reads only: file edits are refused and the agent is told to change nothing. A command it runs is left to ${modeLabel}.`
-            : "What the session may do without asking"}
-          data-testid="mode-chip"
-          data-reads-only={readsOnly ? "" : undefined}
-          >{#if readsOnly}<span class="lock"><Icon name="lock" size={12} /></span>Reads only{" · "}{/if}<Plain
-            text={modeLabel}
-          /><Icon name="down" size={12} /></button
-        >
-        {#if menu === "mode"}
-          <ChoiceMenu
-            label="Mode"
-            choices={readsOnly
-              ? modeChoices(conversation).map((choice) => ({ ...choice, on: false }))
-              : modeChoices(conversation)}
-            note={readsOnly ? "Picking a mode ends reads only." : null}
-            onpick={(value) => pick("mode", value)}
-            onclose={closeMenu}
-            pointer={byPointer}
-            testid="mode-menu"
-            optionTestid="mode-option"
-          />
-        {/if}
-      </div>
-    {/if}
-    {#if showResume}
-      <div class="picker">
-        {#if resumeFollows !== null}
-          <!-- A session another started goes by its starter's choice: the
-               chip is reached like the others, says so, and opens nothing. -->
-          <button
-            class="chip"
-            class:lit={resumes !== null}
-            tabindex="0"
-            aria-disabled="true"
-            aria-label="{resumeLabel}, set on the session that started this one"
-            title="Set on the session that started this one"
-            data-testid="resume-chip"
-            data-on={resumeOn ? "" : undefined}
-            data-held=""><Icon name="again" size={13} /><Plain text={resumeLabel} /></button
-          >
-        {:else}
-          <button
-            class="chip"
-            class:lit={resumes !== null}
-            tabindex="0"
-            onclick={(e) => openMenu("resume", e)}
-            aria-haspopup="menu"
-            aria-expanded={menu === "resume"}
-            title="Whether the session goes on by itself when the 5-hour usage limit resets"
-            data-testid="resume-chip"
-            data-on={resumeOn ? "" : undefined}
-            ><Icon name="again" size={13} /><Plain text={resumeLabel} /><Icon name="down" size={12} /></button
-          >
-        {/if}
-        {#if menu === "resume" && resumeFollows === null}
-          <ChoiceMenu
-            label="Auto-resume"
-            choices={RESUME_CHOICES.map((choice) => ({ ...choice, on: (choice.value === "on") === resumeOn }))}
-            note="New sessions start with what is chosen here. Stopping the session or quitting the app ends a wait."
-            onpick={pickResume}
-            onclose={closeMenu}
-            pointer={byPointer}
-            testid="resume-menu"
-            optionTestid="resume-option"
-          />
-        {/if}
-      </div>
-    {/if}
-    {#if showWorkflow}
-      <div class="picker">
-        <button
-          class="chip"
-          tabindex="0"
-          onclick={(e) => openMenu("workflow", e)}
-          aria-haspopup="menu"
-          aria-expanded={menu === "workflow"}
-          aria-label="Workflow: {workflow?.name ?? 'none'}"
-          title="The workflow this session follows, chosen before its first message"
-          data-testid="workflow-chip"
-          ><Icon name="flow" size={13} /><Plain text={workflowLabel} /><Icon name="down" size={12} /></button
-        >
-        {#if menu === "workflow"}
-          <ChoiceMenu
-            label="Workflow"
-            choices={workflowChoices(harness, alone, workflow)}
-            note="Chosen before the first message, then kept."
-            onpick={pickWorkflow}
-            onclose={closeMenu}
-            pointer={byPointer}
-            end
-            within={box}
-            testid="workflow-menu"
-            optionTestid="workflow-option"
-          />
-        {/if}
-      </div>
-    {/if}
+    {#each inTheRow.filter((chip) => chip.key !== "agent") as chip (chip.key)}{@render picker(chip)}{/each}
     {#if more.length > 0}
       <div class="picker">
         <button
-          class="chip bare"
+          class="chip {tucked.length > 0 ? 'counting' : 'bare'}"
           tabindex="0"
-          onclick={(e) => openMenu("more", e)}
+          onclick={(e) => openMenu(fromPlus ?? "more", e)}
           aria-haspopup="menu"
-          aria-expanded={menu === "more"}
-          aria-label="More settings"
-          title="More settings"
-          data-testid="more-chip"><Icon name="plus" size={13} /></button
+          aria-expanded={menu === "more" || fromPlus !== null}
+          aria-label={tucked.length > 0 ? `More settings, ${tucked.length} set` : "More settings"}
+          title={moreTitle}
+          data-testid="more-chip">{@render plusFace(tucked.length)}</button
         >
         {#if menu === "more"}
           <ChoiceMenu
             label="More settings"
             choices={more}
+            note={contextBehind}
             onpick={pickMore}
             onclose={closeMenu}
             pointer={byPointer}
@@ -2388,36 +2824,23 @@
             testid="more-menu"
             optionTestid="more-option"
           />
+        {:else if fromPlus !== null}
+          {@render menuOf(fromPlus, true)}
         {/if}
       </div>
     {/if}
-    {#if link.configureError !== null}
-      <span class="error" title={shown(link.configureError)}>Not changed: <Plain text={link.configureError} /></span>
-    {/if}
-    {#if link.reviewError !== null}
-      <span class="error" title={shown(link.reviewError)} data-testid="review-error"
-        >Not reviewed: <Plain text={link.reviewError} /></span
-      >
-    {/if}
-    {#if link.compactError !== null}
-      <span class="error" title={shown(link.compactError)} data-testid="compact-error"
-        >Not compacted: <Plain text={link.compactError} /></span
-      >
-    {/if}
     <span class="end">
-      {#if shell !== null}
-        <span class="ctx where" title="Runs in {dir || root || project}" data-testid="composer-where"
-          ><Icon name="folder" size={12} />{lastSegment(dir || root || "") || project}</span
-        >
-      {:else}
-        <span class="ctx" title={context?.title}>{context?.text ?? ""}</span>
+      {#if aside === "where" && fitted.context}
+        <span class="ctx where" title="Runs in {dir || root || project}" data-testid="composer-where">{@render whereFace()}</span>
+      {:else if aside === "context" && fitted.context && context !== null}
+        <span class="ctx" role="img" aria-label={context.label} title={context.title} data-testid="composer-context">{context.text}</span>
       {/if}
-      {#if running && offLine === null}
+      {#if stops}
         <button class="round stop" tabindex="0" onclick={stop} aria-label="Stop" title="Stop the turn (Esc)" data-testid="stop"
           ><Icon name="stop" size={12} /></button
         >
       {/if}
-      {#if !running || hasWords || offLine !== null}
+      {#if sends}
         <button
           class="round send"
           tabindex="0"
@@ -2437,6 +2860,19 @@
         >
       {/if}
     </span>
+  </div>
+  <!-- Everything the row may hold, whole and out of sight, for its widths. -->
+  <div class="widths" aria-hidden="true" inert>
+    {#each [modelChip, ...chips] as chip (chip.key)}
+      <span class="chip" data-width={chip.key} use:measured>{@render face(chip)}</span>
+    {/each}
+    <span class="chip" data-width="least" use:measured><span>A…</span><Icon name="down" size={12} /></span>
+    <span class="chip bare" data-width="plus" use:measured>{@render plusFace(0)}</span>
+    <span class="chip counting" data-width="counting" use:measured>{@render plusFace(8)}</span>
+    <span class="round" data-width="round" use:measured></span>
+    {#if afterWords !== null}<span class="after" data-width="after" use:measured><Plain text={afterWords} /></span>{/if}
+    {#if context !== null}<span class="ctx" data-width="context" use:measured>{context.text}</span>{/if}
+    {#if shell !== null}<span class="ctx where" data-width="where" use:measured>{@render whereFace()}</span>{/if}
   </div>
 </div>
 
@@ -2499,7 +2935,6 @@
     background: none;
     font: inherit;
     font-size: var(--conv-size);
-    line-height: normal;
     color: var(--ink);
     overflow-y: auto;
   }
@@ -2671,6 +3106,38 @@
 
   .file-bin {
     color: var(--ink-3);
+  }
+
+  /* An emoji in the menu: the emoji, then its name with the letters typed
+     marked. */
+  .emoji-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--mono);
+    font-size: calc(var(--row-size) - 0.5px);
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .emoji-name b {
+    font-weight: 700;
+    color: var(--accent);
+  }
+
+  .emoji-name .glyph {
+    display: inline-block;
+    width: 1.6em;
+    font-family: var(--chrome);
+    font-size: calc(var(--row-size) + 2px);
+    line-height: 1;
+    text-align: center;
+    margin-right: 6px;
+  }
+
+  .emoji-more {
+    font-family: var(--chrome);
+    color: var(--ink-2);
   }
 
   /* A command in the menu: its name with the letters typed marked and its
@@ -2849,11 +3316,13 @@
   }
 
   .thumb {
+    --image-frame-width: 56px;
+    --image-frame-height: 56px;
     position: relative;
     display: block;
   }
 
-  .thumb img {
+  .thumb :global(img) {
     display: block;
     width: 56px;
     height: 56px;
@@ -2926,18 +3395,35 @@
     color: var(--ink-2);
   }
 
-  /* The bar wraps where the pane is too narrow for all of it on one line,
-     so nothing in it is drawn over another. */
+  /* One line. What it has no room for is behind the plus. */
   .bar {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     min-width: 0;
   }
 
+  /* The row's parts whole, for their widths alone. */
+  .widths {
+    position: absolute;
+    inset: 0 0 auto;
+    display: grid;
+    grid-template-columns: max-content;
+    justify-items: start;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  /* One on another, so that none lies past the composer's edge. */
+  .widths > * {
+    grid-area: 1 / 1;
+  }
+
   .chip {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 5px;
     height: 26px;
@@ -2969,10 +3455,25 @@
     color: var(--ink);
   }
 
-  /* The lock of a session that only reads. */
-  .chip .lock {
+  /* A setting whose value does not apply now, as Fast on a model without
+     it or a web search from the next start: greyed, its tooltip says why. */
+  .chip.dim:not(:hover) {
+    color: var(--ink-3);
+  }
+
+  .chip .ic {
     display: flex;
+    flex: none;
+  }
+
+  /* The mode's icon, which alone in the row says how far the session may
+     go unasked. */
+  .chip .ic.accent {
     color: var(--accent);
+  }
+
+  .chip .ic.warn {
+    color: var(--dormant);
   }
 
   .chip.bare {
@@ -2981,9 +3482,35 @@
     color: var(--ink-3);
   }
 
+  /* The plus with the number of settings behind it. */
+  .chip.counting {
+    gap: 2px;
+    padding: 0 8px 0 6px;
+  }
+
+  .chip .num {
+    font-variant-numeric: tabular-nums;
+  }
+
   .picker {
     position: relative;
     flex: none;
+  }
+
+  /* The model's name, the one thing in the row that is ever cut short. */
+  .picker.short {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .short .chip {
+    max-width: 100%;
+  }
+
+  .short .text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .after {
@@ -2992,20 +3519,12 @@
     white-space: nowrap;
   }
 
-  .error {
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    font-size: var(--conv-meta);
-    color: var(--del);
-  }
-
   /* What the context takes, and Send or Stop, keep to the right end
-     together, on the bar's last line when it wraps. */
+     together. */
   .end {
     margin-left: auto;
     display: flex;
+    flex: none;
     align-items: center;
     gap: 6px;
   }

@@ -30,7 +30,7 @@ import {
 import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
 import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
-import { agentStartsAt, loadPickedAgents, ownStartsAt } from "$lib/sessionAgents.svelte";
+import { agentStartsAt, loadPickedAgents, ownStartsAt, runsAsOn } from "$lib/sessionAgents.svelte";
 import { HARNESS_DEFAULT, commandModel } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
@@ -532,7 +532,7 @@ configureSessionStore({
   flushMirror: flushSessionStoreMirror,
   onError(message, host) {
     const where =
-      host === null ? "Could not save sessions" : `Could not save sessions on ${host}`;
+      host === null ? "Could not save sessions" : `Could not save sessions on ${machineName(host)}`;
     sayError(`${where}: ${message}`);
   },
   apply(next) {
@@ -669,7 +669,7 @@ function historySources(): {
 }
 
 /** The projects split by the machine they are on, in the order given: null
-    for this one, the `user@host` for the rest. */
+    for this one, the host for the rest. */
 export function groupByHost(projects: string[]): Map<string | null, string[]> {
   const groups = new Map<string | null, string[]>();
   for (const project of projects) {
@@ -1414,6 +1414,31 @@ function keptTeam(resumedFrom: string | null, token: string): string | null {
   return kept?.token === token ? (kept.team ?? null) : null;
 }
 
+/** Drops what this machine keeps of the sessions of a project on a path
+    kept from ssh: the project's sessions, their tokens, workflows and
+    names. Their records were on that machine, which nothing reaches. */
+export function forgetLeftover(project: string) {
+  const ids = new Set([
+    ...(sessions.mine[project] ?? []),
+    ...Object.entries(sessions.tokens)
+      .filter(([, kept]) => kept.project === project)
+      .map(([id]) => id),
+    ...Object.entries(sessions.workflows)
+      .filter(([, kept]) => kept.project === project)
+      .map(([id]) => id),
+  ]);
+  delete sessions.mine[project];
+  for (const id of ids) {
+    delete sessions.tokens[id];
+    delete sessions.workflows[id];
+    delete sessions.names[id];
+    delete sessions.own[id];
+    delete sessions.placeholders[id];
+  }
+  saveKept();
+  scheduleSessionStoreMirror(["mine", "names", "own", "placeholders", "tokens"]);
+}
+
 function saveTokens() {
   dirtyMirror.delete("tokens");
   try {
@@ -1981,11 +2006,12 @@ export const NAME_LENGTH = 200;
 /** The line of a message that names its session until something better
     does, cut to the length a name keeps: the first line with words,
     passing over lines that are only an address or a path, or the first
-    line where every line is one. Null for nothing. */
+    line where every line is one. An emoji at the cut is kept whole or left
+    out. Null for nothing. */
 export function firstWords(text: string | null): string | null {
   const line = nameLine(text ?? "");
   if (line === null) return null;
-  return shown(line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1)}…` : line);
+  return shown(line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : line);
 }
 
 /** The first line of a message with words, passing over lines that are
@@ -3178,6 +3204,9 @@ export async function launch(
   session.modeSeen = null;
   const back = bringingBack.delete(key);
   const effort = capsOf(session.agent).terminalEffort ? terminalEffort(session, carried) : null;
+  // A new session the user started takes the agent's own settings last
+  // chosen for it, but for one under a profile, whose file says its own.
+  const agentSettings = carried !== null && session.profile === null ? chosenFor(session.agent).agentSettings : undefined;
   // A briefing taken for a start that fails goes back for the next one.
   let briefing: string | null = null;
   try {
@@ -3199,9 +3228,13 @@ export async function launch(
       briefing === null
         ? (session.prompt ?? undefined)
         : `${briefing}\n\n${session.prompt ?? GOING_ON_WAIT}`;
+    // A session that works as an installed agent that runs as itself on its
+    // harness is started as it.
+    const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
     const { ptyId, sessionId } = await core().spawn(
       {
         ...(back ? { bringBack: true } : {}),
+        ...(runsAs === null ? {} : { harnessAgent: runsAs }),
         agent: session.agent,
         project: session.project,
         cwd: session.startIn ?? undefined,
@@ -3211,6 +3244,7 @@ export async function launch(
         model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
         ...(effort === null ? {} : { effort }),
+        ...(agentSettings === undefined ? {} : { agentSettings }),
         configDir: dirFor(session.account, session.agent),
         profile: session.profile ?? undefined,
         ...told,

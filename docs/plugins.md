@@ -142,7 +142,7 @@ of a line it sent or told a session; a request to stop.
 
 From the plugin to the app: a greeting with its name and version and the
 full shape of what the manifest declared, the tools with their
-descriptions and input schemas, the sections with their actions, the view
+descriptions, input schemas and whether each only reads, the sections with their actions, the view
 with its width; a section's rows for a project, with its title, its line
 of detail and whether it starts folded, sent whenever they change, for the
 project or for one session in it; its commands for the palette in a
@@ -766,8 +766,10 @@ starts, and the plugin is told nothing.
   that has since been deleted gives way to the plugin's `agent`. An agent
   installed for a project is kept by its name, so a review in any project
   begins on the installed agent of that name there. The pick is kept on a
-  yes when the session runs in a terminal too, which works as no agent,
-  and the next review in a conversation begins on it. Any other value is
+  yes when the session runs in a terminal too, which works as no agent
+  unless it is one that [runs as itself](reference/settings.md#agents) on
+  the terminal's harness, and the next review in a conversation begins on
+  it. Any other value is
   no purpose.
 - `agent` suggests the agent by its title, as listed in Settings, ignoring
   the case of A to Z: the user's own first, then those Chord ships, then
@@ -837,6 +839,25 @@ request log as the app's own do; the core hands it to the plugin's process and
 writes the plugin's answer where the tool server waits for it, so the agent
 sees one server and one round trip. A plugin that does not answer within a
 minute is reported to the agent as such, and the call is over.
+
+A tool that changes nothing says so in the greeting with `"readOnly": true`
+beside its name, description and input schema:
+
+```json
+{ "name": "watch", "description": "Watches a pull request.", "readOnly": true }
+```
+
+A plugin runs with the user's privileges already, so the app takes it at
+its word. The tool is listed to the agent as read-only, the way the app's own
+viewer tools are, and a Claude Code or Codex session in Chord runs it
+without asking in every mode, plan mode included and whether the session
+reads only or not, as
+[the conversation view says](integrated.md#the-mode-a-session-starts-in). A deny
+rule of the user's own for it still holds. A tool that
+says nothing, or anything but `true`, is one that may change things and is
+asked about as the user's approval policy says. Once the plugin has greeted,
+its row in the settings says how many of its tools only read: "2 tools of
+which 1 only reads".
 
 ## Sections and actions
 

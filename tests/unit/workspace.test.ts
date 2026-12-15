@@ -5,6 +5,7 @@ import {
   followOpenRequests,
   openPath,
   projectLabel,
+  removeLeftover,
   reset,
   restore,
   startSession,
@@ -108,11 +109,11 @@ describe("restoring the open projects", () => {
     localStorage.setItem(
       "chord.workspace",
       JSON.stringify({
-        open: ["/p/one", "ssh://ada@lab/srv/x", "/p/two"],
+        open: ["/p/one", "chord://lab/srv/x", "/p/two"],
         active: "/p/two",
       }),
     );
-    fake.state.delays = { "/p/one": 20, "ssh://ada@lab/srv/x": 120 };
+    fake.state.delays = { "/p/one": 20, "chord://lab/srv/x": 120 };
     const sizes: number[] = [];
     const watch = setInterval(() => sizes.push(workspace.open.length), 2);
     const arriving = await restore();
@@ -123,7 +124,7 @@ describe("restoring the open projects", () => {
       "/p/two",
     ]);
     expect(workspace.active).toBe("/p/two");
-    expect([...arriving.keys()]).toEqual(["ssh://ada@lab/srv/x"]);
+    expect([...arriving.keys()]).toEqual(["chord://lab/srv/x"]);
     await Promise.all(arriving.values());
     clearInterval(watch);
     // Never one local project without the other.
@@ -131,7 +132,7 @@ describe("restoring the open projects", () => {
     // The host's project takes its stored place between them.
     expect(workspace.open.map((project) => project.path)).toEqual([
       "/p/one",
-      "ssh://ada@lab/srv/x",
+      "chord://lab/srv/x",
       "/p/two",
     ]);
     expect(workspace.active).toBe("/p/two");
@@ -143,7 +144,7 @@ describe("restoring the open projects", () => {
   it("leaves when each project was last used as it was", async () => {
     const hour = 3600 * 1000;
     const used = {
-      "ssh://ada@lab/srv/x": Date.now() - 2 * hour,
+      "chord://lab/srv/x": Date.now() - 2 * hour,
       "/p/one": Date.now() - hour,
       "/p/two": Date.now() - 3 * hour,
     };
@@ -151,14 +152,14 @@ describe("restoring the open projects", () => {
     loadUsed();
     localStorage.setItem(
       "chord.workspace",
-      JSON.stringify({ open: ["ssh://ada@lab/srv/x", "/p/one", "/p/two"], active: "ssh://ada@lab/srv/x" }),
+      JSON.stringify({ open: ["chord://lab/srv/x", "/p/one", "/p/two"], active: "chord://lab/srv/x" }),
     );
-    fake.state.delays = { "ssh://ada@lab/srv/x": 30 };
+    fake.state.delays = { "chord://lab/srv/x": 30 };
     const arriving = await restore();
     expect(workspace.active).toBe("/p/one");
     expect(projects.used).toEqual(used);
     await Promise.all(arriving.values());
-    expect(workspace.active).toBe("ssh://ada@lab/srv/x");
+    expect(workspace.active).toBe("chord://lab/srv/x");
     expect(projects.used).toEqual(used);
     expect(JSON.parse(localStorage.getItem("chord.used")!)).toEqual(used);
   });
@@ -167,20 +168,20 @@ describe("restoring the open projects", () => {
     localStorage.setItem(
       "chord.workspace",
       JSON.stringify({
-        open: ["/p/one", "ssh://ada@lab/srv/x", "/p/two"],
+        open: ["/p/one", "chord://lab/srv/x", "/p/two"],
         active: "/p/two",
       }),
     );
-    fake.state.delays = { "ssh://ada@lab/srv/x": 30 };
+    fake.state.delays = { "chord://lab/srv/x": 30 };
     const arriving = await restore();
     // A quit now loses nothing.
     expect(stored()).toEqual({
-      open: ["/p/one", "ssh://ada@lab/srv/x", "/p/two"],
+      open: ["/p/one", "chord://lab/srv/x", "/p/two"],
       active: "/p/two",
     });
     await Promise.all(arriving.values());
     expect(stored()).toEqual({
-      open: ["/p/one", "ssh://ada@lab/srv/x", "/p/two"],
+      open: ["/p/one", "chord://lab/srv/x", "/p/two"],
       active: "/p/two",
     });
   });
@@ -188,7 +189,7 @@ describe("restoring the open projects", () => {
   it("drops a project on another machine from what is stored when it cannot be described", async () => {
     localStorage.setItem(
       "chord.workspace",
-      JSON.stringify({ open: ["/p/one", "ssh://ada@lab/gone"], active: "/p/one" }),
+      JSON.stringify({ open: ["/p/one", "chord://lab/gone"], active: "/p/one" }),
     );
     const arriving = await restore();
     await Promise.all(arriving.values());
@@ -198,21 +199,21 @@ describe("restoring the open projects", () => {
   it("puts a late project before one opened while it was on its way", async () => {
     localStorage.setItem(
       "chord.workspace",
-      JSON.stringify({ open: ["/p/zero", "ssh://ada@lab/srv/x", "/p/two"], active: "/p/zero" }),
+      JSON.stringify({ open: ["/p/zero", "chord://lab/srv/x", "/p/two"], active: "/p/zero" }),
     );
-    fake.state.delays = { "ssh://ada@lab/srv/x": 30 };
+    fake.state.delays = { "chord://lab/srv/x": 30 };
     const arriving = await restore();
     await openPath("/p/asked");
     expect(stored().open).toEqual([
       "/p/zero",
-      "ssh://ada@lab/srv/x",
+      "chord://lab/srv/x",
       "/p/two",
       "/p/asked",
     ]);
     await Promise.all(arriving.values());
     expect(workspace.open.map((project) => project.path)).toEqual([
       "/p/zero",
-      "ssh://ada@lab/srv/x",
+      "chord://lab/srv/x",
       "/p/two",
       "/p/asked",
     ]);
@@ -223,29 +224,29 @@ describe("restoring the open projects", () => {
     localStorage.setItem(
       "chord.workspace",
       JSON.stringify({
-        open: ["/p/one", "ssh://ada@lab/srv/x"],
-        active: "ssh://ada@lab/srv/x",
+        open: ["/p/one", "chord://lab/srv/x"],
+        active: "chord://lab/srv/x",
       }),
     );
-    fake.state.delays = { "ssh://ada@lab/srv/x": 30 };
+    fake.state.delays = { "chord://lab/srv/x": 30 };
     const arriving = await restore();
     expect(workspace.open).toHaveLength(1);
     expect(workspace.active).toBe("/p/one");
     // The stored one is still the one in front for the next start.
-    expect(stored().active).toBe("ssh://ada@lab/srv/x");
+    expect(stored().active).toBe("chord://lab/srv/x");
     await Promise.all(arriving.values());
-    expect(workspace.active).toBe("ssh://ada@lab/srv/x");
+    expect(workspace.active).toBe("chord://lab/srv/x");
   });
 
   it("leaves the project chosen while the stored one waited in front", async () => {
     localStorage.setItem(
       "chord.workspace",
       JSON.stringify({
-        open: ["/p/one", "/p/two", "ssh://ada@lab/srv/x"],
-        active: "ssh://ada@lab/srv/x",
+        open: ["/p/one", "/p/two", "chord://lab/srv/x"],
+        active: "chord://lab/srv/x",
       }),
     );
-    fake.state.delays = { "ssh://ada@lab/srv/x": 30 };
+    fake.state.delays = { "chord://lab/srv/x": 30 };
     const arriving = await restore();
     await openPath("/p/two");
     expect(stored().active).toBe("/p/two");
@@ -257,11 +258,11 @@ describe("restoring the open projects", () => {
     localStorage.setItem(
       "chord.workspace",
       JSON.stringify({
-        open: ["/p/one", "ssh://ada@lab/srv/x"],
-        active: "ssh://ada@lab/srv/x",
+        open: ["/p/one", "chord://lab/srv/x"],
+        active: "chord://lab/srv/x",
       }),
     );
-    fake.state.delays = { "ssh://ada@lab/srv/x": 30 };
+    fake.state.delays = { "chord://lab/srv/x": 30 };
     const arriving = await restore();
     const row = reopened("/p/one", "s1", "claude-code", null, null, null);
     select(row.key);
@@ -277,17 +278,17 @@ describe("restoring the open projects", () => {
     localStorage.setItem(
       "chord.workspace",
       JSON.stringify({
-        open: ["/p/one", "ssh://ada@lab/srv/x"],
+        open: ["/p/one", "chord://lab/srv/x"],
         active: "/p/one",
       }),
     );
-    fake.state.delays = { "ssh://ada@lab/srv/x": 40 };
+    fake.state.delays = { "chord://lab/srv/x": 40 };
     const arriving = await restore();
     fake.state.delays = {};
-    await openPath("ssh://ada@lab/srv/x");
-    expect(stored().open).toEqual(["/p/one", "ssh://ada@lab/srv/x"]);
+    await openPath("chord://lab/srv/x");
+    expect(stored().open).toEqual(["/p/one", "chord://lab/srv/x"]);
     await Promise.all(arriving.values());
-    expect(stored().open).toEqual(["/p/one", "ssh://ada@lab/srv/x"]);
+    expect(stored().open).toEqual(["/p/one", "chord://lab/srv/x"]);
   });
 
   it("activates the first project when the stored one cannot be described", async () => {
@@ -298,6 +299,69 @@ describe("restoring the open projects", () => {
     await restore();
     expect(workspace.open.map((project) => project.path)).toEqual(["/p/one"]);
     expect(workspace.active).toBe("/p/one");
+  });
+});
+
+describe("projects kept from ssh", () => {
+  const KEPT = "ssh://ada@lab/srv/x";
+  const store = (open: string[], active: string | null) =>
+    localStorage.setItem("chord.workspace", JSON.stringify({ open, active }));
+
+  it("are listed apart without asking the core for them", async () => {
+    const asked = vi.spyOn(fake.core, "projectInfo");
+    store(["/p/one", KEPT, KEPT, "/p/two"], "/p/one");
+    await restore();
+    expect(workspace.leftover).toEqual([KEPT]);
+    expect(workspace.open.map((project) => project.path)).toEqual(["/p/one", "/p/two"]);
+    expect(asked.mock.calls.map(([path]) => path)).toEqual(["/p/one", "/p/two"]);
+    asked.mockRestore();
+  });
+
+  it("stay in what is stored until removed", async () => {
+    store(["/p/one", KEPT], "/p/one");
+    await restore();
+    await openPath("/p/two");
+    expect(stored().open).toEqual(["/p/one", "/p/two", KEPT]);
+    removeLeftover(KEPT);
+    expect(workspace.leftover).toEqual([]);
+    expect(stored().open).toEqual(["/p/one", "/p/two"]);
+  });
+
+  it("take what this machine kept of their sessions with them when removed", async () => {
+    const other = "/p/one";
+    store([other, KEPT], other);
+    sessions.mine = { [KEPT]: ["c1"], [other]: ["c2"] };
+    sessions.tokens = {
+      c1: { token: "t1", project: KEPT },
+      c3: { token: "t3", project: KEPT },
+      c2: { token: "t2", project: other },
+    };
+    sessions.names = { c1: "Lab work", c3: "More lab", c2: "Here" };
+    sessions.own = { c1: true, c2: true };
+    sessions.workflows = { c1: { workflow: null, told: null, project: KEPT } };
+    await restore();
+    removeLeftover(KEPT);
+    await Promise.resolve();
+    expect(sessions.mine).toEqual({ [other]: ["c2"] });
+    expect(Object.keys(sessions.tokens)).toEqual(["c2"]);
+    expect(sessions.names).toEqual({ c2: "Here" });
+    expect(sessions.own).toEqual({ c2: true });
+    expect(sessions.workflows).toEqual({});
+    expect(JSON.parse(localStorage.getItem("chord.mine")!)).toEqual({ [other]: ["c2"] });
+    expect(Object.keys(JSON.parse(localStorage.getItem("chord.tokens")!))).toEqual(["c2"]);
+  });
+
+  it("leave the front to another project", async () => {
+    store([KEPT, "/p/one"], KEPT);
+    await restore();
+    expect(workspace.active).toBe("/p/one");
+  });
+
+  it("are kept where nothing else is open", async () => {
+    store([KEPT], KEPT);
+    await restore();
+    expect(workspace.leftover).toEqual([KEPT]);
+    expect(workspace.active).toBeNull();
   });
 });
 
@@ -325,10 +389,10 @@ describe("what a project is called", () => {
 
   it("reads past a remote's host and a Windows drive", () => {
     workspace.open.push(
-      repo("ssh://lab/srv/demo"),
+      repo("chord://lab/srv/demo"),
       repo("C:\\Users\\ada\\dev\\demo"),
     );
-    expect(projectLabel("ssh://lab/srv/demo")).toBe("srv/demo");
+    expect(projectLabel("chord://lab/srv/demo")).toBe("srv/demo");
     expect(projectLabel("C:\\Users\\ada\\dev\\demo")).toBe("dev/demo");
   });
 

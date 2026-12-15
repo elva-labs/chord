@@ -13,6 +13,10 @@
 //! under a lock on `sync.lock` in the same folder, which keeps apart every
 //! engine on the account, in this process and in any other.
 //!
+//! The state as parsed is kept in memory and used for as long as the file is
+//! the one it was read from, so looking at it costs a look at the file and
+//! not a reading of it.
+//!
 //! What a build does not know in the file, a newer build's, is kept as it
 //! came and written back. A file whose format is newer than this build's is
 //! not used and not written.
@@ -20,8 +24,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -490,23 +497,132 @@ impl State {
 }
 
 /// The state folder of one account, and the lock that keeps its changes
-/// apart.
+/// apart. Clones share the state as last parsed.
 #[derive(Debug, Clone)]
 pub struct Folder {
     path: PathBuf,
+    parsed: Parsed,
 }
 
 /// The state, read under the lock, which is held until this is dropped.
 pub struct Locked {
     _file: File,
     path: PathBuf,
-    pub state: State,
+    parsed: Parsed,
+    pub state: Draft,
+}
+
+/// The state under the lock: the one kept in memory until it is first
+/// changed, and a copy of its own from then on, so a change that is not
+/// saved is seen by no one else.
+pub struct Draft(Arc<State>);
+
+impl Deref for Draft {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.0
+    }
+}
+
+impl DerefMut for Draft {
+    fn deref_mut(&mut self) -> &mut State {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<State> for Draft {
+    fn from(state: State) -> Self {
+        Draft(Arc::new(state))
+    }
+}
+
+/// The state as last parsed, with the file it was parsed from.
+#[derive(Debug, Clone, Default)]
+struct Parsed(Arc<Mutex<Option<Known>>>);
+
+type Known = (Stamp, Arc<State>);
+
+impl Parsed {
+    /// The state in the file at `path`, parsed only when the file is not
+    /// the one parsed last: the defaults when there is no file.
+    fn read(&self, path: &Path) -> Result<Arc<State>, Error> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Arc::default());
+            }
+            Err(error) => return Err(io(error)),
+        };
+        let stamp = Stamp::of(&file.metadata().map_err(io)?);
+        // Held while the file is parsed, so those who ask at once parse it
+        // once between them.
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((of, state)) = kept.as_ref() {
+            if stamp.is_some() && stamp.as_ref() == Some(of) {
+                return Ok(state.clone());
+            }
+        }
+        let mut text = String::new();
+        file.read_to_string(&mut text).map_err(io)?;
+        crate::tally::read(path);
+        let state = Arc::new(State::read(&text)?);
+        *kept = stamp.map(|stamp| (stamp, state.clone()));
+        Ok(state)
+    }
+
+    /// Keeps `state` as what the file at `path` holds, for the one who
+    /// wrote it there and still has the lock.
+    fn wrote(&self, path: &Path, state: &Arc<State>) {
+        let stamp = std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| Stamp::of(&meta));
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            stamp.map(|stamp| (stamp, state.clone()));
+    }
+}
+
+/// What one written `sync.json` is told from another by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    modified: SystemTime,
+    length: u64,
+    #[cfg(unix)]
+    file: (u64, u64),
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    /// None for a file that cannot be told from one written after it.
+    fn of(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let modified = meta.modified().ok()?;
+        // Without the file's number, two files written within one tick of
+        // the system's clock can look the same.
+        if cfg!(not(unix)) {
+            let age = SystemTime::now().duration_since(modified).ok()?;
+            if age < Duration::from_millis(100) {
+                return None;
+            }
+        }
+        Some(Stamp {
+            modified,
+            length: meta.len(),
+            #[cfg(unix)]
+            file: (meta.dev(), meta.ino()),
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
 }
 
 impl Folder {
     pub fn new(home: &Path, account: &Id) -> Self {
         Folder {
             path: folder(home, account),
+            parsed: Parsed::default(),
         }
     }
 
@@ -525,17 +641,18 @@ impl Folder {
             .open(self.path.join(LOCK_FILE))
             .map_err(io)?;
         file.lock().map_err(io)?;
-        let state = read_state(&self.path.join(STATE_FILE))?;
+        let state = Draft(self.parsed.read(&self.path.join(STATE_FILE))?);
         Ok(Locked {
             _file: file,
             path: self.path.clone(),
+            parsed: self.parsed.clone(),
             state,
         })
     }
 
     /// The state as it is, without waiting for the lock.
-    pub fn peek(&self) -> Result<State, Error> {
-        read_state(&self.path.join(STATE_FILE))
+    pub fn peek(&self) -> Result<Arc<State>, Error> {
+        self.parsed.read(&self.path.join(STATE_FILE))
     }
 
     /// What was set aside, oldest first.
@@ -586,7 +703,10 @@ fn pending_path(folder: &Path, kind: &str, id: &str) -> Option<PathBuf> {
 impl Locked {
     /// Writes the state whole and moves it into place.
     pub fn save(&self) -> Result<(), Error> {
-        write_whole(&self.path.join(STATE_FILE), &self.state.text())
+        let path = self.path.join(STATE_FILE);
+        write_whole(&path, &self.state.text())?;
+        self.parsed.wrote(&path, &self.state.0);
+        Ok(())
     }
 
     /// Adds what this machine held of the single records before taking
@@ -642,7 +762,8 @@ impl Locked {
             clock: self.state.clock,
             switches: self.state.switches.clone(),
             ..State::default()
-        };
+        }
+        .into();
     }
 }
 
@@ -653,16 +774,9 @@ fn read_aside(folder: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn read_state(path: &Path) -> Result<State, Error> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => State::read(&text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-        Err(error) => Err(io(error)),
-    }
-}
-
 /// Writes `text` to a file beside `path`, on to disk, and moves it into
-/// place.
+/// place. Under test it is not waited on to reach the disk, since a test's
+/// folder is thrown away with it.
 fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(io)?;
@@ -670,7 +784,11 @@ fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
     let staged = path.with_extension("json.tmp");
     let written = File::create(&staged).and_then(|mut file| {
         file.write_all(text.as_bytes())?;
-        file.sync_all()
+        if cfg!(test) {
+            Ok(())
+        } else {
+            file.sync_all()
+        }
     });
     if let Err(error) = written {
         let _ = std::fs::remove_file(&staged);

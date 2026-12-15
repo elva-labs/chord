@@ -1,4 +1,4 @@
-import { harnessDescriptor } from "$lib/harness.svelte";
+import { harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 import type { HarnessId, InstalledAgent, OwnAgent, Settings } from "$lib/core";
 import { core } from "$lib/core";
 import { accountOf, dirsFor } from "$lib/accounts.svelte";
@@ -39,9 +39,13 @@ export interface AgentModel {
 }
 
 /** An agent as a menu or the settings page lists it. `key` names it across
-    the kinds, `text` is what a session is told, `changed` says the user
-    changed a shipped one, and `source` and `harness` say where an
-    installed one was read and for which harness. */
+    the kinds, `text` is how it works, which a session is told, `changed`
+    says the user changed a shipped one, and `source` and `harness` say
+    where an installed one was read and for which harness. `runsAs` is the
+    name an installed one that runs as itself is started by on its own
+    harness, which then gives the session its tools, servers and model and
+    is told nothing; `ownModel` is the model its file names, shown and
+    never set. */
 export interface Agent {
   key: string;
   kind: "shipped" | "own" | "installed";
@@ -55,6 +59,8 @@ export interface Agent {
   source?: InstalledAgent["source"];
   harness?: HarnessId;
   path?: string;
+  runsAs?: string;
+  ownModel?: AgentModel | null;
 }
 
 /** An installed agent, which always has the harness it is installed for. */
@@ -197,19 +203,33 @@ function fromOwn(agent: OwnAgent, kind: "shipped" | "own"): Agent {
 }
 
 function fromInstalled(agent: InstalledAgent): Installed {
-  return {
+  const model = agent.model === null ? null : { harness: agent.harness, model: agent.model };
+  const listed: Installed = {
     key: `${agent.source}:${agent.name}`,
     kind: "installed",
     title: agent.name,
     firstLine: firstLine(agent.description) || firstLine(agent.text),
     text: agent.text.trim() || agent.description.trim(),
-    model: agent.model === null ? null : { harness: agent.harness, model: agent.model },
+    model,
     effort: agent.effort,
     readsOnly: agent.readsOnly,
     source: agent.source,
     harness: agent.harness,
     path: agent.path,
   };
+  // One that runs as itself takes its model, its effort and what it may
+  // do from its harness, so none of them is set on the session.
+  if (agent.runsAsItself !== true) return listed;
+  return { ...listed, model: null, effort: null, readsOnly: false, runsAs: agent.name, ownModel: model };
+}
+
+/** `agent` as a session on `harness` works as it: one that runs as itself
+    does so on its own harness alone, and elsewhere is told to the session
+    as any other agent is. */
+export function agentOn<T extends Agent>(agent: T, harness: HarnessId): T {
+  if (agent.runsAs === undefined || agent.harness === harness) return agent;
+  const { runsAs: _runsAs, ownModel: _ownModel, ...told } = agent;
+  return told as T;
 }
 
 /** The change the user made to a shipped agent, if any. */
@@ -387,9 +407,23 @@ export function agentEfforts(harness: HarnessId | null, model: string | null = n
 export const READS_ONLY_ABOUT =
   "Reads only: file edits are refused and the agent is told to change nothing. A command it runs is left to the mode.";
 
+/** What an agent that runs as itself is, where a line or a lock says it. */
+export const RUNS_AS_ITSELF_ABOUT =
+  "Runs as itself: its harness starts it with its own tools, servers, agents and model, and holds it to them.";
+
 /** The line under an agent: what it runs on, at what effort, and whether
-    it only reads. */
-export function agentFacts(agent: Pick<Agent, "model" | "effort" | "readsOnly">): string[] {
+    it only reads; for one that runs as itself, that its harness runs it,
+    on the model its file names where it names one. */
+export function agentFacts(
+  agent: Pick<Agent, "model" | "effort" | "readsOnly" | "runsAs" | "ownModel" | "harness">,
+): string[] {
+  if (agent.runsAs !== undefined) {
+    const own = agent.ownModel ?? null;
+    return [
+      ...(own === null ? [] : [modelLabel(own.harness, own.model)]),
+      `Runs as itself in ${agent.harness === undefined ? "its harness" : harnessLabel(agent.harness)}`,
+    ];
+  }
   return [
     agent.model === null ? "Session's model" : modelLabel(agent.model.harness, agent.model.model),
     ...(agent.effort === null ? [] : [effortName(agent.effort)]),

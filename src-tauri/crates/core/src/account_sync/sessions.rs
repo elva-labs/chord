@@ -194,7 +194,7 @@ impl Engine {
     /// Whether the project `id` has a `project` record with `sync` on.
     pub fn project_syncs(&self, id: &str) -> Result<bool, Error> {
         let ids = self.ids()?;
-        Ok(project_syncs(&self.folder.peek()?, &ids, id))
+        Ok(project_syncs(&*self.folder.peek()?, &ids, id))
     }
 
     /// The `never` patterns of the synced project `id`, empty when none.
@@ -426,7 +426,7 @@ impl Engine {
     /// Snapshot stream ids belonging to this machine's `work` records that
     /// are marked for deletion, so their server streams can be removed too.
     pub fn deleting_work_streams(&self) -> Result<Vec<Id>, Error> {
-        self.deleting_work_streams_in(&self.folder.peek()?)
+        self.deleting_work_streams_in(&*self.folder.peek()?)
     }
 
     pub(super) fn deleting_work_streams_in(&self, state: &State) -> Result<Vec<Id>, Error> {

@@ -192,7 +192,7 @@ async function checkoutOf(project: string, root: string): Promise<boolean> {
   if (sessions.all.some((session) => session.project === project && session.worktree === root))
     return true;
   try {
-    const trees = await core().worktrees(info.repository ?? project);
+    const trees = await core().worktrees(info.repository ?? project, [lastSegment(root)]);
     return trees.some((tree) => tree.path === root);
   } catch {
     return false;
@@ -326,7 +326,7 @@ export function nameRequested(request: NameRequest) {
 
 /** A path as the agent reads it, taken against where it runs. */
 function taken(path: string, base: string): string {
-  return /^(?:[A-Za-z]:[\\/]|[\\/]|ssh:\/\/|chord:\/\/)/.test(path)
+  return /^(?:[A-Za-z]:[\\/]|[\\/]|chord:\/\/)/.test(path)
     ? path
     : path.startsWith("~/")
       ? path
@@ -336,7 +336,7 @@ function taken(path: string, base: string): string {
 /** A path with its `.` and `..` parts walked, so what it names is what
     is checked, its parts joined by the separator it starts with. */
 function resolved(path: string): string {
-  const head = /^(?:(?:ssh|chord):\/\/[^/]*|[A-Za-z]:)?/.exec(path)?.[0] ?? "";
+  const head = /^(?:chord:\/\/[^/]*|[A-Za-z]:)?/.exec(path)?.[0] ?? "";
   const kept: string[] = [];
   for (const part of path.slice(head.length).split(/[\\/]/)) {
     if (part === "..") kept.pop();

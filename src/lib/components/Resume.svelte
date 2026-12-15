@@ -6,8 +6,9 @@
   import { returnFocus } from "$lib/layout.svelte";
   import { chatCount, isChatsFolder } from "$lib/chats.svelte";
   import { closeResume, offered, offeredChats, pickChat, pickResume, resume } from "$lib/resume.svelte";
-  import { ago, hasName, historyLabel, rowName, shownName, turnAt } from "$lib/sessions.svelte";
+  import { ago, hasName, historyLabel, rowName, shownName, turnAt, type HistoryEntry } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
+  import SheetClose from "$lib/components/SheetClose.svelte";
 
   /**
    * The sessions to resume, over the workbench like the settings: a filter
@@ -77,6 +78,16 @@
     e.preventDefault();
   }
 
+  /** What is said under a session's name: the worktree it ran in, the
+      account it ran under, and whose it is when agents are mixed. */
+  function said(entry: HistoryEntry): { text: string; title: string | undefined; testid: string }[] {
+    const parts: { text: string; title: string | undefined; testid: string }[] = [];
+    if (entry.cwd) parts.push({ text: lastSegment(entry.cwd), title: entry.cwd, testid: "session-where" });
+    if (entry.account !== null) parts.push({ text: entry.account, title: `account: ${entry.account}`, testid: "resume-account" });
+    if (mixed) parts.push({ text: harnessTag(entry.agent), title: undefined, testid: "resume-agent" });
+    return parts;
+  }
+
   function onWindowKeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !dialog.contains(e.target as Node)) closeResume();
   }
@@ -84,13 +95,23 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#snippet mark(open: boolean)}
+  <svg class="s-opt-mark" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
+    >{#if open}<path d="M3 4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11a1 1 0 0 1-1-1z" />{:else}<circle
+        cx="8"
+        cy="8"
+        r="5.5"
+      /><path d="M8 5v3l2 1.5" />{/if}</svg
+  >
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="scrim" onclick={closeResume} use:coversBrowser data-testid="resume-scrim">
+<div class="s-scrim" onclick={closeResume} use:coversBrowser data-testid="resume-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-    class="dialog"
+    class="dialog s-dialog s-sheet"
     data-card
     role="dialog"
     aria-modal="true"
@@ -101,12 +122,13 @@
     onkeydown={onKeydown}
     data-testid="resume"
   >
-    <header>
-      <h2 id="resume-title">{heading}</h2>
-      <button class="tool" onclick={closeResume} data-testid="resume-close">Esc</button>
+    <header class="s-sheet-head">
+      <h2 class="s-sheet-title" id="resume-title">{heading}</h2>
+      <SheetClose onclick={closeResume} testid="resume-close" />
     </header>
-    <div class="body">
+    <div class="s-sheet-body">
       <input
+        class="s-field"
         bind:this={field}
         bind:value={resume.query}
         placeholder={chatsMode ? "filter by name" : "filter by name or worktree"}
@@ -115,32 +137,35 @@
         aria-label="Filter"
         data-testid="resume-filter"
       />
-      <div class="list" role="listbox" aria-label={chatsMode ? "Chats" : "Sessions to resume"}>
+      <div class="s-card s-opts list" role="listbox" aria-label={chatsMode ? "Chats" : "Sessions to resume"}>
         {#if chatsMode}
           {#each chatList as entry, index (entry.kind === "row" ? `row:${entry.session.key}` : `past:${entry.transcript.id}`)}
             {@const named = entry.kind === "row" ? rowName(entry.session) !== null : hasName(entry.transcript)}
             {@const name = entry.kind === "row" ? shownName(entry.session) : historyLabel(entry.transcript)}
             <button
-              class="row"
-              class:cursor={index === cursor}
+              class="s-opt"
+              class:lit={index === cursor}
               role="option"
               aria-selected={index === cursor}
               tabindex="-1"
               onclick={() => pick(index)}
               title={name}
               data-testid="resume-chat"
+              data-kind={entry.kind}
             >
-              <span class="label" class:unnamed={!named}>{name}</span>
-              <span class="state">{ago(Math.floor(entry.at / 1000))}</span>
+              {@render mark(entry.kind === "row")}
+              <span class="s-opt-name"><span class="label" class:unnamed={!named}>{name}</span></span>
+              <span class="s-opt-aside">{ago(Math.floor(entry.at / 1000))}</span>
             </button>
           {:else}
-            <p class="note">Nothing matches.</p>
+            <p class="s-say quiet none">Nothing matches.</p>
           {/each}
         {:else}
           {#each rows as entry, index (entry.id)}
+            {@const parts = said(entry)}
             <button
-              class="row"
-              class:cursor={index === cursor}
+              class="s-opt"
+              class:lit={index === cursor}
               role="option"
               aria-selected={index === cursor}
               tabindex="-1"
@@ -148,14 +173,20 @@
               title={historyLabel(entry)}
               data-testid="resume-row"
             >
-              <span class="label" class:unnamed={!hasName(entry)}>{historyLabel(entry)}</span>
-              {#if entry.cwd}<span class="where" title={entry.cwd} data-testid="session-where">{lastSegment(entry.cwd)}</span>{/if}
-              {#if entry.account !== null}<span class="where" title="account: {entry.account}" data-testid="resume-account">{entry.account}</span>{/if}
-              {#if mixed}<span class="where" data-testid="resume-agent">{harnessTag(entry.agent)}</span>{/if}
-              <span class="state">{ago(turnAt(entry) / 1000)}</span>
+              <span class="s-opt-name"
+                ><span class="label" class:unnamed={!hasName(entry)}>{historyLabel(entry)}</span
+                >{#if parts.length > 0}<span class="s-opt-sub"
+                    >{#each parts as part, at (part.testid)}{#if at > 0}<span aria-hidden="true">{" · "}</span>{/if}<span
+                        class="where"
+                        title={part.title}
+                        data-testid={part.testid}>{part.text}</span
+                      >{/each}</span
+                  >{/if}</span
+              >
+              <span class="s-opt-aside">{ago(turnAt(entry) / 1000)}</span>
             </button>
           {:else}
-            <p class="note">Nothing matches.</p>
+            <p class="s-say quiet none">Nothing matches.</p>
           {/each}
         {/if}
       </div>
@@ -164,137 +195,22 @@
 </div>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    background: color-mix(in srgb, var(--bg) 70%, transparent);
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding-top: 8vh;
-  }
-
   .dialog {
     width: min(560px, calc(100vw - 48px));
-    max-height: 80vh;
-    display: flex;
-    flex-direction: column;
-    background: var(--paint-surface);
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
-    box-shadow: 0 18px 48px color-mix(in srgb, black 35%, transparent);
-    outline: none;
   }
 
-  header {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    padding: 9px var(--pane-pad);
-    border-bottom: 1px solid var(--head-rule);
+  .s-field {
     flex: none;
-  }
-
-  h2 {
-    margin: 0;
-    font-family: var(--chrome);
-    font-size: var(--title-size);
-    letter-spacing: var(--label-track);
-    text-transform: var(--label-case);
-    font-weight: 500;
-    color: var(--accent);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .tool {
-    border: 0;
-    border-radius: var(--radius);
-    background: none;
-    font-family: var(--chrome);
-    font-size: var(--btn-size);
-    letter-spacing: var(--label-track-tight);
-    text-transform: var(--label-case);
-    color: var(--ink-3);
-    cursor: pointer;
-    padding: 2px 6px;
-  }
-
-  .tool:hover {
-    color: var(--accent);
-  }
-
-  .body {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    padding: 10px var(--pane-pad) 12px;
-    gap: 8px;
-  }
-
-  input {
-    font-family: var(--chrome);
-    font-size: 12.5px;
-    padding: 5px 8px;
-    border: 1px solid var(--field-border);
-    border-radius: var(--radius);
-    background: var(--bg);
-    color: var(--ink);
-    outline: none;
-  }
-
-  /* On a card that lets a background through, the field is the ink let
-     through rather than the window's ground. */
-  :global(:root[data-cards]) input {
-    background: var(--field-bg);
-  }
-
-  input:focus {
-    border-color: var(--accent);
+    width: 100%;
   }
 
   .list {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
     overflow-y: auto;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius);
-  }
-
-  .row {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    text-align: left;
-    padding: 4px 10px;
-    border: 0;
-    border-bottom: 1px solid var(--rule);
-    background: none;
-    font-family: var(--chrome);
-    font-size: 12px;
-    color: var(--ink-2);
-    cursor: pointer;
-  }
-
-  .row:last-child {
-    border-bottom: 0;
-  }
-
-  .row:hover,
-  .row.cursor {
-    background: var(--accent-soft);
-    color: var(--accent);
+    scrollbar-width: thin;
   }
 
   .label {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    unicode-bidi: isolate;
   }
 
   /* A session nothing names reads "New session", quietly. */
@@ -303,32 +219,10 @@
   }
 
   .where {
-    flex: none;
-    max-width: 14ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 10px;
-    letter-spacing: var(--label-track-fine);
-    color: var(--accent);
-  }
-
-  .state {
-    flex: none;
-    font-size: 10px;
-    color: var(--ink-3);
-  }
-
-  .note {
-    margin: 0;
-    padding: 10px;
-    font-size: 12px;
-    color: var(--ink-3);
-  }
-
-  /* A session's name and its last line are the agent's or a caller's text:
-     set apart, so nothing in them turns the row around. */
-  .label {
     unicode-bidi: isolate;
+  }
+
+  .none {
+    padding: 8px 14px;
   }
 </style>

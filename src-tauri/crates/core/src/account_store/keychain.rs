@@ -31,6 +31,17 @@ pub fn remote_service_name() -> String {
     format!("{REMOTE_SERVICE}{build}")
 }
 
+/// Set in a debug build's environment, `chord-remote` keeps its items in
+/// files and never asks the system keychain, which is not in the home a
+/// test gives it.
+pub const FILES_ONLY_VAR: &str = "CHORD_REMOTE_KEYCHAIN_IN_FILES";
+
+/// Whether `chord-remote` keeps its items in files alone: a debug build run
+/// with [`FILES_ONLY_VAR`] set.
+pub fn files_only() -> bool {
+    cfg!(debug_assertions) && std::env::var_os(FILES_ONLY_VAR).is_some()
+}
+
 /// The keychain an [`AccountStore`](super::AccountStore) keeps its items in.
 pub trait Keychain: Send + Sync {
     /// The item's bytes, or `None` when there is no such item. An item that

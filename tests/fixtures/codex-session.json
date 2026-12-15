@@ -83,6 +83,83 @@
     "type": "state"
   },
   {
+    "settings": [
+      {
+        "choices": [
+          {
+            "description": "The usual speed and use of your plan.",
+            "name": "Standard",
+            "value": "default"
+          }
+        ],
+        "default": "default",
+        "key": "speed",
+        "name": "Speed",
+        "unchosen": "default",
+        "value": "default"
+      },
+      {
+        "choices": [
+          {
+            "description": "As much of its thinking as Codex finds useful.",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "A short summary of its thinking.",
+            "name": "Concise",
+            "value": "concise"
+          },
+          {
+            "description": "A fuller summary of its thinking.",
+            "name": "Detailed",
+            "value": "detailed"
+          },
+          {
+            "description": "No thinking shown.",
+            "name": "None",
+            "value": "none"
+          }
+        ],
+        "default": "none",
+        "key": "summary",
+        "name": "Summary",
+        "unchosen": "none",
+        "value": "none"
+      },
+      {
+        "choices": [
+          {
+            "description": "Codex does not search.",
+            "name": "Off",
+            "value": "disabled"
+          },
+          {
+            "description": "OpenAI's index, no live fetch.",
+            "name": "Cached",
+            "value": "cached"
+          },
+          {
+            "description": "Live pages where the index allows.",
+            "name": "Indexed",
+            "value": "indexed"
+          },
+          {
+            "description": "Searches and reads the live web.",
+            "name": "Live",
+            "value": "live"
+          }
+        ],
+        "default": "cached",
+        "key": "search",
+        "name": "Web search",
+        "unchosen": "cached",
+        "value": "cached"
+      }
+    ],
+    "type": "agentSettings"
+  },
+  {
     "error": null,
     "images": [],
     "message": "00000000-0000-4000-8000-000000000001",

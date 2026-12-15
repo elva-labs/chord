@@ -1,5 +1,5 @@
 //! Between a session's records and the hub's lines. The hub writes and
-//! reads Chord's protocol as JSON lines, as it does over ssh; a session
+//! reads Chord's protocol as JSON lines, as `chord-remote serve` does; a session
 //! carries each line as a record, except a terminal's output, which goes
 //! as its raw bytes and is made back into the `pty_output` event it stood
 //! for at the other end.

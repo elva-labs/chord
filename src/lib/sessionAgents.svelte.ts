@@ -8,7 +8,9 @@
  * The agent's text goes ahead of the next message the user sends, once;
  * the conversation holds it from then on, so a resumed session is not told
  * again. A session another started as an agent has the text in its prompt,
- * and starts at the agent's effort.
+ * and starts at the agent's effort. An installed agent that runs as itself
+ * is told nothing: its harness is started as it, on every run of the
+ * session, by the name kept with it.
  *
  * Apart from that, the last agent picked is kept for each purpose a pick
  * is made for: the composer's own, and a plugin's ask card for a review,
@@ -17,14 +19,44 @@
  * which the next new session there starts as.
  */
 
+import type { HarnessId } from "$lib/core";
 import { agentNote, agentNoteReadsOnly } from "$lib/instructions";
 
-/** What a session is kept working as: the agent's key and title, and
-    whether it still reads only, which picking another mode ends. */
+/** What a session is kept working as: the agent's key and title, whether
+    it still reads only, which picking another mode ends, and, for one that
+    runs as itself, the harness that runs it and the name it goes by. */
 export interface SessionAgent {
   key: string;
   title: string;
   readsOnly: boolean;
+  runsAs?: RunsAs;
+}
+
+/** An installed agent that runs as itself: its harness, and the name that
+    harness starts it by. */
+export interface RunsAs {
+  harness: HarnessId;
+  name: string;
+}
+
+/** What a pick or a start takes of an agent. */
+interface Picked {
+  key: string;
+  title: string;
+  readsOnly: boolean;
+  runsAs?: string;
+  harness?: HarnessId;
+}
+
+function kept(agent: Picked): SessionAgent {
+  return {
+    key: agent.key,
+    title: agent.title,
+    readsOnly: agent.readsOnly,
+    ...(agent.runsAs === undefined || agent.harness === undefined
+      ? {}
+      : { runsAs: { harness: agent.harness, name: agent.runsAs } }),
+  };
 }
 
 const KEY = "chord.sessionAgents";
@@ -52,7 +84,17 @@ const picked = $state<{ byProject: Record<string, string | null> }>({ byProject:
 function isAgent(value: unknown): value is SessionAgent {
   if (typeof value !== "object" || value === null) return false;
   const kept = value as Record<string, unknown>;
-  return typeof kept.key === "string" && typeof kept.title === "string" && typeof kept.readsOnly === "boolean";
+  const runsAs = kept.runsAs as Record<string, unknown> | undefined;
+  return (
+    typeof kept.key === "string" &&
+    typeof kept.title === "string" &&
+    typeof kept.readsOnly === "boolean" &&
+    (runsAs === undefined ||
+      (typeof runsAs === "object" &&
+        runsAs !== null &&
+        typeof runsAs.harness === "string" &&
+        typeof runsAs.name === "string"))
+  );
 }
 
 function read(): Map<string, SessionAgent> {
@@ -93,26 +135,30 @@ export function agentOfRow(key: string, id: string | null): SessionAgent | null 
   return id === null ? null : (read().get(id) ?? null);
 }
 
+/** The name the row's session on `harness` is started as, where its agent
+    is one of that harness's own that runs as itself, or null. */
+export function runsAsOn(key: string, id: string | null, harness: HarnessId): string | null {
+  const runsAs = agentOfRow(key, id)?.runsAs;
+  return runsAs !== undefined && runsAs.harness === harness ? runsAs.name : null;
+}
+
 /** The row's session works as `agent` from its next message, or as none,
     which is picked only before its first: the conversation is told of the
-    agent with that message. */
-export function pickAgent(
-  key: string,
-  id: string | null,
-  agent: { key: string; title: string; text: string; readsOnly: boolean } | null,
-) {
-  const picked = agent === null ? null : { key: agent.key, title: agent.title, readsOnly: agent.readsOnly };
+    agent with that message, unless it runs as itself. */
+export function pickAgent(key: string, id: string | null, agent: (Picked & { text: string }) | null) {
+  const picked = agent === null ? null : kept(agent);
   byRow[key] = picked;
   if (id !== null) keepById(id, picked);
-  if (agent !== null) ahead.set(key, agentNote(agent.title, agent.text, agent.readsOnly));
+  if (agent !== null && picked?.runsAs === undefined)
+    ahead.set(key, agentNote(agent.title, agent.text, agent.readsOnly));
   else ahead.delete(key);
 }
 
 /** The row's session was started as `agent`, which its prompt tells it
     of: it starts at `effort`, where that is not null, and reading only as
     the agent does. */
-export function startAs(key: string, agent: { key: string; title: string; readsOnly: boolean }, effort: string | null) {
-  byRow[key] = { key: agent.key, title: agent.title, readsOnly: agent.readsOnly };
+export function startAs(key: string, agent: Picked, effort: string | null) {
+  byRow[key] = kept(agent);
   ahead.delete(key);
   if (effort !== null) startsAt.set(key, effort);
   else startsAt.delete(key);
@@ -261,6 +307,16 @@ export function loadPickedAgents() {
   } catch {
     // Nothing picked, then.
   }
+}
+
+/** Test seam: what each row and conversation works as, forgotten, and
+    read again from the storage. */
+export function resetSessionAgents() {
+  for (const key of Object.keys(byRow)) delete byRow[key];
+  ahead.clear();
+  startsAt.clear();
+  startsOwn.clear();
+  byId = null;
 }
 
 /** Test seam. */

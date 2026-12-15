@@ -111,6 +111,121 @@ fn the_least_manifest_the_docs_give_loads_terminal_only() {
     );
 }
 
+#[test]
+fn shells_and_interpreters_are_known_by_name_path_and_extension() {
+    for program in [
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "python",
+        "python3",
+        "python3.12",
+        "node",
+        "osascript",
+        "ruby",
+        "perl",
+        "pwsh",
+        "powershell",
+        "/bin/sh",
+        "/usr/bin/python3",
+        "C:\\Windows\\System32\\cmd.exe",
+        "bash.exe",
+        "PowerShell.EXE",
+        "pwsh.exe",
+        "NODE",
+    ] {
+        assert!(is_interpreter(program), "{program}");
+    }
+    for program in [
+        "claude",
+        "codex",
+        "grok",
+        "kestrel",
+        "gemini",
+        "opencode",
+        "/usr/local/bin/claude",
+        "claude.exe",
+        "shellcheck",
+        "bashful",
+        "pythonista",
+        "nodemon",
+        "env",
+        "",
+        "/",
+    ] {
+        assert!(!is_interpreter(program), "{program}");
+    }
+}
+
+#[test]
+fn env_starts_code_only_when_it_starts_an_interpreter() {
+    let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let runner = |program: &str, list: &[&str]| code_runner(program, &args(list));
+    assert_eq!(
+        runner("env", &["python3", "-c", "print()"]).as_deref(),
+        Some("python3")
+    );
+    assert_eq!(
+        runner("/usr/bin/env", &["-i", "FOO=1", "bash", "-c", "x"]).as_deref(),
+        Some("bash")
+    );
+    assert_eq!(
+        runner("env.exe", &["node", "x.js"]).as_deref(),
+        Some("node")
+    );
+    // The values of -u and -C are not the program started.
+    assert_eq!(
+        runner("env", &["-u", "HOME", "sh", "-c", "x"]).as_deref(),
+        Some("sh")
+    );
+    assert_eq!(
+        runner("env", &["-C", "/tmp", "--", "perl", "-e", "x"]).as_deref(),
+        Some("perl")
+    );
+    // -S splits its value into the program and its arguments.
+    assert_eq!(
+        runner("env", &["-S", "python3 -c x"]).as_deref(),
+        Some("python3")
+    );
+    assert_eq!(runner("env", &["-Sruby -e x"]).as_deref(), Some("ruby"));
+    assert_eq!(
+        runner("env", &["--split-string=env bash -c x"]).as_deref(),
+        Some("bash")
+    );
+    assert_eq!(runner("env", &["FOO=1", "claude", "--resume"]), None);
+    assert_eq!(runner("env", &["-u", "python", "claude"]), None);
+    assert_eq!(runner("env", &[]), None);
+    assert_eq!(runner("env", &["-S", ""]), None);
+    assert_eq!(runner("sh", &[]).as_deref(), Some("sh"));
+    assert_eq!(runner("claude", &["python"]), None);
+}
+
+#[test]
+fn a_manifest_names_the_interpreter_its_commands_start() {
+    let shell = TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"bash\"");
+    assert_eq!(
+        parse(&shell, "wren").unwrap().interpreter().as_deref(),
+        Some("bash")
+    );
+    assert_eq!(parse(TERMINAL_ONLY, "wren").unwrap().interpreter(), None);
+    assert_eq!(parse(FULL, "kestrel").unwrap().interpreter(), None);
+    let through_env = TERMINAL_ONLY
+        .replace("binary = \"wren\"", "binary = \"env\"")
+        .replace("new = [", "new = [\"python3\", \"-c\", ");
+    assert_eq!(
+        parse(&through_env, "wren")
+            .unwrap()
+            .interpreter()
+            .as_deref(),
+        Some("python3")
+    );
+    let env_harness = TERMINAL_ONLY
+        .replace("binary = \"wren\"", "binary = \"env\"")
+        .replace("new = [", "new = [\"WREN=1\", \"wren\", ");
+    assert_eq!(parse(&env_harness, "wren").unwrap().interpreter(), None);
+}
+
 fn error(text: &str, stem: &str) -> String {
     parse(text, stem).unwrap_err()
 }
@@ -457,6 +572,32 @@ fn write(home: &Path, file: &str, text: &str) {
     let dir = folder(home);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(file), text).unwrap();
+}
+
+#[test]
+fn the_listing_names_the_interpreter_a_manifest_starts() {
+    let home = Scratch::new("manifest-runs-code");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    write(
+        &home,
+        "shell.toml",
+        &TERMINAL_ONLY
+            .replace("binary = \"wren\"", "binary = \"bash\"")
+            .replace("id = \"wren\"", "id = \"shell\""),
+    );
+    write(&home, "broken.toml", "id = ");
+    let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
+    let runs = |file: &str| {
+        listed
+            .iter()
+            .find(|row| row.file == file)
+            .unwrap()
+            .interpreter
+            .clone()
+    };
+    assert_eq!(runs("shell.toml").as_deref(), Some("bash"));
+    assert_eq!(runs("wren.toml"), None);
+    assert_eq!(runs("broken.toml"), None);
 }
 
 #[test]
@@ -1093,4 +1234,28 @@ fn remove_leaves_a_link_in_the_folder_as_it_is() {
     let said = remove(&home, "wren.toml", &hash(TERMINAL_ONLY.as_bytes())).unwrap_err();
     assert!(said.contains("is a link or not a plain file"), "{said}");
     assert!(folder(&home).join("wren.toml").exists() && outside.is_file());
+}
+
+#[test]
+fn switches_a_newer_version_wrote_keep_the_keys_not_known_here() {
+    let home = Scratch::new("manifest-switches-newer");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    let path = crate::home::dir(&home).join(SWITCHES);
+    std::fs::write(
+        &path,
+        r#"{ "on": { "kestrel": "aa11", "finch": { "hash": "bb22" } }, "asked": { "wren": 2 } }"#,
+    )
+    .unwrap();
+    // A switch that does not read is off and costs no other.
+    assert_eq!(
+        switches(&home).on,
+        BTreeMap::from([("kestrel".to_string(), "aa11".to_string())])
+    );
+    let listed = listed_hash(&home, "wren.toml");
+    set(&home, "wren.toml", true, Some(&listed), &programs(&home)).unwrap();
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(kept["asked"], serde_json::json!({ "wren": 2 }));
+    assert_eq!(kept["on"]["kestrel"], "aa11");
+    assert_eq!(kept["on"]["wren"], listed);
 }

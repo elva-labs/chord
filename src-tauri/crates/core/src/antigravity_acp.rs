@@ -46,6 +46,7 @@ pub static ANTIGRAVITY: Profile = Profile {
     label: "Antigravity CLI",
     binary: "agy",
     args: &["acp"],
+    start_args: Some(crate::antigravity::start_args),
     env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
     busy: Busy::Steers,
     uses: Uses {

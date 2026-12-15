@@ -29,6 +29,7 @@ going_on
 harness_models
 harness_profiles
 hello
+history_images
 home
 hook_install
 hook_status
@@ -128,6 +129,11 @@ team_check
 teams_in_use
 usage_log
 watch_shown
+work_pack
+work_pack_drop
+work_pack_read
+work_pack_write
+work_take
 worktree_add
 worktree_remove
 worktrees

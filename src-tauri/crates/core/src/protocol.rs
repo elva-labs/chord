@@ -105,18 +105,24 @@ const STOP_ALL_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 /// changes shape or goes, never when one is added.
 pub const PROTOCOL: u32 = 1;
 
-/// The oldest protocol this build still speaks, so that a peer a release
-/// behind still connects.
+/// The oldest protocol this build still speaks, so that a machine nobody
+/// has updated for a while still connects.
 pub const PROTOCOL_OLDEST: u32 = 1;
 
 const _: () = assert!(PROTOCOL_OLDEST <= PROTOCOL);
 
 /// The newest protocol each release spoke, oldest release first. Setting
 /// a release's version adds its row, and a test holds `PROTOCOL_OLDEST` to
-/// at most the last row's number, so an app and a daemon a release apart
-/// always connect. Releases up to `UNNUMBERED_LAST` have no protocol
+/// the rule of the release doc: until stable 1.0 a build speaks every
+/// number from the first row's on, and after that every number of the last
+/// four releases. Releases up to `UNNUMBERED_LAST` have no protocol
 /// numbers and no row.
-pub const RELEASES: &[(&str, u32)] = &[("1.0.0-beta.21", 1)];
+pub const RELEASES: &[(&str, u32)] = &[
+    ("1.0.0-beta.21", 1),
+    ("1.0.0-beta.22", 1),
+    ("1.0.0-beta.23", 1),
+    ("1.0.0-beta.24", 1),
+];
 
 /// The last release from before protocol numbers, which knows no `hello`.
 pub const UNNUMBERED_LAST: &str = "1.0.0-beta.20";
@@ -263,6 +269,13 @@ struct SpawnParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// The harness's own agent the session runs as, by name, for a harness
+    /// that runs its agents as themselves.
+    #[serde(default)]
+    harness_agent: Option<String>,
+    /// The agent's own settings the session starts on, by key.
+    #[serde(default)]
+    agent_settings: crate::integrated::AgentValues,
     cols: u16,
     rows: u16,
     /// What the window says of the terminal, for a window that did not
@@ -317,6 +330,10 @@ struct IntegratedStartParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// The harness's own agent the session runs as, by name, for a harness
+    /// that runs its agents as themselves.
+    #[serde(default)]
+    harness_agent: Option<String>,
     /// The team a lead is started with, by name.
     #[serde(default)]
     team: Option<String>,
@@ -330,6 +347,9 @@ struct IntegratedStartParams {
     /// agent rather than picked for this session.
     #[serde(default)]
     last_chosen: crate::api::LastChosen,
+    /// The agent's own settings the session starts on, by key.
+    #[serde(default)]
+    agent_settings: crate::integrated::AgentValues,
     /// What the session that asked for this one says of it, for a session
     /// the start tool starts.
     #[serde(default)]
@@ -401,6 +421,22 @@ struct IntegratedHistoryParams {
     session: String,
     #[serde(default)]
     config_dir: Option<String>,
+    /// The images are sent apart, each with a ref `history_images` takes.
+    #[serde(default)]
+    images_apart: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryImagesParams {
+    agent: String,
+    project: PathBuf,
+    #[serde(default)]
+    cwd: Option<PathBuf>,
+    session: String,
+    #[serde(default)]
+    config_dir: Option<String>,
+    refs: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -572,6 +608,7 @@ struct IntegratedReplyParams {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct IntegratedConfigureParams {
     id: String,
     #[serde(default)]
@@ -582,6 +619,9 @@ struct IntegratedConfigureParams {
     effort: Option<String>,
     #[serde(default)]
     reads_only: Option<bool>,
+    /// The agent's own settings to change, by key.
+    #[serde(default)]
+    agent: crate::integrated::AgentValues,
 }
 
 #[derive(Deserialize)]
@@ -726,11 +766,46 @@ struct AnswerParams {
 }
 
 #[derive(Deserialize)]
+struct WorkPackParams {
+    checkout: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct WorkPieceParams {
+    pack: String,
+    #[serde(default)]
+    from: u64,
+}
+
+#[derive(Deserialize)]
+struct WorkWriteParams {
+    #[serde(default)]
+    pack: Option<String>,
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct WorkTakeParams {
+    into: PathBuf,
+    #[serde(flatten)]
+    take: crate::take_work::Take,
+}
+
+#[derive(Deserialize)]
 struct WorktreeParams {
     project: PathBuf,
     name: String,
     #[serde(default)]
     accounts: Vec<Dirs>,
+}
+
+/// The worktrees asked for by name, or every one when it names none, as an
+/// older window asks.
+#[derive(Deserialize)]
+struct WorktreesParams {
+    project: PathBuf,
+    #[serde(default)]
+    names: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -775,11 +850,6 @@ impl GoalParams {
             .as_deref()
             .ok_or_else(|| "name the setting of the goal the request is for".to_string())
     }
-}
-
-#[derive(Deserialize)]
-struct ProjectParams {
-    project: PathBuf,
 }
 
 /// A project and the user's accounts, for what is written into each
@@ -1156,6 +1226,8 @@ fn run(
                 p.starter.as_deref(),
                 p.made_worktree,
                 p.plugin_start.as_deref(),
+                p.harness_agent.as_deref(),
+                &p.agent_settings,
                 p.cols,
                 p.rows,
                 make_output,
@@ -1197,6 +1269,8 @@ fn run(
                 p.wrap_up_at,
                 p.account,
                 fork,
+                p.harness_agent.as_deref(),
+                p.agent_settings,
             )?;
             core.started("integrated", &started.id, p.about);
             value(started)
@@ -1282,6 +1356,7 @@ fn run(
                 p.mode.as_deref(),
                 p.effort.as_deref(),
                 p.reads_only,
+                &p.agent,
             )?)
         }
         "integrated_snapshot" => {
@@ -1306,12 +1381,29 @@ fn run(
         }
         "integrated_history" => {
             let p: IntegratedHistoryParams = parse(params)?;
-            value(core.integrated_history(
+            let read = if p.images_apart {
+                Core::integrated_history_apart
+            } else {
+                Core::integrated_history
+            };
+            value(read(
+                core,
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
                 &p.session,
                 p.config_dir.as_deref(),
+            )?)
+        }
+        "history_images" => {
+            let p: HistoryImagesParams = parse(params)?;
+            value(core.history_images(
+                &p.agent,
+                &p.project,
+                p.cwd.as_deref(),
+                &p.session,
+                p.config_dir.as_deref(),
+                &p.refs,
             )?)
         }
         "harness_models" => {
@@ -1799,13 +1891,34 @@ fn run(
             value(core.worktree_add(&p.project, &p.name, &p.accounts)?)
         }
         "worktrees" => {
-            let p: ProjectParams = parse(params)?;
-            value(core.worktrees(&p.project)?)
+            let p: WorktreesParams = parse(params)?;
+            value(core.worktrees(&p.project, p.names.as_deref())?)
         }
         "worktree_remove" => {
             let p: WorktreeParams = parse(params)?;
             core.worktree_remove(&p.project, &p.name, &p.accounts)?;
             Ok(Value::Null)
+        }
+        "work_pack" => {
+            let p: WorkPackParams = parse(params)?;
+            value(crate::take_work::pack(&p.checkout)?)
+        }
+        "work_pack_read" => {
+            let p: WorkPieceParams = parse(params)?;
+            value(crate::take_work::read_piece(&p.pack, p.from)?)
+        }
+        "work_pack_write" => {
+            let p: WorkWriteParams = parse(params)?;
+            value(crate::take_work::write_piece(p.pack.as_deref(), &p.data)?)
+        }
+        "work_pack_drop" => {
+            let p: WorkPieceParams = parse(params)?;
+            crate::take_work::drop_pack(&p.pack)?;
+            Ok(Value::Null)
+        }
+        "work_take" => {
+            let p: WorkTakeParams = parse(params)?;
+            value(crate::take_work::take(&p.into, &p.take)?)
         }
         other => Err(format!("{NO_SUCH_METHOD}: {other}")),
     }
@@ -2199,6 +2312,116 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // A history asked for with its images apart carries none of their
+    // bytes, only a ref for each, and `history_images` reads them by those
+    // refs; one asked for the way a window that knows no refs asks has
+    // them inside, and a ref the history does not hold reads as null.
+    #[test]
+    fn a_history_sends_its_images_apart_when_asked_and_reads_them_by_ref() {
+        let dir = Scratch::absent("protocol-history-images");
+        let project = std::path::Path::new("/projects/demo");
+        let folder = crate::claude_records::directory_for(&dir, project);
+        std::fs::create_dir_all(&folder).unwrap();
+        let picture =
+            |byte: u8| base64::engine::general_purpose::STANDARD.encode(vec![byte; 8 * 1024]);
+        let (first, second) = (picture(1), picture(2));
+        let user = |uuid: &str, parent: &str, data: &[&str]| {
+            let mut content = vec![json!({"type": "text", "text": "look"})];
+            content.extend(data.iter().map(|data| {
+                json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}})
+            }));
+            json!({
+                "type": "user", "uuid": uuid,
+                "parentUuid": if parent.is_empty() { Value::Null } else { json!(parent) },
+                "timestamp": "2026-03-04T10:00:00Z",
+                "message": {"role": "user", "content": content},
+            })
+            .to_string()
+        };
+        let answer = |uuid: &str, parent: &str| {
+            json!({
+                "type": "assistant", "uuid": uuid, "parentUuid": parent,
+                "timestamp": "2026-03-04T10:00:01Z",
+                "message": {"id": uuid, "model": "m", "content": [{"type": "text", "text": "Seen."}], "stop_reason": "end_turn"},
+            })
+            .to_string()
+        };
+        std::fs::write(
+            folder.join("s1.jsonl"),
+            [
+                user("u-1", "", &[&first, &second]),
+                answer("a-1", "u-1"),
+                user("u-2", "a-1", &[&second]),
+                answer("a-2", "u-2"),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        let params = json!({
+            "agent": "claude-code",
+            "project": "/projects/demo",
+            "session": "s1",
+            "configDir": dir.to_string_lossy(),
+        });
+        let whole = dispatch(&core(), "integrated_history", params.clone(), no_output).unwrap();
+        let whole_bytes = whole.to_string().len();
+        assert!(whole_bytes > 3 * first.len(), "{whole_bytes}");
+        let images = &whole["items"][0]["event"]["images"];
+        assert_eq!(images[0]["data"], first.as_str());
+        assert!(images[0].get("ref").is_none());
+
+        let mut apart_params = params.clone();
+        apart_params["imagesApart"] = json!(true);
+        let apart = dispatch(&core(), "integrated_history", apart_params, no_output).unwrap();
+        // Counted: everything but the images' bytes, a few KB at most.
+        let apart_bytes = apart.to_string().len();
+        assert!(apart_bytes < 4 * 1024, "{apart_bytes} bytes");
+        let messages: Vec<&Value> = apart["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| &item["event"])
+            .filter(|event| event["type"] == "message")
+            .collect();
+        let refs: Vec<Value> = messages
+            .iter()
+            .flat_map(|event| event["images"].as_array().unwrap())
+            .inspect(|image| {
+                assert_eq!(image["data"], "");
+                assert_eq!(image["mediaType"], "image/png");
+            })
+            .map(|image| image["ref"].clone())
+            .collect();
+        assert_eq!(refs.len(), 3);
+
+        let mut asked = params.clone();
+        asked["refs"] = json!([refs[2], refs[0], "u-1/9", "gone/0", refs[1]]);
+        let read = dispatch(&core(), "history_images", asked, no_output).unwrap();
+        let data: Vec<Option<&str>> = read
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|image| image["data"].as_str())
+            .collect();
+        assert_eq!(
+            data,
+            [Some(&*second), Some(&*first), None, None, Some(&*second)]
+        );
+        assert!(read[0].get("ref").is_none());
+
+        // A conversation that is gone is an error, as its history is.
+        let mut gone = params;
+        gone["session"] = json!("s2");
+        gone["refs"] = json!([refs[0]]);
+        let error = dispatch(&core(), "history_images", gone, no_output).unwrap_err();
+        assert!(
+            error.starts_with("Claude Code has no transcript of it in "),
+            "{error}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn account_limits_held_are_none_before_any_and_nothing_is_read_unasked() {
         let core = core();
@@ -2471,8 +2694,42 @@ mod tests {
         assert!(!unknown_method("bad parameters: missing field"));
     }
 
+    /// The number `PROTOCOL_OLDEST` may not pass in a release that comes
+    /// after `before`: the first release's until one of them is stable, and
+    /// then the number of the fourth last.
+    fn oldest_to_speak(before: &[(&str, u32)]) -> Option<u32> {
+        let stable = before
+            .iter()
+            .any(|(release, _)| !crate::version::precedes(release, "1.0.0"));
+        let from = if stable {
+            before.len().saturating_sub(4)
+        } else {
+            0
+        };
+        before.get(from).map(|(_, newest)| *newest)
+    }
+
     #[test]
-    fn each_release_speaks_the_protocol_of_the_one_before() {
+    fn every_number_is_spoken_until_stable_and_then_the_last_four_releases() {
+        let betas = [
+            ("1.0.0-beta.21", 1),
+            ("1.0.0-beta.22", 2),
+            ("1.0.0-beta.23", 3),
+            ("1.0.0-beta.24", 4),
+            ("1.0.0-beta.25", 5),
+        ];
+        assert_eq!(oldest_to_speak(&betas), Some(1));
+        let mut after = betas.to_vec();
+        after.push(("1.0.0", 6));
+        assert_eq!(oldest_to_speak(&after), Some(3));
+        after.push(("1.1.0-beta.1", 7));
+        assert_eq!(oldest_to_speak(&after), Some(4));
+        assert_eq!(oldest_to_speak(&[("1.0.0", 2)]), Some(2));
+        assert_eq!(oldest_to_speak(&[]), None);
+    }
+
+    #[test]
+    fn this_build_speaks_the_protocols_of_the_releases_before_it() {
         use crate::version::precedes;
         let ours = env!("CARGO_PKG_VERSION");
         for pair in RELEASES.windows(2) {
@@ -2488,9 +2745,15 @@ mod tests {
         if let Some((release, newest)) = RELEASES.last() {
             assert!(precedes(UNNUMBERED_LAST, release));
             assert!(!precedes(ours, release), "{release} is ahead of {ours}");
+            let before: Vec<_> = RELEASES
+                .iter()
+                .copied()
+                .filter(|(release, _)| *release != ours)
+                .collect();
+            let oldest = oldest_to_speak(&before).unwrap_or(*newest);
             assert!(
-                PROTOCOL_OLDEST <= *newest,
-                "{release} speaks at most protocol {newest}, so PROTOCOL_OLDEST cannot pass it"
+                PROTOCOL_OLDEST <= oldest,
+                "a release before {ours} speaks at most protocol {oldest}, so PROTOCOL_OLDEST cannot pass it"
             );
             assert!(
                 PROTOCOL >= *newest,
@@ -3184,6 +3447,55 @@ mod tests {
             refused.contains("is not a name for a worktree"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn taking_a_session_s_work_is_methods_too() {
+        let nowhere = Scratch::new("protocol-take");
+        let refused = dispatch(
+            &core(),
+            "work_pack",
+            json!({ "checkout": nowhere.path() }),
+            no_output,
+        )
+        .expect_err("there is no repository there");
+        assert!(refused.contains("not a git repository"), "{refused}");
+        for method in ["work_pack_read", "work_pack_drop"] {
+            let refused = dispatch(&core(), method, json!({ "pack": "../x" }), no_output)
+                .expect_err("not a pack");
+            assert!(refused.contains("not a pack"), "{method}: {refused}");
+        }
+        let written = dispatch(
+            &core(),
+            "work_pack_write",
+            json!({ "data": "aGk=" }),
+            no_output,
+        )
+        .unwrap();
+        let pack = written.as_str().unwrap().to_string();
+        let read = dispatch(
+            &core(),
+            "work_pack_read",
+            json!({ "pack": pack, "from": 0 }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(read, "aGk=");
+        dispatch(
+            &core(),
+            "work_pack_drop",
+            json!({ "pack": pack }),
+            no_output,
+        )
+        .unwrap();
+        let missing = dispatch(
+            &core(),
+            "work_take",
+            json!({ "into": nowhere.path() }),
+            no_output,
+        )
+        .expect_err("a take names its pack");
+        assert!(missing.contains("bad parameters"), "{missing}");
     }
 
     #[test]

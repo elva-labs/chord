@@ -3,13 +3,14 @@
   import { coversBrowser } from "$lib/browser.svelte";
   import { returnFocus } from "$lib/layout.svelte";
   import { cancelAction, pluginSections, run, sectionOf } from "$lib/pluginSections.svelte";
+  import SheetClose from "$lib/components/SheetClose.svelte";
 
   /**
    * What an action asks for before it runs, over the workbench: a line of
    * text or a choice, one per field the plugin declared, under the title
-   * and line of help the action gives, if any. Escape and Cancel leave it
-   * alone; Run, or the label the action gives its button, takes the
-   * answers to the plugin.
+   * and line of help the action gives, if any. Escape, the × and Cancel
+   * leave it alone; Run, or the label the action gives its button, takes
+   * the answers to the plugin.
    */
 
   let dialog: HTMLElement;
@@ -57,11 +58,11 @@
      dialog itself takes the keyboard. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="scrim" onclick={cancelAction} use:coversBrowser data-testid="action-scrim">
+<div class="s-scrim" onclick={cancelAction} use:coversBrowser data-testid="action-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-    class="dialog"
+    class="dialog s-dialog s-sheet"
     data-card
     role="dialog"
     aria-modal="true"
@@ -72,25 +73,27 @@
     onkeydown={onKeydown}
     data-testid="action-input"
   >
-    <header>
-      <h2 id="action-title">{pending?.action.title ?? pending?.action.label ?? ""}</h2>
+    <header class="s-sheet-head">
+      <h2 class="s-sheet-title" id="action-title">{pending?.action.title ?? pending?.action.label ?? ""}</h2>
+      <SheetClose onclick={cancelAction} testid="action-close" />
     </header>
 
-    <div class="body">
+    <div class="s-sheet-body">
       {#if pending?.action.help}
-        <p class="help" data-testid="action-help">{pending.action.help}</p>
+        <p class="s-say" data-testid="action-help">{pending.action.help}</p>
       {/if}
       {#each fields as field (field.id)}
         <label class="field">
           <span class="name">{field.label}</span>
           {#if field.kind === "choice"}
-            <select bind:value={values[field.id]} data-field={field.id} data-testid="action-choice">
+            <select class="s-sel" bind:value={values[field.id]} data-field={field.id} data-testid="action-choice">
               {#each field.options ?? [] as option (option.id)}
                 <option value={option.id}>{option.label}</option>
               {/each}
             </select>
           {:else}
             <input
+              class="s-field"
               type="text"
               bind:value={values[field.id]}
               placeholder={field.placeholder ?? ""}
@@ -107,128 +110,42 @@
           {/if}
         </label>
       {/each}
-    </div>
 
-    <footer>
-      <button class="quiet" onclick={cancelAction} data-testid="action-cancel">Cancel</button>
-      <button class="go" onclick={submit} data-testid="action-run">{pending?.action.run ?? "Run"}</button>
-    </footer>
+      <div class="s-sheet-foot">
+        <button class="s-btn" onclick={cancelAction} data-testid="action-cancel">Cancel</button>
+        <button class="s-btn pri" onclick={submit} data-testid="action-run">{pending?.action.run ?? "Run"}</button>
+      </div>
+    </div>
   </div>
 </div>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    background: color-mix(in srgb, var(--bg) 70%, transparent);
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding-top: 14vh;
-  }
-
   .dialog {
-    width: min(420px, calc(100vw - 48px));
-    display: flex;
-    flex-direction: column;
-    background: var(--paint-surface);
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
-    box-shadow: 0 18px 48px color-mix(in srgb, black 35%, transparent);
-    outline: none;
-  }
-
-  header {
-    padding: 9px var(--pane-pad);
-    border-bottom: 1px solid var(--head-rule);
-    flex: none;
-  }
-
-  h2 {
-    margin: 0;
-    font-family: var(--chrome);
-    font-size: var(--title-size);
-    letter-spacing: var(--label-track);
-    text-transform: var(--label-case);
-    font-weight: 500;
-    color: var(--accent);
-  }
-
-  .body {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px var(--pane-pad);
-  }
-
-  .help {
-    margin: 0;
-    font-family: var(--chrome);
-    font-size: var(--field-size);
-    line-height: 1.4;
-    color: var(--ink-2);
+    width: min(440px, calc(100vw - 48px));
   }
 
   .field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
   }
 
   .name {
-    font-family: var(--chrome);
-    font-size: var(--label-size);
-    letter-spacing: var(--label-track);
-    text-transform: var(--label-case);
-    color: var(--ink-3);
-  }
-
-  input,
-  select {
-    width: 100%;
-    padding: 5px 7px;
-    border: 1px solid var(--field-border);
-    border-radius: var(--radius);
-    background: var(--field-bg);
-    font-family: var(--chrome);
-    font-size: var(--field-size);
+    font-size: var(--s-row-label);
     color: var(--ink);
   }
 
-  input:focus,
-  select:focus {
-    border-color: var(--accent);
-    outline: none;
+  .s-field,
+  .s-sel {
+    width: 100%;
   }
 
-  footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    padding: 0 var(--pane-pad) 12px;
+  .s-sel {
+    box-sizing: border-box;
+    height: 28px;
   }
 
-  footer button {
-    border: 1px solid var(--rule-strong);
-    border-radius: var(--radius);
-    background: var(--clear-surface);
-    font-family: var(--chrome);
-    font-size: var(--btn-size);
-    font-weight: var(--btn-weight);
-    letter-spacing: var(--label-track-tight);
-    text-transform: var(--label-case);
-    color: var(--ink-2);
-    cursor: pointer;
-    padding: 4px 10px;
-  }
-
-  footer button.go {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  footer button:hover {
-    background: var(--surface-2);
+  .s-sheet-foot {
+    margin-top: 4px;
   }
 </style>

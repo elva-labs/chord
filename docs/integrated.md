@@ -62,8 +62,8 @@ another Claude Code session. The account's configuration directory is set
 when the session runs under an account of the user's own. Nothing that
 signs in is passed: no token and no key. A session under an account that is
 not signed in says so as an error, and the user signs in from the pane,
-which runs `claude auth login` for the account, or by running it in a
-terminal. Chord never signs in unasked and never holds the credentials; see
+which runs `claude auth login` for the account, in a shell on the other
+machine for a session there, or by running it in a terminal. Chord never signs in unasked and never holds the credentials; see
 [sessions in Chord](reference/sessions.md#sessions-in-chord).
 
 A session that follows a workflow is started as a terminal one is, with
@@ -121,6 +121,29 @@ the mode with each message, so a change of any is settled by Chord,
 answers at once, and goes with the next message; a change made while a
 message is on its way goes with the one after, and one a message carried
 that Codex refused goes with the next.
+
+A Codex session has three settings of its own beside these: its speed,
+how much of its reasoning it summarises, and its web search. The speed is
+Codex's service tier, standard or one of those the model lists beside it,
+such as Fast, and goes with each message as the model and the effort do,
+so a change applies from the next. A review, and a turn Codex starts by
+itself to go on with a goal, run at the speed the last message carried. A
+model that lists no such tier runs at the standard one, and the chip says
+why. The summary is auto, concise, detailed or none, and also goes with
+each message; a model that does not reason is sent none. Web search is off, cached, indexed or live, and is a
+setting of the thread's configuration, which Codex reads only when the
+thread starts, resumes or forks: a change of it applies from the session's
+next start, and until then the chip and its menu say what it runs on. Each setting shows against Codex's own default: the standard
+speed, no summary, and a cached search, or a live one in full access. A
+session whose configuration turns Fast on shows the Fast chip from the
+start. Nothing is sent for a setting that was not chosen.
+
+The settings chosen for a conversation are kept with it, so a resumed,
+restarted or forked session starts on them again. One put back to its
+default is kept and sent as well, since Codex keeps the last speed and
+summary with a thread and takes them up again when it resumes it. What the
+configuration alone sets is not kept: a session started again follows the
+configuration as it then is. Every Codex Chord runs has all three.
 
 Codex's reviewer is a subagent of Codex's own that weighs the risk of each
 request the approval policy would put to the user, a command outside the
@@ -207,6 +230,11 @@ JSON-RPC in lines on stdio, for as long as its stdin is open.
 agy acp
 ```
 
+A session that works as one of the user's own `agy` agents adds `--agent`
+and the agent's name, so `agy` runs that agent with its own tools, servers,
+agents and model, and lists that agent's commands and skills. See
+[the agents](reference/settings.md#agents) for which agents run so.
+
 Everything else is said in messages. Chord opens the conversation with
 `session/new`, or resumes one with `session/resume` and, where `agy` offers
 no resume, `session/load`, and closes it with `session/close` where it
@@ -283,7 +311,7 @@ it is a home of its own: a conversation under the account runs `agy acp`
 with `HOME` set to it, reads its mode from the settings there, and lists
 its models, reads its limits and its past conversations under it. Its
 commands get the user's home back through a zsh startup folder of Chord's,
-as [accounts](reference/settings.md#agent-accounts) describes with what an
+as [accounts](reference/settings.md#harness-accounts) describes with what an
 account does and does not share. Elsewhere every project runs on the one
 login of the user's own home, whatever account it is on. The user signs in
 by running `agy`, or `HOME=<directory> agy` for an account, in a terminal;
@@ -368,42 +396,73 @@ let go, since the app's quit hung up on that run.
 A mode kept for a conversation is that conversation's own, and no
 conversation takes another's.
 Changing the mode on the composer's chip changes it at once and is kept
-the same way. The composer's chips are the model, the effort and the mode,
-in that order. The model's chip is always there. The effort's is there
-whenever the session has an effort, because the harness names no default
-effort. The mode's, the workflow's and going on's show while their value is
-away from the default: a mode that asks before anything changes, no
-workflow, going on off. At the default a chip is behind the `+` chip (with
-agents and teams on, the workflow's is not offered there), and it goes
-again once the value is back at the default and the pointer and the
-keyboard have left the chip row; while either is in the row, or a menu of
-it is open, no chip is taken away, so nothing moves under the pointer. The
-one exception is the workflow's with agents and teams on: once the workflow
-is left it has nothing to pick, so it goes at once. The model's says
-Default before the model's name while no model is chosen for the session, which then runs on the one the harness's
-own configuration names. In a Codex session given none, picking the model
-Codex already runs on chooses nothing, and the chip still says Default;
-picking it back after another model chooses it, and the chip names it
-alone, though the session runs on the same model as before. So Default
-means that no model was chosen, not that the session runs on the
-configured one. The effort's chip is there only while the model takes an
-effort, lists the efforts the harness says that model takes, from the least
-to the most and each with the line the harness gives for it, Codex's own
-words for ultra among them, and always names the one the status bar
-names. It shows the level alone, such as High. The agent pane's header
-names the model by the same name the model's chip uses, never its id. An
-effort set with the harness's own command is shown but is not the one a
-new session starts on; only a pick on the chip or the status bar is.
+the same way. The mode's menu lists the modes from the one that may do
+least to the one that may do most, each with its whole name and a line on
+what it does. The chip has a word or two for it, such as Edits for Accept
+edits and Bypass for Bypass permissions, and an icon: a lock for a mode
+that changes nothing, a shield for one that asks or keeps to some bound, and
+a warning for one that runs anything unasked, which is Bypass permissions
+and Codex's Full access. Its title has the whole name.
 
-Going on after a limit, and a workflow while agents and teams are off, sit
-behind one `+` chip on the composer while they are at their default; each
-shows as a chip of its own once set. With agents and teams on the `+` offers
-no workflow, and the workflow's chip shows only for a session that follows
-one, to leave it. The `+` opens a menu of what it holds, which also brings
-up the mode. The composer's box says `Message` and the harness's name until
-something is typed. Mode, effort and going on keep their shortcuts, and a
-change by shortcut to a value away from the default shows the chip. Every
-chip stays a stop on Tab.
+The composer's chips are the model, the effort and the mode, in that
+order, and after them going on and the workflow. The model's chip is
+always there. The effort's is there whenever the session has an effort,
+because the harness names no default effort. The mode's, the workflow's
+and going on's show while their value is away from the default: a mode
+that asks before anything changes, no workflow, going on off. At the
+default a chip is behind the `+` chip (with agents and teams on, the
+workflow's is not offered there), and it goes again once the value is
+back at the default and the pointer and the keyboard have left the chip
+row; while either is in the row, or a menu of it is open, no chip is
+taken away, so nothing moves under the pointer. The one exception is the
+workflow's with agents and teams on: once the workflow is left it has
+nothing to pick, so it goes at once. The model's says Default before the
+model's name while no model is chosen for the session, which then runs
+on the one the harness's own configuration names. In a Codex session
+given none, picking the model Codex already runs on chooses nothing, and
+the chip still says Default; picking it back after another model chooses
+it, and the chip names it alone, though the session runs on the same
+model as before. So Default means that no model was chosen, not that the
+session runs on the configured one. The effort's chip is there only
+while the model takes an effort, lists the efforts the harness says that
+model takes, from the least to the most and each with the line the
+harness gives for it, Codex's own words for ultra among them, and always
+names the one the status bar names. It shows the level alone, such as
+High. The agent pane's header names the model by the same name the
+model's chip uses, never its id. An effort set with the harness's own
+command is shown but is not the one a new session starts on; only a pick
+on the chip or the status bar is.
+
+The chips keep to one line at every width, with Send at its end. What
+the line has no room for goes behind the `+` chip, which then says how
+many settings it holds, and comes back when there is room again. A chip
+is never cut: it is whole in the row or behind the `+`. They go in this
+order: first a chip there only while the row is in use, then going on,
+what the context takes, the effort, the workflow and the agent. After
+those the model's name is cut short, and only then does the mode go, so
+the model and the mode stay longest. A switch that is a harness's own
+goes before all that are set. What the context takes is a share, such as
+42%, with the tokens in its title; it is not counted, and behind the `+`
+it is the last line of the menu. It comes back into the row as soon as a
+chip that went after it leaves room for it, as do the words for a model
+the next turn runs on. The words for a model the next turn
+runs on, and the folder a command runs in, stand on a line over the row
+while it has no room for them.
+
+Going on after a limit, and a workflow while agents and teams are off,
+sit behind one `+` chip on the composer while they are at their default;
+each shows as a chip of its own once set. With agents and teams on the
+`+` offers no workflow, and the workflow's chip shows only for a session
+that follows one, to leave it. The `+` opens a menu of what it holds.
+The settings there is no room for come first, each with what it stands
+at, then the ones that can be added to the row, the mode among them, by
+name alone, and then, under a rule, what opens something: a goal and a
+review. Picking a setting opens its menu, from its chip where the row
+has room for that and from the `+` otherwise. Every menu of the row
+keeps inside the composer. The composer's box says `Message` and the
+harness's name until something is typed. Mode, effort and going on keep
+their shortcuts, and a change by shortcut to a value away from the
+default shows the chip. Every chip stays a stop on Tab.
 
 A thread gives its messages no time each. A quiet time stands between them
 where more than five minutes passed, or the day changed, before the next
@@ -417,7 +476,8 @@ a second notice, so it runs in neither more than it was given nor less
 than it may. A mode from the harness's own settings that it does
 not offer to switch to, such as bypassing permissions or a Codex approval
 policy and sandbox that make none of its modes, is shown on the chip in
-plain words, and once another is chosen it comes back only in a new
+plain words, Codex's untrusted policy with a workspace-write sandbox as Ask
+first, and once another is chosen it comes back only in a new
 session.
 
 Apart from its mode, a session can read only, as the agent it works as
@@ -451,6 +511,16 @@ start, send and stop its run leaves to it, on the conditions [what a run
 holds](teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and the
 window hears which.
 
+In a Claude Code or Codex session in Chord, Chord's own tools that only
+change what the viewer shows, show, diff and present, and a plugin's tool
+that [says it only reads](plugins.md#tools) run without asking in every
+mode, whether the session reads only or not.
+Chord allows them itself in Claude Code, which would otherwise ask about
+every server's tool in its default mode, and a Codex conversation runs
+them without asking. A deny rule of the user's own for one of them still
+holds: Claude Code takes a denied tool off the agent's list before Chord
+is asked.
+
 ## What a new session starts on
 
 A new session the user starts, in Chord or in a terminal, starts on the
@@ -460,6 +530,15 @@ for it. An in-Chord session is started with all three, and its chips
 show them from the first frame, until the harness says what it runs on. A
 terminal session is started with the model and the mode, on the flags its
 start already takes for them; a terminal takes no effort from Chord.
+
+A new Codex session also starts on the speed, the summary and the web
+search last chosen, each where it differs from what the user's
+configuration gives. A terminal Codex is given them
+as settings of its configuration on its command line, the tier as
+`service_tier`, the summary as `model_reasoning_summary` and the search as
+`web_search`, and Codex's own `/fast` changes the speed there. A session
+under a Codex profile takes none of them, as its profile's file says its
+own.
 
 What is kept is the user's own choice: a model, an effort or a mode picked
 on a conversation's chips once the harness runs on it. Only the window makes
@@ -734,6 +813,11 @@ naming the session and its kind:
   the core reads the harness's settings again, and this follows where they
   changed. Codex says when a thread's settings change; an effort it sets
   to none is the model's own default, and the chip shows that one.
+- **agent settings**: the harness's own settings beyond the model, the
+  mode and the effort, such as Codex's speed, each with what it is set to,
+  its default, what was chosen for the session, its choices, and why a value does not apply now or from when
+  it will. Codex says them when its session is ready and again whenever one
+  changes or the model does.
 - **titled**: the user named the conversation through the harness's own
   rename command, with the name.
 - **message**: a sent message went to the harness with nothing ahead of it,
@@ -1824,6 +1908,31 @@ too old to give a thread back, a Codex that is not on the PATH and one
 that answers nothing in time make the read fail, with why in a few plain
 words, and the window says the earlier messages could not be read, and
 why. Reading needs no login.
+
+The window asks for a history with its images apart. Each image then comes
+with its media type and a reference in place of its data: the message it
+went with and its place among that message's images. A Claude Code
+transcript leaves each image's data out as it is read, so a history holds
+none of it at any point; a Codex thread's are taken out once it is read.
+An image that has no data in the record has no reference, and the window
+says it is no longer available. The window reads an image by its reference
+when it comes within a screen of the view, and the core answers with the
+data of every image asked for in one reading of the conversation's record.
+A Claude Code transcript is searched for only the messages asked for, from
+all of it rather than as far as the conversation is held or as much as a
+history keeps, so every reference a history gave reads while its message is
+in the file, also after the conversation went back to before it or grew
+past what a history holds. While one reading of a history runs,
+the images asked for meanwhile wait for the next, so a conversation is read
+once at a time however many of its images come into view together. An image
+stands as an empty frame of its size until it is read, and one whose
+conversation no longer holds it, or can no longer be read, says it was not
+read. A read image is held only while it is drawn, and read again when it
+is drawn again. An image of an earlier message that goes out again with a
+new one is read first, and what is sent to the same run after it waits
+behind it, so the agent takes messages in the order they were sent. A core that does not know the request for images
+apart sends them inside the history, as a window that does not ask for them
+apart gets them, and the window draws those as they came.
 
 ## Drawing a conversation
 

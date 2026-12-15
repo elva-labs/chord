@@ -38,8 +38,9 @@ project the session is in.
 ## The core elsewhere
 
 The same core crate builds a daemon that speaks the core's commands as JSON
-lines over stdio. The app runs it on a remote machine over ssh and drives it
-exactly as it drives its own core, with a path's `ssh://host` prefix deciding
+lines. The app reaches it on another machine of the user's Chord account
+through the account's relay, end to end encrypted, and drives it exactly as
+it drives its own core, with a path's `chord://<machine id>` prefix deciding
 where a command goes. There the core lives in a daemon that keeps the
 machine's sessions running between connections and serves several
 desktops at once. [Remote](remote.md) has the whole of it. The same
@@ -92,6 +93,9 @@ were taken, all in the webview's local storage, keyed by the real project
 path, along with a copy of the settings and the session store to paint its
 first frame with and fall back to when a core has none.
 [Settings](reference/settings.md#where-they-are-kept) says how the file and that copy relate.
+The runs of teams and the notes of sessions are databases in the same
+directory, and [the release doc](release.md#the-databases) says how their
+tables change from one version to the next.
 Hooks the user turns on are written into the project's own harness
 configuration, and only there. A secret a session holds is kept in the
 memory of the core running it and nowhere else (see

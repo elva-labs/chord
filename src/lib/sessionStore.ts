@@ -30,7 +30,7 @@ import {
 } from "$lib/core";
 import { takeStoredForks } from "$lib/forkStore.svelte";
 import { takeStoredGoals } from "$lib/goals.svelte";
-import { hostOf, rootOf } from "$lib/remotePath";
+import { hostOf, isFromSsh } from "$lib/remotePath";
 
 const HANDED_OVER_KEY = "chord.sessionStoreHandedOver";
 const SEED_KEY = "chord.sessionStoreSeed";
@@ -336,7 +336,7 @@ function idsForHostIn(data: SessionStoreData, host: string | null): Set<string> 
 
 /**
  * Extracts the slice of `all` belonging to `host` (`null` for this machine,
- * `user@host` for a remote machine). Unattached legacy names whose conversation
+ * `chord://<machine id>` for another). Unattached legacy names whose conversation
  * id is not known to belong to a remote host stay with the local core so
  * nothing from legacy storage is dropped during handover.
  */
@@ -946,7 +946,7 @@ function streamFor(host: string | null): HostStream {
       connectAgain: false,
       retryTimer: null,
       retryDelayMs: RETRY_BASE_MS,
-      retryTarget: host === null ? "" : `${rootOf(host)}/`,
+      retryTarget: host === null ? "" : `${host}/`,
       initErrorSurfaced: false,
     };
     streams.set(host, stream);
@@ -1123,6 +1123,8 @@ export function seedFallback(mirror: SessionStoreData, presence: LegacyPresence)
   for (const kept of Object.values(mirror.tokens)) hosts.add(hostOf(kept.project));
 
   for (const host of hosts) {
+    // A machine kept from ssh has no core to hand anything to.
+    if (host !== null && isFromSsh(host)) continue;
     const key = hostKey(host);
     if (handedOver.has(key)) continue;
     const slice = partitionForHost(mirror, host, hooks?.hostOfId);
@@ -1164,6 +1166,7 @@ export function seedFallback(mirror: SessionStoreData, presence: LegacyPresence)
       const seededKeys = new Set<string>();
       for (const { project, change } of edits) {
         const host = hostOf(project);
+        if (host !== null && isFromSsh(host)) continue;
         const id = targetIdOf(change);
         const domain = domainOf(change);
         const dedupKey = id === null ? null : `${hostKey(host)}:${domain}:${id}`;
@@ -1741,6 +1744,7 @@ export function sendSessionStoreChange(
   change: SessionStoreChange,
 ): Promise<void> {
   const host = hostOf(project);
+  if (host !== null && isFromSsh(host)) return Promise.resolve();
   const target = host === null ? "" : project;
   enqueueStreamOp(host, target, change, null, false);
   if (!readyHosts.has(host)) {

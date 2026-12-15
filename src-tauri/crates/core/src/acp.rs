@@ -183,6 +183,10 @@ pub struct Profile {
     pub binary: &'static str,
     /// The arguments that start it speaking ACP.
     pub args: &'static [&'static str],
+    /// The arguments a start adds after them, from what it gave the
+    /// harness alone, such as the agent of the harness's own the session
+    /// runs as. None for an agent that takes none.
+    pub start_args: Option<fn(&crate::adapter::Start) -> Vec<String>>,
     /// Variables set for it beside the user's environment.
     pub env: &'static [(&'static str, &'static str)],
     pub busy: Busy,
@@ -323,6 +327,9 @@ impl Protocol for Acp {
         }
         let mut command = process(&binary, launch.env);
         command.args(profile.args);
+        if let Some(start_args) = profile.start_args {
+            command.args(start_args(launch.start));
+        }
         let folder =
             dunce::canonicalize(launch.project).unwrap_or_else(|_| launch.project.to_path_buf());
         prepare_process(&mut command, &folder, launch.env);
@@ -2958,6 +2965,7 @@ impl Driver for AcpDriver {
             Control::Goal { .. } => Err(format!("{label} runs no goal of its own here")),
             Control::Review { .. } => Err(format!("Chord does not ask {label} to review")),
             Control::SignIn { .. } => Err(format!("{label} signs in to no MCP server here")),
+            Control::SetAgentSetting { key, .. } => Err(format!("{label} has no setting {key:?}")),
         }
     }
 

@@ -6,7 +6,7 @@
   import { core } from "$lib/core";
   import { flash } from "$lib/flash.svelte";
   import { fits } from "$lib/giveWay";
-  import { layout, returnFocus } from "$lib/layout.svelte";
+  import { layout, returnFocus, sessionsDrawnOpen } from "$lib/layout.svelte";
   import {
     ageOf,
     figuresOf,
@@ -480,7 +480,7 @@
     <span class="flash" class:on={(flash.text ?? flash.held ?? "") !== ""} role="status" data-testid="flash-readout">{flash.text ?? flash.held ?? ""}</span>
   </span>
 
-  {#if unreadCount() > 0}
+  {#if unreadCount() > 0 && !sessionsDrawnOpen()}
     <span class="waiting" data-testid="waiting-readout">{unreadCount()} waiting for you</span>
   {/if}
 

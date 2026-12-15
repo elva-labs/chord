@@ -596,6 +596,331 @@ fn entering_an_account_the_list_does_not_name_starts_empty() {
     }
 }
 
+/// Device keys from secrets filled from `n`.
+fn device_keys(n: u8) -> DeviceKeys {
+    DeviceKeys::from_secrets(&DeviceSecrets::filled(n, n + 1, n + 2))
+}
+
+/// The device keys [`fill`] gives.
+fn first_keys() -> DeviceKeys {
+    DeviceKeys::from_secrets(&DeviceSecrets::filled(0x11, 0x22, 0x23))
+}
+
+/// How many device keys `during` builds on this thread.
+fn built_during<T>(during: impl FnOnce() -> T) -> (usize, T) {
+    let before = crate::account_crypto::device::expansions();
+    let value = during();
+    (crate::account_crypto::device::expansions() - before, value)
+}
+
+fn kept(store: &AccountStore) -> std::collections::HashMap<Id, usize> {
+    store.shared.built.counts()
+}
+
+#[test]
+fn reading_a_record_again_builds_its_device_keys_once() {
+    for limit in LIMITS {
+        let (keychain, store) = filled(limit);
+        let (built, ()) = built_during(|| {
+            for _ in 0..5 {
+                store.load().unwrap().unwrap();
+                store.account(&id(1)).unwrap().unwrap();
+                store.update(&id(1), |_| Ok(())).unwrap();
+            }
+        });
+        assert_eq!(built, 0, "the keys written are kept");
+        let other = open(keychain.clone());
+        let (built, ()) = built_during(|| {
+            for _ in 0..5 {
+                other.load().unwrap().unwrap();
+            }
+        });
+        assert_eq!(built, 1, "a store that has read nothing builds them once");
+        assert_eq!(kept(&other), [(id(1), 1)].into());
+    }
+}
+
+#[test]
+fn pending_device_keys_are_kept_beside_the_devices_own() {
+    let (keychain, store) = filled(usize::MAX);
+    store
+        .update(&id(1), |a| {
+            a.pending = Some(pending());
+            a.pending_device = Some(PendingDevice {
+                device: id(3),
+                keys: device_keys(0x70),
+            });
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(kept(&store), [(id(1), 3)].into());
+    let other = open(keychain.clone());
+    assert_eq!(built_during(|| other.load().unwrap().unwrap()).0, 3);
+    let (built, read) = built_during(|| other.load().unwrap().unwrap());
+    assert_eq!(built, 0);
+    assert_eq!(
+        read.pending.unwrap().device_keys.dsk_public(),
+        pending().device_keys.dsk_public()
+    );
+    assert_eq!(
+        read.pending_device.unwrap().keys.dsk_public(),
+        device_keys(0x70).dsk_public()
+    );
+}
+
+#[test]
+fn a_secret_changed_by_another_store_builds_anew_and_lets_the_old_keys_go() {
+    for limit in LIMITS {
+        let (keychain, store) = filled(limit);
+        let old = store
+            .load()
+            .unwrap()
+            .unwrap()
+            .device_keys()
+            .unwrap()
+            .clone();
+        assert_eq!(old.holders(), 2, "this copy and the store's");
+        let new = device_keys(0x60);
+        open(keychain.clone())
+            .update(&id(1), |a| {
+                a.set_device(id(10), new.clone());
+                Ok(())
+            })
+            .unwrap();
+        let (built, read) = built_during(|| store.load().unwrap().unwrap());
+        assert_eq!(built, 1);
+        assert_eq!(read.device_keys().unwrap().dsk_public(), new.dsk_public());
+        assert_eq!(read.device_keys().unwrap().dxk_public(), new.dxk_public());
+        assert_eq!(old.holders(), 1, "the store let the old keys go");
+        assert_eq!(built_during(|| store.load().unwrap().unwrap()).0, 0);
+    }
+}
+
+#[test]
+fn new_device_keys_saved_here_replace_the_kept_ones() {
+    let (_keychain, store) = filled(usize::MAX);
+    let old = store
+        .load()
+        .unwrap()
+        .unwrap()
+        .device_keys()
+        .unwrap()
+        .clone();
+    let new = device_keys(0x60);
+    store
+        .update(&id(1), |a| {
+            a.set_device(id(10), new.clone());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(old.holders(), 1);
+    let (built, read) = built_during(|| store.load().unwrap().unwrap());
+    assert_eq!(built, 0);
+    assert_eq!(read.device_keys().unwrap().dsk_public(), new.dsk_public());
+}
+
+#[test]
+fn each_account_keeps_its_own_keys() {
+    let (_keychain, store) = filled(usize::MAX);
+    store.enter(&id(2)).unwrap();
+    store
+        .update(&id(2), |a| {
+            a.set_device(id(20), device_keys(0x60));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(kept(&store), [(id(1), 1), (id(2), 1)].into());
+    let (built, (second, first)) = built_during(|| {
+        let second = store.load().unwrap().unwrap();
+        store.enter(&id(1)).unwrap();
+        (second, store.load().unwrap().unwrap())
+    });
+    assert_eq!(built, 0);
+    assert_eq!(
+        second.device_keys().unwrap().dsk_public(),
+        device_keys(0x60).dsk_public()
+    );
+    assert_eq!(
+        first.device_keys().unwrap().dsk_public(),
+        first_keys().dsk_public()
+    );
+}
+
+#[test]
+fn retired_keys_are_let_go() {
+    let (_keychain, store) = filled(usize::MAX);
+    let old = store
+        .load()
+        .unwrap()
+        .unwrap()
+        .device_keys()
+        .unwrap()
+        .clone();
+    store.retire_keys(&id(1), &chain(2, 0x33)).unwrap();
+    assert!(kept(&store).is_empty());
+    assert_eq!(old.holders(), 1);
+}
+
+#[test]
+fn a_wipe_lets_every_accounts_keys_go() {
+    let (_keychain, store) = filled(usize::MAX);
+    store.enter(&id(2)).unwrap();
+    store
+        .update(&id(2), |a| {
+            a.set_device(id(20), device_keys(0x60));
+            Ok(())
+        })
+        .unwrap();
+    let old = store
+        .account(&id(1))
+        .unwrap()
+        .unwrap()
+        .device_keys()
+        .unwrap()
+        .clone();
+    store.wipe().unwrap();
+    assert!(kept(&store).is_empty());
+    assert_eq!(old.holders(), 1);
+}
+
+#[test]
+fn a_record_that_cannot_be_read_keeps_no_keys() {
+    let (keychain, store) = filled(usize::MAX);
+    keychain.tamper(&head_name(&id(1)), Some(b"damaged".to_vec()));
+    assert!(store.load().is_err());
+    assert!(kept(&store).is_empty());
+}
+
+/// The device keys of the record `store` reads for the account it is in.
+fn read_keys(store: &AccountStore) -> DeviceKeys {
+    store
+        .load()
+        .unwrap()
+        .unwrap()
+        .device_keys()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_sign_out_by_another_store_lets_the_kept_keys_go() {
+    for limit in LIMITS {
+        let (keychain, store) = filled(limit);
+        let old = read_keys(&store);
+        open(keychain.clone()).wipe().unwrap();
+        assert!(store.load().unwrap().is_none());
+        assert!(kept(&store).is_empty());
+        assert_eq!(old.holders(), 1);
+    }
+}
+
+#[test]
+fn keys_are_kept_only_for_accounts_that_have_a_record() {
+    let keychain = MemoryKeychain::with_limit(usize::MAX);
+    let store = open(keychain.clone());
+    let other = open(keychain.clone());
+    for n in 1..=4 {
+        other.enter(&id(n)).unwrap();
+        other.update(&id(n), |a| fill(a, 2, 'a')).unwrap();
+        store.load().unwrap().unwrap();
+        assert_eq!(kept(&store), [(id(n), 1)].into());
+        other.wipe().unwrap();
+    }
+    assert!(store.account(&id(4)).unwrap().is_none());
+    assert!(kept(&store).is_empty());
+
+    other.enter(&id(5)).unwrap();
+    other.update(&id(5), |a| fill(a, 2, 'a')).unwrap();
+    store.load().unwrap().unwrap();
+    other.wipe().unwrap();
+    assert!(store.accounts().unwrap().is_empty());
+    assert!(kept(&store).is_empty());
+}
+
+#[test]
+fn a_record_missing_an_item_keeps_no_keys() {
+    enum Damage {
+        NoHead,
+        NoPart,
+        OtherPart,
+    }
+    let head = head_name(&id(1));
+    for (limit, damage) in [
+        (usize::MAX, Damage::NoHead),
+        (128, Damage::NoHead),
+        (128, Damage::NoPart),
+        (128, Damage::OtherPart),
+    ] {
+        let (keychain, store) = filled(limit);
+        let old = read_keys(&store);
+        let part = keychain
+            .items()
+            .into_keys()
+            .find(|name| name.starts_with(&format!("{head}/")) && name.ends_with("/0"));
+        match damage {
+            Damage::NoHead => keychain.tamper(&head, None),
+            Damage::NoPart => keychain.tamper(&part.unwrap(), None),
+            Damage::OtherPart => keychain.tamper(&part.unwrap(), Some(vec![0; limit])),
+        }
+        assert!(store.load().is_err());
+        assert!(kept(&store).is_empty());
+        assert_eq!(old.holders(), 1);
+    }
+}
+
+#[test]
+fn an_unreadable_list_of_accounts_keeps_no_keys() {
+    let (keychain, store) = filled(usize::MAX);
+    let old = read_keys(&store);
+    keychain.tamper(INDEX_ITEM, Some(b"damaged".to_vec()));
+    assert!(store.load().is_err());
+    assert!(kept(&store).is_empty());
+    assert_eq!(old.holders(), 1);
+}
+
+#[test]
+fn readers_get_the_keys_of_the_record_they_read_while_a_writer_changes_them() {
+    let (keychain, store) = filled(2560);
+    let expected: Arc<Vec<(Id, SigningPublicKey)>> = Arc::new(
+        std::iter::once((id(9), first_keys().dsk_public()))
+            .chain((0..8).map(|n| (id(10 + n), device_keys(0x60 + 3 * n).dsk_public())))
+            .collect(),
+    );
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Stores made here share this test's lock; one reads with the writer's
+    // kept keys, the other as another process would.
+    let readers: Vec<JoinHandle<()>> = [store.clone(), open(keychain.clone())]
+        .into_iter()
+        .flat_map(|reader| [reader.clone(), reader])
+        .map(|reader| {
+            let (expected, done) = (expected.clone(), done.clone());
+            thread::spawn(move || {
+                let mut reads = 0;
+                while !done.load(std::sync::atomic::Ordering::SeqCst) || reads < 20 {
+                    let account = reader.load().unwrap().unwrap();
+                    let device = account.device().unwrap();
+                    let (_, public) = expected.iter().find(|(id, _)| id == device).unwrap();
+                    assert_eq!(&account.device_keys().unwrap().dsk_public(), public);
+                    reads += 1;
+                }
+            })
+        })
+        .collect();
+    let writers = [store.clone(), open(keychain.clone())];
+    for n in 0..8 {
+        writers[n as usize % 2]
+            .update(&id(1), |a| {
+                a.set_device(id(10 + n), device_keys(0x60 + 3 * n));
+                Ok(())
+            })
+            .unwrap();
+    }
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    for reader in readers {
+        reader.join().unwrap();
+    }
+}
+
 /// A keychain that runs `meanwhile` on another thread just before one of its
 /// writes, and gives it time to finish if nothing holds it back.
 struct Interrupted {

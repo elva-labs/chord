@@ -37,7 +37,7 @@ import {
 } from "$lib/machines.svelte";
 import { sessions, type Session } from "$lib/sessions.svelte";
 
-const HOST = "ada@box";
+const HOST = "chord://box";
 
 function seen(extra: Partial<RemoteDaemon> = {}): RemoteDaemon {
   return {

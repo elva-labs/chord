@@ -223,6 +223,8 @@ struct Run {
     model: Option<String>,
     mode: Option<String>,
     effort: Option<String>,
+    /// The agent's own settings it runs on, by key.
+    agent_settings: crate::integrated::AgentValues,
     config_dir: Option<String>,
     /// The whole account the session runs under, as the window said it:
     /// each harness's directory, none for a harness's own. None where it
@@ -268,6 +270,9 @@ struct Run {
     /// the session store with the fork's first message, as a harness keeps
     /// nothing of a fork until then.
     unsaid_fork: Option<UnsaidFork>,
+    /// The harness's own agent the session runs as, by name, as the window
+    /// asked: see [`Core::runs_as`].
+    harness_agent: Option<String>,
 }
 
 /// Where a fork was forked from, until its first message: the conversation
@@ -1868,7 +1873,8 @@ impl Core {
     /// Claude Code keeps its prompt cache, `5m` or `1h`, where the user set
     /// no lifetime of their own. `profile` is the Codex
     /// profile a Codex session runs under, by the name of one found in the
-    /// account's Codex home.
+    /// account's Codex home. `harness_agent` is the harness's own agent the
+    /// session runs as, as [`Core::runs_as`] takes it.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &self,
@@ -1892,6 +1898,8 @@ impl Core {
         starter: Option<&str>,
         made_worktree: bool,
         plugin_start: Option<&str>,
+        harness_agent: Option<&str>,
+        settings: &crate::integrated::AgentValues,
         cols: u16,
         rows: u16,
         output: impl FnOnce(&str) -> Output,
@@ -1918,6 +1926,8 @@ impl Core {
             compact_at,
             cache_ttl,
             bring_back,
+            harness_agent,
+            settings,
             &env::environment().vars,
         )?;
         // The project a session belongs to is the one that is open, which
@@ -2028,6 +2038,8 @@ impl Core {
         compact_at: Option<u64>,
         cache_ttl: Option<&str>,
         bring_back: bool,
+        harness_agent: Option<&str>,
+        settings: &crate::integrated::AgentValues,
         vars: &HashMap<String, String>,
     ) -> Result<Prepared, String> {
         let adapter = self
@@ -2064,6 +2076,7 @@ impl Core {
         // moves, so none is made or given for it.
         let config_dir = adapter.describe().account_dir(config_dir);
         let model = model.filter(|model| !model.trim().is_empty());
+        let runs_as = self.runs_as(adapter, project, config_dir, harness_agent, vars)?;
         let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
             project,
@@ -2075,6 +2088,7 @@ impl Core {
             profile,
             afresh: resumed && afresh,
             wrap_up_at: None,
+            agent: runs_as.as_deref(),
         })?;
         let expanded =
             config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
@@ -2136,6 +2150,7 @@ impl Core {
                 configured: configured.as_deref(),
                 write: write.as_mut().map(|write| write as &mut adapter::WriteFile),
                 env: Some((project, vars)),
+                settings,
             },
         )?;
         let through_cmd = adapter
@@ -2222,6 +2237,8 @@ impl Core {
     /// settings that cannot be read refuse the start. With `joining`, the session is
     /// recorded in the run the session that asked for it is in, as one of
     /// the team's agents; one the team does not have is not started.
+    /// `harness_agent` is the harness's own agent the session runs as, as
+    /// [`Core::runs_as`] takes it, on every later start of the run too.
     #[allow(clippy::too_many_arguments)]
     pub fn integrated_start(
         &self,
@@ -2252,7 +2269,10 @@ impl Core {
         wrap_up_at: Option<u64>,
         account: Option<crate::account::Dirs>,
         fork: Option<Forking>,
+        harness_agent: Option<&str>,
+        agent_settings: crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Started, String> {
+        crate::integrated::agent_values_ok(&agent_settings)?;
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
             agent: agent.to_string(),
@@ -2263,6 +2283,7 @@ impl Core {
             model: model.map(str::to_string),
             mode: mode.map(str::to_string),
             effort: effort.map(str::to_string),
+            agent_settings,
             config_dir: config_dir.map(str::to_string),
             account,
             profile: profile.map(str::to_string),
@@ -2290,6 +2311,10 @@ impl Core {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            harness_agent: harness_agent
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string),
         };
         match fork {
             Some(Forking::From(from)) => return self.start_fork(run, &from),
@@ -2332,6 +2357,33 @@ impl Core {
             .map(|(id, _)| id.clone())
             .collect();
         ids.iter().any(|id| self.integrated.running(id))
+    }
+
+    /// The name the harness takes for its own agent `name`, for a session
+    /// in `project` under the account whose directory is `config_dir`, or
+    /// None where none is asked: the harness's agents say whether it runs
+    /// as itself there, and a start that asks for one that does not is
+    /// refused with why.
+    fn runs_as(
+        &self,
+        adapter: &dyn adapter::Harness,
+        project: &Path,
+        config_dir: Option<&str>,
+        name: Option<&str>,
+        vars: &HashMap<String, String>,
+    ) -> Result<Option<String>, String> {
+        let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
+            return Ok(None);
+        };
+        let product = &adapter.describe().product;
+        let (Some(home), Some(agents)) = (self.home.as_deref(), adapter.agents()) else {
+            return Err(format!("{product} runs none of its agents as itself"));
+        };
+        let dir = account::harness_dir(adapter.describe(), home, config_dir, vars);
+        agents
+            .runs(home, project, &dir, name)
+            .map(Some)
+            .map_err(|why| format!("{name} was not started: {why}"))
     }
 
     /// Whether a session starts reading only: as `said`, else as the member
@@ -2393,10 +2445,12 @@ impl Core {
         run.project = parent.project.clone();
         run.cwd = parent.cwd.clone();
         run.config_dir = parent.config_dir.clone();
+        run.harness_agent = parent.harness_agent.clone();
         run.session = None;
         run.model = settings.model.or(run.model);
         run.mode = settings.mode.or(run.mode);
         run.effort = settings.effort.or(run.effort);
+        run.agent_settings = settings.agent;
         run.reads_only = run.reads_only || settings.reads_only;
         run.team = None;
         run.joining = None;
@@ -2630,6 +2684,13 @@ impl Core {
             .clone()
             .or_else(|| adapter.takes_id().then(new_session_id));
         let model = model.filter(|model| !model.trim().is_empty());
+        let runs_as = self.runs_as(
+            adapter,
+            project,
+            config_dir,
+            run.harness_agent.as_deref(),
+            &environment.vars,
+        )?;
         let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
             project,
@@ -2641,6 +2702,7 @@ impl Core {
             profile: run.profile.as_deref(),
             afresh: resume && afresh,
             wrap_up_at: run.wrap_up_at,
+            agent: runs_as.as_deref(),
         })?;
         // An agent whose hooks keep a team's holds only in a terminal is
         // not started in a team's run as a conversation: not as a lead with
@@ -2765,6 +2827,7 @@ impl Core {
             reads_only: run.reads_only,
             home: self.home.as_deref(),
             start: &start,
+            agent: &run.agent_settings,
         };
         let (starting, ending) = (self.plugins.clone(), self.plugins.clone());
         let (folder, starter) = (project.to_string_lossy().to_string(), run.starter.clone());
@@ -3472,8 +3535,9 @@ impl Core {
         crate::integrated::reply(&self.integrated, id, request, answers)
     }
 
-    /// Switches the session's model, mode or effort, or whether it reads
-    /// only, each that is given. Answers with what the session now runs on.
+    /// Switches the session's model, mode or effort, whether it reads only,
+    /// or the agent's own settings, each that is given. Answers with what
+    /// the session now runs on.
     pub fn integrated_configure(
         &self,
         id: &str,
@@ -3481,8 +3545,9 @@ impl Core {
         mode: Option<&str>,
         effort: Option<&str>,
         reads_only: Option<bool>,
+        agent: &crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Settings, String> {
-        crate::integrated::configure(&self.integrated, id, model, mode, effort, reads_only)
+        crate::integrated::configure(&self.integrated, id, model, mode, effort, reads_only, agent)
     }
 
     /// What a window that comes to an integrated session late reads to
@@ -3589,6 +3654,46 @@ impl Core {
             return Ok(None);
         };
         records.history(&ctx, project, cwd, session).map(Some)
+    }
+
+    /// The history [`Core::integrated_history`] reads, with its images
+    /// apart: none of their data, and a ref for each that
+    /// [`Core::history_images`] reads it by.
+    pub fn integrated_history_apart(
+        &self,
+        agent: &str,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        config_dir: Option<&str>,
+    ) -> Result<Option<crate::integrated::History>, String> {
+        let Some((records, mut ctx)) = self.records(agent, config_dir) else {
+            return Ok(None);
+        };
+        ctx.images_apart = true;
+        let mut history = records.history(&ctx, project, cwd, session)?;
+        history.images_apart();
+        Ok(Some(history))
+    }
+
+    /// The images of a conversation's history that the refs of the same
+    /// history read with its images apart name, in their order, each with
+    /// its data; None for one its records no longer hold. They are read in
+    /// one go, wherever the conversation is held and however much of it a
+    /// history holds.
+    pub fn history_images(
+        &self,
+        agent: &str,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        config_dir: Option<&str>,
+        refs: &[String],
+    ) -> Result<Vec<Option<crate::integrated::Image>>, String> {
+        let Some((records, ctx)) = self.records(agent, config_dir) else {
+            return Err(format!("the history of {agent} is not read here"));
+        };
+        records.images(&ctx, project, cwd, session, refs)
     }
 
     /// A harness's records and what they are read with under the account
@@ -3810,6 +3915,7 @@ impl Core {
             model: settings.model.clone().or_else(|| run.model.clone()),
             mode: settings.mode.clone(),
             effort: settings.effort.clone().or_else(|| run.effort.clone()),
+            agent_settings: settings.agent.clone(),
             reads_only: settings.reads_only,
             undo: None,
             // A run begins on the lead's start only, so a run the user
@@ -4756,9 +4862,13 @@ impl Core {
 
     /// The worktrees the workbench has made for the project, each saying
     /// whether it holds work the project does not and whether anything in
-    /// it is uncommitted.
-    pub fn worktrees(&self, project: &Path) -> Result<Vec<git::Worktree>, String> {
-        git::worktrees(project)
+    /// it is uncommitted: those of `names`, or all of them without.
+    pub fn worktrees(
+        &self,
+        project: &Path,
+        names: Option<&[String]>,
+    ) -> Result<Vec<git::Worktree>, String> {
+        git::worktrees(project, names)
     }
 
     /// Takes one of those worktrees away, and its branch with it. Refuses
@@ -4890,6 +5000,8 @@ fn start_mode(
 /// The user's home: the one Chord names to its daemon where the agent it
 /// runs under has another, else the process's own.
 pub fn home_directory() -> Option<PathBuf> {
+    #[cfg(test)]
+    crate::scratch::isolate();
     std::env::var_os(crate::adapter::USER_HOME_VAR)
         .filter(|home| Path::new(home).is_absolute())
         .or_else(|| std::env::var_os("HOME"))
@@ -5187,6 +5299,7 @@ pub(crate) mod tests {
                     profile: None,
                     afresh: false,
                     wrap_up_at: None,
+                    agent: None,
                 })
                 .unwrap(),
             None => adapter::Start::empty(),
@@ -5633,7 +5746,8 @@ pub(crate) mod tests {
     }
 
     /// A Claude Code conversation is not missing where the account's
-    /// projects folder is not there or cannot be read: it is resumed whole.
+    /// directory is not there, holds nothing of Claude Code's, or has a
+    /// projects folder that cannot be read: it is resumed whole.
     #[test]
     fn a_claude_code_conversation_is_not_missing_where_its_folder_cannot_be_read() {
         let home = Scratch::new("api-claude-unread");
@@ -5653,10 +5767,22 @@ pub(crate) mod tests {
         let absent = judge(&core);
         assert!(!absent.missing);
         assert!(!absent.goes_on);
+        // An empty directory, as a disk that is not mounted leaves, and one
+        // that is something else's.
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        assert!(!judge(&core).missing);
+        std::fs::write(claude.join("notes.txt"), "").unwrap();
+        assert!(!judge(&core).missing);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let projects = home.path().join(".claude").join("projects");
+            let projects = claude.join("projects");
+            // A folder kept on a disk that is not mounted, reached by a link.
+            std::fs::create_dir_all(claude.join("sessions")).unwrap();
+            std::os::unix::fs::symlink(home.path().join("unmounted"), &projects).unwrap();
+            assert!(!judge(&core).missing);
+            std::fs::remove_file(&projects).unwrap();
             std::fs::create_dir_all(&projects).unwrap();
             std::fs::set_permissions(&projects, std::fs::Permissions::from_mode(0o000)).unwrap();
             let readable = std::fs::read_dir(&projects).is_ok();
@@ -5665,6 +5791,70 @@ pub(crate) mod tests {
             if !readable {
                 assert!(!unread.missing);
             }
+        }
+    }
+
+    /// A Claude Code conversation is missing where Claude Code has run in
+    /// the account's directory and made no projects folder, as a run that
+    /// was never signed in leaves it, for an account of the user's own as
+    /// for Claude Code's own directory.
+    #[test]
+    fn a_claude_code_conversation_is_missing_where_claude_code_ran_and_wrote_none() {
+        let home = Scratch::new("api-claude-signed-out");
+        let core = core_at(&home);
+        let own = home.path().join(".claude");
+        std::fs::create_dir_all(own.join("sessions")).unwrap();
+        let work = home.path().join(".claude-work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(".claude.json"), "{}").unwrap();
+        let long = Path::new("/p").join("a".repeat(250));
+        for dir in [None, work.to_str()] {
+            for project in [home.path(), &long] {
+                let judged = core
+                    .taken_up(
+                        "claude-code",
+                        project,
+                        None,
+                        "signed-out",
+                        dir,
+                        "token",
+                        false,
+                    )
+                    .unwrap();
+                assert!(judged.missing);
+                assert!(!judged.goes_on);
+                assert_eq!(judged.briefing, None);
+            }
+        }
+    }
+
+    /// A Codex thread is missing where Codex has run and made neither a
+    /// thread nor a sessions folder, as a run that was never signed in
+    /// leaves it.
+    #[test]
+    fn a_codex_thread_is_missing_where_codex_ran_and_wrote_none() {
+        let home = Scratch::new("api-codex-signed-out");
+        let (codex, _) = codex_account(
+            &home,
+            Some("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL);"),
+        );
+        let sessions = codex.join("sessions");
+        if sessions.exists() {
+            std::fs::remove_dir_all(&sessions).unwrap();
+        }
+        assert!(judged_missing(
+            &core_at(&home),
+            "signed-out",
+            codex.to_str()
+        ));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.path().join("unmounted"), &sessions).unwrap();
+            assert!(!judged_missing(
+                &core_at(&home),
+                "signed-out",
+                codex.to_str()
+            ));
         }
     }
 
@@ -6067,6 +6257,8 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                None,
+                Default::default(),
             )
             .err()
             .unwrap();
@@ -6127,6 +6319,8 @@ pub(crate) mod tests {
                     None,
                     None,
                     false,
+                    None,
+                    &crate::integrated::NO_AGENT_SETTINGS,
                     &vars,
                 )
                 .unwrap();
@@ -6231,6 +6425,7 @@ pub(crate) mod tests {
             compacts_as_set: false,
         };
         let run = Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: home.to_path_buf(),
             cwd: None,
@@ -6261,6 +6456,7 @@ pub(crate) mod tests {
             compaction: Some(compaction),
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         core.runs.lock().unwrap().insert(started.id.clone(), run);
         let snapshot = core.integrated_snapshot(&started.id).unwrap();
@@ -6309,6 +6505,8 @@ pub(crate) mod tests {
                     None,
                     cache_ttl,
                     false,
+                    None,
+                    &crate::integrated::NO_AGENT_SETTINGS,
                     &vars,
                 )
                 .unwrap()
@@ -6386,6 +6584,8 @@ pub(crate) mod tests {
             None,
             false,
             None,
+            None,
+            &crate::integrated::NO_AGENT_SETTINGS,
             80,
             24,
             |_| Box::new(|_: &[u8]| true),
@@ -6488,6 +6688,137 @@ pub(crate) mod tests {
         assert!(!held());
     }
 
+    /// A Claude Code transcript of turns whose user messages carry the
+    /// images given, each answered, for the image tests below.
+    fn transcript_with_images(path: &Path, turns: &[Vec<String>]) {
+        let mut lines = Vec::new();
+        for (at, images) in turns.iter().enumerate() {
+            let parent = if at == 0 {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(format!("a-{}", at - 1))
+            };
+            let mut content =
+                vec![serde_json::json!({"type": "text", "text": format!("look {at}")})];
+            content.extend(images.iter().map(|data| {
+                serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}})
+            }));
+            lines.push(serde_json::json!({
+                "type": "user", "uuid": format!("u-{at}"), "parentUuid": parent,
+                "timestamp": "2026-03-04T10:00:00Z",
+                "message": {"role": "user", "content": content},
+            }));
+            lines.push(serde_json::json!({
+                "type": "assistant", "uuid": format!("a-{at}"), "parentUuid": format!("u-{at}"),
+                "timestamp": "2026-03-04T10:00:01Z",
+                "message": {"id": format!("a-{at}"), "model": "m", "content": [{"type": "text", "text": "Seen."}], "stop_reason": "end_turn"},
+            }));
+        }
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// The refs of the images of a history read with its images apart, in
+    /// its order.
+    fn image_refs(history: &crate::integrated::History) -> Vec<String> {
+        history
+            .items
+            .iter()
+            .flat_map(|said| match &said.event {
+                crate::integrated::Event::Message { images, .. } => images.clone(),
+                _ => vec![],
+            })
+            .filter_map(|image| image.at)
+            .collect()
+    }
+
+    /// The images of a conversation that went back are read by their refs
+    /// wherever it is held: a message gone back to before, put back in the
+    /// composer, goes again with its images.
+    #[test]
+    fn images_are_read_by_ref_wherever_the_conversation_is_held() {
+        let home = Scratch::new("api-held-images");
+        let claude = home.join(".claude-work");
+        let folder = Path::new("/projects/demo");
+        let dir = crate::claude_records::directory_for(&claude, folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = ("Zmlyc3Q=".to_string(), "c2Vjb25k".to_string());
+        transcript_with_images(
+            &dir.join("s1.jsonl"),
+            &[vec![first.clone()], vec![second.clone(), String::new()]],
+        );
+        let core = core_at(&home);
+        let config = claude.to_string_lossy().to_string();
+        let history = core
+            .integrated_history_apart("claude-code", folder, None, "s1", Some(&config))
+            .unwrap()
+            .unwrap();
+        // An image with no data has no ref, and stays one no longer there.
+        let refs = image_refs(&history);
+        assert_eq!(refs, ["u-0/0", "u-1/0"]);
+        core.held.hold("s1", "a-0", "a-1");
+        let read = core
+            .history_images("claude-code", folder, None, "s1", Some(&config), &refs)
+            .unwrap();
+        let data: Vec<Option<String>> = read
+            .into_iter()
+            .map(|image| image.map(|image| image.data))
+            .collect();
+        assert_eq!(data, [Some(first), Some(second)]);
+        let empty = core
+            .history_images(
+                "claude-code",
+                folder,
+                None,
+                "s1",
+                Some(&config),
+                &["u-1/1".to_string()],
+            )
+            .unwrap();
+        assert_eq!(empty, [None]);
+    }
+
+    /// Every ref of a history read with its images apart reads, however
+    /// much of the conversation a history read with its images inside
+    /// would leave out for the room they take.
+    #[test]
+    fn every_ref_a_history_gives_reads_however_much_its_images_take() {
+        let home = Scratch::new("api-images-kept");
+        let claude = home.join(".claude-work");
+        let folder = Path::new("/projects/demo");
+        let dir = crate::claude_records::directory_for(&claude, folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = |at: u8| {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(vec![at; 12 * 1024])
+        };
+        let turns: Vec<Vec<String>> = (0..10).map(|at| vec![picture(at)]).collect();
+        transcript_with_images(&dir.join("s1.jsonl"), &turns);
+        let core = core_at(&home);
+        let config = claude.to_string_lossy().to_string();
+        let whole = core
+            .integrated_history("claude-code", folder, None, "s1", Some(&config))
+            .unwrap()
+            .unwrap();
+        assert!(whole.cut, "the images inside leave the first turns out");
+        let history = core
+            .integrated_history_apart("claude-code", folder, None, "s1", Some(&config))
+            .unwrap()
+            .unwrap();
+        let refs = image_refs(&history);
+        assert_eq!(refs.len(), 10);
+        let read = core
+            .history_images("claude-code", folder, None, "s1", Some(&config), &refs)
+            .unwrap();
+        // Whether each reads as the image its turn sent.
+        let same: Vec<bool> = read
+            .iter()
+            .zip(&turns)
+            .map(|(image, sent)| image.as_ref().map(|image| &image.data) == sent.first())
+            .collect();
+        assert_eq!(same, [true; 10]);
+    }
+
     /// A Claude Code conversation forks from the entry before a message, as
     /// it goes back to, and from its end where it is held at a point it
     /// went back to, from that point.
@@ -6579,6 +6910,8 @@ pub(crate) mod tests {
                 None,
                 None,
                 bring_back,
+                None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|_| ())
@@ -6601,6 +6934,132 @@ pub(crate) mod tests {
         assert_eq!(resume("claude-code", Some(session), true), Ok(()));
         assert!(!held());
         assert_eq!(resume("claude-code", Some(session), false), Ok(()));
+    }
+
+    /// A session asked to run as one of the user's own Antigravity CLI
+    /// agents is started with `--agent` and the name the CLI reads. One a
+    /// project's agent stands for, one there is none of, and one asked of a
+    /// harness that runs no agent as itself are refused before anything is
+    /// started.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_runs_as_the_user_s_own_antigravity_agent_and_no_project_s() {
+        let home = Scratch::new("api-agy-agent");
+        let folder = home.join("demo");
+        let bin = home.join("bin");
+        for dir in [&folder, &bin] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for agent in ["agy", "codex"] {
+            crate::executable::write(bin.join(agent), b"#!/bin/sh\n").unwrap();
+        }
+        let own = home.join(".gemini").join("config").join("agents");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("reviewer.md"),
+            "---\nname: Reviewer\ndescription: Reviews.\nmcpServers:\n  github:\n    command: gh-mcp\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            own.join("tester.md"),
+            "---\nname: Tester\ndescription: Tests.\n---\n",
+        )
+        .unwrap();
+        let project_s = folder.join(".agents").join("agents");
+        std::fs::create_dir_all(&project_s).unwrap();
+        std::fs::write(
+            project_s.join("tester.md"),
+            "---\nname: Tester\ndescription: Tests here.\n---\n",
+        )
+        .unwrap();
+        let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
+        let core = core_at(&home);
+        let start_at = |agent: &str,
+                        harness_agent: Option<&str>,
+                        cwd: Option<&Path>,
+                        account: Option<&str>| {
+            core.prepare(
+                agent,
+                &folder,
+                cwd,
+                None,
+                Some("token-1"),
+                None,
+                None,
+                None,
+                None,
+                account,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                false,
+                harness_agent,
+                &crate::integrated::NO_AGENT_SETTINGS,
+                &vars,
+            )
+            .map(|prepared| {
+                prepared
+                    .command
+                    .get_argv()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .filter(|arg| arg.starts_with("--agent"))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let start = |agent, name| start_at(agent, name, None, None);
+        assert_eq!(
+            start("antigravity", Some("reviewer")),
+            Ok(vec!["--agent=Reviewer".to_string()])
+        );
+        assert_eq!(start("antigravity", None), Ok(vec![]));
+        let project_s = start("antigravity", Some("Tester")).unwrap_err();
+        assert!(
+            project_s.contains("an agent of the project's"),
+            "{project_s}"
+        );
+        let none = start("antigravity", Some("Planner")).unwrap_err();
+        assert!(
+            none.contains("no agent of your own called Planner"),
+            "{none}"
+        );
+        let nested = folder.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let nested_agents = nested.join("_agent/agents");
+        std::fs::create_dir_all(&nested_agents).unwrap();
+        std::fs::write(
+            nested_agents.join("reviewer.md"),
+            "---\nname: Reviewer\n---\n",
+        )
+        .unwrap();
+        assert!(start_at("antigravity", Some("Reviewer"), Some(&nested), None).is_err());
+        assert!(start("antigravity", Some("Reviewer")).is_ok());
+        #[cfg(target_os = "macos")]
+        {
+            let account = home.join("work-home");
+            let agents = account.join(".gemini/config/agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            std::fs::write(
+                agents.join("work.md"),
+                "---\nname: Work\ndescription: Work.\n---\n",
+            )
+            .unwrap();
+            let at = account.to_str();
+            assert_eq!(
+                start_at("antigravity", Some("Work"), None, at),
+                Ok(vec!["--agent=Work".into()])
+            );
+            assert!(start_at("antigravity", Some("Reviewer"), None, at).is_err());
+            assert!(start("antigravity", Some("Work")).is_err());
+        }
+        let codex = start("codex", Some("Reviewer")).unwrap_err();
+        assert!(
+            codex.contains("runs none of its agents as itself"),
+            "{codex}"
+        );
     }
 
     /// A Codex session is given the settings of the profile it names, only
@@ -6644,6 +7103,8 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|prepared| {
@@ -6699,6 +7160,8 @@ pub(crate) mod tests {
                     None,
                     None,
                     None,
+                    None,
+                    Default::default(),
                 )
                 .unwrap_err();
             assert!(
@@ -6732,6 +7195,7 @@ pub(crate) mod tests {
         .unwrap();
         let core = core_at(&home);
         let run = Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: folder.to_path_buf(),
             cwd: None,
@@ -6762,6 +7226,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         let again = |session: Option<&str>, at: Option<&str>| Again {
             session: session.map(str::to_string),
@@ -6806,6 +7271,7 @@ pub(crate) mod tests {
             ..core_at(&home)
         };
         let again = |token: &str, team: &str| Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: folder.path().to_path_buf(),
             cwd: None,
@@ -6836,6 +7302,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         let told = |run: &mut Run| {
             core.tell_lead(run).unwrap();
@@ -6935,6 +7402,7 @@ pub(crate) mod tests {
             ..core_at(home.path())
         };
         let resumed = |team: &str| Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: dir.path().to_path_buf(),
             cwd: None,
@@ -6965,6 +7433,7 @@ pub(crate) mod tests {
             account: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         crate::run::plan(home.path(), "lead", "Fix it.", &[]).unwrap();
         // Work the session did as an agent, one commit and one file not
@@ -7081,6 +7550,7 @@ pub(crate) mod tests {
             ..core_at(&home)
         };
         let run = |token: &str, team: Option<&str>, joining: Option<crate::run::Joining>| Run {
+            harness_agent: None,
             agent: "claude-code".into(),
             project: folder.path().to_path_buf(),
             cwd: None,
@@ -7111,6 +7581,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         // The window reads the teams a start finds.
         let names: Vec<String> = core
@@ -7307,6 +7778,7 @@ pub(crate) mod tests {
             ..core_at(&home)
         };
         let make = |harness: &str, team: &str, model: Option<&str>| Run {
+            harness_agent: None,
             agent: harness.into(),
             project: folder.to_path_buf(),
             cwd: None,
@@ -7337,6 +7809,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
 
         // Picks the first usable model for claude-code (skipping codex),
@@ -7488,6 +7961,8 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                None,
+                Default::default(),
             );
             // Refused before the folder is asked about, since trusting it
             // would not let the session start.
@@ -7539,6 +8014,8 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                None,
+                Default::default(),
             )
             .err()
         };
@@ -8208,6 +8685,7 @@ pub(crate) mod tests {
                 reads_only: false,
                 text: "You do it.".into(),
                 path: dir.join("agent"),
+                runs_as_itself: false,
             }]
         }
     }
@@ -8497,6 +8975,7 @@ pub(crate) mod tests {
         .unwrap();
         crate::integrated::tests::ready(&core.integrated, &started.id, "s-1");
         let run = |agent: &str| Run {
+            harness_agent: None,
             agent: agent.into(),
             project: PathBuf::from("/p/a"),
             cwd: None,
@@ -8527,6 +9006,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
 
         core.runs
@@ -8611,12 +9091,15 @@ pub(crate) mod tests {
                     run: started.id.clone(),
                     message: message.map(str::to_string),
                 })),
+                None,
+                Default::default(),
             )
         };
         // Not ready yet, so not at rest.
         assert!(fork(None).is_err());
         crate::integrated::tests::ready(&core.integrated, &started.id, "s-1");
         let run = Run {
+            harness_agent: None,
             agent: "fixed".into(),
             project: PathBuf::from("/p/a"),
             cwd: None,
@@ -8647,6 +9130,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         };
         core.runs.lock().unwrap().insert(started.id.clone(), run);
         assert_eq!(fork(None).unwrap_err(), "Fixed cannot fork a conversation");
@@ -8742,6 +9226,8 @@ pub(crate) mod tests {
                 None,
                 None,
                 fork,
+                None,
+                Default::default(),
             )
         };
         let parent = start(None).unwrap();
@@ -9058,6 +9544,8 @@ pub(crate) mod tests {
                 None,
                 None,
                 Some(Forking::Again(unsaid)),
+                None,
+                Default::default(),
             );
             readies.join().unwrap();
             started.unwrap()
@@ -9352,6 +9840,8 @@ pub(crate) mod tests {
                         every.then_some(300_000),
                         every.then_some("1h"),
                         false,
+                        None,
+                        &crate::integrated::NO_AGENT_SETTINGS,
                         &vars,
                     );
                     let start = if session.is_some() { "resume" } else { "start" };
@@ -9716,6 +10206,8 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
+                None,
+                Default::default(),
             );
             assert_eq!(started.err().as_deref(), Some("recorded"), "{agent}");
         }
@@ -9906,6 +10398,8 @@ pub(crate) mod tests {
                 Some(300_000),
                 Some("1h"),
                 false,
+                None,
+                &crate::integrated::NO_AGENT_SETTINGS,
                 &vars,
             )
             .map(|prepared| {
@@ -10112,6 +10606,8 @@ pub(crate) mod tests {
                         None,
                         None,
                         false,
+                        None,
+                        &crate::integrated::NO_AGENT_SETTINGS,
                         &vars,
                     )
                     .unwrap();
@@ -10253,8 +10749,26 @@ pub(crate) mod tests {
         );
         let prepared = core
             .prepare(
-                "third", &project, None, None, None, None, None, None, None, given, None, None,
-                false, false, None, None, false, &vars,
+                "third",
+                &project,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                given,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                false,
+                None,
+                &crate::integrated::NO_AGENT_SETTINGS,
+                &vars,
             )
             .unwrap();
         let named: Vec<(String, String)> = prepared
@@ -12774,6 +13288,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn run_of(agent: &str) -> Run {
         Run {
+            harness_agent: None,
             agent: agent.into(),
             project: PathBuf::new(),
             cwd: None,
@@ -12804,6 +13319,7 @@ pub(crate) mod tests {
             compaction: None,
             fork: None,
             unsaid_fork: None,
+            agent_settings: Default::default(),
         }
     }
 

@@ -5,7 +5,7 @@
   import { elsewhere } from "$lib/computers.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { askRestart, awayFoot, blockedFoot, composerOff, machineName } from "$lib/reconnect.svelte";
-  import { openSignInTerminal } from "$lib/signInTerminal.svelte";
+  import { openSignInTerminal, signInCommandOf } from "$lib/signInTerminal.svelte";
   import {
     aloneOn,
     linkFor,
@@ -523,10 +523,7 @@
   });
 
   /** How the user signs in, for an account of their own. */
-  let signInCommand = $derived.by(() => {
-    const dir = dirFor(session.account, session.agent);
-    return dir === undefined ? profile.signIn : `${profile.configVar}=${dir} ${profile.signIn}`;
-  });
+  let signInCommand = $derived(signInCommandOf(session));
 
   /** The account a sign-in is for, where it is one of the user's own with
       a directory for the agent: the agents' own needs no name. */
@@ -535,7 +532,7 @@
   /** The machine a session on another one runs on, by its name. */
   let remote = $derived.by(() => {
     const host = hostOf(session.project);
-    return host === null ? null : host.slice(host.indexOf("@") + 1);
+    return host === null ? null : machineName(host);
   });
 
   /** The sign-in command was copied a moment ago. */
@@ -635,13 +632,20 @@
         {#if remote !== null}
           <span class="badge"><Icon name="lock" size={16} /></span>
           <h2 id="gate-{session.key}">{agent} is not signed in on {remote}{#if account !== null}<span class="acct" data-testid="login-account">{account}</span>{/if}</h2>
-          <p>Its browser sign-in would open on {remote}. Run this in a terminal there:</p>
-          {@render command()}
+          <p>
+            Open a terminal there to run its sign-in on {remote}, and follow what it prints. The session starts again
+            once you close the terminal.
+          </p>
           <div class="buttons">
-            <button class="primary" tabindex="0" disabled={link.busy} onclick={() => startAgain(session.key)} data-testid="login-retry"
+            <button class="primary" tabindex="0" onclick={() => openSignInTerminal(session.key)} data-testid="login-terminal"
+              >Open a terminal there</button
+            >
+            <button tabindex="0" disabled={link.busy} onclick={() => startAgain(session.key)} data-testid="login-retry"
               >Try again</button
             >
           </div>
+          <p class="itself">Or run it in a terminal of your own on {remote}:</p>
+          {@render command()}
         {:else if !profile.login}
           <span class="badge"><Icon name="lock" size={16} /></span>
           <h2 id="gate-{session.key}">{agent} is not signed in</h2>

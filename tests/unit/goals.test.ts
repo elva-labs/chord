@@ -31,7 +31,7 @@ vi.mock("$lib/core", () => ({
 const goals = await import("$lib/goals.svelte");
 
 const PROJECT = "/home/ada/dev/demo";
-const REMOTE = "ssh://lab/home/ada/dev/demo";
+const REMOTE = "chord://lab/home/ada/dev/demo";
 
 function goal(more: Partial<SessionGoal> = {}): SessionGoal {
   return {
@@ -74,7 +74,7 @@ describe("the goals of a session store", () => {
 
   it("keeps each machine's goals apart", () => {
     goals.takeStoredGoals(null, { c1: goal() });
-    goals.takeStoredGoals("lab", { c1: goal({ objective: "Elsewhere" }) });
+    goals.takeStoredGoals("chord://lab", { c1: goal({ objective: "Elsewhere" }) });
     goals.takeStoredGoals(null, {});
     expect(goals.goalOf(PROJECT, "c1")).toBeNull();
     expect(goals.goalOf(REMOTE, "c1")?.objective).toBe("Elsewhere");

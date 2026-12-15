@@ -57,6 +57,7 @@ import {
   agentByTitle,
   agentEfforts,
   agentFacts,
+  agentOn,
   agentProblem,
   agents,
   agentsSettings,
@@ -323,6 +324,32 @@ describe("the installed agents", () => {
     const mapper = agentByKey("elsewhere:mapper", "/work")!;
     expect(mapper.model).toEqual({ harness: "codex", model: "gpt-6" });
     expect(mapper.harness).toBe("codex");
+  });
+
+  it("run as themselves where the core says so, setting nothing of their own on a session and telling it nothing", async () => {
+    installed = [
+      {
+        source: "antigravity",
+        harness: "antigravity",
+        name: "Fixer",
+        description: "Fixes bugs.",
+        model: "gemini-4-neon",
+        effort: "high",
+        readsOnly: false,
+        text: "You fix them.",
+        path: "/home/.gemini/config/agents/fixer.md",
+        runsAsItself: true,
+      },
+    ];
+    await loadInstalled("/work");
+    const fixer = agentByKey("antigravity:Fixer", "/work")!;
+    expect(fixer).toMatchObject({ runsAs: "Fixer", model: null, effort: null, readsOnly: false });
+    expect(fixer.ownModel).toEqual({ harness: "antigravity", model: "gemini-4-neon" });
+    expect(agentFacts(fixer)).toEqual(["gemini-4-neon", "Runs as itself in Antigravity CLI"]);
+    expect(agentOn(fixer, "antigravity").runsAs).toBe("Fixer");
+    const elsewhere = agentOn(fixer, "claude-code");
+    expect(elsewhere.runsAs).toBeUndefined();
+    expect(elsewhere.text).toBe("You fix them.");
   });
 
   it("are read under the harnesses' own login where the project has no account", async () => {

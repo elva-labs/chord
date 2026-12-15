@@ -6,8 +6,8 @@ you talk to it the way you talk to any agent. Every session has a set of
 tools for the sessions around it: it can see the open projects, start a
 session in one of them with a prompt, send a running session a line, wait
 until one of them stops or asks for something, read what one has on
-screen, and stop them. So any session becomes an orchestrator by being
-asked to start others.
+screen, take one's work into a worktree of its own, and stop them. So any
+session becomes an orchestrator by being asked to start others.
 
 To have a session direct the work rather than do it, start it under a
 workflow: with agents and teams off, a new session in a project that follows
@@ -59,7 +59,7 @@ describe.
 
 ## The tools
 
-The seven tools reach Chord through the same tool server the app's
+The eight tools reach Chord through the same tool server the app's
 own tools use. A session that follows a workflow has them whatever the
 projects were told about live updates: it is pointed at the server when it
 starts where its project's configuration does not point at it already. Any
@@ -312,6 +312,60 @@ session started runs under its starter's when both run Codex under the
 same account on the same machine, where the same file is found by the
 same name, and under none otherwise.
 
+### Taking a session's work
+
+`take` brings the work of a session the caller started into a new
+worktree of the caller's project, on the caller's machine, so the caller
+reviews it, commits, pushes and opens the pull request itself, as it does
+for its own work. The machine the session ran on needs no key or token for
+the remote, which is what a session in a project on another machine is
+spared. A call can name another open project to take the work into.
+
+The work is read where the session's checkout is, at the moment of the
+call: its commits that no remote has, and its uncommitted changes, staged
+or not, new files among them. They are read into one git bundle the way a
+work snapshot for continuing a session elsewhere is, and the same files
+stay out of it: files git ignores, files that look like secrets such as
+`.env` files and keys, files over 10 MB, absolute links, nested
+repositories and files that cannot be read. Untracked files are dropped,
+the largest first, to keep the bundle within 64 MB compressed, and work
+whose commits and changed tracked files alone come to more is refused. So
+is work with a commit no remote has that holds a file that looks like a
+secret, since a commit cannot be carried without it. Reading the checkout
+writes nothing to it. For a session in a project on another machine the
+bundle comes across that machine's connection in pieces. The session goes
+on running and is not moved. Work taken while it is still in a turn is the
+work as it stood then, and the answer says so, so it is best taken once the
+session has finished its turn. A session put away or closed can be taken
+from as well, since its checkout stays.
+
+In the caller's project the bundle's commits are added to the repository
+without moving any branch, and a worktree is made in the project's
+worktrees folder on a new branch named after the session with `-taken`
+after it, numbered when that name is in use, at the session's last commit,
+with no upstream. The session's commits come as they are. Its uncommitted
+changes are left out unless the call asks for them: `stage` lays them into
+the worktree staged, and `commit` makes them one more commit, under the
+caller's own git identity, with the message the call gives or one naming
+the session. Nothing is fetched or pushed, and the caller's own checkout
+and its branch stay as they are.
+
+The answer names the branch, the session's own branch, the worktree's
+path, the commits the caller's remote-tracking branches lack, oldest first,
+the files they change, what became of the uncommitted changes and which
+files were held back. `take` refuses, with why, a session the caller did
+not start, work from another repository than the caller's project, told by
+the identity of their remotes, a project with no remote to tell it by, a
+repository that lacks commits the work is built on, which a fetch from the
+remote brings, a session with nothing a remote lacks, and a session that
+worked in the project's own checkout or the caller's rather than a worktree
+of its own, whose work is already where the caller is. A session with
+uncommitted changes and no commits of its own is refused when the call
+leaves its uncommitted changes out, since the worktree would hold none of
+its work. A take that has not answered within ten minutes may still go on
+to make its worktree, so the caller looks for the branch before it takes
+again.
+
 ## When the work is over
 
 A session another session started is put away by Chord once its
@@ -396,7 +450,7 @@ stops, and its next start gives it a token.
 
 A call whose token names a session Chord is not running, one it
 never had or one that has stopped, cannot come from one of its sessions,
-and every one of the seven tools refuses it, with the reason, asking
+and every one of the eight tools refuses it, with the reason, asking
 nothing. A call that names an agent's id is refused the same way. The
 other tools never take either for that session's: show, diff, terminal,
 notify and present act as for an agent Chord did not start, the
@@ -558,8 +612,8 @@ two minutes after the first. A starter that has rested long enough for its
 prompt cache to lapse, an hour for Claude Code and Codex alike and
 four minutes for a Claude Code session another started, would read its conversation again at full price, so its wake waits until
 none of its sessions is at work, or twenty minutes after the first came to
-rest. While a wake is held so, the pointer text on the row's not heard yet
-mark says when it goes. A message from the user carries everything
+rest. While a wake is held so, the pointer text on the starter's line says
+when it goes. A message from the user carries everything
 unheard at once, and a wait answers as soon as a session it watches comes
 to rest, held by none of this. A session that came to rest unheard while
 a window watched stays so across a reload of the window, which then plans
@@ -581,8 +635,8 @@ hook. The keys that answer a permission prompt are the prompt's, not the
 line's, up to the moment the agent is seen at work again, and what the
 terminal answers on its own when the agent asks it something, its
 attributes, the cursor's place or its size, is no key at all. While keys
-of the user's hold a wake, the pointer text on the row's not heard yet
-mark says so. A turn the user cut short, with Escape or the stop button, leaves
+of the user's hold a wake, the pointer text on the starter's line says
+so. A turn the user cut short, with Escape or the stop button, leaves
 the starter unwoken until a turn of the user's has ended as the agent
 ended it. A turn of its own that an error ended, a usage limit among them,
 leaves it unwoken until its agent next ends a turn itself, since a wake
@@ -590,8 +644,8 @@ would meet the same error. A line typed or sent into it, by `send` or by a wake,
 unwoken until a turn of its agent's ends, and lines go into a terminal one
 at a time, each with its Enter, so a line `send` types and a wake never run
 into each other. A session in a terminal without hooks says nothing of how
-its turns end, and is never woken; the row and the next wait still say
-what it has not heard.
+its turns end, and is never woken; the pointer text on its line and the
+next wait still say what it has not heard.
 
 The message is Chord's, never the user's. An in-Chord starter is
 sent it as Chord's own message, which its thread shows on the left
@@ -625,13 +679,13 @@ coming to rest again, after more work, is news again. After five wakes with
 no turn between that Chord did not start, as when a session it
 started ends turns on its own, the starter is not woken again until such a
 turn begins, the user's or one a line from its own starter sets off; the
-row's not heard yet mark carries the rest, and its pointer text says why.
+pointer text on its line names the rest and says why.
 A session another started cannot start sessions of its own, so no two
 sessions can wake each other in turn, and an agent Chord did not
 start has nothing to be woken in. A rest that began before the window first saw the
 session, as after a reload, wakes no one, so a wake is never sent twice;
-the row still says the starter has not heard it, and the next wait tells
-it.
+the pointer text on the starter's line still says it has not heard it, and
+the next wait tells it.
 
 ## Following a workflow
 
@@ -1122,27 +1176,15 @@ and Open, which goes to it.
 
 A starter's second line says in words what the sessions it started are
 doing, each counted once, `2 running, 1 asking, 1 done`, unless its agent
-has left a line there. While the starter is idle and holds no wait, the
-line also says how many of them stopped, asked or ended since it last
-looked, `2 not heard yet` where the model stands, in the line's own colour
-with a small mark in the accent, and the line of each such session carries
-the same mark at its end, which a screen reader hears as not heard by the
-starter yet. The pointer resting on it names the starter, which sessions
-and how it hears of them: on its next wait, or with your next message
-where it gets the note. It is the starter's to read, not yours to answer,
-so it marks nothing unread, and it goes once the starter is told. Once Chord has woken the starter, the same place says what woke it, `woken by
-Fix the cache`, or `woken by 3 sessions` when there were more, quietly in
-the line's own colour, and the pointer resting on it says what each of
-them did. It stays through the turn the wake began and after it, and goes
-when you look at the starter once that turn is over, as the line a row was
-left does, or when a turn of yours begins. Short of room it gives way
-before the line beside it, down to "woken by" and the first letters of the
-name, and only then is the line cut; how many sessions woke it is never
-cut. Once Chord has stopped waking the starter, after five wakes
-in a row, the pointer text on its not heard yet mark says so. Short of
-room it gives way before anything else on the line: the words go, then
-the mark and the count, and what the sessions are doing stands, asking
-included. On a started session's line the mark is the first thing to go. A
+has left a line there. The pointer resting on the line also says what the
+starter has and has not heard of them. While it is idle and holds no wait,
+that is which of them stopped, asked or ended since it last looked, and how
+it hears of them: on its next wait, or with your next message where it gets
+the note. Once Chord has woken it, that is what each session it was woken
+for did, until you look at the starter once that turn is over or a turn of
+yours begins. Once Chord has stopped waking it, after five wakes in a row,
+that is said there too. All of it is the starter's to hear, not yours to
+answer, so the row itself says nothing of it and it marks nothing unread. A
 starter can be folded, from the chevron at the end of its second line or
 with Left on the keyboard, and Right lets them out again: folded, its second
 line says what they are doing whatever the agent left, with a small dot for

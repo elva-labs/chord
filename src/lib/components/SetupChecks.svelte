@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The core's checks in their two groups, the agents and source control,
+   * The core's checks in their two groups, the harnesses and source control,
    * as the welcome and the Setup tab show them. Before the first answer
    * every row says it is checking; while a later read runs, the last
    * answers stay in place, dimmed. With `needs`, as above the account's
@@ -9,7 +9,7 @@
    * `added`, as in the Setup tab, a third group lists the harness files in
    * `~/.chord/harnesses`, each with its switch and a Remove that asks in
    * the row first, and a harness one of them adds is listed there rather
-   * than among the agents.
+   * than among the built-in ones.
    */
   import { SvelteSet } from "svelte/reactivity";
   import { risen } from "$lib/blade";
@@ -236,6 +236,9 @@
             {row.say.before}{#if row.say.code}<code>{row.say.code}</code>{/if}{row.say.after ?? ""}
           </p>
         {/if}
+        {#if row.code}
+          <p class="say" data-testid="manifest-code">{@render spans(row.code)}</p>
+        {/if}
         <!-- The ask stands in for the commands while it is open. -->
         {#if !asking && row.commands.length > 0}
           <div class="cmds">
@@ -267,7 +270,7 @@
   {/if}
 {:else}
 <div class="group" style={risen(arrived[0] ?? 1)} data-testid="setup-agents">
-  <div class="label">Agents<span>One is needed</span></div>
+  <div class="label">Harnesses<span>One is needed</span></div>
   <div class="card">
     {#each shown.agents as row (row.id)}{@render line(row)}{/each}
   </div>

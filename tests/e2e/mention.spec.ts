@@ -313,6 +313,21 @@ test.describe("mentioning a file with @", () => {
     await expect(menu(page)).toBeHidden();
   });
 
+  test("keeps a mention in its place after an emoji", async ({ page }) => {
+    await openIntegrated(page);
+    await input(page).click();
+    await page.keyboard.type(":tada: see @store");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("now :rocket:");
+    await expect(input(page)).toHaveValue("🎉 see @src/cache/store.rs now 🚀");
+    await expect(page.getByTestId("composer-mention")).toHaveText("@src/cache/store.rs");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sent(page)).toBe("🎉 see `@src/cache/store.rs` now 🚀");
+    const message = page.getByTestId("user-message");
+    await expect(message.getByTestId("message-mention")).toHaveText("@src/cache/store.rs");
+    await expect(message).toContainText("🎉 see @src/cache/store.rs now 🚀");
+  });
+
   test("sends the path for the agent to read, and the message shows it as a link to the file", async ({ page }) => {
     await openIntegrated(page);
     await input(page).click();

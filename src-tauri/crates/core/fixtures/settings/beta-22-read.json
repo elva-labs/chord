@@ -1,0 +1,214 @@
+{
+  "appearance": "dark",
+  "look": "terminal",
+  "palette": "harbour",
+  "terminalFont": "jetbrains",
+  "interfaceFont": "plex",
+  "keys": {
+    "find": {
+      "first": {
+        "key": "k",
+        "shift": false,
+        "alt": false,
+        "ctrl": true
+      },
+      "then": {
+        "key": "f",
+        "shift": false,
+        "alt": false,
+        "modifier": true
+      }
+    },
+    "review": {
+      "key": "g",
+      "shift": true,
+      "alt": false
+    }
+  },
+  "hooks": {
+    "everywhere": false,
+    "overrides": {
+      "/home/ada/kites": false,
+      "/home/ada/looms": true
+    }
+  },
+  "accounts": {
+    "list": {
+      "Night shift": {
+        "directories": {
+          "claude-code": "~/.claude-night"
+        }
+      },
+      "Workshop": {
+        "directories": {
+          "claude-code": "~/.claude-workshop",
+          "codex": "~/.codex-workshop"
+        }
+      }
+    },
+    "everywhere": "Workshop",
+    "overrides": {
+      "/home/ada/kites": null,
+      "/home/ada/looms": "Night shift"
+    }
+  },
+  "workflows": {
+    "list": [
+      {
+        "name": "Two pairs of eyes",
+        "orchestrator": {
+          "agent": "claude-code",
+          "model": "opus"
+        },
+        "steps": [
+          {
+            "kind": "work",
+            "name": "Weave",
+            "models": [
+              {
+                "agent": "codex",
+                "model": "gpt-5.5"
+              }
+            ],
+            "parallel": 2
+          },
+          {
+            "kind": "review",
+            "name": "Inspect",
+            "models": [],
+            "reviewerApproves": true,
+            "orchestratorAgrees": false,
+            "backTo": "Weave",
+            "limit": 2
+          }
+        ],
+        "startOnly": false
+      }
+    ],
+    "default": "Two pairs of eyes",
+    "overrides": {
+      "/home/ada/kites": null,
+      "/home/ada/looms": "Two pairs of eyes"
+    }
+  },
+  "agents": [
+    {
+      "title": "Loom keeper",
+      "description": "Looks after the looms.\nKnows every thread.",
+      "model": {
+        "harness": "claude-code",
+        "model": "sonnet"
+      },
+      "effort": "high",
+      "readsOnly": false
+    },
+    {
+      "title": "Thread counter",
+      "description": "Counts threads.",
+      "model": null,
+      "effort": null,
+      "readsOnly": true
+    }
+  ],
+  "teams": [
+    {
+      "name": "Weavers",
+      "lead": {
+        "agent": "Thread counter",
+        "models": [
+          {
+            "harness": "claude-code",
+            "model": "opus"
+          }
+        ]
+      },
+      "build": "Loom keeper",
+      "members": [
+        {
+          "agent": "Loom keeper",
+          "models": [
+            {
+              "harness": "codex",
+              "model": "gpt-5.5"
+            }
+          ]
+        },
+        {
+          "agent": "Thread counter"
+        }
+      ],
+      "gates": [
+        {
+          "who": "Thread counter",
+          "when": "change",
+          "touches": [
+            "looms/**"
+          ],
+          "rounds": 2
+        }
+      ],
+      "rounds": 4
+    }
+  ],
+  "pastSessions": "month",
+  "integrated": [
+    "claude-code",
+    "codex"
+  ],
+  "inactiveAfter": "month",
+  "themes": {
+    "harbour": {
+      "label": "Harbour",
+      "light": {
+        "accent": "#1a6b7c"
+      },
+      "dark": {
+        "accent": "#7cc4d4"
+      },
+      "shape": {}
+    }
+  },
+  "backgrounds": {
+    "harbour": {
+      "dots": [
+        {
+          "chroma": 0.5,
+          "hue": 200
+        },
+        {
+          "chroma": 0.25,
+          "hue": 20
+        }
+      ],
+      "grain": 0.1,
+      "harmony": "complementary",
+      "strength": 0.5
+    }
+  },
+  "cards": {
+    "harbour": 0.2
+  },
+  "userStyles": true,
+  "notifications": false,
+  "chime": true,
+  "askEveryStart": true,
+  "notesOn": false,
+  "agentsOn": true,
+  "compact": true,
+  "autoResume": true,
+  "wordWrap": true,
+  "ownCompactAt": 300000,
+  "startedCompactAt": "none",
+  "lastChosen": {
+    "claude-code": {
+      "model": "opus",
+      "effort": "high",
+      "mode": "acceptEdits"
+    },
+    "codex": {
+      "mode": "auto",
+      "reviewer": "auto_review"
+    }
+  },
+  "unreadEntries": []
+}

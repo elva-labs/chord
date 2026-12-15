@@ -430,6 +430,24 @@ test.describe("an ask in an integrated session", () => {
     await page.mouse.up();
     await expect.poll(async () => (await selection(field)).start).toBe(2);
     await expect.poll(async () => (await selection(field)).end).toBe(26);
+
+    // So does one whose press the field has seen before the pointer moves,
+    // as a hand's always is: the caret stays where it was pressed until the
+    // button goes up or the drag begins.
+    await field.fill(text);
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await page.mouse.down();
+    await page.evaluate(
+      () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+    );
+    const pressed = await selection(field);
+    expect(pressed.start).toBe(pressed.end);
+    expect(pressed.start).toBeGreaterThan(2);
+    expect(pressed.start).toBeLessThan(24);
+    await page.mouse.move(fieldAt.x + fieldAt.width - 4, at.y + at.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await selection(field)).start).toBe(2);
+    await expect.poll(async () => (await selection(field)).end).toBe(26);
   });
 
   test("forgets a secret from the palette", async ({ page }) => {
@@ -609,9 +627,17 @@ test.describe("an ask in a terminal session", () => {
   });
 
   test("says where a remote session's value goes", async ({ page }) => {
-    await ask(page, { session: "session-1", cwd: "ssh://ada@devbox/home/ada/dev/demo" });
+    await page.evaluate(() =>
+      (window as unknown as { __setRelay: (read: unknown) => void }).__setRelay({
+        relay: { state: "connected" },
+        machines: [
+          { device: "d-devbox", machine: "devbox", name: "devbox", platform: "linux", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: 0 },
+        ],
+      }),
+    );
+    await ask(page, { session: "session-1", cwd: "chord://devbox/home/ada/dev/demo" });
     await expect(page.getByTestId("secret-remote")).toHaveText("This session runs on devbox.");
-    await expect(page.getByTestId("secret-note")).toContainText("Giving it sends the value there over SSH");
+    await expect(page.getByTestId("secret-note")).toContainText("Giving it sends the value there end to end encrypted");
     await expect(page.getByTestId("secret-give")).toHaveText("Give it to devbox");
     const warn = await page.getByTestId("secret-remote").evaluate((node) => getComputedStyle(node).color);
     const note = await page.getByTestId("secret-note").evaluate((node) => getComputedStyle(node).color);

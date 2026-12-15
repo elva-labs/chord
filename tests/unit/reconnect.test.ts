@@ -71,7 +71,9 @@ import {
   whatRuns,
   awayFoot,
   awayNote,
+  closeReach,
   composerOff,
+  forgetSeenOnline,
   heardIdleStopped,
   heardState,
   heardTruncated,
@@ -95,8 +97,8 @@ import type { RelayMachine, RemoteDaemon } from "$lib/core";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { settings } from "$lib/settings.svelte";
 
-const HOST = "ada@box";
-const PROJECT = `ssh://${HOST}/home/ada/api`;
+const HOST = "chord://box";
+const PROJECT = `${HOST}/home/ada/api`;
 const HERE = "/home/ada/site";
 
 let now = 1_000_000;
@@ -140,6 +142,7 @@ beforeEach(() => {
   resetReconnect(() => now);
   resetMachines();
   resetRelay();
+  relay.names.box = "box";
   settings.open = settings.machines = settings.chordAccount = false;
   resetShells();
   sessions.all = [];
@@ -152,11 +155,11 @@ describe("a machine whose connection went away", () => {
   it("puts its things out of reach and leaves the ones here alone", () => {
     dropped();
     expect(offFor(PROJECT)).toBe("reconnecting");
-    expect(offFor(`ssh://${HOST}#pty-3`)).toBe("reconnecting");
+    expect(offFor(`${HOST}#pty-3`)).toBe("reconnecting");
     expect(offFor(HERE)).toBeNull();
-    expect(offFor("ssh://ada@other/srv")).toBeNull();
+    expect(offFor("chord://other/srv")).toBeNull();
     expect(composerOff(PROJECT)).toBe("Reconnecting to box. You can write once it is back.");
-    expect(terminalOff(`ssh://${HOST}#pty-3`)).toBe("Reconnecting to box. Typing is off until it is back.");
+    expect(terminalOff(`${HOST}#pty-3`)).toBe("Reconnecting to box. Typing is off until it is back.");
     expect(composerOff(HERE)).toBeNull();
   });
 
@@ -198,7 +201,7 @@ describe("a machine whose connection went away", () => {
       status: null,
     });
     expect(composerOff(PROJECT)).toBe("Disconnected from box. Connect to write here.");
-    expect(terminalOff(`ssh://${HOST}#pty-1`)).toBe("Disconnected from box. Typing is off.");
+    expect(terminalOff(`${HOST}#pty-1`)).toBe("Disconnected from box. Typing is off.");
   });
 
   it("asks the app for each of the line's and the menu's actions", async () => {
@@ -295,6 +298,82 @@ describe("one of the account's machines out of reach", () => {
     expect(offWord("reconnecting", ON_STUDIO)).toBe("Not open");
   });
 
+  describe("its asleep or offline line put away", () => {
+    const KEY = "chord.machines.awayCardsClosed";
+    const seen = at(14, 2) / 1000;
+
+    beforeEach(() => localStorage.removeItem(KEY));
+
+    it("stays away while the machine is away, asleep or offline", () => {
+      listed({ state: "offline", choosable: false });
+      droppedStudio();
+      const reach = reachOf(ON_STUDIO)!;
+      expect(reach.closable).toBe(true);
+      closeReach(reach);
+      expect(reachOf(ON_STUDIO)).toBeNull();
+      // The rows still say why.
+      expect(offWord("reconnecting", ON_STUDIO)).toBe("Offline");
+      // Gone to sleep from offline, without being seen, it is the same
+      // spell away.
+      listed({ state: "asleep", choosable: false });
+      expect(reachOf(ON_STUDIO)).toBeNull();
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ [STUDIO]: seen });
+    });
+
+    it("comes back once the machine is seen online and goes away again", () => {
+      listed({ state: "asleep", choosable: false });
+      droppedStudio();
+      closeReach(reachOf(ON_STUDIO)!);
+      listed({ state: "online" });
+      forgetSeenOnline();
+      expect(reconnect.putAway).toEqual({});
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({});
+      listed({ state: "asleep", choosable: false });
+      expect(reachOf(ON_STUDIO)?.closable).toBe(true);
+    });
+
+    it("comes back for a later spell away the window did not see begin", () => {
+      listed({ state: "offline", choosable: false });
+      droppedStudio();
+      closeReach(reachOf(ON_STUDIO)!);
+      listed({ state: "offline", choosable: false, lastSeen: seen + 3600 });
+      expect(reachOf(ON_STUDIO)?.text).toContain("studio is offline.");
+    });
+
+    it("stays away while the relay does not list the machine", () => {
+      listed({ state: "offline", choosable: false });
+      droppedStudio();
+      closeReach(reachOf(ON_STUDIO)!);
+      relay.machines = [];
+      forgetSeenOnline();
+      listed({ state: "offline", choosable: false });
+      expect(reachOf(ON_STUDIO)).toBeNull();
+    });
+
+    it("holds across app starts, and keeps what it does not know", async () => {
+      localStorage.setItem(KEY, JSON.stringify({ [STUDIO]: seen, "chord://m-later": { since: 1, how: "later" } }));
+      listed({ state: "offline", choosable: false });
+      droppedStudio();
+      const stop = await followReconnect();
+      expect(reconnect.putAway).toEqual({ [STUDIO]: seen });
+      expect(reachOf(ON_STUDIO)).toBeNull();
+      listed({ state: "online" });
+      await vi.waitFor(() => expect(reconnect.putAway).toEqual({}));
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ "chord://m-later": { since: 1, how: "later" } });
+      stop();
+    });
+
+    it("cannot put away a line that asks for something", () => {
+      listed({ state: "closed", choosable: false });
+      droppedStudio();
+      const reach = reachOf(ON_STUDIO)!;
+      expect(reach.closable).toBe(false);
+      closeReach(reach);
+      expect(reachOf(ON_STUDIO)).not.toBeNull();
+      expect(reconnect.putAway).toEqual({});
+    });
+  });
+
   it("points at the settings where the relay is off or this app is signed out", async () => {
     const { actOnReach, REACH_ACTION } = await import("$lib/reconnect.svelte");
     listed({});
@@ -340,7 +419,7 @@ describe("one of the account's machines out of reach", () => {
 describe("a machine that is back", () => {
   it("carries on after a tail, reading nothing again", () => {
     sessions.all = [row("a")];
-    handles.a = `ssh://${HOST}#int-1`;
+    handles.a = `${HOST}#int-1`;
     dropped();
     heardState({ host: HOST, state: "connected", resumed: true, ended: [] });
     expect(offFor(PROJECT)).toBeNull();
@@ -352,9 +431,9 @@ describe("a machine that is back", () => {
     sessions.active = "a";
     workspace.active = PROJECT;
     workspace.open = [{ path: PROJECT, name: "api" } as (typeof workspace.open)[number]];
-    handles.a = `ssh://${HOST}#int-1`;
-    handles.b = `ssh://${HOST}#int-2`;
-    handles.c = `ssh://${HOST}#int-3`;
+    handles.a = `${HOST}#int-1`;
+    handles.b = `${HOST}#int-2`;
+    handles.c = `${HOST}#int-3`;
     handles.here = "int-9";
     dropped();
     heardState({
@@ -363,16 +442,16 @@ describe("a machine that is back", () => {
       resumed: false,
       sessions: {
         integrated: [
-          { id: `ssh://${HOST}#int-1`, sessionId: "s1" },
-          { id: `ssh://${HOST}#int-2`, sessionId: "s2" },
+          { id: `${HOST}#int-1`, sessionId: "s1" },
+          { id: `${HOST}#int-2`, sessionId: "s2" },
         ],
         stopped: [],
       },
       ended: [],
     });
     expect(calls).toEqual([
-      `read a ssh://${HOST}#int-1 Read again from box`,
-      `read b ssh://${HOST}#int-2 -`,
+      `read a ${HOST}#int-1 Read again from box`,
+      `read b ${HOST}#int-2 -`,
       "ended c",
       `retake ${HOST}`,
     ]);
@@ -383,13 +462,13 @@ describe("a machine that is back", () => {
 
   it("says a session the idle limit stopped was stopped, and for how long it waited", () => {
     sessions.all = [row("a")];
-    handles.a = `ssh://${HOST}#int-1`;
+    handles.a = `${HOST}#int-1`;
     dropped();
     heardState({
       host: HOST,
       state: "connected",
       resumed: false,
-      sessions: { integrated: [], stopped: [{ id: `ssh://${HOST}#int-1`, kind: "integrated", limit: 43_200 }] },
+      sessions: { integrated: [], stopped: [{ id: `${HOST}#int-1`, kind: "integrated", limit: 43_200 }] },
       ended: [],
     });
     expect(awayNote("a")).toBe("Stopped after 12 h idle");
@@ -397,29 +476,29 @@ describe("a machine that is back", () => {
   });
 
   it("hears of an idle stop on the tail too", () => {
-    sessions.all = [row("t", { kind: "terminal", ptyId: `ssh://${HOST}#pty-4` })];
-    heardIdleStopped({ id: `ssh://${HOST}#pty-4`, kind: "pty", limit: 600 });
+    sessions.all = [row("t", { kind: "terminal", ptyId: `${HOST}#pty-4` })];
+    heardIdleStopped({ id: `${HOST}#pty-4`, kind: "pty", limit: 600 });
     expect(awayNote("t")).toBe("Stopped after 10 min idle");
   });
 
   it("ends the terminals that are gone, saying where they went", () => {
-    sessions.all = [row("t", { kind: "terminal", ptyId: `ssh://${HOST}#pty-4` })];
+    sessions.all = [row("t", { kind: "terminal", ptyId: `${HOST}#pty-4` })];
     dropped();
-    heardState({ host: HOST, state: "connected", resumed: true, ended: [`ssh://${HOST}#pty-4`] });
+    heardState({ host: HOST, state: "connected", resumed: true, ended: [`${HOST}#pty-4`] });
     expect(sessions.all[0].status).toBe("crashed");
     expect(awayNote("t")).toBe("Ended while disconnected");
   });
 
   it("marks a terminal whose earlier output the machine no longer keeps", () => {
-    heardTruncated(`ssh://${HOST}#pty-2`);
-    expect(truncatedFor(`ssh://${HOST}#pty-2`)).toBe(true);
-    expect(truncatedFor(`ssh://${HOST}#pty-3`)).toBe(false);
-    keptRead(`ssh://${HOST}#pty-2`);
-    expect(truncatedFor(`ssh://${HOST}#pty-2`)).toBe(false);
+    heardTruncated(`${HOST}#pty-2`);
+    expect(truncatedFor(`${HOST}#pty-2`)).toBe(true);
+    expect(truncatedFor(`${HOST}#pty-3`)).toBe(false);
+    keptRead(`${HOST}#pty-2`);
+    expect(truncatedFor(`${HOST}#pty-2`)).toBe(false);
   });
 
   it("says nothing of a terminal that fell behind its own output while connected", () => {
-    const id = `ssh://${HOST}#pty-5`;
+    const id = `${HOST}#pty-5`;
     sessions.all = [row("t", { kind: "terminal", ptyId: id })];
     heardTruncated(id);
     expect(truncatedFor(id)).toBe(false);
@@ -461,9 +540,9 @@ describe("stopping a machine's sessions", () => {
       row("here", { project: HERE, working: true }),
     ];
     const one = create({ project: PROJECT, session: null });
-    started(one.key, `ssh://${HOST}#pty-1`);
+    started(one.key, `${HOST}#pty-1`);
     const two = create({ project: PROJECT, session: null });
-    started(two.key, `ssh://${HOST}#pty-2`);
+    started(two.key, `${HOST}#pty-2`);
     expect(terminals.all).toHaveLength(2);
     expect(stopLine(HOST)).toBe("End its 3 sessions and 2 shells there.");
     expect(stopQuestion(HOST)).toEqual({
@@ -516,7 +595,7 @@ function heard(extra: Partial<RemoteDaemon> = {}) {
 function projects() {
   workspace.open = [
     { path: PROJECT, name: "api" },
-    { path: `ssh://${HOST}/home/ada/web`, name: "web" },
+    { path: `${HOST}/home/ada/web`, name: "web" },
   ] as (typeof workspace.open)[number][];
 }
 
@@ -527,10 +606,10 @@ describe("restarting a machine for an update", () => {
     sessions.all = [
       row("a", { working: true }),
       row("b", { needs: "permission" }),
-      row("c", { project: `ssh://${HOST}/home/ada/web` }),
+      row("c", { project: `${HOST}/home/ada/web` }),
     ];
     const shell = create({ project: PROJECT, session: null });
-    started(shell.key, `ssh://${HOST}#pty-1`);
+    started(shell.key, `${HOST}#pty-1`);
     expect(whatRuns(HOST)).toBe("3 sessions and 1 shell in api and web");
     expect(restartQuestion(HOST)).toEqual({
       title: "Restart Chord on box for the update?",
@@ -562,7 +641,7 @@ describe("restarting a machine for an update", () => {
     expect(offWord("reconnecting", PROJECT)).toBe("Restarting");
     expect(offTurns("reconnecting", PROJECT)).toBe(true);
     expect(composerOff(PROJECT)).toBe("Restarting Chord on box. You can write once it is back.");
-    expect(terminalOff(`ssh://${HOST}#pty-3`)).toBe("Restarting Chord on box. This shell closes.");
+    expect(terminalOff(`${HOST}#pty-3`)).toBe("Restarting Chord on box. This shell closes.");
     dropped({ reason: "restarting" });
     expect(reachOf(PROJECT)).toBeNull();
     expect(offWord("reconnecting", PROJECT)).toBe("Restarting");
@@ -574,12 +653,12 @@ describe("restarting a machine for an update", () => {
       row("a", { working: true }),
       row("b"),
       row("done", { status: "exited" }),
-      row("t", { kind: "terminal", ptyId: `ssh://${HOST}#pty-4` }),
+      row("t", { kind: "terminal", ptyId: `${HOST}#pty-4` }),
     ];
-    handles.a = `ssh://${HOST}#int-1`;
-    handles.b = `ssh://${HOST}#int-2`;
+    handles.a = `${HOST}#int-1`;
+    handles.b = `${HOST}#int-2`;
     const shell = create({ project: PROJECT, session: null });
-    started(shell.key, `ssh://${HOST}#pty-5`);
+    started(shell.key, `${HOST}#pty-5`);
     askRestart(HOST);
     await answerRestart(true);
     dropped({ reason: "restarting" });
@@ -589,7 +668,7 @@ describe("restarting a machine for an update", () => {
       state: "connected",
       resumed: false,
       sessions: { integrated: [], stopped: [] },
-      ended: [`ssh://${HOST}#pty-4`, `ssh://${HOST}#pty-5`],
+      ended: [`${HOST}#pty-4`, `${HOST}#pty-5`],
     });
     const line = "Stopped for the update · restarted on box with Chord 0.9.4";
     expect(calls).toEqual([
@@ -612,8 +691,8 @@ describe("restarting a machine for an update", () => {
   it("takes up the rows kept while the machine refused this app, too, once a restart brings it back", async () => {
     heard({ version: "0.8.2", waiting: "0.9.4", refused: "daemon", running: { integrated: 2, ptys: 0 } });
     sessions.all = [row("a"), row("b")];
-    keptHandles.a = `ssh://${HOST}#int-1`;
-    keptHandles.b = `ssh://${HOST}#int-2`;
+    keptHandles.a = `${HOST}#int-1`;
+    keptHandles.b = `${HOST}#int-2`;
     dropped({ tries: 1, trying: false, nextIn: 20_000 });
     askRestart(HOST);
     await answerRestart(true);
@@ -641,7 +720,7 @@ describe("restarting a machine for an update", () => {
   it("leaves a kept row the new daemon still runs to be taken up as kept", async () => {
     heard({ version: "0.8.2", waiting: "0.9.4", refused: "daemon" });
     sessions.all = [row("a")];
-    keptHandles.a = `ssh://${HOST}#int-1`;
+    keptHandles.a = `${HOST}#int-1`;
     dropped({ tries: 1, trying: false, nextIn: 20_000 });
     askRestart(HOST);
     await answerRestart(true);
@@ -650,7 +729,7 @@ describe("restarting a machine for an update", () => {
       host: HOST,
       state: "connected",
       resumed: false,
-      sessions: { integrated: [{ id: `ssh://${HOST}#int-1`, sessionId: "s-1" }], stopped: [] },
+      sessions: { integrated: [{ id: `${HOST}#int-1`, sessionId: "s-1" }], stopped: [] },
       ended: [],
     } as Parameters<typeof heardState>[0]);
     expect(calls).toEqual([`restart ${HOST}`, `retake ${HOST}`]);
@@ -696,7 +775,7 @@ describe("restarting a machine for an update", () => {
       sessions.all = [row("a")];
       askRestart(HOST);
       await answerRestart(true);
-      handles.a = `ssh://${HOST}#int-1`;
+      handles.a = `${HOST}#int-1`;
       vi.advanceTimersByTime(RESTART_HOLD - 1);
       expect(offWord("reconnecting", PROJECT)).toBe("Restarting");
       vi.advanceTimersByTime(1);
@@ -714,7 +793,7 @@ describe("restarting a machine for an update", () => {
   it("takes nothing up as restarted after an opening that did not restart, as a try under way when it was asked", async () => {
     heard({ waiting: "0.9.4" });
     sessions.all = [row("a")];
-    handles.a = `ssh://${HOST}#int-1`;
+    handles.a = `${HOST}#int-1`;
     askRestart(HOST);
     await answerRestart(true);
     dropped({ reason: "restarting" });
@@ -731,13 +810,13 @@ describe("restarting a machine for an update", () => {
   it("says a restart once: a later reconnect is not taken for one", async () => {
     heard({ waiting: "0.9.4" });
     sessions.all = [row("a")];
-    handles.a = `ssh://${HOST}#int-1`;
+    handles.a = `${HOST}#int-1`;
     askRestart(HOST);
     await answerRestart(true);
     heard({ version: "0.9.4", restarted: true });
     heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
     calls.length = 0;
-    handles.a = `ssh://${HOST}#int-2`;
+    handles.a = `${HOST}#int-2`;
     dropped();
     heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
     expect(calls).not.toContain("resume a");
@@ -766,7 +845,7 @@ describe("restarting a machine for an update", () => {
 
   it("goes back to the usual words for a machine that drops without a restart", () => {
     sessions.all = [row("a")];
-    handles.a = `ssh://${HOST}#int-1`;
+    handles.a = `${HOST}#int-1`;
     dropped();
     heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
     expect(awayNote("a")).toBe("Ended while disconnected");
@@ -787,7 +866,7 @@ describe("a machine this app cannot use", () => {
       more: "This session keeps running there. Restart Chord on box to use it here.",
       action: "restart",
     });
-    expect(terminalOff(`ssh://${HOST}#pty-3`)).toBe("Chord on box is too old for this app. Typing is off.");
+    expect(terminalOff(`${HOST}#pty-3`)).toBe("Chord on box is too old for this app. Typing is off.");
     expect(whatRuns(HOST)).toBe("3 sessions and 3 terminals");
   });
 
@@ -811,7 +890,7 @@ describe("a machine this app cannot use", () => {
       more: "This session keeps running there. Update Chord here to use it.",
       action: null,
     });
-    expect(terminalOff(`ssh://${HOST}#pty-3`)).toBe("box runs a newer Chord than this app. Typing is off.");
+    expect(terminalOff(`${HOST}#pty-3`)).toBe("box runs a newer Chord than this app. Typing is off.");
   });
 
   it("is not blocked once it took a hello again", () => {

@@ -171,25 +171,29 @@ test("walks them at most three times with the name field among them, which stays
     "data-mode",
     "editing",
   );
-  await scrollToRow(page, "file734.ts");
-  await row(page, "file734.ts").click();
+  await scrollToRow(page, "file134.ts");
+  await row(page, "file134.ts").click();
   await page.getByTestId("tree-new-file").click();
   const field = page.getByTestId("name-field");
   await expect(field).toBeFocused();
   expect(await walks(page)).toBeLessThanOrEqual(3);
 
-  // Just under the folder's last file and above the row after it.
-  const around = await page.locator(TREE).evaluate((tree) => {
-    const rows = [...tree.querySelectorAll("[role='treeitem']")];
-    const at = rows.findIndex((one) => one.textContent?.includes("file739.ts"));
-    return {
-      last: rows[at].getBoundingClientRect().y,
-      next: rows[at + 1].getBoundingClientRect().y,
-    };
-  });
-  const placed = (await page.getByTestId("name-row").boundingBox())!;
-  expect(placed.y).toBeGreaterThan(around.last);
-  expect(placed.y).toBeLessThan(around.next);
+  // Just under the folder's last file and above the row after it, once
+  // the rows around it have settled.
+  await expect
+    .poll(async () => {
+      const around = await page.locator(TREE).evaluate((tree) => {
+        const rows = [...tree.querySelectorAll("[role='treeitem']")];
+        const at = rows.findIndex((one) => one.textContent?.includes("file139.ts"));
+        return {
+          last: rows[at].getBoundingClientRect().y,
+          next: rows[at + 1].getBoundingClientRect().y,
+        };
+      });
+      const placed = (await page.getByTestId("name-row").boundingBox())!;
+      return placed.y > around.last && placed.y < around.next;
+    })
+    .toBe(true);
 
   // The agent adds a file beside the field while it is open: the field is
   // the one being typed in, never made again.
@@ -202,7 +206,7 @@ test("walks them at most three times with the name field among them, which stays
       window as unknown as {
         __disk: { write: (file: string, text: string) => void };
       }
-    ).__disk.write("src/area7/part3/added.ts", ""),
+    ).__disk.write("src/area1/part3/added.ts", ""),
   );
   await expect(row(page, "added.ts")).toBeVisible();
   expect(

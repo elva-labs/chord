@@ -213,13 +213,41 @@ export function trust(id: string, name: string, tells = false) {
   }
 }
 
+/** How many of the plugin's declared tools its greeting said only read,
+    which is none before it has run. */
+function readingTools(plugin: PluginInfo): number {
+  const greeted = plugin.hello?.tools ?? [];
+  return plugin.tools.filter((name) =>
+    greeted.some(
+      (tool) =>
+        typeof tool === "object" &&
+        tool !== null &&
+        (tool as { name?: unknown }).name === name &&
+        (tool as { readOnly?: unknown }).readOnly === true,
+    ),
+  ).length;
+}
+
+/** What a plugin's tools come to, "2 tools", with how many only read once
+    the plugin has said: "1 tool that only reads", "3 tools of which 2 only
+    read". */
+function toolsSaid(plugin: PluginInfo): string | null {
+  const n = plugin.tools.length;
+  if (n === 0) return null;
+  const tools = `${n} ${n === 1 ? "tool" : "tools"}`;
+  const reading = readingTools(plugin);
+  if (reading === 0) return tools;
+  if (reading === n) return `${tools} that only ${n === 1 ? "reads" : "read"}`;
+  return `${tools} of which ${reading} only ${reading === 1 ? "reads" : "read"}`;
+}
+
 /** What enabling a plugin means, in a few words: "2 tools, 1 section,
     1 palette command, a wide view, runs node". */
 export function summary(plugin: PluginInfo): string {
   const parts: string[] = [];
   const count = (n: number, one: string, many: string) =>
     n === 0 ? null : `${n} ${n === 1 ? one : many}`;
-  const tools = count(plugin.tools.length, "tool", "tools");
+  const tools = toolsSaid(plugin);
   const sections = count(plugin.sections.length, "section", "sections");
   if (tools !== null) parts.push(tools);
   if (sections !== null) parts.push(sections);

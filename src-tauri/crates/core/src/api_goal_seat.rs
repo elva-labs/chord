@@ -49,6 +49,32 @@ fn desk(
     }
 }
 
+/// The conversations of the members of the run `lead` leads, none where it
+/// leads none, or what its goal waits on first: a gate of the run that is
+/// open, or a run that cannot be read, whose gates have passed nothing. A
+/// session the store says is in no run, or any while agents are switched
+/// off, waits on no run, as for a push.
+fn past_its_gates(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    lead: &str,
+) -> Result<Vec<String>, Wait> {
+    let state = match crate::run::state(home, lead) {
+        Ok(Some(state)) => state,
+        Ok(None) => return Ok(Vec::new()),
+        Err(_) if !crate::run::in_run(registry, home, lead) => return Ok(Vec::new()),
+        Err(_) => return Err(Wait::Blocked("its run cannot be read".into())),
+    };
+    if state.gates.iter().any(|gate| gate.standing.open()) {
+        return Err(Wait::Blocked("a gate of its run is open".into()));
+    }
+    Ok(state
+        .members
+        .into_iter()
+        .filter_map(|member| member.session)
+        .collect())
+}
+
 impl CoreSeat {
     fn run(&self, session: &str) -> Option<Run> {
         self.runs
@@ -102,23 +128,14 @@ impl Seat for CoreSeat {
             SessionState::Idle => {}
         }
         let run = self.run(session);
-        // A gate of the lead's run that is open, and the members of the
-        // run, by their conversations.
         let mut members = Vec::new();
         if let (Some(home), Some(token)) = (
             self.home.as_deref(),
             run.as_ref().and_then(|run| run.token.as_deref()),
         ) {
-            if let Ok(Some(state)) = crate::run::state(home, token) {
-                if state.gates.iter().any(|gate| gate.standing.open()) {
-                    return Some(Wait::Blocked("a gate of its run is open".into()));
-                }
-                members.extend(
-                    state
-                        .members
-                        .into_iter()
-                        .filter_map(|member| member.session),
-                );
+            match past_its_gates(&self.registry, home, token) {
+                Ok(found) => members = found,
+                Err(wait) => return Some(wait),
             }
         }
         let started_here = |id: &str| {
@@ -322,6 +339,61 @@ mod tests {
     use super::*;
     use crate::goals::MOST_TRIES;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn a_goal_waits_while_its_run_cannot_be_read() {
+        let registry = crate::adapter::test_registry();
+        let home = Scratch::new("goal-run-unread");
+        assert_eq!(
+            past_its_gates(registry, home.path(), "lead"),
+            Ok(Vec::new())
+        );
+        let folder = crate::run::folder(home.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("runs.db"), "not a store of any kind").unwrap();
+        // Nothing says whether it leads a run, so it waits, as a push does.
+        let unread = Err(Wait::Blocked("its run cannot be read".into()));
+        assert_eq!(past_its_gates(registry, home.path(), "lead"), unread);
+        crate::run::tests::agents_switched(home.path(), false);
+        assert_eq!(
+            past_its_gates(registry, home.path(), "lead"),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn only_a_goal_in_a_run_that_cannot_be_read_waits_and_it_goes_on_once_it_can() {
+        let registry = crate::adapter::test_registry();
+        let (home, _dir) =
+            crate::run::tests::started("goal-run-half-read", crate::team::QUICK_FIX, &[]);
+        // The plan's gate is open as the run begins.
+        let read = past_its_gates(registry, home.path(), "lead");
+        assert_eq!(read, Err(Wait::Blocked("a gate of its run is open".into())));
+        // A store whose gates hold what this build cannot read: the run is
+        // there, its gates cannot be read.
+        let store = crate::run::folder(home.path()).join("runs.db");
+        let old = rusqlite::Connection::open(&store).unwrap();
+        let rounds: i64 = old
+            .query_row("SELECT MAX(rounds) FROM gates", [], |row| row.get(0))
+            .unwrap();
+        old.execute_batch("UPDATE gates SET rounds = 'many'")
+            .unwrap();
+        let unread = Err(Wait::Blocked("its run cannot be read".into()));
+        assert_eq!(past_its_gates(registry, home.path(), "lead"), unread);
+        assert_eq!(
+            past_its_gates(registry, home.path(), "alone"),
+            Ok(Vec::new())
+        );
+        crate::run::tests::agents_switched(home.path(), false);
+        assert_eq!(
+            past_its_gates(registry, home.path(), "lead"),
+            Ok(Vec::new())
+        );
+        crate::run::tests::agents_switched(home.path(), true);
+        old.execute("UPDATE gates SET rounds = ?1", [rounds])
+            .unwrap();
+        assert_eq!(past_its_gates(registry, home.path(), "lead"), read);
+    }
 
     /// A desk keeping goals in `store`, in order by `lanes`, for a turn's
     /// report.

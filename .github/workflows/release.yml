@@ -19,11 +19,16 @@ env:
 
 jobs:
   # The checks first, with the Windows and macOS jobs that a push does not
-  # run: nothing is built from a tree that fails anywhere it ships to.
+  # run: nothing is built from a tree that fails anywhere it ships to. A
+  # called workflow's jobs get no more than this job grants, and its gate
+  # asks to read pull requests.
   checks:
     name: Checks
     uses: ./.github/workflows/ci.yml
     secrets: inherit
+    permissions:
+      contents: read
+      pull-requests: read
     with:
       other: true
 
@@ -75,8 +80,9 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" --draft $prerelease --title "Chord ${GITHUB_REF_NAME}" --notes ""
           fi
 
-  # The daemon for the machines a project can be on, built first so every
-  # app can carry them and put one on a machine that has none.
+  # The daemon for each kind of machine, attached to the release for the
+  # formula and the install script, and built first so the macOS and Linux
+  # apps can carry the one for their own kind.
   daemon:
     name: Daemon (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -194,13 +200,16 @@ jobs:
           - name: macOS Apple Silicon
             os: macos-latest
             target: aarch64-apple-darwin
+            daemon: darwin-aarch64
           - name: macOS Intel
             os: macos-latest
             target: x86_64-apple-darwin
+            daemon: darwin-x86_64
           # The oldest supported Ubuntu, so the bundles run on older glibc.
           - name: Linux x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+            daemon: linux-x86_64
           - name: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -247,22 +256,20 @@ jobs:
 
       - run: npm ci
 
-      # Every daemon build goes into the app's resources, at the path the
-      # app looks for one to send to a machine.
-      - uses: actions/download-artifact@v8
+      # The daemon for this kind of machine goes into the app's resources,
+      # at the path the app looks for the one its hooks and tools run. There
+      # is none for Windows.
+      - if: matrix.daemon
+        uses: actions/download-artifact@v8
         with:
-          pattern: daemon-*
-          path: daemons
-      - name: Bundle the daemons
+          name: daemon-${{ matrix.daemon }}
+          path: src-tauri/resources/remote/${{ matrix.daemon }}
+      - name: Make the bundled daemon executable
+        if: matrix.daemon
         shell: bash
         run: |
-          for dir in daemons/daemon-*; do
-            target=${dir#daemons/daemon-}
-            mkdir -p "src-tauri/resources/remote/$target"
-            cp "$dir/chord-remote" "src-tauri/resources/remote/$target/"
-            chmod +x "src-tauri/resources/remote/$target/chord-remote"
-          done
-          ls -l src-tauri/resources/remote/*
+          chmod +x "src-tauri/resources/remote/${{ matrix.daemon }}/chord-remote"
+          ls -l "src-tauri/resources/remote/${{ matrix.daemon }}"
 
       # Builds the frontend, the core and the bundles, and attaches them to a
       # draft release for the tag. Two copies of the step: the bundler takes
@@ -286,14 +293,14 @@ jobs:
           echo "::error::MACOS_CERTIFICATE is not available to this repository; a release is not built unsigned. Grant the organisation's signing secrets to this repository and run the tag again."
           exit 1
 
-      # The bundler signs the app and what it built, not the daemons it
-      # carries as resources, and notarization refuses a Mach-O inside the
+      # The bundler signs the app and what it built, not the daemon it
+      # carries as a resource, and notarization refuses a Mach-O inside the
       # app that is not signed with the same identity, hardened runtime and
-      # timestamp. The two macOS daemons are signed here first, from the
-      # certificate in a keychain of this step's own, with the identity the
-      # secret names or the one Developer ID Application identity in the
-      # certificate, which the bundler then signs the app with.
-      - name: Sign the bundled macOS daemons
+      # timestamp. The daemon is signed here first, from the certificate in
+      # a keychain of this step's own, with the identity the secret names or
+      # the one Developer ID Application identity in the certificate, which
+      # the bundler then signs the app with.
+      - name: Sign the bundled macOS daemon
         if: runner.os == 'macOS' && steps.signing.outputs.apple == 'true'
         shell: bash
         env:
@@ -314,10 +321,9 @@ jobs:
           identity="${IDENTITY:-$(security find-identity -v -p codesigning "$keychain" | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')}"
           [[ -n "$identity" ]] || { echo "no Developer ID Application identity in MACOS_CERTIFICATE"; exit 1; }
           echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-          for daemon in src-tauri/resources/remote/darwin-*/chord-remote; do
-            codesign --force --options runtime --timestamp --sign "$identity" "$daemon"
-            codesign --verify --verbose=2 "$daemon"
-          done
+          daemon="src-tauri/resources/remote/${{ matrix.daemon }}/chord-remote"
+          codesign --force --options runtime --timestamp --sign "$identity" "$daemon"
+          codesign --verify --verbose=2 "$daemon"
 
       # The bundler reads the notarization key from a file. The secret holds
       # the key as the PEM itself or as base64 of it, and either is written

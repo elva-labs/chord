@@ -645,3 +645,205 @@
 .s-row:focus-visible {
   outline-offset: -2px;
 }
+
+/* A dialog over the workbench in the settings' look: the window's ground
+   dimmed under it, a title with a × to close, and a body of notes, cards
+   and buttons. The dialog sets its own width. */
+.s-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 12vh;
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+}
+
+.s-sheet {
+  box-sizing: border-box;
+  max-height: 76vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: calc(var(--radius) + 5px);
+  background: var(--s-ground);
+  box-shadow:
+    0 0 0 1px var(--rule),
+    0 24px 60px -24px rgb(0 0 0 / 0.55);
+  font-family: var(--chrome);
+  color: var(--ink);
+  outline: none;
+}
+
+.s-sheet-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 16px 5px 20px;
+}
+
+.s-sheet-title {
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--chrome);
+  font-size: var(--s-page-title);
+  font-weight: 600;
+  letter-spacing: var(--label-track);
+  text-transform: var(--label-case);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--s-page-title-color);
+}
+
+.s-x {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.s-x:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+
+/* The body scrolls, and starts a ring's width down so a field's ring at
+   its top is not cut off. */
+.s-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 3px 20px 20px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* A note in a dialog's body, and a quieter one. */
+.s-say {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.s-say.quiet {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* A dialog's buttons, at its foot on the right. */
+.s-sheet-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* A card of options to pick one from: a row is a name with a line under
+   it where it has one, a mark before it where its kind has one, and a
+   word after it. The row the keyboard is on is lit, whether it holds the
+   keyboard or the list's cursor is on it, since Enter picks it. */
+.s-opts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.s-opt {
+  --row-round: max(0px, var(--card-radius) - 1px);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border: 0;
+  background: none;
+  font-family: var(--chrome);
+  font-size: var(--s-row-label);
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.s-opt + .s-opt {
+  border-top: 1px solid var(--divider, var(--rule));
+}
+
+.s-opt:first-child {
+  border-top-left-radius: var(--row-round);
+  border-top-right-radius: var(--row-round);
+}
+
+.s-opt:last-child {
+  border-bottom-left-radius: var(--row-round);
+  border-bottom-right-radius: var(--row-round);
+}
+
+.s-opt:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.s-opt:focus:not(:disabled),
+.s-opt.lit {
+  background: var(--accent-soft);
+}
+
+.s-opt:disabled {
+  cursor: default;
+}
+
+.s-opt-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.s-opt-sub {
+  display: block;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  color: var(--ink-3);
+}
+
+.s-opt-aside {
+  flex: none;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.s-opt-mark {
+  flex: none;
+  align-self: flex-start;
+  margin-top: calc((var(--s-row-label) * 1.4 - 14px) / 2);
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.s-x:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The ring stands inside the row, round where the card is. */
+.s-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
