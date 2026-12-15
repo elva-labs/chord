@@ -4261,6 +4261,7 @@ impl AppServer {
                     call,
                     parent: child.clone(),
                     questions,
+                    before_restart: false,
                 });
                 self.asked.insert(
                     key,
@@ -4361,6 +4362,7 @@ impl AppServer {
                         && !(attached && crate::show::CONTAINED_TOOLS.contains(&tool.as_str())),
                     choices: asked.offers(),
                     page: None,
+                    before_restart: false,
                 });
                 self.asked.insert(key, asked);
                 return;
@@ -4372,6 +4374,7 @@ impl AppServer {
                         call: None,
                         parent: child.clone(),
                         questions,
+                        before_restart: false,
                     });
                     self.asked.insert(
                         key,
@@ -4408,6 +4411,7 @@ impl AppServer {
                         reads_only: false,
                         choices: asked.offers(),
                         page: Some(url),
+                        before_restart: false,
                     });
                     self.asked.insert(key, asked);
                     return;
@@ -4453,6 +4457,7 @@ impl AppServer {
             reads_only: self.reads_only && matches!(asked.asking, Asking::Permissions { .. }),
             choices: asked.offers(),
             page: None,
+            before_restart: false,
         });
         self.asked.insert(key, asked);
     }

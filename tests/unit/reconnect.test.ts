@@ -614,7 +614,7 @@ describe("restarting a machine for an update", () => {
     expect(restartQuestion(HOST)).toEqual({
       title: "Restart Chord on box for the update?",
       fact: "This stops 3 sessions and 1 shell there, in api and web. 1 is working and 1 is waiting on you; a running turn stops where it is.",
-      after: "The sessions come back on 0.9.4 with their conversations. The shells close.",
+      after: "The sessions come back on 0.9.4 with their conversations and what they ask of you. The shells close.",
     });
   });
 

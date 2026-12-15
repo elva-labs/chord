@@ -358,6 +358,10 @@ pub enum Event {
     /// `requested` the name as the agent made it, where that differs.
     /// `page` is a web address an MCP server asks the user to open, the
     /// server being `tool`: allowing opens it and lets the server go on.
+    /// `before_restart` marks a request an earlier run of the conversation
+    /// made and the restart cut off: no harness waits on it, so its answer
+    /// goes to the agent as the user's message, and an allow lets the
+    /// agent make the same call again without asking.
     PermissionAsked {
         request: String,
         call: Option<String>,
@@ -373,15 +377,21 @@ pub enum Event {
         choices: Vec<Offer>,
         #[serde(skip_serializing_if = "Option::is_none")]
         page: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        before_restart: bool,
     },
     /// The agent asks the user something, answered with `reply`: each
     /// question with options to pick from, and, where it says so, room for
-    /// an answer of the user's own.
+    /// an answer of the user's own. `before_restart` marks a question an
+    /// earlier run of the conversation asked and the restart cut off, whose
+    /// answer goes to the agent as the user's message naming it.
     QuestionAsked {
         request: String,
         call: Option<String>,
         parent: Option<String>,
         questions: Vec<Question>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        before_restart: bool,
     },
     /// A permission request or a question was answered, from this window
     /// or another: with `choice` for a permission, and for a question with
@@ -980,7 +990,7 @@ pub enum StepStatus {
 /// told; `other` whether the user may answer in words of their own rather
 /// than with an option; `optional` whether it may be sent with no answer at
 /// all, which goes back as an empty list.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
     pub header: Option<String>,
@@ -992,7 +1002,7 @@ pub struct Question {
     pub optional: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionOption {
     pub label: String,
@@ -1071,7 +1081,7 @@ pub enum Choice {
 /// window can show, what the choice keeps beyond this call; a choice with
 /// nothing precise to remember is not offered. `message` is whether the
 /// choice carries a message from the user to the agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
     pub choice: Choice,
@@ -1981,6 +1991,31 @@ struct Tracker {
     /// starts, so that what was said of the session at one value is known
     /// to be all there is while it holds.
     activity: u64,
+    /// Where the requests the conversation waits on are kept so that they
+    /// outlive the process; None where the core has no home.
+    keeping: Option<Keeping>,
+}
+
+/// Where a session keeps the requests its conversation waits on, and
+/// whether it puts back those an earlier run left.
+#[derive(Debug)]
+struct Keeping {
+    file: PathBuf,
+    /// Set once the session is stopped with every other, as the core ends
+    /// or the desktop asks: a request withdrawn from then on is kept.
+    leaving: bool,
+    /// The session resumes its conversation at its end: once ready, it
+    /// puts back the requests kept for it. A conversation resumed from an
+    /// earlier point lets them go instead.
+    restore: Option<bool>,
+}
+
+/// A call the user allowed after a restart cut off the request for it.
+#[derive(Debug)]
+struct Allowed {
+    tool: String,
+    input: Value,
+    choice: Choice,
 }
 
 impl Tracker {
@@ -2258,12 +2293,32 @@ impl Tracker {
                 self.calls.remove(call);
                 self.streamed.remove(call);
             }
-            Event::PermissionAsked { request, .. } | Event::QuestionAsked { request, .. } => {
+            Event::PermissionAsked {
+                request,
+                before_restart,
+                ..
+            }
+            | Event::QuestionAsked {
+                request,
+                before_restart,
+                ..
+            } => {
                 self.asking.retain(|asked| asked_by(asked) != Some(request));
                 self.asking.push(event.clone());
+                if !before_restart {
+                    self.keep(&event);
+                }
             }
             Event::Withdrawn { request } | Event::Answered { request, .. } => {
+                let open = self
+                    .asking
+                    .iter()
+                    .any(|asked| asked_by(asked) == Some(request));
                 self.asking.retain(|asked| asked_by(asked) != Some(request));
+                let kept = matches!(event, Event::Withdrawn { .. }) && self.leaving();
+                if open && !kept {
+                    self.forget(&[request.as_str()]);
+                }
             }
             Event::TaskStarted {
                 task,
@@ -2303,7 +2358,90 @@ impl Tracker {
         if ready && self.settings.reads_only {
             out.push(Event::ReadsOnly { on: true });
         }
+        if ready {
+            self.restore(out);
+        }
         self.push_state(out);
+    }
+
+    /// The conversation's id, once the agent said it.
+    fn keeps_for(&self) -> Option<&str> {
+        match &self.ready {
+            Some(Event::Ready { session_id, .. }) if !session_id.is_empty() => Some(session_id),
+            _ => None,
+        }
+    }
+
+    /// Whether the core is ending, so that what it ends is kept.
+    fn leaving(&self) -> bool {
+        self.keeping.as_ref().is_some_and(|keeping| keeping.leaving)
+    }
+
+    /// Keeps a request the agent asked, for its conversation. One that
+    /// cannot be kept is lost only to a restart.
+    fn keep(&self, asked: &Event) {
+        if let (Some(keeping), Some(conversation)) = (&self.keeping, self.keeps_for()) {
+            let _ = crate::kept_asks::keep(&keeping.file, conversation, asked);
+        }
+    }
+
+    /// Lets go of requests no longer waited on.
+    fn forget(&self, requests: &[&str]) {
+        if let (Some(keeping), Some(conversation)) = (&self.keeping, self.keeps_for()) {
+            let _ = crate::kept_asks::forget(&keeping.file, conversation, requests);
+        }
+    }
+
+    /// Puts back, once, the requests an earlier run of the conversation
+    /// left waiting when it ended with the core, each said to be from
+    /// before the restart; a conversation that goes on from an earlier
+    /// point lets them go.
+    fn restore(&mut self, out: &mut Vec<Event>) {
+        let Some(keeping) = &mut self.keeping else {
+            return;
+        };
+        let Some(restore) = keeping.restore.take() else {
+            return;
+        };
+        let file = keeping.file.clone();
+        let Some(conversation) = self.keeps_for().map(str::to_string) else {
+            return;
+        };
+        if !restore {
+            let _ = crate::kept_asks::forget_all(&file, &conversation);
+            return;
+        }
+        for asked in crate::kept_asks::restore(&file, &conversation) {
+            let Some(request) = asked_by(&asked).map(str::to_string) else {
+                continue;
+            };
+            if self
+                .asking
+                .iter()
+                .any(|open| asked_by(open) == Some(&request))
+            {
+                continue;
+            }
+            self.asking.push(asked.clone());
+            out.push(asked);
+        }
+    }
+
+    /// The request, when it was asked before the restart and still waits.
+    fn restored(&self, request: &str) -> Option<&Event> {
+        self.asking.iter().find(|asked| {
+            asked_by(asked) == Some(request)
+                && matches!(
+                    asked,
+                    Event::PermissionAsked {
+                        before_restart: true,
+                        ..
+                    } | Event::QuestionAsked {
+                        before_restart: true,
+                        ..
+                    }
+                )
+        })
     }
 
     /// Takes a command's event: keeps the queued and running ones, and the
@@ -2477,7 +2615,14 @@ impl Tracker {
                 activity: Some(self.activity),
             });
         }
-        for asked in std::mem::take(&mut self.asking) {
+        let asking = std::mem::take(&mut self.asking);
+        // The requests the core's end cuts off are kept for the
+        // conversation's next run; any other end lets them go.
+        if !self.leaving() {
+            let requests: Vec<&str> = asking.iter().filter_map(asked_by).collect();
+            self.forget(&requests);
+        }
+        for asked in asking {
             if let Some(request) = asked_by(&asked) {
                 out.push(Event::Withdrawn {
                     request: request.to_string(),
@@ -2746,6 +2891,13 @@ struct Machine {
     /// The core's home and the session's token, by which a team's run
     /// that has the session as a member follows the conversation it is on.
     run: Option<(PathBuf, String)>,
+    /// Calls the user allowed after a restart cut off their request: the
+    /// agent's next request for the same tool with the same input is
+    /// answered so, once, until the turn ends.
+    allowed: Vec<Allowed>,
+    /// Requests asked before the restart whose answer is on its way to the
+    /// agent, which a second answer leaves alone.
+    answering: Vec<String>,
 }
 
 impl Machine {
@@ -2779,6 +2931,8 @@ impl Machine {
             shell: None,
             agent: None,
             run: None,
+            allowed: Vec::new(),
+            answering: Vec::new(),
         }
     }
 
@@ -3010,7 +3164,14 @@ impl Live {
                 _ => {}
             }
             let event = Self::ended_command(machine, event);
+            if matches!(event, Event::TurnEnded { .. }) {
+                machine.allowed.clear();
+            }
+            let answered = self.allowed_before(machine, &event);
             machine.tracker.observe(bounded(event), &mut out);
+            if let Some(answered) = answered {
+                machine.tracker.observe(answered, &mut out);
+            }
         }
         self.unsteer(machine, reading.unsteered, &mut out);
         // A reply the agent took settles its questions; one it would not
@@ -3429,6 +3590,45 @@ impl Live {
         {
             running.exited = true;
         }
+    }
+
+    /// Answers a request the user already allowed after a restart cut off
+    /// the one before it: the same tool with the same input, once, with the
+    /// choice the user made where the request offers it, else allowing
+    /// this call alone. Hands back the answer to tell.
+    fn allowed_before(&self, machine: &mut Machine, event: &Event) -> Option<Event> {
+        let Event::PermissionAsked {
+            request,
+            tool,
+            input,
+            choices,
+            page: None,
+            before_restart: false,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let at = machine
+            .allowed
+            .iter()
+            .position(|allowed| allowed.tool == *tool && allowed.input == *input)?;
+        let offered = |choice: Choice| choices.iter().any(|offer| offer.choice == choice);
+        let wanted = machine.allowed[at].choice;
+        let choice = [wanted, Choice::Allow]
+            .into_iter()
+            .find(|choice| offered(*choice))?;
+        let line = machine.driver.answer(request, choice, None).ok()?;
+        self.enqueue(line).ok()?;
+        machine.allowed.remove(at);
+        Some(Event::Answered {
+            request: request.clone(),
+            choice,
+            answers: None,
+            message: None,
+            in_chat: None,
+            by: None,
+        })
     }
 
     /// A driver's event, the last of the command that runs taking how the
@@ -3878,6 +4078,11 @@ pub fn start(
     let mut machine = Machine::new(driver, Some(ready), sessions.deadlines);
     machine.tracker.resumed_at = launch.resume.then(now_millis);
     machine.tracker.settings.reads_only = launch.reads_only;
+    machine.tracker.keeping = launch.home.map(|home| Keeping {
+        file: crate::kept_asks::path(home),
+        leaving: false,
+        restore: (launch.resume && launch.fork.is_none()).then_some(launch.resume_at.is_none()),
+    });
     machine.run = launch
         .home
         .zip(launch.token)
@@ -4418,7 +4623,47 @@ pub fn send(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, &[], None)
+    deliver(sessions, id, message, text, images, &[], None)?;
+    moved_on(sessions, id, message);
+    Ok(())
+}
+
+/// The user's message `message` went to the agent, which goes on from it:
+/// a question asked before the restart is answered by it in the chat, and
+/// a permission asked before the restart is withdrawn, never allowed.
+fn moved_on(sessions: &Sessions, id: &str, message: &str) {
+    let Ok(live) = sessions.get(id) else {
+        return;
+    };
+    let mut machine = live.machine.lock().expect("machine lock");
+    let restored: Vec<Event> = machine
+        .tracker
+        .asking
+        .iter()
+        .filter(|asked| {
+            let request = asked_by(asked).unwrap_or_default();
+            machine.tracker.restored(request).is_some()
+                && !machine.answering.iter().any(|on| on == request)
+        })
+        .cloned()
+        .collect();
+    let mut out = Vec::new();
+    for asked in restored {
+        let settled = match asked {
+            Event::QuestionAsked { request, .. } => Event::Answered {
+                request,
+                choice: Choice::Allow,
+                answers: None,
+                message: None,
+                in_chat: Some(message.to_string()),
+                by: crate::caller::current(),
+            },
+            Event::PermissionAsked { request, .. } => Event::Withdrawn { request },
+            _ => continue,
+        };
+        machine.tracker.observe(settled, &mut out);
+    }
+    live.emit(&out);
 }
 
 /// Sends Chord's own line `text` to the session as [`send`] does, only
@@ -4523,7 +4768,9 @@ pub fn reply_in_chat(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, requests, None)
+    deliver(sessions, id, message, text, images, requests, None)?;
+    moved_on(sessions, id, message);
+    Ok(())
 }
 
 fn deliver(
@@ -4750,6 +4997,11 @@ pub fn answer(
     message: Option<&str>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
+    if let Some(answered) =
+        answer_restored(sessions, id, &live, request, Given::Choice(choice, message))
+    {
+        return answered;
+    }
     let said = message
         .map(str::trim)
         .filter(|said| !said.is_empty() && matches!(choice, Choice::Deny | Choice::Cancel));
@@ -4779,6 +5031,9 @@ pub fn reply(
     answers: Option<&[Vec<String>]>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
+    if let Some(answered) = answer_restored(sessions, id, &live, request, Given::Answers(answers)) {
+        return answered;
+    }
     let answered = |tracker: &Tracker| {
         let questions = tracker.questions(request).unwrap_or_default();
         if let Some(answers) = answers {
@@ -4822,6 +5077,230 @@ pub fn reply(
         })
     };
     settle(&live, answered, |driver| driver.reply(request, answers))
+}
+
+/// What the user gave a request: a choice for a permission, answers for a
+/// question.
+enum Given<'a> {
+    Choice(Choice, Option<&'a str>),
+    Answers(Option<&'a [Vec<String>]>),
+}
+
+/// Answers a request asked before the restart, which no harness waits on:
+/// the answer goes to the agent as the user's message, naming what it
+/// asked, and the request is settled. Allowing a call lets the agent make
+/// the same call again without asking, once; declining a question closes
+/// it with nothing sent. None where the request was not asked before the
+/// restart.
+fn answer_restored(
+    sessions: &Sessions,
+    id: &str,
+    live: &Live,
+    request: &str,
+    given: Given,
+) -> Option<Result<(), String>> {
+    let (asked, said) = {
+        let mut machine = live.machine.lock().expect("machine lock");
+        let Some(asked) = machine.tracker.restored(request).cloned() else {
+            // A restored id no harness knows: the request was settled.
+            return request
+                .starts_with(crate::kept_asks::RESTORED)
+                .then(|| Err("that request was already answered".into()));
+        };
+        if machine.answering.iter().any(|on| on == request) {
+            return Some(Err("that request is being answered".into()));
+        }
+        match restored_answer(&asked, &given) {
+            Ok(said) => {
+                machine.answering.push(request.to_string());
+                (asked, said)
+            }
+            Err(error) => return Some(Err(error)),
+        }
+    };
+    let (answered, text, allowed) = said;
+    let delivered = match &text {
+        Some(text) => {
+            let message = uuid::Uuid::new_v4().to_string();
+            deliver(sessions, id, &message, text, &[], &[], None)
+        }
+        None => Ok(()),
+    };
+    let mut machine = live.machine.lock().expect("machine lock");
+    machine.answering.retain(|on| on != request);
+    if let Err(error) = delivered {
+        return Some(Err(error));
+    }
+    if machine.tracker.restored(request).is_none() {
+        return Some(Ok(()));
+    }
+    if let (Some(choice), Event::PermissionAsked { tool, input, .. }) = (allowed, &asked) {
+        machine.allowed.push(Allowed {
+            tool: tool.clone(),
+            input: input.clone(),
+            choice,
+        });
+    }
+    let mut out = Vec::new();
+    machine.tracker.observe(answered, &mut out);
+    live.emit(&out);
+    Some(Ok(()))
+}
+
+/// How a request asked before the restart is answered: the answer to tell,
+/// the user's message that carries it to the agent where one goes, and
+/// the choice that lets the same call through where the user allowed it.
+fn restored_answer(
+    asked: &Event,
+    given: &Given,
+) -> Result<(Event, Option<String>, Option<Choice>), String> {
+    let by = crate::caller::current();
+    match (asked, given) {
+        (
+            Event::PermissionAsked {
+                request,
+                parent,
+                tool,
+                input,
+                description,
+                choices,
+                ..
+            },
+            Given::Choice(choice, words),
+        ) => {
+            if !choices.iter().any(|offer| offer.choice == *choice) {
+                return Err("that choice was not offered for this request".into());
+            }
+            let words = words.map(str::trim).filter(|words| !words.is_empty());
+            let allows = matches!(
+                choice,
+                Choice::Allow | Choice::AllowSession | Choice::AllowAlways
+            );
+            let whose = if parent.is_some() {
+                "your subagent's"
+            } else {
+                "your"
+            };
+            let mut text = format!(
+                "Chord restarted while {whose} request to use {tool} waited for my answer, so the call did not run:\n\n{}\n\n",
+                call_named(input, description.as_deref())
+            );
+            text.push_str(if allows {
+                "I allow it. Make the same call again."
+            } else {
+                "I do not allow it."
+            });
+            let message = words.filter(|_| !allows).map(str::to_string);
+            if let Some(words) = &message {
+                text.push_str("\n\n");
+                text.push_str(words);
+            }
+            let answered = Event::Answered {
+                request: request.clone(),
+                choice: *choice,
+                answers: None,
+                message,
+                in_chat: None,
+                by,
+            };
+            Ok((answered, Some(text), allows.then_some(*choice)))
+        }
+        (
+            Event::QuestionAsked {
+                request,
+                parent,
+                questions,
+                ..
+            },
+            Given::Answers(answers),
+        ) => {
+            let Some(answers) = answers else {
+                let declined = Event::Answered {
+                    request: request.clone(),
+                    choice: Choice::Deny,
+                    answers: None,
+                    message: None,
+                    in_chat: None,
+                    by,
+                };
+                return Ok((declined, None, None));
+            };
+            if questions.iter().any(|question| question.secret) {
+                return Err("a secret answer cannot go to the agent as a message: decline the question, and ask the agent to ask again".into());
+            }
+            if answers.len() != questions.len() {
+                return Err(format!(
+                    "{} answers for {} questions",
+                    answers.len(),
+                    questions.len()
+                ));
+            }
+            let whose = if parent.is_some() {
+                "your subagent's"
+            } else {
+                "your"
+            };
+            let mut text = format!(
+                "Chord restarted while {whose} question waited for my answer, so it was cut off. My answers:"
+            );
+            for (question, answer) in questions.iter().zip(answers.iter()) {
+                let answer: Vec<&str> = answer
+                    .iter()
+                    .map(|part| part.trim())
+                    .filter(|part| !part.is_empty())
+                    .collect();
+                if answer.is_empty() && !question.optional {
+                    return Err(format!("no answer to {:?}", question.question));
+                }
+                if !question.other {
+                    let labels: Vec<&str> =
+                        question.options.iter().map(|o| o.label.as_str()).collect();
+                    if let Some(own) = answer.iter().find(|part| !labels.contains(part)) {
+                        return Err(format!(
+                            "{own:?} is not one of the options of {:?}",
+                            question.question
+                        ));
+                    }
+                }
+                let said = if answer.is_empty() {
+                    "(no answer)".to_string()
+                } else {
+                    answer.join(", ")
+                };
+                text.push_str(&format!("\n\n{}\n{said}", question.question));
+            }
+            let answered = Event::Answered {
+                request: request.clone(),
+                choice: Choice::Allow,
+                answers: Some(answers.iter().cloned().map(Some).collect()),
+                message: None,
+                in_chat: None,
+                by,
+            };
+            Ok((answered, Some(text), None))
+        }
+        (Event::PermissionAsked { .. }, Given::Answers(_)) => {
+            Err("that request is a permission, answered with a choice".into())
+        }
+        _ => Err("that request is a question, answered with a reply".into()),
+    }
+}
+
+/// Longest the call named in a message about it may be.
+const CALL_NAMED_KEEP: usize = 2000;
+
+/// The call a request was for, as the user's message names it: the
+/// command where it runs one, else its input.
+fn call_named(input: &Value, description: Option<&str>) -> String {
+    let mut named = match input.get("command").and_then(Value::as_str) {
+        Some(command) => command.to_string(),
+        None => input.to_string(),
+    };
+    cut(&mut named, CALL_NAMED_KEEP);
+    match description.map(str::trim).filter(|said| !said.is_empty()) {
+        Some(said) => format!("{said}\n{named}"),
+        None => named,
+    }
 }
 
 /// Writes the line that settles a request the agent is waiting on, and
@@ -5558,9 +6037,17 @@ pub fn stop(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
 
 /// Stops every session, and waits, a little longer than one stop takes,
 /// for them to be gone: for the end of the app or of the daemon, so that
-/// no agent outlives either.
+/// no agent outlives either. The requests each waits on the user for are
+/// kept for its conversation's next run.
 pub fn stop_all(sessions: &Arc<Sessions>) {
     for id in sessions.ids() {
+        // What the session waits on the user for is kept for its next run.
+        if let Ok(live) = sessions.get(&id) {
+            let mut machine = live.machine.lock().expect("machine lock");
+            if let Some(keeping) = &mut machine.tracker.keeping {
+                keeping.leaving = true;
+            }
+        }
         let _ = stop(sessions, &id);
     }
     let d = sessions.deadlines;
@@ -5698,6 +6185,7 @@ pub(crate) mod tests {
             reads_only: false,
             choices: vec![],
             page: None,
+            before_restart: false,
         }
     }
 
@@ -5782,6 +6270,7 @@ pub(crate) mod tests {
                 call: None,
                 parent: None,
                 questions: vec![],
+                before_restart: false,
             },
             Event::Withdrawn {
                 request: "q".into(),
@@ -6294,6 +6783,7 @@ pub(crate) mod tests {
                             optional: false,
                         },
                     ],
+                    before_restart: false,
                 }],
                 (Some("answer"), Some(key)) => {
                     return Reading {

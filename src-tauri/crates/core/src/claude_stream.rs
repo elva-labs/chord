@@ -2923,6 +2923,7 @@ impl Stream {
                 call,
                 parent,
                 questions: questions(&input),
+                before_restart: false,
             });
             self.questions.insert(id.to_string(), input);
             return;
@@ -2957,6 +2958,7 @@ impl Stream {
             reads_only: request["decision_reason"] == READS_ONLY_ASK,
             choices: asked.offers(),
             page: None,
+            before_restart: false,
         });
         self.asked.insert(id.to_string(), asked);
     }

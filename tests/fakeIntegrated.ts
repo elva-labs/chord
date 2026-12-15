@@ -384,6 +384,10 @@ export interface FakeIntegrated {
       readsOnly?: boolean;
       /** The tool's name as the agent made it, where `tool` is shorter. */
       requested?: string;
+      /** Put back after Chord's restart cut it off, as the core puts back
+          a request an earlier run left: no cancel is offered, and the
+          answer goes to the agent as the user's message. */
+      beforeRestart?: boolean;
     },
   ): string;
   /** Asks questions, from within the subagent call `parent` where one is
@@ -394,6 +398,9 @@ export interface FakeIntegrated {
     questions: (Omit<IntegratedQuestion, "secret" | "other"> &
       Partial<Pick<IntegratedQuestion, "secret" | "other">>)[],
     parent?: string | null,
+    /** Put back after Chord's restart cut it off: the answer goes to the
+        agent as the user's message. */
+    beforeRestart?: boolean,
   ): string;
   /** A tool call started; returns its id. */
   startTool(
@@ -1009,6 +1016,14 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   /** What answers and replies tell, held until released. */
   let answersHeld: (() => void)[] | null = null;
   const told = (tell: () => void) => (answersHeld === null ? tell() : answersHeld.push(tell));
+  /** The user's message the core sends for an answer to a request from
+      before the restart, in place of answering the agent's call. */
+  let restartedMessages = 0;
+  const restartedSay = (id: string, text: string) => {
+    const message = `restarted-${++restartedMessages}`;
+    fake.calls.push({ method: "send", id, message, text, images: [] });
+    told(() => fake.emit(id, { type: "message", message, state: "sent", error: null, text, images: [] }));
+  };
   let count = 0;
   /** How deep in its own calls the fake is, and whether it is playing
       back what was kept across a reload. */
@@ -1389,6 +1404,14 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (!offer) throw new Error("that choice was not offered for this request");
       const said = offer.message && message?.trim() ? message.trim() : null;
       fake.calls.push({ method: "answer", id, request, choice, message: said });
+      // A request from before the restart is answered by the user's
+      // message to the agent, as the core sends it.
+      if (asked.event.beforeRestart) {
+        const allows = choice !== "deny";
+        restartedSay(id, `Chord restarted while your request to use ${asked.event.type === "permissionAsked" ? asked.event.tool : ""} waited for my answer, so the call did not run. ${allows ? "I allow it. Make the same call again." : "I do not allow it."}`);
+        told(() => fake.emit(id, { type: "answered", request, choice, answers: null, message: allows ? null : said }));
+        return;
+      }
       told(() => {
         fake.emit(id, { type: "answered", request, choice, answers: null, message: said });
         // Cancelling stops the turn, which the agent then ends.
@@ -1420,6 +1443,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         });
       }
       fake.calls.push({ method: "reply", id, request, answers });
+      if (asked.event.beforeRestart && answers !== null) {
+        const said = asked.questions.map((question, at) => `${question.question}\n${answers[at].join(", ")}`);
+        restartedSay(id, ["Chord restarted while your question waited for my answer, so it was cut off. My answers:", ...said].join("\n\n"));
+      }
       // No window is told a secret question's answer.
       told(() =>
         fake.emit(id, {
@@ -1895,16 +1922,15 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
 
     ask(id, tool, input, askOptions = {}) {
-      const request = `request-${++requests}`;
+      // A request put back after a restart goes by an id of its own.
+      const request = `${askOptions.beforeRestart ? "restored:" : ""}request-${++requests}`;
       const choices: PermissionOffer[] = [{ choice: "allow", remembers: null, message: false }];
       if (askOptions.session)
         choices.push({ choice: "allowSession", remembers: askOptions.session, message: false });
       if (askOptions.always)
         choices.push({ choice: "allowAlways", remembers: askOptions.always, message: false });
-      choices.push(
-        { choice: "deny", remembers: null, message: true },
-        { choice: "cancel", remembers: null, message: true },
-      );
+      choices.push({ choice: "deny", remembers: null, message: true });
+      if (!askOptions.beforeRestart) choices.push({ choice: "cancel", remembers: null, message: true });
       fake.emit(id, {
         type: "permissionAsked",
         request,
@@ -1918,14 +1944,22 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         path: askOptions.path ?? null,
         readsOnly: askOptions.readsOnly ?? false,
         choices,
+        ...(askOptions.beforeRestart ? { beforeRestart: true } : {}),
       });
       return request;
     },
 
-    question(id, asking, parent = null) {
-      const request = `request-${++requests}`;
+    question(id, asking, parent = null, beforeRestart = false) {
+      const request = `${beforeRestart ? "restored:" : ""}request-${++requests}`;
       const questions = asking.map((question) => ({ secret: false, other: true, ...question }));
-      fake.emit(id, { type: "questionAsked", request, call: null, parent, questions });
+      fake.emit(id, {
+        type: "questionAsked",
+        request,
+        call: null,
+        parent,
+        questions,
+        ...(beforeRestart ? { beforeRestart: true } : {}),
+      });
       return request;
     },
 

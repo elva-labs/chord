@@ -2804,6 +2804,9 @@ impl Core {
         );
         let joining = self.engage(&run, project, session.as_deref())?;
         let compaction = start.compaction(run.compact_at);
+        if let Some(session) = session.as_deref().filter(|_| resume && at.is_none()) {
+            self.settle_kept_asks(&run, session);
+        }
         let launch = crate::integrated::Launch {
             registry: &self.registry,
             project,
@@ -3635,6 +3638,29 @@ impl Core {
             })
             .flatten()
             .collect()
+    }
+
+    /// Lets go of the requests kept for the conversation `session` that
+    /// `run` resumes where its record shows it went on past them, so that
+    /// only a request the conversation still ends at comes back.
+    fn settle_kept_asks(&self, run: &Run, session: &str) {
+        let Some(home) = self.home.as_deref() else {
+            return;
+        };
+        let file = crate::kept_asks::path(home);
+        if !crate::kept_asks::holds(&file, session) {
+            return;
+        }
+        let read = self.integrated_history(
+            &run.agent,
+            &run.project,
+            run.cwd.as_deref(),
+            session,
+            run.config_dir.as_deref(),
+        );
+        if let Ok(Some(history)) = read {
+            let _ = crate::kept_asks::settle(&file, session, &history);
+        }
     }
 
     /// What a conversation said and did before, read from where its agent
@@ -13431,6 +13457,285 @@ pub(crate) mod tests {
             assert_eq!(kept.objective, "second", "{ask:?}");
             assert_eq!(kept.paused, ask == Ask::Resume, "{ask:?}");
             assert_eq!(held.lock().unwrap().clone(), Some(kept), "{ask:?}");
+        }
+    }
+
+    /// A Codex whose thread is the turn Codex 0.177.4 writes when it is
+    /// ended while asking whether `call_1` may run: the command declined,
+    /// the turn interrupted. With `then`, the user said something after.
+    struct CodexEnded {
+        then: bool,
+    }
+
+    const CODEX_ENDED: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("codex-ended"),
+        ..FIXED_HARNESS
+    };
+    const CODEX_ENDED_THEN: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("codex-ended-then"),
+        ..FIXED_HARNESS
+    };
+
+    impl adapter::Harness for CodexEnded {
+        fn describe(&self) -> &adapter::Description {
+            if self.then {
+                &CODEX_ENDED_THEN
+            } else {
+                &CODEX_ENDED
+            }
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn records(&self) -> Option<&dyn crate::records::Records> {
+            Some(self)
+        }
+    }
+
+    impl crate::records::Records for CodexEnded {
+        fn list_many(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            projects: &[PathBuf],
+        ) -> Vec<Vec<transcripts::Transcript>> {
+            projects.iter().map(|_| Vec::new()).collect()
+        }
+        fn title(&self, _ctx: &crate::records::RecordsCtx, _session: &str) -> Option<String> {
+            None
+        }
+        fn history(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            project: &Path,
+            _cwd: Option<&Path>,
+            session: &str,
+        ) -> Result<crate::integrated::History, String> {
+            let mut turns = Vec::new();
+            if self.then {
+                turns.push(json!({
+                    "id": "turn_2", "status": "completed", "startedAt": 20, "completedAt": 22,
+                    "durationMs": 1500, "error": null, "itemsView": "full",
+                    "items": [{
+                        "type": "userMessage", "id": "u_2", "clientId": null,
+                        "content": [{ "type": "text", "text": "never mind", "text_elements": [] }],
+                        "startedAtMs": 20_000, "completedAtMs": 20_000,
+                    }],
+                }));
+            }
+            turns.push(json!({
+                "id": "turn_1", "status": "interrupted", "startedAt": 10, "completedAt": 12,
+                "durationMs": 1500, "error": null, "itemsView": "full",
+                "items": [
+                    {
+                        "type": "userMessage", "id": "u_1", "clientId": null,
+                        "content": [{ "type": "text", "text": "test it", "text_elements": [] }],
+                        "startedAtMs": 10_000, "completedAtMs": 10_000,
+                    },
+                    {
+                        "type": "commandExecution", "id": "call_1",
+                        "command": "/bin/zsh -lc 'npm test'", "cwd": project,
+                        "commandActions": [], "status": "declined",
+                        "aggregatedOutput": null, "exitCode": null, "durationMs": null,
+                        "startedAtMs": 10_100, "completedAtMs": 10_200,
+                    },
+                ],
+            }));
+            let mut codex = TurnsOf(Some(turns));
+            crate::codex_history::read(&mut codex, session, project)
+        }
+    }
+
+    /// Codex's app-server answering one page of turns, newest first.
+    struct TurnsOf(Option<Vec<Value>>);
+
+    impl crate::codex_history::Ask for TurnsOf {
+        fn ask(&mut self, method: &str, _params: Value) -> crate::codex_history::Answer {
+            match (method, self.0.take()) {
+                ("thread/turns/list", Some(turns)) => crate::codex_history::Answer::Result(
+                    json!({ "data": turns, "nextCursor": null, "backwardsCursor": null }),
+                ),
+                _ => crate::codex_history::Answer::Gone("nothing more".into()),
+            }
+        }
+    }
+
+    fn resumed_run(agent: &str, project: &Path, config_dir: Option<&Path>) -> Run {
+        Run {
+            harness_agent: None,
+            agent: agent.into(),
+            project: project.to_path_buf(),
+            cwd: None,
+            session: None,
+            token: None,
+            model: None,
+            mode: None,
+            effort: None,
+            config_dir: config_dir.map(|dir| dir.display().to_string()),
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: None,
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            account: None,
+            plugin_start: None,
+            team: None,
+            again: false,
+            from_here: false,
+            last_chosen: LastChosen::default(),
+            joining: None,
+            wrap_up_at: None,
+            undo: None,
+            compaction: None,
+            fork: None,
+            unsaid_fork: None,
+            agent_settings: Default::default(),
+        }
+    }
+
+    fn asked(request: &str, call: &str, question: bool) -> crate::integrated::Event {
+        use crate::integrated::{Choice, Event, Offer, Question};
+        if question {
+            return Event::QuestionAsked {
+                request: request.into(),
+                call: Some(call.into()),
+                parent: None,
+                questions: vec![Question {
+                    header: None,
+                    question: "Which database?".into(),
+                    options: vec![],
+                    multiple: false,
+                    secret: false,
+                    other: true,
+                    optional: false,
+                }],
+                before_restart: false,
+            };
+        }
+        let offer = |choice| Offer {
+            choice,
+            remembers: None,
+            message: false,
+        };
+        Event::PermissionAsked {
+            request: request.into(),
+            call: Some(call.into()),
+            parent: None,
+            tool: "Bash".into(),
+            requested: None,
+            input: json!({ "command": "npm test" }),
+            truncated: false,
+            description: None,
+            path: None,
+            reads_only: false,
+            choices: vec![offer(Choice::Allow), offer(Choice::Deny)],
+            page: None,
+            before_restart: false,
+        }
+    }
+
+    /// Claude Code 2.1.347 and Codex 0.177.4, ended while they wait on the
+    /// user, each write a result for the call they waited on: Chord ending
+    /// them is not the user moving on, so the request is kept for the
+    /// conversation's next start. Only what the user says after it lets it
+    /// go.
+    #[test]
+    fn a_request_the_harness_failed_as_it_was_ended_comes_back() {
+        let mut registry = adapter::Registry::default();
+        registry
+            .register(Arc::new(CodexEnded { then: false }))
+            .unwrap();
+        registry
+            .register(Arc::new(CodexEnded { then: true }))
+            .unwrap();
+        let home = Scratch::new("api-kept-asks-ended");
+        let core = core_at_with_registry(&home, registry);
+        let file = crate::kept_asks::path(&home);
+        let project = home.join("project");
+        let claude = home.join("claude");
+        let folder = crate::claude_records::directory_for(&claude, &project);
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let rejected = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+        let failed = "Tool permission request failed: Error: Stream closed";
+        let transcript = |call: &str, tool: &str, result: &str, then: bool| {
+            let mut lines = vec![
+                json!({"type": "user", "uuid": "u-1", "parentUuid": null, "timestamp": "2026-12-15T10:00:00.000Z",
+                    "message": {"role": "user", "content": "test it"}}),
+                json!({"type": "assistant", "uuid": "a-1", "parentUuid": "u-1", "timestamp": "2026-12-15T10:00:01.000Z",
+                    "message": {"id": "m-1", "role": "assistant", "stop_reason": "tool_use",
+                        "content": [{"type": "tool_use", "id": call, "name": tool, "input": {"command": "npm test"}}]}}),
+                json!({"type": "user", "uuid": "r-1", "parentUuid": "a-1", "timestamp": "2026-12-15T10:00:02.000Z",
+                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "is_error": true, "content": result}]}}),
+            ];
+            if tool == "AskUserQuestion" {
+                lines.push(json!({"type": "user", "uuid": "i-1", "parentUuid": "r-1", "timestamp": "2026-12-15T10:00:02.000Z",
+                    "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}}));
+            }
+            if then {
+                let last = lines.last().unwrap()["uuid"].clone();
+                lines.push(json!({"type": "user", "uuid": "u-2", "parentUuid": last, "timestamp": "2026-12-15T10:05:00.000Z",
+                    "message": {"role": "user", "content": "never mind"}}));
+            }
+            lines
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>()
+        };
+        let cases = [
+            (
+                "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e01",
+                "toolu_q",
+                "AskUserQuestion",
+                rejected,
+                true,
+            ),
+            (
+                "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e02",
+                "toolu_p",
+                "Bash",
+                failed,
+                false,
+            ),
+        ];
+        for then in [false, true] {
+            for (session, call, tool, result, question) in cases {
+                std::fs::write(
+                    folder.join(format!("{session}.jsonl")),
+                    transcript(call, tool, result, then),
+                )
+                .unwrap();
+                crate::kept_asks::keep(&file, session, &asked("1", call, question)).unwrap();
+                core.settle_kept_asks(
+                    &resumed_run("claude-code", &project, Some(&claude)),
+                    session,
+                );
+                assert_eq!(
+                    crate::kept_asks::holds(&file, session),
+                    !then,
+                    "{tool} after {then}"
+                );
+                crate::kept_asks::forget_all(&file, session).unwrap();
+            }
+            let agent = if then {
+                "codex-ended-then"
+            } else {
+                "codex-ended"
+            };
+            let thread = "019a0000-0000-7000-8000-000000000001";
+            crate::kept_asks::keep(&file, thread, &asked("0", "call_1", false)).unwrap();
+            core.settle_kept_asks(&resumed_run(agent, &project, None), thread);
+            assert_eq!(crate::kept_asks::holds(&file, thread), !then, "{agent}");
+            crate::kept_asks::forget_all(&file, thread).unwrap();
         }
     }
 }
