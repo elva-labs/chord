@@ -621,6 +621,17 @@ describe("which of another machine's sessions this window holds", () => {
     expect(listed()).toEqual(["b", "c"]);
   });
 
+  it("leaves the other machine's own rows out of the fold of its project opened here through the relay", () => {
+    signedIn();
+    workspace.open = [
+      ...workspace.open,
+      { path: THERE, name: "chord", repository: THERE, isGit: true, identity: IDENTITY } as ProjectInfo,
+    ];
+    sessions.all = [row("a", THERE, "dormant")];
+    expect(elsewhereFor(THERE).map((one) => one.token)).toEqual(["b", "c"]);
+    expect(listed()).toEqual(["a", "b", "c"]);
+  });
+
   it("leaves out a session continued here, live or not", () => {
     signedIn();
     sessions.all = [row("a", CHORD, "exited"), row("b", CHORD, "running")];
