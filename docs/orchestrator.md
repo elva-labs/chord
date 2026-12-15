@@ -85,9 +85,10 @@ call with `find` and words of a name lists only the sessions whose name
 has them all, over or not, and one with `project` only that project's. A
 session that has stopped, ended or asked for permission without the caller
 having been told says so beside what it is doing, and listing it counts as
-telling. Every answer that names a worktree gives its plain path to a caller
-on the same machine, and the path with its machine, as `chord://<machine
-id>/…`, to a caller on another.
+telling. An answer that names a worktree gives its plain path to a caller on
+the same machine. To any other caller, a worktree on a machine Chord reaches
+has that machine on it, as `chord://<machine id>/…`, and one on the computer
+Chord's window is on is a plain path there.
 `start` starts a session in a project with a first prompt, on a
 worktree of its own if it asks for one, and answers with the new session's
 id and tells it to keep calling `wait` until every session it started is
