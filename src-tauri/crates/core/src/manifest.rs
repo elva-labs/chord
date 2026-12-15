@@ -465,9 +465,10 @@ impl Manifest {
         locate(vars, &self.binary, self.identity().as_ref())
     }
 
-    /// Whether any command the manifest runs hands its arguments to a shell
-    /// or interpreter as code: its program is one, or `env` starts one.
-    pub fn runs_code(&self) -> bool {
+    /// The shell or interpreter that runs code from the arguments of one of
+    /// the manifest's commands, as the manifest names it: its program, or
+    /// the one `env` starts. None where every command runs a plain program.
+    pub fn interpreter(&self) -> Option<String> {
         let sign_in = [
             self.sign_in.terminal.as_deref(),
             Some(self.sign_in.browser.as_slice()),
@@ -483,7 +484,7 @@ impl Manifest {
             .chain(terminal)
             .chain(std::iter::once(conversation))
             .flatten()
-            .any(|args| runs_arguments_as_code(&self.binary, args))
+            .find_map(|args| code_runner(&self.binary, args))
     }
 
     /// The command its version is checked with, as the settings show it.
@@ -1378,21 +1379,44 @@ pub fn is_interpreter(program: &str) -> bool {
     INTERPRETERS.contains(&base)
 }
 
-/// Whether running `program` with `args` runs code the arguments hold: the
-/// program is a shell or interpreter, or it is `env`, which starts the
-/// first argument that is not an option or a `NAME=value`, and that is one.
-pub fn runs_arguments_as_code(program: &str, args: &[String]) -> bool {
+/// The shell or interpreter that runs code from `args` when `program` is
+/// run with them: `program` itself where it is one, or where it is `env`,
+/// the program `env` starts (after its options, the values of `-u` and
+/// `-C`, and its `NAME=value` settings, or the first word of `-S`), where
+/// that is one.
+pub fn code_runner(program: &str, args: &[String]) -> Option<String> {
     if is_interpreter(program) {
-        return true;
+        return Some(program.to_string());
     }
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let name = name.to_ascii_lowercase();
     if name != "env" && name != "env.exe" {
-        return false;
+        return None;
     }
-    args.iter()
-        .find(|arg| !arg.starts_with('-') && !arg.contains('='))
-        .is_some_and(|started| runs_arguments_as_code(started, &[]))
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let split = match arg.as_str() {
+            "--" => return rest.next().and_then(|started| code_runner(started, &[])),
+            "-u" | "--unset" | "-C" | "--chdir" => {
+                rest.next();
+                continue;
+            }
+            "-S" | "--split-string" => rest.next().map(String::as_str),
+            _ => arg
+                .strip_prefix("--split-string=")
+                .or_else(|| arg.strip_prefix("-S").filter(|value| !value.is_empty())),
+        };
+        if let Some(split) = split {
+            let words: Vec<String> = split.split_whitespace().map(str::to_string).collect();
+            let (first, more) = words.split_first()?;
+            return code_runner(first, more);
+        }
+        if arg.starts_with('-') || arg.contains('=') {
+            continue;
+        }
+        return code_runner(arg, &[]);
+    }
+    None
 }
 
 /// Whether `path` is a relative path that stays inside the folder it is
@@ -1918,9 +1942,9 @@ pub struct Listed {
     /// What its conversation sets in the environment, as `KEY=value`
     /// entries, where it sets anything.
     pub env: Option<String>,
-    /// Whether its program is a shell or interpreter, so the arguments of
-    /// its commands are code that program runs.
-    pub runs_code: bool,
+    /// The shell or interpreter its commands start, as the file names it,
+    /// whose arguments are code that program runs.
+    pub interpreter: Option<String>,
     /// Where its program is on the PATH, for one that reads.
     pub found: Option<String>,
     /// Where a program of its name is on the PATH when its version output
@@ -2015,7 +2039,7 @@ pub fn list(
                     .and_then(|manifest| manifest.hooks.as_ref())
                     .map(|hooks| hooks.file.clone()),
                 env: manifest.and_then(Manifest::env_line),
-                runs_code: manifest.is_some_and(Manifest::runs_code),
+                interpreter: manifest.and_then(Manifest::interpreter),
                 error,
                 hash: found.hash,
                 file: found.file,

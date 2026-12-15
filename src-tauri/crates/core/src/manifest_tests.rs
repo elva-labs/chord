@@ -159,40 +159,71 @@ fn shells_and_interpreters_are_known_by_name_path_and_extension() {
 }
 
 #[test]
-fn env_runs_code_only_when_it_starts_an_interpreter() {
+fn env_starts_code_only_when_it_starts_an_interpreter() {
     let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
-    assert!(runs_arguments_as_code(
-        "env",
-        &args(&["python3", "-c", "print()"])
-    ));
-    assert!(runs_arguments_as_code(
-        "/usr/bin/env",
-        &args(&["-i", "FOO=1", "bash", "-c", "x"])
-    ));
-    assert!(runs_arguments_as_code("env.exe", &args(&["node", "x.js"])));
-    assert!(!runs_arguments_as_code(
-        "env",
-        &args(&["FOO=1", "claude", "--resume"])
-    ));
-    assert!(!runs_arguments_as_code("env", &args(&[])));
-    assert!(runs_arguments_as_code("sh", &args(&[])));
-    assert!(!runs_arguments_as_code("claude", &args(&["python"])));
+    let runner = |program: &str, list: &[&str]| code_runner(program, &args(list));
+    assert_eq!(
+        runner("env", &["python3", "-c", "print()"]).as_deref(),
+        Some("python3")
+    );
+    assert_eq!(
+        runner("/usr/bin/env", &["-i", "FOO=1", "bash", "-c", "x"]).as_deref(),
+        Some("bash")
+    );
+    assert_eq!(
+        runner("env.exe", &["node", "x.js"]).as_deref(),
+        Some("node")
+    );
+    // The values of -u and -C are not the program started.
+    assert_eq!(
+        runner("env", &["-u", "HOME", "sh", "-c", "x"]).as_deref(),
+        Some("sh")
+    );
+    assert_eq!(
+        runner("env", &["-C", "/tmp", "--", "perl", "-e", "x"]).as_deref(),
+        Some("perl")
+    );
+    // -S splits its value into the program and its arguments.
+    assert_eq!(
+        runner("env", &["-S", "python3 -c x"]).as_deref(),
+        Some("python3")
+    );
+    assert_eq!(runner("env", &["-Sruby -e x"]).as_deref(), Some("ruby"));
+    assert_eq!(
+        runner("env", &["--split-string=env bash -c x"]).as_deref(),
+        Some("bash")
+    );
+    assert_eq!(runner("env", &["FOO=1", "claude", "--resume"]), None);
+    assert_eq!(runner("env", &["-u", "python", "claude"]), None);
+    assert_eq!(runner("env", &[]), None);
+    assert_eq!(runner("env", &["-S", ""]), None);
+    assert_eq!(runner("sh", &[]).as_deref(), Some("sh"));
+    assert_eq!(runner("claude", &["python"]), None);
 }
 
 #[test]
-fn a_manifest_says_whether_its_program_runs_its_arguments_as_code() {
+fn a_manifest_names_the_interpreter_its_commands_start() {
     let shell = TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"bash\"");
-    assert!(parse(&shell, "wren").unwrap().runs_code());
-    assert!(!parse(TERMINAL_ONLY, "wren").unwrap().runs_code());
-    assert!(!parse(FULL, "kestrel").unwrap().runs_code());
+    assert_eq!(
+        parse(&shell, "wren").unwrap().interpreter().as_deref(),
+        Some("bash")
+    );
+    assert_eq!(parse(TERMINAL_ONLY, "wren").unwrap().interpreter(), None);
+    assert_eq!(parse(FULL, "kestrel").unwrap().interpreter(), None);
     let through_env = TERMINAL_ONLY
         .replace("binary = \"wren\"", "binary = \"env\"")
         .replace("new = [", "new = [\"python3\", \"-c\", ");
-    assert!(parse(&through_env, "wren").unwrap().runs_code());
+    assert_eq!(
+        parse(&through_env, "wren")
+            .unwrap()
+            .interpreter()
+            .as_deref(),
+        Some("python3")
+    );
     let env_harness = TERMINAL_ONLY
         .replace("binary = \"wren\"", "binary = \"env\"")
         .replace("new = [", "new = [\"WREN=1\", \"wren\", ");
-    assert!(!parse(&env_harness, "wren").unwrap().runs_code());
+    assert_eq!(parse(&env_harness, "wren").unwrap().interpreter(), None);
 }
 
 fn error(text: &str, stem: &str) -> String {
@@ -544,7 +575,7 @@ fn write(home: &Path, file: &str, text: &str) {
 }
 
 #[test]
-fn the_listing_says_which_manifests_run_their_arguments_as_code() {
+fn the_listing_names_the_interpreter_a_manifest_starts() {
     let home = Scratch::new("manifest-runs-code");
     write(&home, "wren.toml", TERMINAL_ONLY);
     write(
@@ -561,11 +592,12 @@ fn the_listing_says_which_manifests_run_their_arguments_as_code() {
             .iter()
             .find(|row| row.file == file)
             .unwrap()
-            .runs_code
+            .interpreter
+            .clone()
     };
-    assert!(runs("shell.toml"));
-    assert!(!runs("wren.toml"));
-    assert!(!runs("broken.toml"));
+    assert_eq!(runs("shell.toml").as_deref(), Some("bash"));
+    assert_eq!(runs("wren.toml"), None);
+    assert_eq!(runs("broken.toml"), None);
 }
 
 #[test]

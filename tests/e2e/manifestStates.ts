@@ -122,7 +122,7 @@ export const MANIFEST_STATES = {
   /** Grok Build's file arrived from MacBook Pro with a shell as its
       program, so its commands are code the shell runs. */
   shell: [
-    { ...GROK, binary: "bash", from: "MacBook Pro", runsCode: true, others: 2 },
+    { ...GROK, binary: "bash", from: "MacBook Pro", interpreter: "bash", others: 2 },
     KILO,
   ],
   /** As `arrived`, with Grok Build turned on here and running. */
