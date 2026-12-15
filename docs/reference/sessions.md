@@ -243,6 +243,25 @@ the same rest as before it, and one the quit cut off at work stays until
 it is woken, closed or stopped; see
 [orchestrator](../orchestrator.md#when-the-work-is-over).
 
+A question or a permission request an in-Chord session waited on when the
+app quit, updated or stopped unexpectedly comes back on its card when the
+conversation resumes, with its options and what the user had picked and
+typed, the words of a secret question excepted. The harness that asked
+ended with the app, so the card says Chord restarted while it waited and
+how its answer reaches the agent: an answer to a question goes as the
+user's message, naming each question with its answer, and allowing a call
+asks the agent in a message to make the same call again, which then runs
+once without asking. A denial says so in a message, and nothing the
+restart cut off is ever taken as allowed: only the agent's new call runs.
+A secret question can only be declined, since its answer would show in a
+message; the user then asks the agent to ask again. A message typed in
+the composer instead answers a question the same way, and leaves a
+permission unanswered. Before the app quits or updates while a session
+waits on the user, the confirm it shows says that what the session asks
+comes back when the app opens again. A session on another machine keeps
+waiting there through a restart of the app, and its card is answered as
+before; see [integrated](../integrated.md#across-a-restart).
+
 A row that was unread when the app quit comes back unread, with the line it
 had under its name, whether it went unread by itself or was marked by hand;
 a row that was read comes back read, and none of its lines is kept, so

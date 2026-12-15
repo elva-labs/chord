@@ -771,6 +771,40 @@ for an answer after a while, which arrives as withdrawn. Asking to go ahead
 with a plan is a permission, which allowing grants; the plan itself arrives
 as a plan event first.
 
+### Across a restart
+
+A harness's process ends with the core that runs it, so a quit, an update
+or a crash ends a turn that waits on the user. The call that asked stays in
+the transcript with no answer: Claude Code reads it on resume as
+interrupted, and Codex's turn ends interrupted. Neither takes an answer to
+it afterwards.
+
+So the core keeps each request a session waits on in `asks.json` under
+Chord's home, by conversation, as it is asked, and lets it go once it is
+answered, or withdrawn by the harness while the core goes on. A request
+withdrawn because the core is ending, or open when the core stops without
+a word, stays, for 30 days at most. When the conversation is resumed at its
+end, the session puts each back once it is ready, the event marked
+`beforeRestart`; resumed from an earlier point, the conversation lets them
+go.
+
+No harness waits on a request asked before the restart, so the core
+answers it itself. A reply to a question goes to the agent as the user's
+message, saying the restart cut the question off and giving each question
+with its answer; declining it sends nothing. A secret question's answer
+never goes as a message. A permission answered with an allow goes as a
+message asking the agent to make the same call again, and the next request
+for the same tool with the same input in that turn is answered with the
+user's choice, once; any other request is asked as usual. A denial goes as
+a message saying the call is not allowed, and cancel is not offered. A
+message the user sends instead answers a restored question in the chat
+and withdraws a restored permission, never allowing it.
+
+A session on another machine runs in that machine's daemon, which goes on
+through a restart of the app, so its harness still waits and the original
+call is answered as before. An update of the daemon ends its sessions as a
+quit does here, and keeps their requests the same way.
+
 ## Events
 
 Everything the session says arrives as one event, `integrated_event`,

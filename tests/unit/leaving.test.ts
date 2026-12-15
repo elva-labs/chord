@@ -92,14 +92,14 @@ describe("what closing the window takes", () => {
       action: "Close window",
     });
     expect(runningQuestion("window", { count: 3, waiting: 2 }).detail).toBe(
-      "2 of the sessions are waiting on you. Closing the window quits the app and stops them.",
+      "2 of the sessions are waiting on you, and what they ask comes back when Chord opens again. Closing the window quits the app and stops them.",
     );
     expect(runningQuestion("quit", { count: 2, waiting: 1 })).toEqual({
       question: `Quit with 2${NBSP}sessions working?`,
-      detail: "1 of the sessions is waiting on you. Quitting stops them.",
+      detail: "1 of the sessions is waiting on you, and what it asks comes back when Chord opens again. Quitting stops them.",
       action: "Quit",
     });
-    expect(runningQuestion("window", { count: 1, waiting: 1 }).detail).toMatch(/^The session is waiting on you\. /);
+    expect(runningQuestion("window", { count: 1, waiting: 1 }).detail).toMatch(/^The session is waiting on you, and what it asks comes back when Chord opens again\. /);
     expect(runningQuestion("window", { count: 0, waiting: 0 }).question).toBe("Close the window?");
   });
 

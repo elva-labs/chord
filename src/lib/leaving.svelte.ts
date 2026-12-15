@@ -322,7 +322,12 @@ function awayQuestion(
     .filter((part) => part !== null)
     .join(" and ");
   const sentences: string[] = [];
-  if (waiting > 0) sentences.push(count === 1 ? "The session here is waiting on you." : `${waiting} of the sessions here ${waiting === 1 ? "is" : "are"} waiting on you.`);
+  if (waiting > 0)
+    sentences.push(
+      count === 1
+        ? `The session here is waiting on you, ${comesBack(1)}`
+        : `${waiting} of the sessions here ${waiting === 1 ? "is" : "are"} waiting on you, ${comesBack(waiting)}`,
+    );
   return {
     question: ask(`${things(count + awayCount, busy.length + awayShells)} running`),
     detail: [
@@ -360,14 +365,20 @@ export function runningQuestion(
   if (waiting > 0) {
     sentences.push(
       count === 1
-        ? "The session is waiting on you."
-        : `${waiting} of the sessions ${waiting === 1 ? "is" : "are"} waiting on you.`,
+        ? `The session is waiting on you, ${comesBack(1)}`
+        : `${waiting} of the sessions ${waiting === 1 ? "is" : "are"} waiting on you, ${comesBack(waiting)}`,
     );
   }
   if (busy.length > 0) sentences.push(shellsSentence(busy));
   const them = total === 1 ? "it" : "them";
   sentences.push(kind === "quit" ? `Quitting stops ${them}.` : `Closing the window quits the app and stops ${them}.`);
   return { question, detail: sentences.join(" "), action };
+}
+
+/** That what sessions here wait on the user for, a question or a
+    permission, comes back with them when the app opens again. */
+function comesBack(waiting: number): string {
+  return `and what ${waiting === 1 ? "it asks" : "they ask"} comes back when Chord opens again.`;
 }
 
 /** What the unsaved question adds about sessions working and busy shells

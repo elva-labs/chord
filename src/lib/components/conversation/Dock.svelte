@@ -3,7 +3,7 @@
   import type { Request } from "$lib/conversation.svelte";
   import type { IntegratedEventBody, PermissionOffer } from "$lib/core";
   import { askerOf, dockedFor, folderOf, type Docked } from "$lib/docked.svelte";
-  import { answer, openPage, questionDraft, reply } from "$lib/integrated.svelte";
+  import { answer, keepQuestionDraft, openPage, questionDraft, reply } from "$lib/integrated.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { showCall } from "$lib/callShown.svelte";
   import { aboutOf } from "$lib/subagents";
@@ -542,12 +542,26 @@
         ? []
         : [label];
     own[at] = "";
+    keepQuestionDraft(entry.key, request.request, questions);
   }
 
   /** Words of the user's own answer in place of the options, so a field
       that holds any leaves none of its question's picked. */
-  function typed(at: number, e: Event) {
-    if ((e.currentTarget as HTMLInputElement).value.trim() !== "") picked[at] = [];
+  function typed(at: number, e: Event, questions: Question["questions"]) {
+    const value = (e.currentTarget as HTMLInputElement).value;
+    own[at] = value;
+    if (value.trim() !== "") picked[at] = [];
+    if (entry !== null && request !== null) keepQuestionDraft(entry.key, request.request, questions);
+  }
+
+  /** What the card says of a request a restart cut off, which no agent
+      waits on: how its answer reaches the agent. */
+  function restarted(asked: Permission | Question): string {
+    if (asked.type === "permissionAsked")
+      return `Chord restarted while this waited, so the call did not run. Allowing it asks ${named} to make the same call again, which then runs without asking.`;
+    if (asked.questions.some((question) => question.secret))
+      return `Chord restarted while this waited. A secret answer cannot go as a message: decline it, and ask ${named} to ask again.`;
+    return `Chord restarted while this waited. Your answer goes to ${named} as a message that names the question.`;
   }
 
   /** Each question's answer, an optional one left blank as none, or null
@@ -812,8 +826,10 @@
       aria-label="{askerLabel(asked.parent)} is waiting for you"
       data-testid="permission-dock"
       data-asker={who === null ? "own" : "started"}
+      data-restarted={asked.beforeRestart === true ? "" : undefined}
       what={permissionLine}
       aside={waiting}
+      fact={asked.beforeRestart === true ? restartedLine : undefined}
       thing={what.object !== null ? permissionObject : undefined}
       code={!what.quoted}
       thingTestid="permission-object"
@@ -901,12 +917,14 @@
       </div>
       {/if}
     </AskCard>
+    {#snippet restartedLine()}<span data-testid="ask-restarted">{restarted(asked)}</span>{/snippet}
     {#snippet truncated()}{#if asked.truncated}<span class="warn flow" data-testid="permission-truncated"
           >. The request is longer than Chord can show, and its end is hidden</span
         >{/if}{/snippet}
   {:else}
     {@const questions = asked.questions}
     {#snippet questionLine()}{@render asking(asked.parent)} asks{/snippet}
+    {#snippet questionRestarted()}<span data-testid="ask-restarted">{restarted(asked)}</span>{/snippet}
     {#snippet questionAnswers()}<AskChoices choices={replies(questions)} armed={takes(asking_)} />{/snippet}
     <AskCard
       bind:element={dock}
@@ -914,8 +932,10 @@
       aria-label="{askerLabel(asked.parent)} is waiting for you"
       data-testid="question-dock"
       data-asker={who === null ? "own" : "started"}
+      data-restarted={asked.beforeRestart === true ? "" : undefined}
       what={questionLine}
       aside={waiting}
+      fact={asked.beforeRestart === true ? questionRestarted : undefined}
       actions={questionAnswers}
       error={asking_.error}
     >
@@ -983,7 +1003,7 @@
                   autocomplete="off"
                   spellcheck="false"
                   bind:value={own[at]}
-                  oninput={(e) => typed(at, e)}
+                  oninput={(e) => typed(at, e, questions)}
                   placeholder="Type the answer; it is not shown"
                   aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
                   aria-describedby="send-why-{sessionKey}"
@@ -992,7 +1012,7 @@
               {:else if question.other}
                 <input
                   bind:value={own[at]}
-                  oninput={(e) => typed(at, e)}
+                  oninput={(e) => typed(at, e, questions)}
                   placeholder={question.options.length > 0 ? "Or answer in your own words" : "Your answer"}
                   aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
                   aria-describedby="send-why-{sessionKey}"

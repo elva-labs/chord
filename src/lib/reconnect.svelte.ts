@@ -625,7 +625,7 @@ export function restartQuestion(host: string): { title: string; fact: string; af
     facts.push(`${othersNamed(host)} ${others.length === 1 ? "is" : "are"} following them too.`);
   const after = [
     counts.sessions > 0
-      ? `The sessions come back${to === null ? "" : ` on ${to}`} with their conversations.`
+      ? `The sessions come back${to === null ? "" : ` on ${to}`} with their conversations${counts.waiting > 0 ? " and what they ask of you" : ""}.`
       : null,
     counts.shells > 0 ? "The shells close." : null,
   ].filter((part) => part !== null);

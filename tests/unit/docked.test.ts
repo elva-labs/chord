@@ -13,6 +13,7 @@ import { resetSenders } from "$lib/senders.svelte";
 import { pluginMark } from "$lib/pluginStarts.svelte";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import Dock from "$lib/components/conversation/Dock.svelte";
+import { keepDraft, keptDraft } from "$lib/askDrafts";
 
 // What an integrated session's dock holds: its own requests, then those of
 // the sessions it started, each answered in the session it belongs to.
@@ -896,5 +897,100 @@ describe("a question the session's agent waits on", () => {
     await settle();
     expect(sends()).toEqual([{ method: "send", id: handle, message: id, text: "keep the cache", images: [] }]);
     expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([asked]);
+  });
+});
+
+describe("a request asked before Chord restarted", () => {
+  const replies = () => fake.calls.filter((call) => call.method === "reply");
+  const restartedSends = () =>
+    fake.calls.filter((call) => call.method === "send" && "message" in call && call.message.startsWith("restarted-"));
+
+  async function docked(title: string) {
+    const session = await integrated(title);
+    sessions.active = session.key;
+    render(Dock, { sessionKey: session.key, agent: "Claude", active: true });
+    const handle = handleOf(session.key)!;
+    return { session, handle, conversation: linkFor(session.key)!.conversation.sessionId! };
+  }
+
+  const colours = [
+    {
+      header: "Colour",
+      question: "Which colour?",
+      options: [
+        { label: "Red", description: "" },
+        { label: "Blue", description: "" },
+      ],
+      multiple: false,
+    },
+    { header: null, question: "Anything else?", options: [], multiple: false },
+  ];
+
+  it("comes back with what the user had picked and typed, says how its answer goes, and sends it", async () => {
+    const { handle, conversation } = await docked("Pick a colour");
+    // What the user gave before the restart, as the window kept it.
+    keepDraft(conversation, "request-1", { picked: [["Blue"], []], own: ["", "make it bold"] }, colours.map((q) => ({ ...q, secret: false, other: true, optional: false })));
+    const request = fake.question(handle, colours, null, true);
+    expect(request).toBe("request-1");
+    flushSync();
+    const dock = screen.getByTestId("question-dock");
+    expect(dock).toHaveAttribute("data-restarted");
+    expect(within(dock).getByTestId("ask-restarted").textContent).toBe(
+      "Chord restarted while this waited. Your answer goes to Claude as a message that names the question.",
+    );
+    expect(screen.getAllByTestId("question-option")[1]).toHaveAttribute("aria-checked", "true");
+    expect(screen.getAllByTestId("question-words")[1]).toHaveValue("make it bold");
+    await fireEvent.click(screen.getByTestId("question-send"));
+    await settle();
+    expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["Blue"], ["make it bold"]] }]);
+    expect(restartedSends()).toHaveLength(1);
+    flushSync();
+    expect(screen.queryByTestId("question-dock")).toBeNull();
+    // Answered, its draft goes.
+    expect(keptDraft(conversation, request)).toBeNull();
+  });
+
+  it("keeps what the user picks and types as they go, for a restart before they send", async () => {
+    const { handle, conversation } = await docked("Pick a colour");
+    const request = fake.question(handle, colours);
+    flushSync();
+    expect(screen.getByTestId("question-dock")).not.toHaveAttribute("data-restarted");
+    expect(screen.queryByTestId("ask-restarted")).toBeNull();
+    await fireEvent.click(screen.getAllByTestId("question-option")[0]);
+    await fireEvent.input(screen.getAllByTestId("question-words")[1], { target: { value: "and quick" } });
+    expect(keptDraft(conversation, request)).toEqual({ picked: [["Red"], []], own: ["", "and quick"] });
+  });
+
+  it("never keeps the words of a secret question, and says its answer cannot go as a message", async () => {
+    const { handle, conversation } = await docked("Sign in");
+    const request = fake.question(handle, [{ header: null, question: "The password?", options: [], multiple: false, secret: true }], null, true);
+    flushSync();
+    expect(screen.getByTestId("ask-restarted").textContent).toBe(
+      "Chord restarted while this waited. A secret answer cannot go as a message: decline it, and ask Claude to ask again.",
+    );
+    await fireEvent.input(screen.getByTestId("question-secret"), { target: { value: "hunter2" } });
+    expect(keptDraft(conversation, request)).toEqual({ picked: [[]], own: [""] });
+  });
+
+  it("offers a permission's answers but the one that stops the turn, and says an allow asks for the call again", async () => {
+    const { handle } = await docked("Run the tests");
+    const request = fake.ask(handle, "Bash", { command: "npm test" }, { beforeRestart: true });
+    flushSync();
+    const dock = screen.getByTestId("permission-dock");
+    expect(dock).toHaveAttribute("data-restarted");
+    expect(within(dock).getByTestId("ask-restarted").textContent).toBe(
+      "Chord restarted while this waited, so the call did not run. Allowing it asks Claude to make the same call again, which then runs without asking.",
+    );
+    const more = screen.queryByTestId("choice-more");
+    if (more !== null) await fireEvent.click(more);
+    expect(screen.queryByTestId("choice-cancel")).toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.advanceTimersByTime(500);
+    flushSync();
+    vi.useRealTimers();
+    await fireEvent.click(screen.getByTestId("choice-allow"));
+    await settle();
+    expect(answers()).toEqual([{ method: "answer", id: handle, request, choice: "allow", message: null }]);
+    expect(restartedSends()).toHaveLength(1);
   });
 });

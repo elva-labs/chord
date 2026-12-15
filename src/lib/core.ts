@@ -1130,6 +1130,11 @@ export type IntegratedEventBody =
       /** A web page an MCP server asks the user to open, the server being
           `tool`: allowing it opens the page in the browser. */
       page?: string;
+      /** An earlier run of the conversation asked it and Chord's restart
+          cut it off: the answer goes to the agent as the user's message,
+          and allowing lets the agent make the same call again without
+          asking. */
+      beforeRestart?: boolean;
     }
   /** Answered with `integratedReply`. */
   | {
@@ -1138,6 +1143,10 @@ export type IntegratedEventBody =
       call: string | null;
       parent: string | null;
       questions: IntegratedQuestion[];
+      /** An earlier run of the conversation asked it and Chord's restart
+          cut it off: the answer goes to the agent as the user's message,
+          naming the question. */
+      beforeRestart?: boolean;
     }
   /** A permission or a question was answered, from this window or
       another: a permission with its choice, a question with `allow` and

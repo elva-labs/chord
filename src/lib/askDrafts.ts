@@ -1,0 +1,83 @@
+import type { IntegratedQuestion } from "$lib/core";
+
+/**
+ * What the user picked and wrote of a question before they sent it, kept in
+ * the window's storage by conversation and request, so that a question
+ * that comes back after a restart or a reload comes back as the user left
+ * it. The words typed for a secret question are never kept. A draft goes
+ * once its question is answered; the oldest go once more than `KEEP`
+ * are kept, so one whose question was withdrawn does not stay for long.
+ */
+
+const KEY = "chord.askDrafts";
+
+/** How many drafts are kept at most. */
+export const KEEP = 50;
+
+export interface KeptDraft {
+  picked: string[][];
+  own: string[];
+}
+
+interface Stored extends KeptDraft {
+  at: number;
+}
+
+function read(): Record<string, Stored> {
+  try {
+    const raw = localStorage.getItem(KEY);
+    const parsed: unknown = raw === null ? {} : JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, Stored>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function write(drafts: Record<string, Stored>) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(drafts));
+  } catch {
+    // A draft that cannot be kept is lost only to a restart.
+  }
+}
+
+const keyOf = (conversation: string, request: string) => `${conversation}\n${request}`;
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((each): each is string => typeof each === "string") : [];
+
+/** The draft kept for the question `request` of `conversation`, if any. */
+export function keptDraft(conversation: string, request: string): KeptDraft | null {
+  const kept = read()[keyOf(conversation, request)];
+  if (kept === undefined || kept === null || typeof kept !== "object") return null;
+  return {
+    picked: Array.isArray(kept.picked) ? kept.picked.map(strings) : [],
+    own: strings(kept.own),
+  };
+}
+
+/** Keeps what the user gave the questions so far, leaving out the words of
+    a secret one. */
+export function keepDraft(conversation: string, request: string, draft: KeptDraft, questions: IntegratedQuestion[]) {
+  const drafts = read();
+  drafts[keyOf(conversation, request)] = {
+    picked: questions.map((_, at) => [...(draft.picked[at] ?? [])]),
+    own: questions.map((question, at) => (question.secret ? "" : (draft.own[at] ?? ""))),
+    at: Date.now(),
+  };
+  const oldest = Object.entries(drafts)
+    .sort(([, a], [, b]) => (a?.at ?? 0) - (b?.at ?? 0))
+    .slice(0, Math.max(0, Object.keys(drafts).length - KEEP));
+  for (const [key] of oldest) delete drafts[key];
+  write(drafts);
+}
+
+/** Lets go of the draft for a question that was answered. */
+export function dropDraft(conversation: string, request: string) {
+  const drafts = read();
+  if (!(keyOf(conversation, request) in drafts)) return;
+  delete drafts[keyOf(conversation, request)];
+  write(drafts);
+}
