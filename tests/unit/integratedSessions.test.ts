@@ -2596,7 +2596,7 @@ describe("what a resumed session said before", () => {
     const { session, handle } = await started({ resumedFrom: "old-conversation" });
     expect(fake.calls[0]).toEqual({
       method: "history",
-      options: { agent: "claude-code", project: PROJECT, session: "old-conversation" },
+      options: { agent: "claude-code", project: PROJECT, session: "old-conversation", imagesApart: true },
     });
     const conversation = conversationOf(session.key);
     await vi.waitFor(() => expect(conversation.earlier).toBe("read"));
@@ -2610,6 +2610,31 @@ describe("what a resumed session said before", () => {
     fake.turn(handle, "Four of them.");
     expect(agentTexts(conversation)).toEqual(["There are 12.", "Four of them."]);
     expect(conversation.entries.findIndex((entry) => entry.key === line.after)).toBe(1);
+  });
+
+  it("goes on in the order sent when a message carries an earlier image that is read first", async () => {
+    const { session, handle } = await started();
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    let answer: (found: IntegratedImage[]) => void = () => {};
+    seam.historyImages = () => new Promise<IntegratedImage[]>((resolve) => (answer = resolve));
+    const earlier: IntegratedImage = {
+      mediaType: "image/png",
+      data: "",
+      ref: "u-0/0",
+      from: { agent: "claude-code", project: PROJECT, session: "old-conversation" },
+    };
+    send(session.key, "This again", [earlier]);
+    send(session.key, "And this");
+    await settled();
+    const sent = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string; images: IntegratedImage[] }[];
+    expect(sent()).toEqual([]);
+    answer([{ mediaType: "image/png", data: "aW1hZ2U=" }]);
+    await vi.waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => [call.id, call.text, call.images])).toEqual([
+      [handle, "This again", [{ mediaType: "image/png", data: "aW1hZ2U=" }]],
+      [handle, "And this", []],
+    ]);
+    delete seam.historyImages;
   });
 
   it("of an orchestrator, is drawn above as for any session, and the orchestrator is told its workflow afresh", async () => {
@@ -2735,7 +2760,7 @@ describe("what a resumed session said before", () => {
     adoptWorkflows({ list: [defaultWorkflow()], default: null, overrides: {} });
     await launching;
     await vi.waitFor(() => expect(conversation.earlier).toBe("read"));
-    const read = { agent: "claude-code", project: PROJECT, cwd: "/home/ada/dev/demo/.claude/worktrees/fix", session: "old-conversation", configDir: "~/.claude-work" };
+    const read = { agent: "claude-code", project: PROJECT, cwd: "/home/ada/dev/demo/.claude/worktrees/fix", session: "old-conversation", configDir: "~/.claude-work", imagesApart: true };
     expect(fake.calls.find((call) => call.method === "history")).toEqual({ method: "history", options: read });
     expect(fake.calls.find((call) => call.method === "start")).toMatchObject({
       options: { session: "old-conversation", cwd: read.cwd, configDir: read.configDir },

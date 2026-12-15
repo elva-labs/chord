@@ -420,6 +420,22 @@ struct IntegratedHistoryParams {
     session: String,
     #[serde(default)]
     config_dir: Option<String>,
+    /// The images are sent apart, each with a ref `history_images` takes.
+    #[serde(default)]
+    images_apart: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryImagesParams {
+    agent: String,
+    project: PathBuf,
+    #[serde(default)]
+    cwd: Option<PathBuf>,
+    session: String,
+    #[serde(default)]
+    config_dir: Option<String>,
+    refs: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1338,12 +1354,29 @@ fn run(
         }
         "integrated_history" => {
             let p: IntegratedHistoryParams = parse(params)?;
-            value(core.integrated_history(
+            let read = if p.images_apart {
+                Core::integrated_history_apart
+            } else {
+                Core::integrated_history
+            };
+            value(read(
+                core,
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
                 &p.session,
                 p.config_dir.as_deref(),
+            )?)
+        }
+        "history_images" => {
+            let p: HistoryImagesParams = parse(params)?;
+            value(core.history_images(
+                &p.agent,
+                &p.project,
+                p.cwd.as_deref(),
+                &p.session,
+                p.config_dir.as_deref(),
+                &p.refs,
             )?)
         }
         "harness_models" => {
@@ -2228,6 +2261,116 @@ mod tests {
         assert_eq!(codex, json!({"items": [], "cut": false}));
         let none = dispatch(&core(), "integrated_history", params("nobody"), no_output).unwrap();
         assert_eq!(none, Value::Null);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // A history asked for with its images apart carries none of their
+    // bytes, only a ref for each, and `history_images` reads them by those
+    // refs; one asked for the way a window that knows no refs asks has
+    // them inside, and a ref the history does not hold reads as null.
+    #[test]
+    fn a_history_sends_its_images_apart_when_asked_and_reads_them_by_ref() {
+        let dir = Scratch::absent("protocol-history-images");
+        let project = std::path::Path::new("/projects/demo");
+        let folder = crate::claude_records::directory_for(&dir, project);
+        std::fs::create_dir_all(&folder).unwrap();
+        let picture =
+            |byte: u8| base64::engine::general_purpose::STANDARD.encode(vec![byte; 8 * 1024]);
+        let (first, second) = (picture(1), picture(2));
+        let user = |uuid: &str, parent: &str, data: &[&str]| {
+            let mut content = vec![json!({"type": "text", "text": "look"})];
+            content.extend(data.iter().map(|data| {
+                json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}})
+            }));
+            json!({
+                "type": "user", "uuid": uuid,
+                "parentUuid": if parent.is_empty() { Value::Null } else { json!(parent) },
+                "timestamp": "2026-03-04T10:00:00Z",
+                "message": {"role": "user", "content": content},
+            })
+            .to_string()
+        };
+        let answer = |uuid: &str, parent: &str| {
+            json!({
+                "type": "assistant", "uuid": uuid, "parentUuid": parent,
+                "timestamp": "2026-03-04T10:00:01Z",
+                "message": {"id": uuid, "model": "m", "content": [{"type": "text", "text": "Seen."}], "stop_reason": "end_turn"},
+            })
+            .to_string()
+        };
+        std::fs::write(
+            folder.join("s1.jsonl"),
+            [
+                user("u-1", "", &[&first, &second]),
+                answer("a-1", "u-1"),
+                user("u-2", "a-1", &[&second]),
+                answer("a-2", "u-2"),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        let params = json!({
+            "agent": "claude-code",
+            "project": "/projects/demo",
+            "session": "s1",
+            "configDir": dir.to_string_lossy(),
+        });
+        let whole = dispatch(&core(), "integrated_history", params.clone(), no_output).unwrap();
+        let whole_bytes = whole.to_string().len();
+        assert!(whole_bytes > 3 * first.len(), "{whole_bytes}");
+        let images = &whole["items"][0]["event"]["images"];
+        assert_eq!(images[0]["data"], first.as_str());
+        assert!(images[0].get("ref").is_none());
+
+        let mut apart_params = params.clone();
+        apart_params["imagesApart"] = json!(true);
+        let apart = dispatch(&core(), "integrated_history", apart_params, no_output).unwrap();
+        // Counted: everything but the images' bytes, a few KB at most.
+        let apart_bytes = apart.to_string().len();
+        assert!(apart_bytes < 4 * 1024, "{apart_bytes} bytes");
+        let messages: Vec<&Value> = apart["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| &item["event"])
+            .filter(|event| event["type"] == "message")
+            .collect();
+        let refs: Vec<Value> = messages
+            .iter()
+            .flat_map(|event| event["images"].as_array().unwrap())
+            .inspect(|image| {
+                assert_eq!(image["data"], "");
+                assert_eq!(image["mediaType"], "image/png");
+            })
+            .map(|image| image["ref"].clone())
+            .collect();
+        assert_eq!(refs.len(), 3);
+
+        let mut asked = params.clone();
+        asked["refs"] = json!([refs[2], refs[0], "u-1/9", "gone/0", refs[1]]);
+        let read = dispatch(&core(), "history_images", asked, no_output).unwrap();
+        let data: Vec<Option<&str>> = read
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|image| image["data"].as_str())
+            .collect();
+        assert_eq!(
+            data,
+            [Some(&*second), Some(&*first), None, None, Some(&*second)]
+        );
+        assert!(read[0].get("ref").is_none());
+
+        // A conversation that is gone is an error, as its history is.
+        let mut gone = params;
+        gone["session"] = json!("s2");
+        gone["refs"] = json!([refs[0]]);
+        let error = dispatch(&core(), "history_images", gone, no_output).unwrap_err();
+        assert!(
+            error.starts_with("Claude Code has no transcript of it in "),
+            "{error}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

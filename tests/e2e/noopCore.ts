@@ -57,6 +57,7 @@ export const noopCore = (): Core => {
     integratedConfigure: nothing,
     integratedSnapshot: nothing,
     integratedHistory: nothing,
+    historyImages: nothing,
     installedAgents: nothing,
     harnessModels: nothing,
     harnessProfiles: nothing,

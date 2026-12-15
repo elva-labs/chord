@@ -1909,6 +1909,31 @@ that answers nothing in time make the read fail, with why in a few plain
 words, and the window says the earlier messages could not be read, and
 why. Reading needs no login.
 
+The window asks for a history with its images apart. Each image then comes
+with its media type and a reference in place of its data: the message it
+went with and its place among that message's images. A Claude Code
+transcript leaves each image's data out as it is read, so a history holds
+none of it at any point; a Codex thread's are taken out once it is read.
+An image that has no data in the record has no reference, and the window
+says it is no longer available. The window reads an image by its reference
+when it comes within a screen of the view, and the core answers with the
+data of every image asked for in one reading of the conversation's record.
+A Claude Code transcript is searched for only the messages asked for, from
+all of it rather than as far as the conversation is held or as much as a
+history keeps, so every reference a history gave reads while its message is
+in the file, also after the conversation went back to before it or grew
+past what a history holds. While one reading of a history runs,
+the images asked for meanwhile wait for the next, so a conversation is read
+once at a time however many of its images come into view together. An image
+stands as an empty frame of its size until it is read, and one whose
+conversation no longer holds it, or can no longer be read, says it was not
+read. A read image is held only while it is drawn, and read again when it
+is drawn again. An image of an earlier message that goes out again with a
+new one is read first, and what is sent to the same run after it waits
+behind it, so the agent takes messages in the order they were sent. A core that does not know the request for images
+apart sends them inside the history, as a window that does not ask for them
+apart gets them, and the window draws those as they came.
+
 ## Drawing a conversation
 
 What a window that draws an in-Chord session can rely on, and what it

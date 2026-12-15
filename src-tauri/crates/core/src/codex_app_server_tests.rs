@@ -754,6 +754,7 @@ fn images_go_as_data_urls_beside_the_text() {
     let image = Image {
         media_type: "image/png".into(),
         data: "aGk=".into(),
+        at: None,
     };
     let line: Value = serde_json::from_str(&driver.message(M1, "look", &[image]).unwrap()).unwrap();
     assert_eq!(
@@ -763,6 +764,7 @@ fn images_go_as_data_urls_beside_the_text() {
     let pdf = Image {
         media_type: "application/pdf".into(),
         data: "x".into(),
+        at: None,
     };
     assert!(driver.message(M2, "", &[pdf]).is_err());
 }

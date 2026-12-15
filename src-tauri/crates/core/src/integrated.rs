@@ -1079,12 +1079,17 @@ pub struct Offer {
     pub message: bool,
 }
 
-/// An image attached to a message: base64 data and its media type.
+/// An image attached to a message: base64 data and its media type. An
+/// image of a history read with its images apart has no data and a `ref`
+/// in its place, which [`History::image`] finds it by in the same history
+/// read again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
     pub media_type: String,
     pub data: String,
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 /// What starting a session hands back: the id the window addresses it by,
@@ -1789,6 +1794,43 @@ impl History {
             _ => {}
         }
         event
+    }
+}
+
+impl History {
+    /// Takes each image's data out, leaving its media type and a ref the
+    /// image is found by again: the message it went with and its place
+    /// among that message's images. An image with no data has no ref, and
+    /// one that has a ref already keeps it.
+    pub fn images_apart(&mut self) {
+        for said in &mut self.items {
+            if let Event::Message {
+                message, images, ..
+            } = &mut said.event
+            {
+                for (at, image) in images.iter_mut().enumerate() {
+                    if image.at.is_none() && !image.data.is_empty() {
+                        image.data = String::new();
+                        image.at = Some(format!("{message}/{at}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The image a ref from [`History::images_apart`] names, with its
+    /// data; None where the history holds no such image.
+    pub fn image(&self, at: &str) -> Option<&Image> {
+        let (message, place) = at.rsplit_once('/')?;
+        let place: usize = place.parse().ok()?;
+        self.items.iter().find_map(|said| match &said.event {
+            Event::Message {
+                message: id,
+                images,
+                ..
+            } if id == message && !images.is_empty() => images.get(place),
+            _ => None,
+        })
     }
 }
 

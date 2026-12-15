@@ -947,7 +947,10 @@ async fn installed_agents(
 /// What a conversation said and did before, read on the machine the
 /// project is on, with the host put back on the paths it names for a
 /// project elsewhere. Null for an agent whose history is not read; an
-/// error where the agent could not read it.
+/// error where the agent could not read it. With `images_apart` its
+/// images come as refs that `history_images` reads, where the machine
+/// reads them so; a machine that does not sends them whole.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn integrated_history(
     core: State<'_, Arc<Core>>,
@@ -957,21 +960,31 @@ async fn integrated_history(
     cwd: Option<String>,
     session: String,
     config_dir: Option<String>,
+    images_apart: Option<bool>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
+    let apart = images_apart.unwrap_or(false);
     let cwd = cwd.map(|cwd| match route(&cwd) {
         Route::Remote { rest, .. } => rest,
         Route::Local(cwd) => cwd,
     });
     blocking(move || match route(&project) {
-        Route::Local(project) => value(core.integrated_history(
-            &agent,
-            Path::new(&project),
-            cwd.as_deref().map(Path::new),
-            &session,
-            config_dir.as_deref(),
-        )?),
+        Route::Local(project) => {
+            let read = if apart {
+                Core::integrated_history_apart
+            } else {
+                Core::integrated_history
+            };
+            value(read(
+                &core,
+                &agent,
+                Path::new(&project),
+                cwd.as_deref().map(Path::new),
+                &session,
+                config_dir.as_deref(),
+            )?)
+        }
         Route::Remote { host, rest } => {
             let history = remotes.connection(&host)?.call(
                 "integrated_history",
@@ -981,10 +994,56 @@ async fn integrated_history(
                     "cwd": cwd,
                     "session": session,
                     "configDir": config_dir,
+                    "imagesApart": apart,
                 }),
             )?;
             Ok(remote::history_homeward(&host, history))
         }
+    })
+    .await
+}
+
+/// The images of a conversation's history that refs from it read with its
+/// images apart name, each with its data or null where the history no
+/// longer holds it, read on the machine the project is on.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn history_images(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    agent: String,
+    project: String,
+    cwd: Option<String>,
+    session: String,
+    config_dir: Option<String>,
+    refs: Vec<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    let cwd = cwd.map(|cwd| match route(&cwd) {
+        Route::Remote { rest, .. } => rest,
+        Route::Local(cwd) => cwd,
+    });
+    blocking(move || match route(&project) {
+        Route::Local(project) => value(core.history_images(
+            &agent,
+            Path::new(&project),
+            cwd.as_deref().map(Path::new),
+            &session,
+            config_dir.as_deref(),
+            &refs,
+        )?),
+        Route::Remote { host, rest } => remotes.connection(&host)?.call(
+            "history_images",
+            json!({
+                "agent": agent,
+                "project": rest,
+                "cwd": cwd,
+                "session": session,
+                "configDir": config_dir,
+                "refs": refs,
+            }),
+        ),
     })
     .await
 }
@@ -1203,8 +1262,8 @@ async fn integrated_stop(
     .await
 }
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
+#[tauri::command]
 async fn pty_shell(
     core: State<'_, Arc<Core>>,
     hub: State<'_, Arc<Hub>>,
@@ -2270,8 +2329,8 @@ fn goal_request(
 }
 
 /// Sets the goal of a conversation, in place of any it had.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
+#[tauri::command]
 async fn goal_set(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -2337,8 +2396,8 @@ async fn goal_resume(
 
 /// Gives the goal of a conversation, the setting of it `generation` names,
 /// `budget` tokens in all, keeping what was spent on it.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
+#[tauri::command]
 async fn goal_budget(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -4681,6 +4740,7 @@ pub fn run() {
             integrated_configure,
             integrated_snapshot,
             integrated_history,
+            history_images,
             harness_models,
             harness_profiles,
             account_limits,

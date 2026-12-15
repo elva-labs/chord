@@ -445,6 +445,13 @@ pub fn read(path: &Path) -> History {
 /// `until`, where the transcript holds it, rather than its newest: the
 /// conversation as a start from that entry goes on with it.
 pub fn read_until(path: &Path, until: Option<&str>) -> History {
+    read_from(path, until, false)
+}
+
+/// The history [`read_until`] reads, where `images_apart` says with each
+/// image's data left out as it is read and a ref in its place that
+/// [`images_in`] reads it by.
+pub fn read_from(path: &Path, until: Option<&str>, images_apart: bool) -> History {
     let found = survey(path);
     let Some(span) = found.span else {
         return History::default();
@@ -452,6 +459,7 @@ pub fn read_until(path: &Path, until: Option<&str>) -> History {
     let partial = span.start > 0;
     let kept = conversation(&found.placed, &found.parents, partial, until);
     let mut reader = Reader::new(Subagents::beside(path));
+    reader.images_apart = images_apart;
     let mut index = 0;
     lines(path, Some(span), |line| {
         let at = index;
@@ -470,6 +478,78 @@ pub fn read_until(path: &Path, until: Option<&str>) -> History {
     let mut history = reader.finish(modified_millis(path));
     history.cut |= partial;
     history
+}
+
+/// The images that refs of a history read with its images apart name, in
+/// their order, each with its data; None for one the transcript no longer
+/// holds. Only the entries of the messages named are read, from all of the
+/// transcript that a history is read from: wherever the conversation is
+/// held, and however much a history may hold, an image a ref came from is
+/// found while its entry is in the file.
+pub fn images_in(path: &Path, refs: &[String]) -> Vec<Option<Image>> {
+    let wanted: HashSet<&str> = refs
+        .iter()
+        .filter_map(|at| at.rsplit_once('/').map(|(message, _)| message))
+        .collect();
+    let mut found: HashMap<String, Vec<Image>> = HashMap::new();
+    if !wanted.is_empty() {
+        lines(path, None, |line| {
+            let Ok(text) = std::str::from_utf8(line) else {
+                return;
+            };
+            if !wanted.iter().any(|message| text.contains(message)) {
+                return;
+            }
+            let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+                return;
+            };
+            let Some((message, mut images)) = said_images(&entry) else {
+                return;
+            };
+            if !wanted.contains(message.as_str()) || found.contains_key(&message) {
+                return;
+            }
+            images.retain(|image| image.data.len() <= History::IMAGE_KEEP);
+            if !images.is_empty() {
+                found.insert(message, images);
+            }
+        });
+    }
+    refs.iter()
+        .map(|at| {
+            let (message, place) = at.rsplit_once('/')?;
+            let image = found.get(message)?.get(place.parse::<usize>().ok()?)?;
+            (!image.data.is_empty()).then(|| image.clone())
+        })
+        .collect()
+}
+
+/// The message of the user's an entry of the main conversation says, by
+/// the id its history gives it, with its images as read.
+fn said_images(entry: &Value) -> Option<(String, Vec<Image>)> {
+    if flagged(entry, "isSidechain") {
+        return None;
+    }
+    let uuid = entry["uuid"].as_str();
+    let (id, content, origin) = match entry["type"].as_str()? {
+        "user" => (uuid, &entry["message"]["content"], &entry["origin"]),
+        "attachment" => {
+            let attached = &entry["attachment"];
+            if attached["type"] != "queued_command" {
+                return None;
+            }
+            (
+                attached["source_uuid"].as_str().or(uuid),
+                &attached["prompt"],
+                &attached["origin"],
+            )
+        }
+        _ => return None,
+    };
+    match prompt(content, origin["kind"].as_str()) {
+        Prompt::Said { images, .. } => Some((id?.to_string(), images)),
+        _ => None,
+    }
 }
 
 /// The newest entry of a transcript that says something, which a plain
@@ -1013,6 +1093,8 @@ struct Reader {
     /// The item of the last command read whose output was not, for the
     /// entry after it to finish.
     ran: Option<usize>,
+    /// Each image's data is left out as it is read.
+    images_apart: bool,
 }
 
 impl Reader {
@@ -1024,14 +1106,29 @@ impl Reader {
             blocks: HashMap::new(),
             subagents,
             ran: None,
+            images_apart: false,
         }
     }
 
     fn push(&mut self, event: Event) {
+        let mut event = History::kept(event);
+        if let Event::Message {
+            message, images, ..
+        } = &mut event
+        {
+            if self.images_apart {
+                for (place, image) in images.iter_mut().enumerate() {
+                    if !image.data.is_empty() {
+                        image.data = String::new();
+                        image.at = Some(format!("{message}/{place}"));
+                    }
+                }
+            }
+        }
         self.items.push(Said {
             at: self.at,
             model: None,
-            event: History::kept(event),
+            event,
         });
     }
 
@@ -1604,6 +1701,7 @@ fn prompt(content: &Value, origin: Option<&str>) -> Prompt {
                             images.push(Image {
                                 media_type: kind.to_string(),
                                 data: data.to_string(),
+                                at: None,
                             });
                         }
                     }

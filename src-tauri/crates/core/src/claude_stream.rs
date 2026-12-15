@@ -7878,6 +7878,7 @@ mod tests {
                     &[Image {
                         media_type: "image/png".into(),
                         data: "AAAA".into(),
+                        at: None,
                     }],
                 )
                 .unwrap(),
@@ -7894,7 +7895,8 @@ mod tests {
                 "x",
                 &[Image {
                     media_type: "text/html".into(),
-                    data: "AAAA".into()
+                    data: "AAAA".into(),
+                    at: None,
                 }]
             )
             .is_err());
