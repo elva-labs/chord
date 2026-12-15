@@ -62,14 +62,17 @@ export const leaving = $state({
     without them: well inside the time the core waits for the question. */
 export const READ_WITHIN = 1500;
 
-/** The sessions that would lose a turn: how many are on one, and how many
-    of those wait on the user for a permission. A session on a turn is what
-    the sessions pane's dot calls working, or one stopped mid-turn on a
-    permission, so the question and the rows agree. A session at rest, or
-    stopped with something unread, loses nothing. */
+/** The sessions that would lose a turn: how many are on one, how many
+    of those wait on the user for a permission, and how many of the waiting
+    run in Chord, whose question or permission comes back when the app
+    opens again. A session on a turn is what the sessions pane's dot calls
+    working, or one stopped mid-turn on a permission, so the question and
+    the rows agree. A session at rest, or stopped with something unread,
+    loses nothing. */
 export interface Open {
   count: number;
   waiting: number;
+  restores: number;
 }
 
 /** The sessions on a turn, as the question counts them. */
@@ -118,9 +121,11 @@ function onTurn() {
 }
 
 function tally(turn: ReturnType<typeof onTurn>): Open {
+  const waiting = turn.filter((session) => session.needs === "permission");
   return {
     count: turn.length,
-    waiting: turn.filter((session) => session.needs === "permission").length,
+    waiting: waiting.length,
+    restores: waiting.filter((session) => session.kind === "integrated").length,
   };
 }
 
@@ -267,10 +272,11 @@ function things(count: number, shells: number, shellWord = "busy shell"): string
     running where, and what here stops with the app. */
 function awayQuestion(
   kind: "window" | "quit",
-  { count, waiting }: Open,
+  open: Open,
   busy: BusyShell[],
   away: Away[],
 ): { question: string; detail: string; action: string; stopAction?: string } {
+  const { count, waiting } = open;
   const action = kind === "quit" ? "Quit" : "Close window";
   const where = listed(away.map((one) => machineName(one.host)));
   // What runs on a machine out of reach cannot be stopped from here.
@@ -322,12 +328,7 @@ function awayQuestion(
     .filter((part) => part !== null)
     .join(" and ");
   const sentences: string[] = [];
-  if (waiting > 0)
-    sentences.push(
-      count === 1
-        ? `The session here is waiting on you, ${comesBack(1)}`
-        : `${waiting} of the sessions here ${waiting === 1 ? "is" : "are"} waiting on you, ${comesBack(waiting)}`,
-    );
+  if (waiting > 0) sentences.push(waitingSentence(open, " here"));
   return {
     question: ask(`${things(count + awayCount, busy.length + awayShells)} running`),
     detail: [
@@ -362,23 +363,24 @@ export function runningQuestion(
   const lost = what(count, busy.length);
   const question = kind === "quit" ? `Quit with ${lost}?` : `Close the window with ${lost}?`;
   const sentences: string[] = [];
-  if (waiting > 0) {
-    sentences.push(
-      count === 1
-        ? `The session is waiting on you, ${comesBack(1)}`
-        : `${waiting} of the sessions ${waiting === 1 ? "is" : "are"} waiting on you, ${comesBack(waiting)}`,
-    );
-  }
+  if (waiting > 0) sentences.push(waitingSentence(open, ""));
   if (busy.length > 0) sentences.push(shellsSentence(busy));
   const them = total === 1 ? "it" : "them";
   sentences.push(kind === "quit" ? `Quitting stops ${them}.` : `Closing the window quits the app and stops ${them}.`);
   return { question, detail: sentences.join(" "), action };
 }
 
-/** That what sessions here wait on the user for, a question or a
-    permission, comes back with them when the app opens again. */
-function comesBack(waiting: number): string {
-  return `and what ${waiting === 1 ? "it asks" : "they ask"} comes back when Chord opens again.`;
+/** That sessions `where` wait on the user, and, of those that run in
+    Chord, that what they ask comes back when the app opens again. A
+    session in a terminal asks its agent's own way, which ends with it. */
+function waitingSentence({ count, waiting, restores }: Open, where: string): string {
+  const said =
+    count === 1
+      ? `The session${where} is waiting on you`
+      : `${waiting} of the sessions${where} ${waiting === 1 ? "is" : "are"} waiting on you`;
+  if (restores === 0) return `${said}.`;
+  if (restores === waiting) return `${said}, and what ${waiting === 1 ? "it asks" : "they ask"} comes back when Chord opens again.`;
+  return `${said}, and what ${restores} of them ${restores === 1 ? "asks" : "ask"} comes back when Chord opens again.`;
 }
 
 /** What the unsaved question adds about sessions working and busy shells

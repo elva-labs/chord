@@ -2804,6 +2804,9 @@ impl Core {
         );
         let joining = self.engage(&run, project, session.as_deref())?;
         let compaction = start.compaction(run.compact_at);
+        if let Some(session) = session.as_deref().filter(|_| resume && at.is_none()) {
+            self.settle_kept_asks(&run, session);
+        }
         let launch = crate::integrated::Launch {
             registry: &self.registry,
             project,
@@ -3635,6 +3638,29 @@ impl Core {
             })
             .flatten()
             .collect()
+    }
+
+    /// Lets go of the requests kept for the conversation `session` that
+    /// `run` resumes where its record shows it went on past them, so that
+    /// only a request the conversation still ends at comes back.
+    fn settle_kept_asks(&self, run: &Run, session: &str) {
+        let Some(home) = self.home.as_deref() else {
+            return;
+        };
+        let file = crate::kept_asks::path(home);
+        if !crate::kept_asks::holds(&file, session) {
+            return;
+        }
+        let read = self.integrated_history(
+            &run.agent,
+            &run.project,
+            run.cwd.as_deref(),
+            session,
+            run.config_dir.as_deref(),
+        );
+        if let Ok(Some(history)) = read {
+            let _ = crate::kept_asks::settle(&file, session, &history);
+        }
     }
 
     /// What a conversation said and did before, read from where its agent

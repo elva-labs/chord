@@ -7,6 +7,12 @@ import type { IntegratedQuestion } from "$lib/core";
  * it. The words typed for a secret question are never kept. A draft goes
  * once its question is answered; the oldest go once more than `KEEP`
  * are kept, so one whose question was withdrawn does not stay for long.
+ *
+ * A question put back after a restart goes by an id of its own, its old
+ * one after `restored:` and a number where that was taken, since the next
+ * run of the agent may ask another question under the old id. Its draft,
+ * kept under the old id, moves to the new one the first time it is read,
+ * so that the other question starts empty.
  */
 
 const KEY = "chord.askDrafts";
@@ -48,9 +54,26 @@ const keyOf = (conversation: string, request: string) => `${conversation}\n${req
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((each): each is string => typeof each === "string") : [];
 
-/** The draft kept for the question `request` of `conversation`, if any. */
+/** The id a question put back after a restart went by before it, or null
+    for one that was not put back. */
+export function askedAs(request: string): string | null {
+  const match = /^restored:(?:\d+:)?(.+)$/u.exec(request);
+  return match === null ? null : match[1];
+}
+
+/** The draft kept for the question `request` of `conversation`, if any;
+    for one put back after a restart, the draft kept under its old id,
+    moved to it. */
 export function keptDraft(conversation: string, request: string): KeptDraft | null {
-  const kept = read()[keyOf(conversation, request)];
+  const drafts = read();
+  let kept = drafts[keyOf(conversation, request)];
+  const before = askedAs(request);
+  if (kept === undefined && before !== null && keyOf(conversation, before) in drafts) {
+    kept = drafts[keyOf(conversation, before)];
+    delete drafts[keyOf(conversation, before)];
+    drafts[keyOf(conversation, request)] = kept;
+    write(drafts);
+  }
   if (kept === undefined || kept === null || typeof kept !== "object") return null;
   return {
     picked: Array.isArray(kept.picked) ? kept.picked.map(strings) : [],

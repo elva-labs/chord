@@ -10,6 +10,11 @@
 //! conversation is resumed, the session puts what stays back as asked
 //! before the restart; see the integrated module.
 //!
+//! A harness numbers its requests afresh in each process, so a request put
+//! back goes by an id of its own, its old one under [`RESTORED`] and
+//! numbered where that is taken, in the file as well as in the session: a
+//! new request under the old id is another request, kept beside it.
+//!
 //! Kept in `asks.json` under Chord's home, readable by the user alone,
 //! written whole through a file beside it and renamed into place. Writes
 //! within one process are taken one at a time. An entry older than
@@ -24,13 +29,29 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::integrated::{Event, Offer, Question};
+use crate::integrated::{Event, History, Offer, Question};
 
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "asks.json";
 
 /// How long a request is kept for a conversation that is not resumed.
 pub const KEEP_FOR_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// What the id of a request put back after a restart begins with.
+pub const RESTORED: &str = "restored:";
+
+/// The id a request goes by once it is put back after a restart: its own
+/// under [`RESTORED`], numbered where another kept for the conversation,
+/// `taken`, goes by that already.
+fn restored_id(request: &str, taken: &[String]) -> String {
+    let mut restored = format!("{RESTORED}{request}");
+    let mut n = 2;
+    while taken.contains(&restored) {
+        restored = format!("{RESTORED}{n}:{request}");
+        n += 1;
+    }
+    restored
+}
 
 /// One write at a time within the process.
 static WRITING: Mutex<()> = Mutex::new(());
@@ -262,16 +283,91 @@ pub fn forget_all(file: &Path, conversation: &str) -> Result<(), String> {
     edit(file, |kept| kept.asks.remove(conversation).is_some())
 }
 
-/// The requests kept for `conversation`, in the order asked, each as an
-/// event saying it was asked before the restart. One that cannot be read,
-/// and a page an MCP server asked to open, whose server went with the
-/// process, are left out; so is the choice that stops the turn, which the
-/// restart already ended.
-pub fn kept(file: &Path, conversation: &str) -> Vec<Event> {
+/// Whether anything is kept for `conversation`.
+pub fn holds(file: &Path, conversation: &str) -> bool {
     read(file)
         .asks
-        .remove(conversation)
-        .unwrap_or_default()
+        .get(conversation)
+        .is_some_and(|entries| !entries.is_empty())
+}
+
+/// Lets go of the requests kept for `conversation` that its record,
+/// `history`, shows it has moved on from: the call asked about finished,
+/// or the user said something or a turn began after it was asked. A
+/// request whose call the record holds is judged from that call on, one
+/// whose call it does not hold from when it was asked.
+pub fn settle(file: &Path, conversation: &str, history: &History) -> Result<(), String> {
+    edit(file, |kept| {
+        let Some(entries) = kept.asks.get_mut(conversation) else {
+            return false;
+        };
+        let before = entries.len();
+        entries.retain(|entry| !moved_on(history, entry));
+        before != entries.len()
+    })
+}
+
+/// Whether `history` goes on past the request `entry` keeps.
+fn moved_on(history: &History, entry: &Entry) -> bool {
+    let call = entry.asked.get("call").and_then(Value::as_str);
+    let started = call.and_then(|call| {
+        history.items.iter().position(|said| {
+            matches!(&said.event, Event::ToolStarted { call: started, .. } if started == call)
+        })
+    });
+    let since = match started {
+        Some(at) => at + 1,
+        None => history
+            .items
+            .iter()
+            .position(|said| said.at > entry.at)
+            .unwrap_or(history.items.len()),
+    };
+    history.items[since..].iter().any(|said| match &said.event {
+        Event::ToolFinished { call: finished, .. } => call == Some(finished.as_str()),
+        Event::Message { .. } | Event::TurnStarted { .. } => true,
+        _ => false,
+    })
+}
+
+/// Puts back the requests kept for `conversation`: each goes by its
+/// restored id from then on, in the file too, and comes back, in the order
+/// asked, as an event saying it was asked before the restart. One that
+/// cannot be read, and a page an MCP server asked to open, whose server
+/// went with the process, are left out; so is the choice that stops the
+/// turn, which the restart already ended.
+pub fn restore(file: &Path, conversation: &str) -> Vec<Event> {
+    let mut back = Vec::new();
+    let _ = edit(file, |kept| {
+        let Some(entries) = kept.asks.get_mut(conversation) else {
+            return false;
+        };
+        let mut taken: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| request_of(&entry.asked))
+            .map(str::to_string)
+            .collect();
+        let mut changed = false;
+        for entry in entries.iter_mut() {
+            let Some(request) = request_of(&entry.asked).filter(|id| !id.starts_with(RESTORED))
+            else {
+                continue;
+            };
+            let restored = restored_id(request, &taken);
+            taken.push(restored.clone());
+            entry.asked["request"] = Value::String(restored);
+            changed = true;
+        }
+        back = entries.clone();
+        changed
+    });
+    as_asked(back)
+}
+
+/// Kept entries as the events that asked them, said to be from before the
+/// restart.
+fn as_asked(entries: Vec<Entry>) -> Vec<Event> {
+    entries
         .into_iter()
         .filter(|entry| entry.asked.get("page").is_none_or(Value::is_null))
         .filter_map(|entry| serde_json::from_value::<Asked>(entry.asked).ok())
@@ -283,6 +379,13 @@ pub fn kept(file: &Path, conversation: &str) -> Vec<Event> {
             event
         })
         .collect()
+}
+
+/// The requests kept for `conversation`, as [`restore`] gives them back,
+/// leaving the file as it is.
+#[cfg(test)]
+pub(crate) fn kept(file: &Path, conversation: &str) -> Vec<Event> {
+    as_asked(read(file).asks.remove(conversation).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -431,6 +534,122 @@ mod tests {
         assert_eq!(text["later"], 1);
         assert!(text["asks"].get("c0").is_none());
         assert_eq!(kept(&file, "c1").len(), 1);
+    }
+
+    #[test]
+    fn a_restored_request_goes_by_an_id_of_its_own_beside_a_new_one_under_the_old_id() {
+        let (_home, file) = scratch("kept-restored-id");
+        keep(&file, "c1", &permission("p1", None)).unwrap();
+        let back = restore(&file, "c1");
+        assert_eq!(asked_by_all(&back), ["restored:p1"]);
+        // The next run asks under the same id for another call.
+        keep(&file, "c1", &question("p1")).unwrap();
+        assert_eq!(
+            asked_by_all(&kept(&file, "c1")),
+            ["restored:p1", "p1"],
+            "the new request is kept beside the restored one"
+        );
+        // Put back again after another restart, each keeps an id of its own.
+        assert_eq!(
+            asked_by_all(&restore(&file, "c1")),
+            ["restored:p1", "restored:2:p1"]
+        );
+        forget(&file, "c1", &["restored:2:p1"]).unwrap();
+        assert_eq!(asked_by_all(&kept(&file, "c1")), ["restored:p1"]);
+        forget(&file, "c1", &["restored:p1"]).unwrap();
+        assert!(kept(&file, "c1").is_empty());
+    }
+
+    fn asked_by_all(events: &[Event]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PermissionAsked { request, .. } | Event::QuestionAsked { request, .. } => {
+                    Some(request.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn said(at: u64, event: Event) -> crate::integrated::Said {
+        crate::integrated::Said {
+            at,
+            model: None,
+            event,
+        }
+    }
+
+    fn started(call: &str) -> Event {
+        Event::ToolStarted {
+            call: call.into(),
+            parent: None,
+            name: "Bash".into(),
+            kind: crate::integrated::ToolKind::Command,
+        }
+    }
+
+    fn history(items: Vec<crate::integrated::Said>) -> History {
+        History { items, cut: false }
+    }
+
+    #[test]
+    fn a_request_is_let_go_where_the_record_went_on_past_it() {
+        let (_home, file) = scratch("kept-settle");
+        // Asked about toolu_2, which the record ends at.
+        keep(&file, "ends", &permission("p1", None)).unwrap();
+        settle(&file, "ends", &history(vec![said(1, started("toolu_2"))])).unwrap();
+        assert_eq!(kept(&file, "ends").len(), 1);
+
+        // The call finished, as when the conversation was answered elsewhere.
+        keep(&file, "finished", &permission("p1", None)).unwrap();
+        let finished = Event::ToolFinished {
+            call: "toolu_2".into(),
+            parent: None,
+            output: String::new(),
+            error: false,
+            truncated: false,
+            changes: vec![],
+        };
+        settle(
+            &file,
+            "finished",
+            &history(vec![said(1, started("toolu_2")), said(2, finished)]),
+        )
+        .unwrap();
+        assert!(kept(&file, "finished").is_empty());
+
+        // A turn began after it.
+        keep(&file, "turned", &permission("p1", None)).unwrap();
+        settle(
+            &file,
+            "turned",
+            &history(vec![
+                said(1, started("toolu_2")),
+                said(2, Event::TurnStarted { messages: vec![] }),
+            ]),
+        )
+        .unwrap();
+        assert!(kept(&file, "turned").is_empty());
+
+        // A record without the call: judged from when it was asked.
+        keep(&file, "older", &question("q1")).unwrap();
+        settle(
+            &file,
+            "older",
+            &history(vec![said(1, Event::TurnStarted { messages: vec![] })]),
+        )
+        .unwrap();
+        assert_eq!(kept(&file, "older").len(), 1, "a turn before it stays");
+        let later = crate::integrated::now_millis() + 60_000;
+        settle(
+            &file,
+            "older",
+            &history(vec![said(later, Event::TurnStarted { messages: vec![] })]),
+        )
+        .unwrap();
+        assert!(kept(&file, "older").is_empty(), "a turn after it lets go");
+        assert!(!holds(&file, "older"));
     }
 
     #[cfg(unix)]

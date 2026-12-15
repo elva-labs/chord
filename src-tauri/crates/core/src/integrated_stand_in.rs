@@ -3552,7 +3552,7 @@ fn a_question_cut_off_by_the_cores_end_comes_back_and_its_answer_goes_as_a_messa
         event["type"] == "questionAsked"
     });
     let back = events.last().unwrap();
-    assert_eq!(back["request"], "q1");
+    assert_eq!(back["request"], "restored:q1");
     assert_eq!(back["beforeRestart"], true);
     assert_eq!(back["questions"][1]["options"][1]["label"], "Loud");
     let at = events
@@ -3564,18 +3564,18 @@ fn a_question_cut_off_by_the_cores_end_comes_back_and_its_answer_goes_as_a_messa
         event["type"] == "state" && event["state"] == "asking"
     });
     let late = serde_json::to_value(snapshot(&after, &id).unwrap()).unwrap();
-    assert_eq!(late["requests"][0]["request"], "q1");
+    assert_eq!(late["requests"][0]["request"], "restored:q1");
     assert_eq!(late["requests"][0]["beforeRestart"], true);
 
     // An answer the question cannot take is refused, as it would be live.
-    assert!(reply(&after, &id, "q1", Some(&[vec!["Blue".into()]])).is_err());
-    assert!(answer(&after, &id, "q1", Choice::Allow, None).is_err());
+    assert!(reply(&after, &id, "restored:q1", Some(&[vec!["Blue".into()]])).is_err());
+    assert!(answer(&after, &id, "restored:q1", Choice::Allow, None).is_err());
 
     // The answer goes as the user's message, naming each question.
     reply(
         &after,
         &id,
-        "q1",
+        "restored:q1",
         Some(&[vec!["Blue".into()], vec!["Dim".into(), "Loud".into()]]),
     )
     .unwrap();
@@ -3584,7 +3584,7 @@ fn a_question_cut_off_by_the_cores_end_comes_back_and_its_answer_goes_as_a_messa
         .iter()
         .find(|event| event["type"] == "answered")
         .unwrap();
-    assert_eq!(answered["request"], "q1");
+    assert_eq!(answered["request"], "restored:q1");
     assert_eq!(answered["choice"], "allow");
     assert_eq!(answered["answers"], json!([["Blue"], ["Dim", "Loud"]]));
     let said = said_to(&dir);
@@ -3596,13 +3596,15 @@ fn a_question_cut_off_by_the_cores_end_comes_back_and_its_answer_goes_as_a_messa
     assert!(last.contains("Which colour?\nBlue"), "{last}");
     assert!(last.contains("How bright?\nDim, Loud"), "{last}");
     assert!(crate::kept_asks::kept(&file, "conv-kept").is_empty());
+    // A second answer to it is refused and sends nothing more.
     assert!(reply(
         &after,
         &id,
-        "q1",
-        Some(&[vec!["Red".into()], vec!["Dim".into()]])
+        "restored:q1",
+        Some(&[vec!["Red".into()], vec!["Dim".into()]]),
     )
     .is_err());
+    assert_eq!(said_to(&dir).len(), said.len());
     stop(&after, &id).unwrap();
     heard(&recorder, &waits, &id, |event| event["type"] == "ended");
 }
@@ -3671,9 +3673,9 @@ fn a_permission_cut_off_is_never_taken_as_allowed_and_an_allow_lets_the_same_cal
         .map(|offer| offer["choice"].as_str().unwrap())
         .collect();
     assert_eq!(offered, ["allow", "deny"]);
-    assert!(answer(&after, &id, "p1", Choice::Cancel, None).is_err());
+    assert!(answer(&after, &id, "restored:p1", Choice::Cancel, None).is_err());
 
-    answer(&after, &id, "p1", Choice::Allow, None).unwrap();
+    answer(&after, &id, "restored:p1", Choice::Allow, None).unwrap();
     // The same call asked again goes through without asking; the one after
     // it is asked of the user.
     let events = heard(&recorder, &waits, &id, |event| {
@@ -3690,7 +3692,10 @@ fn a_permission_cut_off_is_never_taken_as_allowed_and_an_allow_lets_the_same_cal
             )
         })
         .collect();
-    assert_eq!(answers, [("p1", "allow", false), ("p2", "allow", false)]);
+    assert_eq!(
+        answers,
+        [("restored:p1", "allow", false), ("p2", "allow", false)]
+    );
     let said = said_to(&dir);
     let last = said.last().unwrap();
     assert!(
@@ -3780,7 +3785,7 @@ fn a_message_moves_on_from_a_permission_cut_off_and_a_stop_lets_a_question_go() 
     )
     .unwrap();
     let events = heard(&recorder, &waits, &id, |event| event["type"] == "withdrawn");
-    assert_eq!(events.last().unwrap()["request"], "p1");
+    assert_eq!(events.last().unwrap()["request"], "restored:p1");
     assert!(!events.iter().any(|event| event["type"] == "answered"));
     let events = heard(&recorder, &waits, &id, |event| {
         event["type"] == "questionAsked"
@@ -3791,4 +3796,181 @@ fn a_message_moves_on_from_a_permission_cut_off_and_a_stop_lets_a_question_go() 
     stop(&after, &id).unwrap();
     heard(&recorder, &waits, &id, |event| event["type"] == "ended");
     assert!(crate::kept_asks::kept(&file, "conv-on").is_empty());
+}
+
+/// The first run's scenario: a turn that asks to run `npm test` as `p1`,
+/// and waits.
+fn asks_to_test_first() -> String {
+    [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        ASKS_TO_TEST,
+        "drain",
+    ]
+    .join("\n")
+}
+
+/// Runs a first core until its session waits on `p1`, then ends it.
+fn cut_off_asking(dir: &Scratch, home: &Scratch, conversation: &str, recorder: &Arc<Recorder>) {
+    let waits = Waits::default();
+    let before = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(dir, home, conversation, false, &before, recorder);
+    heard(recorder, &waits, &id, |event| event["type"] == "ready");
+    send(
+        &before,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "test it",
+        &[],
+    )
+    .unwrap();
+    heard(recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked"
+    });
+    stop_all(&before);
+    heard(recorder, &waits, &id, |event| event["type"] == "ended");
+}
+
+#[test]
+fn a_new_request_under_a_restored_requests_old_id_is_another_request() {
+    // The next process numbers its requests afresh, so it asks under the
+    // old request's id for another call.
+    let second = [
+        READY,
+        r#"say {"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm -rf build"},"tool_use_id":"call-9"}}"#,
+        "drain",
+    ]
+    .join("\n");
+    let dir = two_runs("kept-same-id", &asks_to_test_first(), &second);
+    let home = Scratch::new("kept-same-id-home");
+    let recorder = Arc::new(Recorder::default());
+    cut_off_asking(&dir, &home, "conv-same", &recorder);
+    let file = crate::kept_asks::path(home.path());
+
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, "conv-same", true, &after, &recorder);
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked" && event["request"] == "p1"
+    });
+    let open: Vec<(String, String)> = snapshot(&after, &id)
+        .unwrap()
+        .requests
+        .iter()
+        .map(|asked| {
+            let asked = serde_json::to_value(asked).unwrap();
+            (
+                asked["request"].as_str().unwrap().to_string(),
+                asked["input"]["command"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        open,
+        [
+            ("restored:p1".to_string(), "npm test".to_string()),
+            ("p1".to_string(), "rm -rf build".to_string()),
+        ]
+    );
+    let kept: Vec<String> = crate::kept_asks::kept(&file, "conv-same")
+        .iter()
+        .filter_map(|event| asked_by(event).map(str::to_string))
+        .collect();
+    assert_eq!(kept, ["restored:p1", "p1"], "both are kept");
+
+    // Allowing the restored one tells the agent in a message and leaves
+    // the live request with the same old id unanswered.
+    answer(&after, &id, "restored:p1", Choice::Allow, None).unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "answered" && event["request"] == "restored:p1"
+    });
+    let said = said_once(&dir, 2);
+    assert!(said.last().unwrap().contains("npm test"), "{said:?}");
+    let written = std::fs::read_to_string(dir.join("stdin")).unwrap();
+    assert!(
+        !written.contains(r#""request_id":"p1""#),
+        "nothing answers the live p1: {written}"
+    );
+    let open: Vec<String> = snapshot(&after, &id)
+        .unwrap()
+        .requests
+        .iter()
+        .filter_map(|asked| asked_by(asked).map(str::to_string))
+        .collect();
+    assert_eq!(open, ["p1"]);
+    let kept: Vec<String> = crate::kept_asks::kept(&file, "conv-same")
+        .iter()
+        .filter_map(|event| asked_by(event).map(str::to_string))
+        .collect();
+    assert_eq!(kept, ["p1"]);
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+}
+
+#[test]
+fn a_restored_request_answered_from_two_windows_at_once_is_answered_once() {
+    let second = [READY, "drain"].join("\n");
+    let dir = two_runs("kept-twice", &asks_to_test_first(), &second);
+    let home = Scratch::new("kept-twice-home");
+    let recorder = Arc::new(Recorder::default());
+    cut_off_asking(&dir, &home, "conv-twice", &recorder);
+
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, "conv-twice", true, &after, &recorder);
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked" && event["request"] == "restored:p1"
+    });
+    const WINDOWS: usize = 8;
+    let start = Arc::new(std::sync::Barrier::new(WINDOWS));
+    let answers: Vec<_> = (0..WINDOWS)
+        .map(|_| {
+            let (after, id, start) = (Arc::clone(&after), id.clone(), Arc::clone(&start));
+            std::thread::spawn(move || {
+                start.wait();
+                answer(&after, &id, "restored:p1", Choice::Deny, None)
+            })
+        })
+        .collect();
+    let took = answers
+        .into_iter()
+        .map(|window| window.join().unwrap())
+        .filter(Result::is_ok)
+        .count();
+    assert_eq!(took, 1, "one answer is taken");
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "answered" && event["request"] == "restored:p1"
+    });
+    let told: Vec<Value> = recorder
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, payload)| {
+            name == INTEGRATED_EVENT && payload["id"] == id.as_str() && payload["type"] == "message"
+        })
+        .map(|(_, payload)| payload["message"].clone())
+        .collect();
+    assert_eq!(told.len(), 1, "one message tells the agent: {told:?}");
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+}
+
+/// What the stand-in in `dir` read of the user, once it has read `count`
+/// messages.
+fn said_once(dir: &Scratch, count: usize) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        let said = said_to(dir);
+        if said.len() >= count {
+            return said;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the stand-in read only {said:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }

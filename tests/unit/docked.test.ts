@@ -931,7 +931,7 @@ describe("a request asked before Chord restarted", () => {
     // What the user gave before the restart, as the window kept it.
     keepDraft(conversation, "request-1", { picked: [["Blue"], []], own: ["", "make it bold"] }, colours.map((q) => ({ ...q, secret: false, other: true, optional: false })));
     const request = fake.question(handle, colours, null, true);
-    expect(request).toBe("request-1");
+    expect(request).toBe("restored:request-1");
     flushSync();
     const dock = screen.getByTestId("question-dock");
     expect(dock).toHaveAttribute("data-restarted");

@@ -786,7 +786,17 @@ withdrawn because the core is ending, or open when the core stops without
 a word, stays, for 30 days at most. When the conversation is resumed at its
 end, the session puts each back once it is ready, the event marked
 `beforeRestart`; resumed from an earlier point, the conversation lets them
-go.
+go. Before the harness starts, the core reads the conversation's record and
+lets go of each request the conversation has gone on past: one whose call
+finished, or after which the user said something or a turn began, as when
+the conversation was taken up somewhere else.
+
+A harness numbers its requests afresh in each process, so the next run may
+ask another request under an old one's id. A request put back goes by an id
+of its own, `restored:` and its old id, with a number after `restored:`
+where that is taken, in `asks.json` as well as in the session, and its
+answer never reaches the harness. The window moves what the user picked
+and typed under the old id to the new one.
 
 No harness waits on a request asked before the restart, so the core
 answers it itself. A reply to a question goes to the agent as the user's
@@ -795,10 +805,15 @@ with its answer; declining it sends nothing. A secret question's answer
 never goes as a message. A permission answered with an allow goes as a
 message asking the agent to make the same call again, and the next request
 for the same tool with the same input in that turn is answered with the
-user's choice, once; any other request is asked as usual. A denial goes as
+user's choice, once; any other request is asked as usual. A string in a
+tool's input longer than a request keeps is cut short in what is kept, so
+the call asked for again never matches it and is asked of the user as any
+other. A denial goes as
 a message saying the call is not allowed, and cancel is not offered. A
 message the user sends instead answers a restored question in the chat
-and withdraws a restored permission, never allowing it.
+and withdraws a restored permission, never allowing it. Two answers to a
+restored request at once, from two windows, send one message: the first
+holds the request while its message goes, and the second is refused.
 
 A session on another machine runs in that machine's daemon, which goes on
 through a restart of the app, so its harness still waits and the original

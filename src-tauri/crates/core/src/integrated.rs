@@ -2411,7 +2411,7 @@ impl Tracker {
             let _ = crate::kept_asks::forget_all(&file, &conversation);
             return;
         }
-        for asked in crate::kept_asks::kept(&file, &conversation) {
+        for asked in crate::kept_asks::restore(&file, &conversation) {
             let Some(request) = asked_by(&asked).map(str::to_string) else {
                 continue;
             };
@@ -2895,6 +2895,9 @@ struct Machine {
     /// agent's next request for the same tool with the same input is
     /// answered so, once, until the turn ends.
     allowed: Vec<Allowed>,
+    /// Requests asked before the restart whose answer is on its way to the
+    /// agent, which a second answer leaves alone.
+    answering: Vec<String>,
 }
 
 impl Machine {
@@ -2929,6 +2932,7 @@ impl Machine {
             agent: None,
             run: None,
             allowed: Vec::new(),
+            answering: Vec::new(),
         }
     }
 
@@ -3588,8 +3592,6 @@ impl Live {
         }
     }
 
-    /// A driver's event, the last of the command that runs taking how the
-    /// core stopped it, which then runs no more.
     /// Answers a request the user already allowed after a restart cut off
     /// the one before it: the same tool with the same input, once, with the
     /// choice the user made where the request offers it, else allowing
@@ -3629,6 +3631,8 @@ impl Live {
         })
     }
 
+    /// A driver's event, the last of the command that runs taking how the
+    /// core stopped it, which then runs no more.
     fn ended_command(machine: &mut Machine, event: Event) -> Event {
         let Event::Command {
             command,
@@ -4637,10 +4641,9 @@ fn moved_on(sessions: &Sessions, id: &str, message: &str) {
         .asking
         .iter()
         .filter(|asked| {
-            machine
-                .tracker
-                .restored(asked_by(asked).unwrap_or_default())
-                .is_some()
+            let request = asked_by(asked).unwrap_or_default();
+            machine.tracker.restored(request).is_some()
+                && !machine.answering.iter().any(|on| on == request)
         })
         .cloned()
         .collect();
@@ -5097,21 +5100,37 @@ fn answer_restored(
     given: Given,
 ) -> Option<Result<(), String>> {
     let (asked, said) = {
-        let machine = live.machine.lock().expect("machine lock");
-        let asked = machine.tracker.restored(request)?.clone();
+        let mut machine = live.machine.lock().expect("machine lock");
+        let Some(asked) = machine.tracker.restored(request).cloned() else {
+            // A restored id no harness knows: the request was settled.
+            return request
+                .starts_with(crate::kept_asks::RESTORED)
+                .then(|| Err("that request was already answered".into()));
+        };
+        if machine.answering.iter().any(|on| on == request) {
+            return Some(Err("that request is being answered".into()));
+        }
         match restored_answer(&asked, &given) {
-            Ok(said) => (asked, said),
+            Ok(said) => {
+                machine.answering.push(request.to_string());
+                (asked, said)
+            }
             Err(error) => return Some(Err(error)),
         }
     };
     let (answered, text, allowed) = said;
-    if let Some(text) = &text {
-        let message = uuid::Uuid::new_v4().to_string();
-        if let Err(error) = deliver(sessions, id, &message, text, &[], &[], None) {
-            return Some(Err(error));
+    let delivered = match &text {
+        Some(text) => {
+            let message = uuid::Uuid::new_v4().to_string();
+            deliver(sessions, id, &message, text, &[], &[], None)
         }
-    }
+        None => Ok(()),
+    };
     let mut machine = live.machine.lock().expect("machine lock");
+    machine.answering.retain(|on| on != request);
+    if let Err(error) = delivered {
+        return Some(Err(error));
+    }
     if machine.tracker.restored(request).is_none() {
         return Some(Ok(()));
     }

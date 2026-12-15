@@ -254,13 +254,20 @@ asks the agent in a message to make the same call again, which then runs
 once without asking. A denial says so in a message, and nothing the
 restart cut off is ever taken as allowed: only the agent's new call runs.
 A secret question can only be declined, since its answer would show in a
-message; the user then asks the agent to ask again. A message typed in
-the composer instead answers a question the same way, and leaves a
-permission unanswered. Before the app quits or updates while a session
-waits on the user, the confirm it shows says that what the session asks
-comes back when the app opens again. A session on another machine keeps
-waiting there through a restart of the app, and its card is answered as
-before; see [integrated](../integrated.md#across-a-restart).
+message; the user then asks the agent to ask again. A message typed in the
+composer instead answers a question the same way, and leaves a permission
+unanswered. A card comes back only while the conversation still ends at
+the call that asked; one taken up and gone on with somewhere else in the
+meantime comes back without it. A call whose input is too long to keep
+whole is asked of the user again when the agent makes it again. Before the
+app quits or updates while an in-Chord session waits on the user, the
+confirm it shows says that what the session asks comes back when the app
+opens again; a session in a terminal asks its agent's own way, which ends
+with the app, and the confirm promises nothing for it. The cards are kept
+on the machine the app runs on, so a conversation reopened on another
+machine through the account comes back without them. A session on another
+machine keeps waiting there through a restart of the app, and its card is
+answered as before; see [integrated](../integrated.md#across-a-restart).
 
 A row that was unread when the app quit comes back unread, with the line it
 had under its name, whether it went unread by itself or was marked by hand;

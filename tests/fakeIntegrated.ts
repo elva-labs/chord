@@ -1922,7 +1922,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
 
     ask(id, tool, input, askOptions = {}) {
-      const request = `request-${++requests}`;
+      // A request put back after a restart goes by an id of its own.
+      const request = `${askOptions.beforeRestart ? "restored:" : ""}request-${++requests}`;
       const choices: PermissionOffer[] = [{ choice: "allow", remembers: null, message: false }];
       if (askOptions.session)
         choices.push({ choice: "allowSession", remembers: askOptions.session, message: false });
@@ -1949,7 +1950,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
 
     question(id, asking, parent = null, beforeRestart = false) {
-      const request = `request-${++requests}`;
+      const request = `${beforeRestart ? "restored:" : ""}request-${++requests}`;
       const questions = asking.map((question) => ({ secret: false, other: true, ...question }));
       fake.emit(id, {
         type: "questionAsked",
