@@ -909,25 +909,27 @@ impl State {
     }
 
     /// Why handing over is held, while any gate is open, with what clears
-    /// a gate on the change held on commits; see [`State::commits_held`].
+    /// a gate on the change that holds first; see [`State::commits_held`].
     pub fn handing_over_held(&self) -> Option<String> {
         self.first_open(None).map(|gate| {
             let held = format!("Handing over is held: {}.", gate.reason);
-            match self.commits_held() {
+            match self
+                .commits_held()
+                .filter(|_| gate.gate.when == When::Change)
+            {
                 Some(commits) => format!("{held} {commits}"),
                 None => held,
             }
         })
     }
 
-    /// What clears a gate on the change open in a folder whose work holds
-    /// commits since its base, where its agent still takes verdicts. Every
-    /// such commit counts as the run's, whoever made it, unless it is on
-    /// the followed remote's default branch, so the gate can hold on a
-    /// commit the run did not make, such as the user's own branch checked
-    /// out there. The gate's agent reading the change and approving it
-    /// clears it, with no waiver from the user. None where no gate on the
-    /// change is open in such a folder.
+    /// What clears a gate on the change open in a folder holding commits
+    /// since its base dated before the run began, where its agent still
+    /// takes verdicts. Every commit not on the followed remote's default
+    /// branch counts as the run's, whoever made it, so the gate holds on
+    /// such a commit, such as the user's own branch checked out there, and
+    /// the gate's agent approving clears it with no waiver from the user.
+    /// None where no gate on the change is open in such a folder.
     pub fn commits_held(&self) -> Option<String> {
         let place = self
             .gates
@@ -936,17 +938,15 @@ impl State {
             .flat_map(|gate| &gate.folders)
             .filter(|folder| folder.standing.open() && !folder.at_limit)
             .find_map(|folder| {
-                let place = self
-                    .places
-                    .iter()
-                    .find(|place| same(&place.folder, &folder.folder))?;
-                let head = git::head(&place.folder)?;
-                (Some(&head) != place.base.as_ref()).then_some(place)
+                self.places.iter().find(|place| {
+                    same(&place.folder, &folder.folder)
+                        && git::committed_before(&place.folder, place.base.as_deref(), self.run.at)
+                })
             })?;
         Some(format!(
-            "The commits in {} since {} count as the run's, whoever made them, as they are not on the remote's default branch; where some are not the run's, ask the gate's agent to read the change, as its approval clears the gate with no waiver from the user.",
+            "Commits in {} since {} that predate the run count as its own until on the remote's default branch; the gate's agent approving them clears the gate, no waiver needed.",
             place.folder.display(),
-            place.base.as_deref().unwrap_or("its first commit"),
+            place.base.as_deref().map_or("its first commit", |base| base.get(..7).unwrap_or(base)),
         ))
     }
 
