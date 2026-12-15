@@ -39,6 +39,7 @@ use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 mod notes_0001_as_released;
 mod runs_0001_as_released;
+mod runs_0002_followed_branch;
 
 /// The table in a store that says which migrations it has had.
 const RECORD: &str = "migrations";
@@ -77,12 +78,20 @@ pub struct Store {
 pub static RUNS: Store = Store::new(
     "the runs",
     "the run could not be read or written",
-    &[Migration {
-        number: 1,
-        name: "as released",
-        breaking: false,
-        run: runs_0001_as_released::run,
-    }],
+    &[
+        Migration {
+            number: 1,
+            name: "as released",
+            breaking: false,
+            run: runs_0001_as_released::run,
+        },
+        Migration {
+            number: 2,
+            name: "followed branch",
+            breaking: false,
+            run: runs_0002_followed_branch::run,
+        },
+    ],
 );
 
 /// The notes sessions keep. See the notes module.

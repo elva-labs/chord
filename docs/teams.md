@@ -133,14 +133,11 @@ member's own folder or worktree from the newest commit it shares with
 that one. A folder nothing changed in is left out, and so are the folders
 of members that only read, and a member's folder that no longer exists,
 which `gates` names. So is a folder whose work is all merged into the
-default branch of the remote it follows, as a fetch, a pull or a clone
-last set it (see the followed remote below): with nothing uncommitted, its
-commit is on that branch, comes before it, or has that branch's files.
-That branch counts only where it comes after the commit the folder's
-change began at, and, where git keeps a log of the remote's branches, as
-it does unless `core.logAllRefUpdates` is off, only while the newest entry
-there is the fetch, pull or clone that set it. A branch moved by hand or
-by a push leaves every folder in. `gates` names a merged folder too, and
+default branch of the remote the run follows, as far as Chord knows that
+branch (see [the remote a run follows](#the-remote-a-run-follows)): with
+nothing uncommitted, its commit is on that branch, comes before it, or has
+that branch's files. That branch counts only where it comes after the
+commit the folder's change began at. `gates` names a merged folder too, and
 an edit there brings it back. While no folder is left, the change is the
 lead's folder as it stands, merged or not, so a gate on the change never
 passes on no work. A branch squash-merged on the remote is not merged by
@@ -156,20 +153,13 @@ reader saw, so moving the work's lines across them puts it out of date.
 
 A rebase on the project's main branch moves the base with the work. The
 base is then the newest commit the checkout shares with the default branch
-of the remote it follows, as it was last fetched, when that commit is the
-one the change counted from or comes after it. The paths changed count
-from it too, so main's own paths do not make a gate on paths needed.
-Merging the remote's default branch into the work moves the base the same
-way.
-
-One remote is followed and no other moves the base: the one
-`remote.pushDefault` names, else `origin`, when its address is not a path.
-Its default branch is the one its `HEAD` names, else `main`, else `master`.
-The remote a branch tracks is not followed, so in a fork whose work tracks
-another remote, such as `upstream`, a rebase onto that remote's main puts
-the approval out of date. The checkout's own branches never move the base,
-so a commit, or merging the work into a local branch, or a branch moved by
-hand leaves the change counting from where it did. When the commit the
+of the remote the run follows, as far as Chord knows that branch, when that
+commit is the one the change counted from or comes after it. The paths
+changed count from it too, so main's own paths do not make a gate on paths
+needed. Merging the remote's default branch into the work moves the base
+the same way. The checkout's own branches never move the base, so a commit,
+or merging the work into a local branch, or a branch moved by hand leaves
+the change counting from where it did. When the commit the
 change counted from was rewritten, the change counts from that commit, and a
 rebase puts its approval out of date. A base that would leave nothing
 changed is not taken either, so work that has reached the remote's default
@@ -183,7 +173,7 @@ a worktree or clone of its own and brought in by a merge, a reset or a
 fetch counts, and so does one the user made.
 
 A file the change touches is left out of it where its contents and mode in
-the checkout are already those on that branch, as last fetched and where
+the checkout are already those on that branch, as Chord knows it and where
 it comes after the commit the change began at, and a file taken away is
 left out where that branch has none. That covers a branch the user checks
 out in a folder of the run after it was merged as a squash, its commits
@@ -337,6 +327,49 @@ a round the user allowed before it ended. Where a Chord from before
 passes begins an ended run again, it drops the run's waivers but keeps the
 passes they recorded, so a later Chord counts a gate's rounds there from a
 waiver that no longer stands.
+
+### The remote a run follows
+
+The sessions of a run can move the repository's `origin/main`, change what
+its `origin/HEAD` names and point `origin` elsewhere, so Chord takes none of
+them at their word. When the run begins it records the remote the lead's
+folder follows, the remote's address, its default branch and the commit that
+branch was at there. The run follows that branch at that address for as long
+as it lasts, whatever the repository says later. The remote is the one
+`remote.pushDefault` names, else `origin`, when its address is not a path.
+The default branch is the one the remote's `HEAD` names there, else `main`,
+else `master`. The remote a branch tracks is not followed, so in a fork
+whose work tracks another remote, such as `upstream`, a rebase onto that
+remote's main puts the approval out of date.
+
+Once a fetch moves the branch here, Chord asks the remote at the recorded
+address what it holds, with `git ls-remote`, and takes the branch as it is
+here when the remote's is the same or comes after it. What was taken is kept
+with the run and needs no asking again, so a remote that is out of reach
+later changes nothing already known. What is new on the branch counts as
+the run's, and is held by the gate, where:
+
+- the remote does not answer within 10 seconds, refuses, or has no such
+  branch. Chord tries again a minute later at the earliest. It asks with
+  no prompt of git's own, but an SSH agent that asks the user about each
+  use of a key asks for this one too;
+- the branch here is not what the remote holds, or the remote has moved on
+  to a commit not fetched yet, which a fetch sets right;
+- git's settings for reaching the remote, such as `url.<base>.insteadOf`,
+  `core.sshCommand` or a credential helper, are not those it had when the
+  run began;
+- a commit on it was pushed to it, since the run began, from the
+  repository of a folder of the run. Worktrees share git's record of a
+  push, so one the user made from the same repository counts as well. It
+  holds for the rest of the run;
+- git's record here of how the branch moved has a gap, does not go back to
+  the run's start, or is not kept, as with `core.logAllRefUpdates` off;
+- the run follows no branch: none was known when it began, or a Chord that
+  records none began it.
+
+While a gate on the change is open, the hand-over's refusal, the lead's held
+stop and the gates tool say which of these it is. The gate's agent approving
+the change clears the gate in each case.
 
 ### Another round
 
@@ -804,22 +837,9 @@ What the holds do not see:
 - the window's own routes. A session with a shell can reach
   `chord-remote serve` as the window does, and so waive a gate or end a
   run, as it can write the store.
-- the followed remote's default branch, as the checkout has it, moved to
-  something other than what the remote holds there: by `git update-ref`,
-  by `git remote set-head` naming another branch, by a fetch that writes
-  another branch into it, such as
-  `git fetch origin feature:refs/remotes/origin/main`, or by the remote
-  pointed elsewhere with `git remote set-url` or another one named with
-  `git config remote.pushDefault`. Moved onto part of the work, it moves
-  the change's base there and leaves that part out of the change, and
-  files of the work it holds are left out of the change. A session that
-  pushes its work straight to the remote's default branch does the same,
-  though not at once: the push moves the branch with no fetch's record,
-  and a fetch right after finds it up to date and records nothing, so
-  the gate still holds; the work gets through once a later fetch moves
-  the branch on. Moved onto all of a folder's committed work, it leaves that folder out of the
-  run, except by `git update-ref` alone: only with a message that reads
-  as a fetch's, or with the branch's log removed and git's log of the
-  remotes' branches switched off. A remote whose address is a path is
-  never followed, so a commit made in the repository there does not do
-  this.
+- a push to the followed remote's default branch that leaves no record in a
+  repository of the run: one to the remote's address instead of its name,
+  one from a clone no session of the run works in, or one whose record was
+  edited out before Chord next read the run. The work is then on the
+  remote's default branch as if merged there, and is left out of the change
+  once fetched.

@@ -70,6 +70,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "2a735e37e3d55a3f",
     ),
     (
+        "runs",
+        2,
+        "followed branch",
+        "909068fc285db1ac",
+        "d183c1b33c6499f2",
+    ),
+    (
         "notes",
         1,
         "as released",

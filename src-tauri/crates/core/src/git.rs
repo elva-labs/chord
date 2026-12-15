@@ -58,7 +58,7 @@ pub struct FileContent {
     pub truncated: bool,
 }
 
-fn open(path: &Path) -> Result<Repository, String> {
+pub(crate) fn open(path: &Path) -> Result<Repository, String> {
     Repository::discover(path).map_err(|e| format!("not a git repository: {}", e.message()))
 }
 
@@ -1215,7 +1215,7 @@ pub(crate) fn command(dir: &Path) -> std::process::Command {
 
 /// Runs git as a program, with what the caller passes as arguments alone
 /// and never as a line for a shell.
-fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
     printed(command(dir).args(args))
 }
 
@@ -1855,34 +1855,31 @@ fn is_local_address(url: &str) -> bool {
     }
 }
 
-/// The remote a folder's base follows: the one `remote.pushDefault`
-/// names, else `origin`, when its address is not a path. The remote a
-/// branch tracks is never followed: a branch made from another remote's
-/// branch tracks that remote with nothing said, and its default branch is
-/// not where the work is pushed.
-fn followed_remote(repo: &Repository) -> Option<String> {
+/// The remote a folder follows and its address: the one
+/// `remote.pushDefault` names, else `origin`, when its address is not a
+/// path. The remote a branch tracks is never followed: a branch made from
+/// another remote's branch tracks that remote with nothing said, and its
+/// default branch is not where the work is pushed.
+fn followed_remote(repo: &Repository) -> Option<(String, String)> {
     let name = repo
         .config()
         .ok()?
         .get_string("remote.pushDefault")
         .unwrap_or_else(|_| "origin".to_string());
     let remote = repo.find_remote(&name).ok()?;
-    let followed = !is_local_address(remote.url().ok()?);
-    followed.then_some(name)
+    let url = remote.url().ok()?.to_string();
+    (!is_local_address(&url)).then_some((name, url))
 }
 
-/// The commit the default branch of the remote the repository follows
-/// was at when last fetched: the branch its `HEAD` names, or else its
-/// `main` or `master`. See [`followed_remote`].
-fn followed_tip(repo: &Repository) -> Option<git2::Oid> {
-    followed_ref(repo).map(|(_, _, tip)| tip)
-}
-
-/// The followed remote's name, the reference its default branch is read
+/// The default branch of the remote the repository follows, as last
+/// fetched: the branch its `HEAD` names, or else its `main` or `master`.
+/// Says the remote's name and address, the reference the branch is read
 /// from, with any symbolic one resolved, and the commit there; see
-/// [`followed_tip`].
-fn followed_ref(repo: &Repository) -> Option<(String, git2::Reference<'_>, git2::Oid)> {
-    let remote = followed_remote(repo)?;
+/// [`followed_remote`].
+pub(crate) fn followed_ref(
+    repo: &Repository,
+) -> Option<(String, String, git2::Reference<'_>, git2::Oid)> {
+    let (remote, url) = followed_remote(repo)?;
     ["HEAD", "main", "master"].iter().find_map(|name| {
         let reference = repo
             .find_reference(&format!("refs/remotes/{remote}/{name}"))
@@ -1890,7 +1887,7 @@ fn followed_ref(repo: &Repository) -> Option<(String, git2::Reference<'_>, git2:
             .resolve()
             .ok()?;
         let tip = reference.peel_to_commit().ok()?.id();
-        Some((remote.clone(), reference, tip))
+        Some((remote.clone(), url.clone(), reference, tip))
     })
 }
 
@@ -1946,7 +1943,7 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
     let current = head.as_ref().and_then(|(name, _)| name.clone());
     let local = |name: &str| repo.find_branch(name, git2::BranchType::Local).is_ok();
     let default_branch = followed_ref(&repo)
-        .and_then(|(remote, reference, _)| {
+        .and_then(|(remote, _, reference, _)| {
             let name = reference
                 .name()
                 .ok()?
@@ -2028,65 +2025,24 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
     })
 }
 
-/// The commit [`followed_tip`] reads, where a fetch, a pull or a clone set
-/// it: the reference it is read from is one of the remote's own, and where
-/// git keeps a log of that reference, which it does unless
-/// `core.logAllRefUpdates` says not to, the newest entry there set it to
-/// what it holds and was written by one of those. A reference moved by
-/// hand, with `git update-ref` or by writing its file, or by a push, gives
-/// none.
-fn fetched_tip(repo: &Repository) -> Option<git2::Oid> {
-    let (remote, reference, tip) = followed_ref(repo)?;
-    let name = reference.name().ok()?;
-    if !name.starts_with(&format!("refs/remotes/{remote}/")) {
-        return None;
-    }
-    let log = repo.reflog(name).ok()?;
-    let Some(newest) = log.get(0) else {
-        return (!logs_remote_refs(repo)).then_some(tip);
-    };
-    let by = newest.message().ok().flatten().unwrap_or("");
-    let fetched = ["fetch", "pull", "clone"].iter().any(|word| {
-        by.strip_prefix(word)
-            .is_some_and(|rest| rest.starts_with([' ', ':']))
-    });
-    (fetched && reference.target() == Some(newest.id_new())).then_some(tip)
-}
-
-/// Whether git logs the updates of the remotes' branches in the
-/// repository: unless `core.logAllRefUpdates` is false, or is not set in
-/// a bare repository.
-fn logs_remote_refs(repo: &Repository) -> bool {
-    match repo.config().ok().and_then(|config| {
-        config
-            .get_string("core.logAllRefUpdates")
-            .ok()
-            .map(|value| value.to_ascii_lowercase())
-    }) {
-        Some(value) => !matches!(value.as_str(), "false" | "no" | "off" | "0"),
-        None => !repo.is_bare(),
-    }
-}
-
 /// Whether `commit` is `start` or comes after it, which anchors what the
 /// followed remote's default branch says to the work the run began at.
-fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid) -> bool {
+pub(crate) fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid) -> bool {
     commit == start || repo.graph_descendant_of(commit, start).unwrap_or(false)
 }
 
 /// Whether all of the folder's work is in the default branch of the
-/// remote it follows, as a fetch, a pull or a clone last set it, where
-/// [`moved_base`] reads it and [`fetched_tip`] says it was not moved by
-/// hand. That branch is `start`, the commit the folder's work began at,
-/// or comes after it, and the folder's tree, as [`tree_hash`] gives it, is
+/// remote its run follows, whose newest commit known there is `tip`; see
+/// [`crate::default_branch`]. That branch is `start`, the commit the
+/// folder's work began at, or comes after it, and the folder's tree, as [`tree_hash`] gives it, is
 /// its commit's, with nothing uncommitted, and is that branch's, or that
 /// commit is the branch's or comes before it. False where there is no
 /// such branch, no start, or either cannot be read.
-pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
+pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> bool {
     (|| -> Option<bool> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
-        let tip = fetched_tip(&repo)?;
+        let tip = git2::Oid::from_str(tip?).ok()?;
         if !from_start(&repo, tip, start) {
             return Some(false);
         }
@@ -2106,9 +2062,9 @@ pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
 
 /// The tree `tree` with each file it changed since the commit `base` set
 /// back to what `base` has where its contents and mode are already those
-/// on the default branch of the remote the folder follows, as a fetch, a
-/// pull or a clone last set it, where [`fetched_tip`] says it was not
-/// moved by hand, so a change measured to it leaves those files out. A
+/// on the default branch of the remote its run follows, at `tip`, the
+/// newest commit known there, so a change measured to it leaves those
+/// files out; see [`crate::default_branch`]. A
 /// file taken away counts as already there where that branch has none.
 /// That branch counts only where it is `start`, the commit the folder's
 /// work began at, or comes after it, so a file put back to what it was
@@ -2118,12 +2074,13 @@ pub fn without_landed(
     dir: &Path,
     base: Option<&str>,
     start: Option<&str>,
+    tip: Option<&str>,
     tree: &str,
 ) -> Result<String, String> {
     let landed = (|| -> Option<String> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
-        let tip = fetched_tip(&repo)?;
+        let tip = git2::Oid::from_str(tip?).ok()?;
         if !from_start(&repo, tip, start) {
             return None;
         }
@@ -2203,24 +2160,20 @@ pub fn branch(dir: &Path) -> Option<String> {
 
 /// The commit the change in the folder counts from, given the one it
 /// began at: the newest commit the folder's branch shares with the default
-/// branch of the remote it follows, as the folder last fetched it, when
-/// that commit is the one it began at or comes after it, so a rebase on
-/// that branch moves it there; otherwise the one it began at. One remote
-/// is followed and no other: the one `remote.pushDefault` names, else
-/// `origin`, and only when its address is not a path, since a fetch from
-/// a repository at a path takes whatever branch is checked out there for
-/// the default one. The remote's
-/// default branch is the one its `HEAD` names, or else its `main` or
-/// `master`. The folder's own branches, local `main` among them, never move
-/// it, so committing work or merging it into a local branch does not take
-/// it out of the change.
-pub fn moved_base(dir: &Path, start: Option<&str>) -> Option<String> {
+/// branch of the remote its run follows, at `tip`, the newest commit known
+/// there, when that commit is the one it began at or comes after it, so a
+/// rebase on that branch moves it there; otherwise the one it began at. See
+/// [`crate::default_branch`] for how that commit is known. The folder's own
+/// branches, local `main` among them, and its remote-tracking ones never
+/// move it, so committing work or merging it into a local branch does not
+/// take it out of the change.
+pub fn moved_base(dir: &Path, start: Option<&str>, tip: Option<&str>) -> Option<String> {
     let start_text = start?;
     let moved = (|| -> Option<String> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start_text).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?.id();
-        let tip = followed_tip(&repo)?;
+        let tip = git2::Oid::from_str(tip?).ok()?;
         let base = repo.merge_base(head, tip).ok()?;
         from_start(&repo, base, start).then(|| base.to_string())
     })();
@@ -4152,6 +4105,42 @@ mod tests {
         (dir, start)
     }
 
+    /// The base with the default branch taken as it is here.
+    fn moved_base(dir: &Path, start: Option<&str>) -> Option<String> {
+        let tip = followed_ref(&open(dir).unwrap()).map(|(.., tip)| tip.to_string());
+        super::moved_base(dir, start, tip.as_deref())
+    }
+
+    /// Whether the folder is merged, with the default branch as a run that
+    /// began at `start` knows it, the repository standing in for its own
+    /// remote.
+    fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
+        git(
+            dir,
+            &[
+                "config",
+                crate::default_branch::STANDS_IN,
+                &dir.to_string_lossy(),
+            ],
+        );
+        let mut followed = crate::default_branch::recorded(dir).unwrap();
+        if let Some(start) = start {
+            followed.tip = start.to_string();
+        }
+        let run = crate::run::Run {
+            lead: "lead".into(),
+            team: crate::team::shipped().remove(0),
+            folder: dir.to_path_buf(),
+            base: start.map(str::to_string),
+            at: crate::notes::now(),
+            followed: Some(followed),
+            landed: None,
+            pushed: None,
+        };
+        let known = crate::default_branch::read(&run, start.as_slice(), &[]);
+        super::merged(dir, tree, start, known.tip.as_deref())
+    }
+
     /// A commit on the work with one file more, by its id.
     fn more(dir: &Path, name: &str) -> String {
         write(dir, name, "x\n");
@@ -4340,7 +4329,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_is_merged_only_into_a_default_branch_a_fetch_set() {
+    fn a_folder_is_merged_only_into_a_default_branch_the_remote_has() {
         let (dir, start) = followed("merged-fetched");
         let work = more(&dir, "work.txt");
         let tree = tree_hash(&dir).unwrap();
@@ -4385,8 +4374,14 @@ mod tests {
         git(&dir, &["update-ref", "refs/remotes/origin/main", &work]);
         assert!(
             !merged(&dir, &tree, Some(&start)),
-            "moved by hand back onto the work"
+            "a record with a gap does not say how the branch got there"
         );
+
+        let (dir, start) = followed("merged-later");
+        let work = more(&dir, "work.txt");
+        let tree = tree_hash(&dir).unwrap();
+        let later = commit_on(&dir, &work, &[("later.txt", "x\n")]);
+        git(&dir, &["checkout", "-q", "work"]);
         git(&dir, &["branch", "-f", "main", &later]);
         fetched_from_itself(&dir);
         assert!(merged(&dir, &tree, Some(&start)));

@@ -83,6 +83,7 @@ pub mod continue_work;
 pub mod cwd;
 #[cfg(unix)]
 pub mod daemon;
+pub mod default_branch;
 pub mod desktop_host;
 pub mod document_images;
 pub mod env;
