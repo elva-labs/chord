@@ -774,10 +774,11 @@ as a plan event first.
 ### Across a restart
 
 A harness's process ends with the core that runs it, so a quit, an update
-or a crash ends a turn that waits on the user. The call that asked stays in
-the transcript with no answer: Claude Code reads it on resume as
-interrupted, and Codex's turn ends interrupted. Neither takes an answer to
-it afterwards.
+or a crash ends a turn that waits on the user. A harness ended so writes a
+result for the call it waited on: Claude Code writes a question as
+declined and the turn as interrupted, and a permission as a request that
+failed as its stream closed; Codex writes the command as declined and the
+turn as interrupted. Neither takes an answer to the call afterwards.
 
 So the core keeps each request a session waits on in `asks.json` under
 Chord's home, by conversation, as it is asked, and lets it go once it is
@@ -787,9 +788,10 @@ a word, stays, for 30 days at most. When the conversation is resumed at its
 end, the session puts each back once it is ready, the event marked
 `beforeRestart`; resumed from an earlier point, the conversation lets them
 go. Before the harness starts, the core reads the conversation's record and
-lets go of each request the conversation has gone on past: one whose call
-finished, or after which the user said something or a turn began, as when
-the conversation was taken up somewhere else.
+lets go of each request the conversation has gone on past: one after
+which the user said something or a turn began, as when the conversation
+was taken up somewhere else. A result for the call is not going on past
+it, since the harness writes one as it is ended.
 
 A harness numbers its requests afresh in each process, so the next run may
 ask another request under an old one's id. A request put back goes by an id
@@ -808,8 +810,8 @@ for the same tool with the same input in that turn is answered with the
 user's choice, once; any other request is asked as usual. A string in a
 tool's input longer than a request keeps is cut short in what is kept, so
 the call asked for again never matches it and is asked of the user as any
-other. A denial goes as
-a message saying the call is not allowed, and cancel is not offered. A
+other. A denial goes as a message saying the call is not allowed, and
+cancel is not offered. A
 message the user sends instead answers a restored question in the chat
 and withdraws a restored permission, never allowing it. Two answers to a
 restored request at once, from two windows, send one message: the first

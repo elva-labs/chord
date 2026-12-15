@@ -292,10 +292,12 @@ pub fn holds(file: &Path, conversation: &str) -> bool {
 }
 
 /// Lets go of the requests kept for `conversation` that its record,
-/// `history`, shows it has moved on from: the call asked about finished,
-/// or the user said something or a turn began after it was asked. A
-/// request whose call the record holds is judged from that call on, one
-/// whose call it does not hold from when it was asked.
+/// `history`, shows it has moved on from: the user said something or a
+/// turn began after it was asked. A result for the call asked about is not
+/// moving on, as Claude Code and Codex each write one, declined or failed,
+/// for the call they wait on when Chord ends them. A request whose call the
+/// record holds is judged from that call on, one whose call it does not
+/// hold from when it was asked.
 pub fn settle(file: &Path, conversation: &str, history: &History) -> Result<(), String> {
     edit(file, |kept| {
         let Some(entries) = kept.asks.get_mut(conversation) else {
@@ -323,10 +325,11 @@ fn moved_on(history: &History, entry: &Entry) -> bool {
             .position(|said| said.at > entry.at)
             .unwrap_or(history.items.len()),
     };
-    history.items[since..].iter().any(|said| match &said.event {
-        Event::ToolFinished { call: finished, .. } => call == Some(finished.as_str()),
-        Event::Message { .. } | Event::TurnStarted { .. } => true,
-        _ => false,
+    history.items[since..].iter().any(|said| {
+        matches!(
+            said.event,
+            Event::Message { .. } | Event::TurnStarted { .. }
+        )
     })
 }
 
@@ -601,13 +604,14 @@ mod tests {
         settle(&file, "ends", &history(vec![said(1, started("toolu_2"))])).unwrap();
         assert_eq!(kept(&file, "ends").len(), 1);
 
-        // The call finished, as when the conversation was answered elsewhere.
+        // The call has a result, as the harness writes for it when it is
+        // ended while asking: the conversation still waits there.
         keep(&file, "finished", &permission("p1", None)).unwrap();
         let finished = Event::ToolFinished {
             call: "toolu_2".into(),
             parent: None,
-            output: String::new(),
-            error: false,
+            output: "Tool permission request failed: stream closed".into(),
+            error: true,
             truncated: false,
             changes: vec![],
         };
@@ -617,7 +621,7 @@ mod tests {
             &history(vec![said(1, started("toolu_2")), said(2, finished)]),
         )
         .unwrap();
-        assert!(kept(&file, "finished").is_empty());
+        assert_eq!(kept(&file, "finished").len(), 1);
 
         // A turn began after it.
         keep(&file, "turned", &permission("p1", None)).unwrap();
