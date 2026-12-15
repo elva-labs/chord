@@ -280,6 +280,13 @@ impl RelayClient {
         let _ = self.events.send(Event::Woke);
     }
 
+    /// Says `here` as on a new connection, asking every device to answer,
+    /// without connecting again.
+    #[cfg(test)]
+    pub(crate) fn reannounce(&self) {
+        let _ = self.events.send(Event::Reannounce);
+    }
+
     /// Stops the client: every session ends and the connection closes.
     pub fn stop(&self) {
         let _ = self.events.send(Event::Stop);

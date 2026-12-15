@@ -56,15 +56,28 @@ const REREAD_SOONEST: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a session to a device heard on a new connection has to show
-/// the device still holds it, by any frame of it that opens, before it
-/// ends. A device that started again in the meantime drops the frames of a
-/// session it does not hold without a word, and a `here` or a `gone` does
-/// not tell a new start from a connection made again.
-pub(super) const PROBE_WAIT: Duration = Duration::from_secs(5);
+/// the device still holds it, by any frame of it that opens, once its
+/// probe has left the outbox, before it ends. A device that started again
+/// in the meantime drops the frames of a session it does not hold without
+/// a word, and a `here` or a `gone` does not tell a new start from a
+/// connection made again. Five seconds would do for the answer; the rest
+/// is for what went out just before the probe to cross a slow uplink.
+pub(super) const PROBE_WAIT: Duration = Duration::from_secs(10);
 
 /// The request a probe sends: a `ping` under an id the router never uses,
 /// so its answer is dropped as one to nothing asked.
 const PROBE: &str = r#"{"id":18446744073709551615,"method":"ping"}"#;
+
+/// Whether a `here` on `connection`, sent to every device when `to_all`
+/// and carrying `flags`, probes the sessions held with its device, whose
+/// last `here` taken came on `before`. A `here` on the same connection does
+/// not, nor does one renewing a connection: sent to every device without
+/// asking them to answer, it comes from the run of the device that holds
+/// its sessions.
+pub(super) fn probes(before: Option<u64>, connection: u64, to_all: bool, flags: u8) -> bool {
+    let renewing = to_all && flags & here_flags::ANSWER == 0;
+    before.is_some_and(|before| before != connection) && !renewing
+}
 
 /// What the runner is told.
 pub enum Event {
@@ -79,6 +92,10 @@ pub enum Event {
     Look,
     /// The machine woke: the connection may have died while it slept.
     Woke,
+    /// Say `here` under the next connection number without connecting
+    /// again, as a connection made again after a drop says it.
+    #[cfg(test)]
+    Reannounce,
     Stop,
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
@@ -134,6 +151,7 @@ pub(super) fn start(
                 sessions: HashMap::new(),
                 pacer: Pacer::default(),
                 outbox: VecDeque::new(),
+                published: 0,
                 hosting: None,
                 quitting: None,
             }
@@ -166,9 +184,19 @@ struct Held {
     session: Session,
     lines: mpsc::Sender<String>,
     why: Arc<Mutex<String>>,
-    /// When the session ends unless a frame of it opens first, once the
+    /// Whether a probe waits for a frame of the session to open, once the
     /// peer was heard on a new connection.
-    probed: Option<Instant>,
+    probed: Option<Probe>,
+}
+
+/// A probe of a session, waiting for a frame of it to open.
+#[derive(Debug, Clone, Copy)]
+enum Probe {
+    /// The `ping` waits in the outbox, and has left once this many frames
+    /// have been published.
+    Queued(u64),
+    /// The `ping` has left, and the session ends at this time.
+    Due(Instant),
 }
 
 enum Ended {
@@ -208,6 +236,8 @@ struct Running {
     sessions: HashMap<Id, Held>,
     pacer: Pacer,
     outbox: VecDeque<(Id, Vec<u8>)>,
+    /// How many frames have left the outbox, published or dropped with it.
+    published: u64,
     /// What this desktop hosts with while it lets itself be opened.
     hosting: Option<hosting::Hosting>,
     /// Who asked the client to quit, told once it has.
@@ -357,7 +387,7 @@ impl Running {
         self.up = Some(up);
         self.me = Some(me);
         self.sync_host();
-        self.say_here(number);
+        self.say_here(number, false);
         self.stand(Standing::Connected);
         Ok(())
     }
@@ -474,7 +504,7 @@ impl Running {
                 Ok(Event::Look) => {
                     self.reread(None);
                     if let Some(number) = self.up.as_ref().map(|up| up.number) {
-                        self.say_here(number);
+                        self.say_here(number, false);
                     }
                 }
                 Ok(Event::Host(hosting)) => self.set_hosting(hosting),
@@ -484,6 +514,14 @@ impl Running {
                 Ok(Event::Sleeping(done)) => {
                     self.host_sleeping(now);
                     let _ = done.send(());
+                }
+                #[cfg(test)]
+                Ok(Event::Reannounce) => {
+                    if let Some(up) = &mut self.up {
+                        up.number += 1;
+                        let number = up.number;
+                        self.say_here(number, false);
+                    }
                 }
                 Ok(Event::Woke) => {
                     // A connection made now takes the client id over from
@@ -529,7 +567,7 @@ impl Running {
             if let Some(due) = held.session.deadline() {
                 deadline = deadline.min(due);
             }
-            if let Some(due) = held.probed {
+            if let Some(Probe::Due(due)) = held.probed {
                 deadline = deadline.min(due);
             }
         }
@@ -595,7 +633,10 @@ impl Running {
             return;
         }
         match header.kind {
-            FrameKind::Here => self.here(from, header.counter, body, now),
+            FrameKind::Here => {
+                let to_all = matches!(topic, Topic::All { .. });
+                self.here(from, header.counter, body, to_all, now);
+            }
             FrameKind::Gone => {
                 let went = match lock(&self.shared).heard.get_mut(&from) {
                     Some(heard) if heard.online => {
@@ -632,10 +673,9 @@ impl Running {
         }
     }
 
-    /// A `here` from `from`, verified against its certificate. One on a
-    /// connection other than the last taken from it probes the sessions
-    /// held with it.
-    fn here(&mut self, from: Id, connection: u64, body: &[u8], now: Instant) {
+    /// A `here` from `from`, verified against its certificate, which may
+    /// probe the sessions held with it, as [`probes`] says.
+    fn here(&mut self, from: Id, connection: u64, body: &[u8], to_all: bool, now: Instant) {
         let Some(me) = &self.me else { return };
         let Ok(certificate) = self.peers.allowed(&from) else {
             return;
@@ -652,7 +692,7 @@ impl Running {
         };
         let head = here.removals;
         let before = self.connections.insert(from, connection);
-        if before.is_some_and(|before| before != connection) {
+        if probes(before, connection, to_all, here.flags) {
             self.probe(from, now);
         }
         let heard = Heard {
@@ -685,7 +725,7 @@ impl Running {
 
     /// Sends a `ping` on every session held with `peer` that is not probed
     /// already, and ends each that no frame of opens within
-    /// [`PROBE_WAIT`].
+    /// [`PROBE_WAIT`] of its `ping` leaving the outbox.
     fn probe(&mut self, peer: Id, now: Instant) {
         let ids: Vec<Id> = self
             .sessions
@@ -695,8 +735,9 @@ impl Running {
             .collect();
         for id in ids {
             self.send(id, PROBE, now);
+            let left = self.published + self.outbox.len() as u64;
             if let Some(held) = self.sessions.get_mut(&id) {
-                held.probed = Some(now + PROBE_WAIT);
+                held.probed = Some(Probe::Queued(left));
             }
         }
     }
@@ -830,7 +871,7 @@ impl Running {
             return;
         }
         let received = held.session.receive(header, body, now);
-        if !received.incoming.is_empty() || received.end.is_some() {
+        if received.opened {
             held.probed = None;
         }
         for incoming in received.incoming {
@@ -880,7 +921,7 @@ impl Running {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
-            if held.probed.is_some_and(|due| now >= due) {
+            if matches!(held.probed, Some(Probe::Due(due)) if now >= due) {
                 self.end(
                     id,
                     End::Close(CloseReason::Done),
@@ -919,6 +960,7 @@ impl Running {
         for (_, pending) in self.opening.drain() {
             let _ = pending.reply.send(Err(why.to_string()));
         }
+        self.published += self.outbox.len() as u64;
         self.outbox.clear();
         for heard in lock(&self.shared).heard.values_mut() {
             heard.online = false;
@@ -935,7 +977,15 @@ impl Running {
             }
             let (to, frame) = self.outbox.pop_front().expect("there is a front");
             self.pacer.sent(now, frame.len());
+            self.published += 1;
             let _ = up.connection.publish(Some(to), frame);
+        }
+        for held in self.sessions.values_mut() {
+            if let Some(Probe::Queued(left)) = held.probed {
+                if self.published >= left {
+                    held.probed = Some(Probe::Due(now + PROBE_WAIT));
+                }
+            }
         }
     }
 
@@ -1088,7 +1138,7 @@ impl Running {
             Ok(up) => {
                 let number = up.number;
                 self.up = Some(up);
-                self.say_here(number);
+                self.say_here(number, true);
             }
             Err(_) => retry(&mut self.up),
         }

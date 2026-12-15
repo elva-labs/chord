@@ -164,6 +164,21 @@ fn the_relays_state_reads_as_the_window_shows_it() {
     assert_eq!(Standing::SignedOut.json()["state"], "signed_out");
 }
 
+#[test]
+fn a_here_on_a_new_connection_probes_unless_it_renews_one() {
+    use crate::account_crypto::wire::here_flags::{ANSWER, OPENABLE};
+    // The first heard, and the same connection again.
+    assert!(!run::probes(None, 7, true, OPENABLE | ANSWER));
+    assert!(!run::probes(Some(7), 7, true, OPENABLE | ANSWER));
+    // A new connection asking every device to answer: a new start, or a
+    // connection made again after it dropped.
+    assert!(run::probes(Some(7), 8, true, OPENABLE | ANSWER));
+    // A renewal, to every device without asking: the same run.
+    assert!(!run::probes(Some(7), 8, true, OPENABLE));
+    // An answer to this device alone never asks, and does not say renewal.
+    assert!(run::probes(Some(7), 8, false, OPENABLE));
+}
+
 #[cfg(unix)]
 mod through_the_broker {
     use std::sync::{Arc, Mutex};
@@ -982,5 +997,59 @@ mod through_the_broker {
         world.hosting.quit(PATIENCE);
         let why = closed_why(&events);
         assert!(why.contains("the machine's Chord quit"), "{why}");
+    }
+
+    /// `bytes` printable characters no compression shrinks.
+    fn noise(bytes: usize) -> String {
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        (0..bytes)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                char::from(b'0' + (x % 75) as u8)
+            })
+            .map(|c| if c == '\\' { '/' } else { c })
+            .collect()
+    }
+
+    /// Sends a request of `bytes` to the hosting desktop, does `meanwhile`
+    /// once it waits in the outbox, and asserts it is answered.
+    fn a_large_request_outlives(bytes: usize, meanwhile: impl FnOnce(&Desktops)) {
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        let blob = noise(bytes);
+        let sending = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || connection.call("ping", json!({ "blob": blob }))
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+        meanwhile(&world);
+        let answer = sending.join().unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_large_request_outlives_the_host_renewing_its_connection_while_it_goes_out() {
+        // Waking connects again as a renewal, which probes nothing.
+        a_large_request_outlives(6_000_000, |world| world.hosting.woke());
+    }
+
+    #[test]
+    fn a_large_request_outlives_a_probe_that_waits_behind_it() {
+        // Heard on a new connection, the host is probed, and the probe
+        // goes out once the request has.
+        a_large_request_outlives(6_000_000, |world| world.hosting.reannounce());
+    }
+
+    #[test]
+    fn a_large_request_goes_through_with_nothing_in_its_way() {
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        let answer = connection.call("ping", json!({ "blob": noise(6_000_000) }));
+        assert!(answer.is_ok(), "{answer:?}");
     }
 }
