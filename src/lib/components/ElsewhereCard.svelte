@@ -735,7 +735,7 @@
   }
   .why.line {
     display: block;
-    margin: 8px 2px 0;
+    margin: 8px 0 0;
   }
   .ask {
     display: flex;

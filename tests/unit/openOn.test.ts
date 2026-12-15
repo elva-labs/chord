@@ -12,8 +12,11 @@ const fake = {
       as rows once the window asks. */
   running: [] as string[],
   refuse: null as string | null,
-  /** The conversations the machine's history lists. */
-  history: [] as string[],
+  /** The conversations the machine's history lists, by id with when each
+      was last written. */
+  history: {} as Record<string, number>,
+  /** What the machine's core lists as running, as its `running` says. */
+  hostRuns: [] as unknown[],
 };
 
 vi.mock("$lib/core", async (actual) => ({
@@ -26,6 +29,7 @@ vi.mock("$lib/core", async (actual) => ({
     },
     relayMachines: async () => ({ relay: { state: "connected" }, machines: [] }),
     setWindowTitle: async () => {},
+    remoteRunning: async () => fake.hostRuns,
     projectInfo: async (path: string) => ({ path, name: path.split("/").pop(), repository: path, isGit: true }),
   }),
 }));
@@ -45,7 +49,9 @@ vi.mock("$lib/sessions.svelte", async (actual) => {
     ...real,
     loadHistory: async (project: string) => {
       fake.calls.push(`history ${project}`);
-      real.sessions.history[project] = fake.history.map((id) => ({ id, agent: "claude-code", account: null }) as never);
+      real.sessions.history[project] = Object.entries(fake.history).map(
+        ([id, modified]) => ({ id, modified, agent: "claude-code", account: null }) as never,
+      );
     },
   };
 });
@@ -119,7 +125,8 @@ beforeEach(() => {
   fake.store = {};
   fake.running = [];
   fake.refuse = null;
-  fake.history = [];
+  fake.history = {};
+  fake.hostRuns = [];
   resetOpenOn();
   resetRelay();
   resetSessions();
@@ -178,7 +185,7 @@ describe("opening a session on its machine", () => {
 
   it("finds the session's folder in the machine's session store by its token", () => {
     sessions.tokens = { c1: { token: "t-relay", project: THERE }, c2: { token: "t-other", project: `${STUDIO}/elsewhere` } };
-    expect(folderOn(STUDIO, "t-relay")).toEqual({ project: THERE, conversation: "c1" });
+    expect(folderOn(STUDIO, "t-relay")).toEqual({ project: THERE, conversations: ["c1"] });
     expect(folderOn("chord://m-other", "t-relay")).toBeNull();
     expect(folderOn(STUDIO, "t-none")).toBeNull();
   });
@@ -198,11 +205,23 @@ describe("opening a session on its machine", () => {
 
   it("takes up a session no other machine runs there from that machine's history", async () => {
     fake.store = { "conv-t-relay": { token: "t-relay", project: THERE } };
-    fake.history = ["conv-t-relay"];
+    fake.history = { "conv-t-relay": 100 };
     const row = await openOnMachine(one());
     expect(fake.calls.slice(-2)).toEqual([`history ${THERE}`, "resume conv-t-relay"]);
     expect(row?.token).toBe("t-relay");
     expect(sessions.active).toBe(row?.key);
+  });
+
+  it("takes up the newest of the conversations its token holds, after a /clear or a resume", async () => {
+    // The ids sort the older one first.
+    fake.store = {
+      "a-before-clear": { token: "t-relay", project: THERE },
+      "b-after-clear": { token: "t-relay", project: THERE },
+    };
+    fake.history = { "a-before-clear": 100, "b-after-clear": 200 };
+    await openOnMachine(one());
+    expect(fake.calls).toContain("resume b-after-clear");
+    expect(fake.calls).not.toContain("resume a-before-clear");
   });
 
   it("keeps the card and says so when the machine lists the session but draws no row of it", async () => {
@@ -213,12 +232,27 @@ describe("opening a session on its machine", () => {
     expect(openOn.failed["t-relay"]).toBe("Studio's project is open here, but this session is not among its sessions.");
   });
 
-  it("does not take up a session whose turn runs in that machine's own window", async () => {
+  it("does not take up a session that machine's own window holds open, idle or running", async () => {
+    fake.store = {
+      "a-before-clear": { token: "t-relay", project: THERE },
+      "b-after-clear": { token: "t-relay", project: THERE },
+    };
+    fake.history = { "a-before-clear": 100, "b-after-clear": 200 };
+    // The machine's own window started it, so its start said nothing of it.
+    fake.hostRuns = [{ id: "int-7", kind: "integrated", about: null, sessionId: "b-after-clear" }];
+    for (const turn of ["idle", "running"] as const) {
+      expect(await openOnMachine(one({ turn }))).toBeNull();
+      expect(fake.calls.some((call) => call.startsWith("resume"))).toBe(false);
+      expect(openOn.failed["t-relay"]).toContain("open in Studio's own window");
+      expect(elsewhere.open).toBe("t-relay");
+    }
+  });
+
+  it("takes up a session whose conversation that machine runs for no one", async () => {
     fake.store = { "conv-t-relay": { token: "t-relay", project: THERE } };
-    fake.history = ["conv-t-relay"];
-    expect(await openOnMachine(one({ turn: "running" }))).toBeNull();
-    expect(fake.calls).not.toContain("resume conv-t-relay");
-    expect(openOn.failed["t-relay"]).toContain("runs in Studio's own window");
+    fake.history = { "conv-t-relay": 100 };
+    fake.hostRuns = [{ id: "int-8", kind: "integrated", about: null, sessionId: "conv-other" }];
+    expect((await openOnMachine(one()))?.token).toBe("t-relay");
   });
 
   it("says why when the machine cannot be opened, and opens nothing", async () => {

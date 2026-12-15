@@ -19,7 +19,7 @@ import { lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { ensureSessionStore } from "$lib/sessionStore";
 import { resumePast } from "$lib/palette.svelte";
-import { loadHistory, select, sessions, type Session } from "$lib/sessions.svelte";
+import { loadHistory, select, sessions, type HistoryEntry, type Session } from "$lib/sessions.svelte";
 import { openProject, workspace } from "$lib/workspace.svelte";
 
 /** What the card offers of opening the session on its machine:
@@ -102,21 +102,40 @@ export function openOnOf(one: ElsewhereSession, now = Date.now()): OpenOn | null
 }
 
 /** The project on `host` its session store lists the session `token`
-    under, with its conversation, from what the window holds of that
-    store. */
-export function folderOn(host: string, token: string): { project: string; conversation: string } | null {
+    under, with every conversation the store keeps for that token: one
+    session holds several after a /clear or a resume. From what the window
+    holds of that store. */
+export function folderOn(host: string, token: string): { project: string; conversations: string[] } | null {
+  let project: string | null = null;
+  const conversations: string[] = [];
   for (const [conversation, kept] of Object.entries(sessions.tokens)) {
-    if (kept.token === token && hostOf(kept.project) === host) return { project: kept.project, conversation };
+    if (kept.token !== token || hostOf(kept.project) !== host) continue;
+    project ??= kept.project;
+    if (kept.project === project) conversations.push(conversation);
   }
-  return null;
+  return project === null ? null : { project, conversations };
 }
 
-/** Resumes the conversation `id` from the history of the project at
-    `path`, as picking it under Earlier does. */
-async function resumeThere(path: string, id: string): Promise<Session | null> {
+/** Resumes the newest of `ids` the history of the project at `path`
+    lists, as picking it under Earlier does. */
+async function resumeThere(path: string, ids: string[]): Promise<Session | null> {
   await loadHistory(path);
-  const entry = sessions.history[path]?.find((one) => one.id === id);
-  return entry === undefined ? null : resumePast(path, entry);
+  const newest = (sessions.history[path] ?? [])
+    .filter((entry) => ids.includes(entry.id))
+    .reduce<HistoryEntry | null>((best, entry) => (best === null || entry.modified > best.modified ? entry : best), null);
+  return newest === null ? null : resumePast(path, newest);
+}
+
+/** Whether `host` runs one of `ids` as a session no other computer
+    started, which its own window does: such a run is listed with nothing
+    said of its start. */
+async function ownWindowRuns(host: string, ids: string[]): Promise<boolean> {
+  const running = await core()
+    .remoteRunning(host)
+    .catch(() => []);
+  return running.some(
+    (entry) => entry.kind === "integrated" && entry.about === null && entry.sessionId != null && ids.includes(entry.sessionId),
+  );
 }
 
 /** The row of the session `token` under the project at `path`, if the
@@ -144,16 +163,21 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     const path = await openProject(folder.project);
     if (path === null) throw new Error(workspace.error ?? `${name} couldn't open its project`);
     await adoptFrom(opened.host);
-    // A session no other machine runs there is taken up from its history;
-    // one whose turn runs in that machine's own window is not, so as not
-    // to run it twice.
-    const row = rowOf(token, path) ?? (one.turn === "running" ? null : await resumeThere(path, folder.conversation));
+    // A session another computer runs there is its row by now. One that
+    // machine's own window holds open is not taken up, so as not to run it
+    // twice; any other is taken up from the machine's history.
+    let row = rowOf(token, path);
+    let why = `${name}'s project is open here, but this session is not among its sessions.`;
+    if (row === null) {
+      if (await ownWindowRuns(opened.host, folder.conversations)) {
+        why = `${name}'s project is open here, but this session is open in ${name}'s own window, which can't be joined from here. Close it there and open it again, or continue here.`;
+      } else {
+        row = await resumeThere(path, folder.conversations);
+      }
+    }
     if (row === null) {
       // The project stays open; the card comes back to say so.
-      openOn.failed[token] =
-        one.turn === "running"
-          ? `${name}'s project is open here, but this session runs in ${name}'s own window, which can't be joined from here. Open it again once its turn ends, or continue here.`
-          : `${name}'s project is open here, but this session is not among its sessions.`;
+      openOn.failed[token] = why;
       showElsewhere(token);
       return null;
     }
