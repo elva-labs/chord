@@ -357,7 +357,14 @@ files were held back. `take` refuses, with why, a session the caller did
 not start, work from another repository than the caller's project, told by
 the identity of their remotes, a project with no remote to tell it by, a
 repository that lacks commits the work is built on, which a fetch from the
-remote brings, and a session with nothing a remote lacks.
+remote brings, a session with nothing a remote lacks, and a session that
+worked in the project's own checkout or the caller's rather than a worktree
+of its own, whose work is already where the caller is. A session with
+uncommitted changes and no commits of its own is refused when the call
+leaves its uncommitted changes out, since the worktree would hold none of
+its work. A take that has not answered within ten minutes may still go on
+to make its worktree, so the caller looks for the branch before it takes
+again.
 
 ## When the work is over
 

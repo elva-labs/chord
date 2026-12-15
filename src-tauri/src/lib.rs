@@ -2972,10 +2972,12 @@ async fn take_work(
         let (source, target) = (route(&from), route(&into));
         let mut packed = call(&source, "work_pack", json!({ "checkout": rest(&source) }))?;
         let made = packed["pack"].as_str().unwrap_or_default().to_string();
+        // A copy on the target machine is dropped by a take that ran; one
+        // a failed carry or a take lost in transport left is dropped here.
+        let mut copy: Option<String> = None;
         if host(&source) != host(&target) {
             let carried = (|| {
                 let mut at = 0u64;
-                let mut copy: Option<String> = None;
                 loop {
                     let piece = call(
                         &source,
@@ -2995,10 +2997,19 @@ async fn take_work(
                     )?;
                     copy = written.as_str().map(str::to_string);
                 }
-                copy.ok_or_else(|| "The session's work came across empty".to_string())
+                copy.clone()
+                    .ok_or_else(|| "The session's work came across empty".to_string())
             })();
             let _ = call(&source, "work_pack_drop", json!({ "pack": made }));
-            packed["pack"] = json!(carried?);
+            match carried {
+                Ok(carried) => packed["pack"] = json!(carried),
+                Err(error) => {
+                    if let Some(copy) = &copy {
+                        let _ = call(&target, "work_pack_drop", json!({ "pack": copy }));
+                    }
+                    return Err(error);
+                }
+            }
         }
         let mut taken = call(
             &target,
@@ -3010,7 +3021,12 @@ async fn take_work(
                 "uncommitted": uncommitted,
                 "message": message,
             }),
-        )?;
+        )
+        .inspect_err(|_| {
+            if let Some(copy) = &copy {
+                let _ = call(&target, "work_pack_drop", json!({ "pack": copy }));
+            }
+        })?;
         if let (Some(host), Some(path)) = (host(&target), taken["worktree"].as_str()) {
             taken["worktree"] = json!(chord_core::remote_path::with_host(&host, path));
         }

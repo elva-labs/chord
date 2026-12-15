@@ -497,6 +497,14 @@ fn fill(
         tree,
         &["diff", "--name-status", "--no-renames", tip, worktree],
     )?;
+    if wanted.uncommitted == Uncommitted::Leave && !uncommitted_files.is_empty() {
+        let own = git
+            .run(tree, &["rev-list", "--count", tip, "--not", "--remotes"])
+            .map_err(failed)?;
+        if own.trim() == "0" {
+            return Err("The session has no commits of its own, only uncommitted changes, and uncommitted is leave, so the worktree would hold nothing of its work. Take it with uncommitted set to commit or stage".into());
+        }
+    }
     let uncommitted = if uncommitted_files.is_empty() {
         Uncommitted::Leave
     } else {

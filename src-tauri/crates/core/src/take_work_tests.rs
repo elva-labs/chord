@@ -431,6 +431,21 @@ fn refuses_a_checkout_with_nothing_to_take() {
 }
 
 #[test]
+fn refuses_leaving_out_all_a_session_holds_when_it_is_uncommitted() {
+    let two = two("only-open");
+    uncommitted(&two.here);
+    let before = (standing(&two.there), refs(&two.there));
+    let packed = pack(&two.here).unwrap();
+    let error = take(&two.there, &asked(packed.clone(), Uncommitted::Leave)).unwrap_err();
+    assert!(error.contains("only uncommitted changes"), "{error}");
+    assert!(gone(&packed));
+    assert_eq!((standing(&two.there), refs(&two.there)), before);
+    let packed = pack(&two.here).unwrap();
+    let taken = take(&two.there, &asked(packed, Uncommitted::Commit)).unwrap();
+    assert_eq!(subjects(&taken), ["Uncommitted work of Fix it"]);
+}
+
+#[test]
 fn refuses_commits_that_hold_a_file_never_carried() {
     let two = two("never");
     fs::write(two.there.join(".env"), "TOKEN=1\n").unwrap();

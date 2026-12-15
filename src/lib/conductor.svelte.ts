@@ -4552,6 +4552,21 @@ async function takeWork(request: Placed): Promise<Answered> {
   const from =
     session?.worktree ?? session?.startIn ?? entry?.worktree ?? session?.project ?? entry?.project;
   if (from === undefined || from === null) return refused(`Chord has no session ${id}.`);
+  // A session that ran in the project's own checkout, or in the caller's,
+  // shares it with the caller and the user: what it holds is theirs too.
+  const shared = [
+    session?.project,
+    entry?.project,
+    into,
+    caller?.worktree,
+    caller?.startIn,
+    caller?.project,
+    request.cwd,
+  ].filter((path): path is string => typeof path === "string");
+  if (shared.some((path) => samePlace(path, from)))
+    return refused(
+      `Nothing was taken from session ${idText(id)}: it worked in the shared checkout ${oneLine(from)}, not a worktree of its own, so its work is already there and there is nothing to take.`,
+    );
   const name = entry?.name ?? (session === null ? null : label(session)) ?? id;
   const working = session !== null && midTurn(session);
   try {
@@ -4561,6 +4576,12 @@ async function takeWork(request: Placed): Promise<Answered> {
     const why = String(error).replace(/^Error: /, "").replace(/\.$/, "");
     return refused(`Nothing was taken from session ${idText(id)}: ${why}.`);
   }
+}
+
+/** Whether two paths name the same folder, trailing slashes aside. */
+function samePlace(a: string, b: string): boolean {
+  const bare = (path: string) => path.replace(/[\\/]+$/, "");
+  return bare(a) === bare(b);
 }
 
 const MARK_LETTER: Record<WorkMark, string> = {

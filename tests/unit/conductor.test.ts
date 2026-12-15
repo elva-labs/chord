@@ -4125,11 +4125,19 @@ describe("reading", () => {
 });
 
 describe("taking a session's work", () => {
+  const TREE = `${A}/.claude/worktrees/fix-it`;
+  /** A session the caller started on a worktree of its own. */
+  function ownInTree() {
+    const row = own(A, "pty-1", "sid-1");
+    row.worktree = TREE;
+    return row;
+  }
+
   it("takes it from the session's checkout into the caller's project and answers with what it took", async () => {
-    own(A, "pty-1", "sid-1");
+    ownInTree();
     await handle(call("take", { session: "sid-1" }));
     expect(last().error).toBeNull();
-    expect(takes).toEqual([{ from: A, into: C, name: expect.any(String), uncommitted: "leave", message: null }]);
+    expect(takes).toEqual([{ from: TREE, into: C, name: expect.any(String), uncommitted: "leave", message: null }]);
     expect(last().content).toBe(
       [
         "Took the work of session sid-1 into a new worktree.",
@@ -4150,7 +4158,7 @@ describe("taking a session's work", () => {
   });
 
   it("passes on what becomes of the uncommitted changes, the message and the project named", async () => {
-    own(A, "pty-1", "sid-1");
+    ownInTree();
     await handle(call("take", { session: "sid-1", uncommitted: "commit", message: "Finish it", project: B }));
     expect(takes.at(-1)).toMatchObject({ into: B, uncommitted: "commit", message: "Finish it" });
     await handle(call("take", { session: "sid-1", uncommitted: "push" }));
@@ -4161,13 +4169,26 @@ describe("taking a session's work", () => {
   });
 
   it("takes from a session that was put away, whose checkout stays", async () => {
-    own(A, "pty-1", "sid-1");
+    ownInTree();
     conductor.started[tok(ME)] = [
       { id: "old-session", project: B, worktree: `${B}/.claude/worktrees/fix-it`, agent: "claude-code", name: "Fix it", account: null, left: "done" },
     ];
     await handle(call("take", { session: "old-session" }));
     expect(last().error).toBeNull();
     expect(takes.at(-1)).toMatchObject({ from: `${B}/.claude/worktrees/fix-it`, into: C, name: "Fix it" });
+  });
+
+  it("refuses a session that worked in the shared checkout, its project's or the caller's", async () => {
+    own(A, "pty-1", "sid-1");
+    await handle(call("take", { session: "sid-1" }));
+    expect(last().error).toBe(
+      `Nothing was taken from session sid-1: it worked in the shared checkout ${A}, not a worktree of its own, so its work is already there and there is nothing to take.`,
+    );
+    const row = own(B, "pty-2", "sid-2");
+    row.worktree = `${C}/`;
+    await handle(call("take", { session: "sid-2" }));
+    expect(last().error).toContain("it worked in the shared checkout");
+    expect(takes).toHaveLength(0);
   });
 
   it("refuses a session the caller did not start, and one it does not have", async () => {
@@ -4182,7 +4203,7 @@ describe("taking a session's work", () => {
   });
 
   it("says why nothing was taken when the core refuses", async () => {
-    own(A, "pty-1", "sid-1");
+    ownInTree();
     takeFails = "The session's project is another repository than yours: its remote is github.com/a/b, yours is github.com/c/d";
     await handle(call("take", { session: "sid-1" }));
     expect(last().error).toBe(

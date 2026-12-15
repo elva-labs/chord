@@ -1655,15 +1655,10 @@ fn conduct_call(
             "nothing happened within that time: no session stopped and none asked anything. Call wait again to go on waiting.".to_string()
         } else if asked {
             format!("the app did not answer the {name} tool in time. It may have put it to the user, and it goes ahead only if they allow it: call wait, which tells you how it went, and do not ask for it again.")
+        } else if name == "take" {
+            "the app did not answer the take tool within ten minutes. It may still be taking the work and make the worktree: look for a branch ending in -taken in git worktree list of your project before taking again.".to_string()
         } else {
-            format!(
-                "the app did not answer the {name} tool within {}",
-                if name == "take" {
-                    "ten minutes"
-                } else {
-                    "a minute"
-                }
-            )
+            format!("the app did not answer the {name} tool within a minute")
         });
     };
     if let Some(error) = answer.error {
