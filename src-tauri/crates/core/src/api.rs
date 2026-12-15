@@ -3656,6 +3656,26 @@ impl Core {
         records.history(&ctx, project, cwd, session).map(Some)
     }
 
+    /// The images of a conversation's history that the refs of the same
+    /// history read with its images apart name, in their order, each with
+    /// its data; None for one the history no longer holds. The history is
+    /// read once for all of them.
+    pub fn history_images(
+        &self,
+        agent: &str,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        config_dir: Option<&str>,
+        refs: &[String],
+    ) -> Result<Vec<Option<crate::integrated::Image>>, String> {
+        let Some(history) = self.integrated_history(agent, project, cwd, session, config_dir)?
+        else {
+            return Err(format!("the history of {agent} is not read here"));
+        };
+        Ok(refs.iter().map(|at| history.image(at).cloned()).collect())
+    }
+
     /// A harness's records and what they are read with under the account
     /// whose configuration directory is given, or the harness's own. None
     /// without a home, for an id no adapter has, and for a harness whose

@@ -1839,6 +1839,7 @@ export async function installFakeCore(
         },
         integratedHistory: async (options: Parameters<FakeIntegrated["history"]>[0]) =>
           integrated().history(options),
+        historyImages: async (...args: Parameters<FakeIntegrated["historyImages"]>) => integrated().historyImages(...args),
         accountLimits: async (asked: { agent: string; configDir?: string; read: boolean; state?: boolean }) => {
           // A test puts the figures each machine holds in __accountLimits,
           // and where its reads stand in __limitsStates, each by agent and

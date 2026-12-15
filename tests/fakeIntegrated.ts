@@ -5,6 +5,7 @@ import type {
   HarnessDescriptor,
   HarnessCaps,
   HarnessId,
+  HistoryOf,
   HarnessMode,
   IntegratedCommand,
   ReviewTarget,
@@ -72,6 +73,7 @@ export type IntegratedCall =
     }
   | { method: "snapshot"; id: string }
   | { method: "history"; options: IntegratedHistoryOptions }
+  | { method: "historyImages"; of: HistoryOf; refs: string[] }
   | { method: "rewindPoints"; id: string }
   | { method: "rewindPreview"; id: string; message: string }
   | { method: "rewind"; id: string; message: string; conversation: boolean; files: string[] | null }
@@ -260,6 +262,13 @@ export interface FakeIntegrated {
       steps, and a thread it does not have is an error, in the core's
       words; so is a conversation Claude Code wrote no transcript of. */
   history(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
+  /** The images of a history read with its images apart, by their refs,
+      as the core reads them again from its transcript; null for one it
+      no longer holds. */
+  historyImages(of: HistoryOf, refs: string[]): Promise<(IntegratedImage | null)[]>;
+  /** Reads histories with their images inside whatever is asked, as a
+      core from before images came apart does. */
+  imagesInside(): void;
   /** Where the session's conversation can go back to, as the core says:
       every message of the user's in its transcript as it is kept now,
       oldest first. Of Claude Code's, one before the conversation was last
@@ -996,6 +1005,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   /** The conversations Codex keeps, the rest being Claude Code's. */
   const threads = new Set<string>();
   let historyHeld: { wait: Promise<void>; release: () => void } | null = null;
+  let inside = false;
   /** What answers and replies tell, held until released. */
   let answersHeld: (() => void)[] | null = null;
   const told = (tell: () => void) => (answersHeld === null ? tell() : answersHeld.push(tell));
@@ -1489,7 +1499,33 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (codex && !own) throw new Error("Codex does not have this conversation");
       if (!codex && !kept)
         throw new Error(`Claude Code has no transcript of it in ${historyOptions.configDir ?? "~/.claude"}`);
+      if (historyOptions.imagesApart === true && !inside)
+        for (const item of items)
+          if (item.event.type === "message")
+            for (const [at, image] of item.event.images.entries())
+              Object.assign(image, { data: "", ref: `${item.event.message}/${at}` });
       return { items, cut: false };
+    },
+
+    async historyImages(of, refs) {
+      fake.calls.push({ method: "historyImages", of, refs });
+      if (!transcripts.has(of.session))
+        throw new Error(`Claude Code has no transcript of it in ${of.configDir ?? "~/.claude"}`);
+      const items = transcripts.get(of.session) ?? [];
+      return refs.map((ref) => {
+        const cut = ref.lastIndexOf("/");
+        const [message, at] = [ref.slice(0, cut), Number(ref.slice(cut + 1))];
+        for (const item of items)
+          if (item.event.type === "message" && item.event.message === message && item.event.images.length > 0) {
+            const image = item.event.images[at];
+            return image === undefined ? null : { mediaType: image.mediaType, data: image.data };
+          }
+        return null;
+      });
+    },
+
+    imagesInside() {
+      inside = true;
     },
 
     transcript(session, items, agent = "claude-code", configDir) {

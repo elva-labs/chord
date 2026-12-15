@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ImageOf from "./ImageOf.svelte";
   import { runs } from "$lib/runs.svelte";
   import { tick, untrack } from "svelte";
   import { core, type IntegratedImage } from "$lib/core";
@@ -2606,7 +2607,7 @@
     <div class="attached" data-testid="attachments">
       {#each link.images as image, at (at)}
         <span class="thumb">
-          <img src="data:{image.mediaType};base64,{image.data}" alt="Attached image {at + 1}" />
+          <ImageOf {image} alt="Attached image {at + 1}" />
           <button class="remove" tabindex="0" onclick={() => remove(image)} aria-label="Remove image {at + 1}" data-testid="remove-attachment"
             ><Icon name="x" size={10} /></button
           >
@@ -3315,11 +3316,13 @@
   }
 
   .thumb {
+    --image-frame-width: 56px;
+    --image-frame-height: 56px;
     position: relative;
     display: block;
   }
 
-  .thumb img {
+  .thumb :global(img) {
     display: block;
     width: 56px;
     height: 56px;

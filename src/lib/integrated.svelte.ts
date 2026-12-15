@@ -1,4 +1,5 @@
 import { heldHere } from "$lib/movedAway.svelte";
+import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
@@ -2338,8 +2339,12 @@ export function send(
   // behind a restart may have changed.
   const go = (handle: string) => {
     const answering = from === null && !command ? questionsAMessageAnswers(link) : [];
-    core()
-      .integratedSend(handle, id, text, sent, answering)
+    // An image of an earlier message that came apart from its history goes
+    // whole: it is read from there first.
+    const going = sent.some(apart)
+      ? allWhole(sent).then((images) => core().integratedSend(handle, id, text, images, answering))
+      : core().integratedSend(handle, id, text, sent, answering);
+    going
       .then(() => {
         if (briefing !== null) briefingGone(key, briefing);
       })

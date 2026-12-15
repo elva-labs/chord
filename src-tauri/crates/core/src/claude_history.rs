@@ -1604,6 +1604,7 @@ fn prompt(content: &Value, origin: Option<&str>) -> Prompt {
                             images.push(Image {
                                 media_type: kind.to_string(),
                                 data: data.to_string(),
+                                at: None,
                             });
                         }
                     }

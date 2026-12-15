@@ -743,10 +743,26 @@ export function isHeld(error: unknown): boolean {
 }
 
 /** An image attached to a message: base64 data and its media type, one of
-    png, jpeg, gif or webp. */
+    png, jpeg, gif or webp. An image of a history read with its images
+    apart has no data and a `ref` in its place, which `historyImages` reads
+    it by from the history it came in; `from` is that history, which the
+    window sets on it. */
 export interface IntegratedImage {
   mediaType: string;
   data: string;
+  ref?: string;
+  from?: HistoryOf;
+}
+
+/** Whose history a session's is: its conversation id, the project, the
+    folder under it the session ran in, and the account's configuration
+    directory. */
+export interface HistoryOf {
+  agent: HarnessId;
+  project: string;
+  cwd?: string;
+  session: string;
+  configDir?: string;
 }
 
 /** An answer to a permission request. `allowSession` and `allowAlways`
@@ -1432,15 +1448,13 @@ export interface IntegratedWentBack {
 /** Whose history `integratedHistory` reads: the session's conversation
     id, the project, the folder under it the session ran in, and the
     account's configuration directory. */
-export interface IntegratedHistoryOptions {
-  agent: HarnessId;
-  project: string;
-  cwd?: string;
-  session: string;
-  configDir?: string;
+export interface IntegratedHistoryOptions extends HistoryOf {
   /** It goes on from its notes whatever its size and rest, as one does
       that goes on by itself once a usage limit resets. */
   always?: boolean;
+  /** Its images come apart, each with a ref `historyImages` reads it by,
+      where the core reads them so; an older core sends them whole. */
+  imagesApart?: boolean;
 }
 
 /** A Codex profile of an account: a `<name>.config.toml` in its Codex
@@ -4171,6 +4185,10 @@ export interface Core {
       history the core does not read. Rejects where the agent could not
       read it, as for a thread Codex does not know. */
   integratedHistory(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
+  /** The images of a history read with its images apart, by their refs,
+      in the order asked, each with its data; null for one the history no
+      longer holds. The history is read once for them all. */
+  historyImages(of: HistoryOf, refs: string[]): Promise<(IntegratedImage | null)[]>;
   /** The agents installed for each harness, harness by harness, read on
       the project's machine under the harness's directory for the account,
       or its own, harness by harness in the order they are offered. */
@@ -5213,6 +5231,7 @@ const tauriCore: Core = {
   integratedSnapshot: (id) => invoke<IntegratedSnapshot>("integrated_snapshot", { id }),
   integratedHistory: (options) =>
     invoke<IntegratedHistory | null>("integrated_history", { ...options }),
+  historyImages: (of, refs) => invoke<(IntegratedImage | null)[]>("history_images", { ...of, refs }),
   installedAgents: (project, account) =>
     invoke<InstalledAgent[]>("installed_agents", { project, account }),
   harnessModels: (agent, project, configDir) => invoke<HarnessModels>("harness_models", { agent, project, configDir }),
@@ -5900,6 +5919,9 @@ const detachedCore: Core = {
   },
   async integratedHistory() {
     return null;
+  },
+  async historyImages() {
+    throw new Error("not connected to Chord's core");
   },
   async installedAgents() {
     return [];

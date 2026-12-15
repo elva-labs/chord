@@ -140,7 +140,7 @@ test("draws what a session reopened as a conversation said before, under its acc
     ).__integrated.calls.filter((call) => call.method === "history"),
   );
   expect(read).toEqual([
-    { method: "history", options: { agent: "claude-code", project: PROJECT, session: "session-1", configDir: "~/.claude-work" } },
+    { method: "history", options: { agent: "claude-code", project: PROJECT, session: "session-1", configDir: "~/.claude-work", imagesApart: true } },
   ]);
 });
 

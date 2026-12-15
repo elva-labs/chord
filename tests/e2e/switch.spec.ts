@@ -268,6 +268,6 @@ test("moves a terminal row left from the last quit as it wakes, reading what it 
   await expect(page.getByTestId("thread-intro")).toHaveCount(0);
   expect(await spawns(page)).toEqual([]);
   expect(await reads(page)).toEqual([
-    { method: "history", options: { agent: "claude-code", project: PROJECT, cwd: WORKTREE, session: ID, configDir: "~/.claude-work" } },
+    { method: "history", options: { agent: "claude-code", project: PROJECT, cwd: WORKTREE, session: ID, configDir: "~/.claude-work", imagesApart: true } },
   ]);
 });

@@ -2596,7 +2596,7 @@ describe("what a resumed session said before", () => {
     const { session, handle } = await started({ resumedFrom: "old-conversation" });
     expect(fake.calls[0]).toEqual({
       method: "history",
-      options: { agent: "claude-code", project: PROJECT, session: "old-conversation" },
+      options: { agent: "claude-code", project: PROJECT, session: "old-conversation", imagesApart: true },
     });
     const conversation = conversationOf(session.key);
     await vi.waitFor(() => expect(conversation.earlier).toBe("read"));
@@ -2735,7 +2735,7 @@ describe("what a resumed session said before", () => {
     adoptWorkflows({ list: [defaultWorkflow()], default: null, overrides: {} });
     await launching;
     await vi.waitFor(() => expect(conversation.earlier).toBe("read"));
-    const read = { agent: "claude-code", project: PROJECT, cwd: "/home/ada/dev/demo/.claude/worktrees/fix", session: "old-conversation", configDir: "~/.claude-work" };
+    const read = { agent: "claude-code", project: PROJECT, cwd: "/home/ada/dev/demo/.claude/worktrees/fix", session: "old-conversation", configDir: "~/.claude-work", imagesApart: true };
     expect(fake.calls.find((call) => call.method === "history")).toEqual({ method: "history", options: read });
     expect(fake.calls.find((call) => call.method === "start")).toMatchObject({
       options: { session: "old-conversation", cwd: read.cwd, configDir: read.configDir },
