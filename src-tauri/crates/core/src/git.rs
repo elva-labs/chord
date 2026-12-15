@@ -1271,6 +1271,19 @@ pub fn head(dir: &Path) -> Option<String> {
         .filter(|hash| !hash.is_empty())
 }
 
+/// Whether a commit after `base` up to the folder's HEAD, or any commit
+/// to its HEAD where there is no base, was committed before the Unix time
+/// `at`, by the date it carries.
+pub fn committed_before(dir: &Path, base: Option<&str>, at: i64) -> bool {
+    let range = base.map_or_else(|| "HEAD".to_string(), |base| format!("{base}..HEAD"));
+    run(dir, &["log", "--format=%ct", &range, "--"]).is_ok_and(|dates| {
+        dates
+            .lines()
+            .filter_map(|date| date.trim().parse::<i64>().ok())
+            .any(|date| date < at)
+    })
+}
+
 /// The newest commit both commits come from, as the folder's repository
 /// knows them; none when either is not in it or they share no history.
 pub fn merge_base(dir: &Path, one: &str, other: &str) -> Option<String> {

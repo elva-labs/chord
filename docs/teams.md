@@ -197,9 +197,10 @@ fetched.
 A gate held on commits that are not the run's, such as the user's branch
 not yet merged, is cleared as any other: the lead asks the gate's agent to
 read the change, and its approval passes the gate, with no waiver from the
-user. While a gate on the change holds in a folder with commits since its
-base, the hand-over's refusal, the lead's held stop and the gates tool
-tell the lead that the gate's agent approving clears it.
+user. While the gate on the change is the one holding, in a folder with
+commits since its base dated before the run began, the hand-over's
+refusal, the lead's held stop and the gates tool tell the lead that the
+gate's agent approving clears it.
 
 Measuring the change by its lines has two weaknesses:
 
@@ -812,9 +813,11 @@ What the holds do not see:
   `git config remote.pushDefault`. Moved onto part of the work, it moves
   the change's base there and leaves that part out of the change, and
   files of the work it holds are left out of the change. A session that
-  pushes its work straight to the remote's default branch and fetches it
-  does the same. Moved
-  onto all of a folder's committed work, it leaves that folder out of the
+  pushes its work straight to the remote's default branch does the same,
+  though not at once: the push moves the branch with no fetch's record,
+  and a fetch right after finds it up to date and records nothing, so
+  the gate still holds; the work gets through once a later fetch moves
+  the branch on. Moved onto all of a folder's committed work, it leaves that folder out of the
   run, except by `git update-ref` alone: only with a message that reads
   as a fetch's, or with the branch's log removed and git's log of the
   remotes' branches switched off. A remote whose address is a path is
