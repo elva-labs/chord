@@ -791,6 +791,93 @@ fn a_record_that_cannot_be_read_keeps_no_keys() {
     assert!(kept(&store).is_empty());
 }
 
+/// The device keys of the record `store` reads for the account it is in.
+fn read_keys(store: &AccountStore) -> DeviceKeys {
+    store
+        .load()
+        .unwrap()
+        .unwrap()
+        .device_keys()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_sign_out_by_another_store_lets_the_kept_keys_go() {
+    for limit in LIMITS {
+        let (keychain, store) = filled(limit);
+        let old = read_keys(&store);
+        open(keychain.clone()).wipe().unwrap();
+        assert!(store.load().unwrap().is_none());
+        assert!(kept(&store).is_empty());
+        assert_eq!(old.holders(), 1);
+    }
+}
+
+#[test]
+fn keys_are_kept_only_for_accounts_that_have_a_record() {
+    let keychain = MemoryKeychain::with_limit(usize::MAX);
+    let store = open(keychain.clone());
+    let other = open(keychain.clone());
+    for n in 1..=4 {
+        other.enter(&id(n)).unwrap();
+        other.update(&id(n), |a| fill(a, 2, 'a')).unwrap();
+        store.load().unwrap().unwrap();
+        assert_eq!(kept(&store), [(id(n), 1)].into());
+        other.wipe().unwrap();
+    }
+    assert!(store.account(&id(4)).unwrap().is_none());
+    assert!(kept(&store).is_empty());
+
+    other.enter(&id(5)).unwrap();
+    other.update(&id(5), |a| fill(a, 2, 'a')).unwrap();
+    store.load().unwrap().unwrap();
+    other.wipe().unwrap();
+    assert!(store.accounts().unwrap().is_empty());
+    assert!(kept(&store).is_empty());
+}
+
+#[test]
+fn a_record_missing_an_item_keeps_no_keys() {
+    enum Damage {
+        NoHead,
+        NoPart,
+        OtherPart,
+    }
+    let head = head_name(&id(1));
+    for (limit, damage) in [
+        (usize::MAX, Damage::NoHead),
+        (128, Damage::NoHead),
+        (128, Damage::NoPart),
+        (128, Damage::OtherPart),
+    ] {
+        let (keychain, store) = filled(limit);
+        let old = read_keys(&store);
+        let part = keychain
+            .items()
+            .into_keys()
+            .find(|name| name.starts_with(&format!("{head}/")) && name.ends_with("/0"));
+        match damage {
+            Damage::NoHead => keychain.tamper(&head, None),
+            Damage::NoPart => keychain.tamper(&part.unwrap(), None),
+            Damage::OtherPart => keychain.tamper(&part.unwrap(), Some(vec![0; limit])),
+        }
+        assert!(store.load().is_err());
+        assert!(kept(&store).is_empty());
+        assert_eq!(old.holders(), 1);
+    }
+}
+
+#[test]
+fn an_unreadable_list_of_accounts_keeps_no_keys() {
+    let (keychain, store) = filled(usize::MAX);
+    let old = read_keys(&store);
+    keychain.tamper(INDEX_ITEM, Some(b"damaged".to_vec()));
+    assert!(store.load().is_err());
+    assert!(kept(&store).is_empty());
+    assert_eq!(old.holders(), 1);
+}
+
 #[test]
 fn readers_get_the_keys_of_the_record_they_read_while_a_writer_changes_them() {
     let (keychain, store) = filled(2560);

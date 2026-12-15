@@ -9,7 +9,9 @@
 //!
 //! For each account, only the keys of the record as last read or written
 //! are kept. Keys the record no longer holds, after a new device or a reset,
-//! are let go then, and a wipe lets every account's go. Each kept set of
+//! are let go then. A record that cannot be read lets its account's keys go,
+//! and each read of the list of accounts lets go those of accounts it no
+//! longer names, as after another store or process signs out. Each kept set of
 //! keys is shared with the records handed out, and zeroized when the last of
 //! them is dropped.
 
@@ -62,6 +64,12 @@ impl BuiltKeys {
     /// Lets go of the keys kept for an account whose items are deleted.
     pub(super) fn forget(&self, id: &Id) {
         self.lock().remove(id);
+    }
+
+    /// Lets go of the keys kept for every account but those in `accounts`,
+    /// the accounts that still have a record.
+    pub(super) fn keep_only(&self, accounts: &[Id]) {
+        self.lock().retain(|id, _| accounts.contains(id));
     }
 
     /// Lets go of every account's keys.

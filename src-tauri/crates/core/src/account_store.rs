@@ -388,7 +388,7 @@ impl AccountStore {
         let held = self.lock()?;
         let keychain = &**held.keychain;
         let built = &self.shared.built;
-        match read_index(keychain)?.current {
+        match listed(keychain, built)?.current {
             Some(id) => read_account(keychain, built, &id).map(Some),
             None => Ok(None),
         }
@@ -399,7 +399,7 @@ impl AccountStore {
         let held = self.lock()?;
         let keychain = &**held.keychain;
         let built = &self.shared.built;
-        if !read_index(keychain)?.accounts.contains(id) {
+        if !listed(keychain, built)?.accounts.contains(id) {
             return Ok(None);
         }
         read_account(keychain, built, id).map(Some)
@@ -408,7 +408,7 @@ impl AccountStore {
     /// The ids of every account with a record here.
     pub fn accounts(&self) -> Result<Vec<Id>, Error> {
         let held = self.lock()?;
-        Ok(read_index(&**held.keychain)?.accounts)
+        Ok(listed(&**held.keychain, &self.shared.built)?.accounts)
     }
 
     /// Puts the machine in an account, with whatever is already kept for it.
@@ -418,7 +418,7 @@ impl AccountStore {
         let held = self.lock()?;
         let keychain = &**held.keychain;
         let built = &self.shared.built;
-        let mut index = read_index(keychain)?;
+        let mut index = listed(keychain, built)?;
         let account = if index.accounts.contains(id) {
             read_account(keychain, built, id)?
         } else {
@@ -465,7 +465,7 @@ impl AccountStore {
         let held = self.lock()?;
         let keychain = &**held.keychain;
         let built = &self.shared.built;
-        if !read_index(keychain)?.accounts.contains(id) {
+        if !listed(keychain, built)?.accounts.contains(id) {
             return Err(Error::UnknownAccount.into());
         }
         Self::change_locked(keychain, built, id, change)
@@ -483,7 +483,9 @@ impl AccountStore {
         let held = self.lock()?;
         let keychain = &**held.keychain;
         let built = &self.shared.built;
-        let id = read_index(keychain)?.current.ok_or(Error::UnknownAccount)?;
+        let id = listed(keychain, built)?
+            .current
+            .ok_or(Error::UnknownAccount)?;
         Self::change_locked(keychain, built, &id, |record| {
             change(record, &|record| write_account(keychain, built, record))
         })
@@ -528,7 +530,7 @@ impl AccountStore {
         let held = self.lock()?;
         let keychain = &**held.keychain;
         let built = &self.shared.built;
-        if !read_index(keychain)?.accounts.contains(id) {
+        if !listed(keychain, built)?.accounts.contains(id) {
             return Err(Error::UnknownAccount);
         }
         let mut account = read_account(keychain, built, id)?;
@@ -736,7 +738,24 @@ fn read_index(keychain: &dyn Keychain) -> Result<Index, Error> {
     }
 }
 
+/// The list of accounts, letting go of the keys kept for accounts it does
+/// not name, or of every account's keys when it cannot be read.
+fn listed(keychain: &dyn Keychain, built: &BuiltKeys) -> Result<Index, Error> {
+    let index = read_index(keychain);
+    match &index {
+        Ok(index) => built.keep_only(&index.accounts),
+        Err(_) => built.clear(),
+    }
+    index
+}
+
+/// An account's record. One that cannot be read lets go of the keys kept
+/// for the account.
 fn read_account(keychain: &dyn Keychain, built: &BuiltKeys, id: &Id) -> Result<Account, Error> {
+    read_record(keychain, built, id).inspect_err(|_| built.forget(id))
+}
+
+fn read_record(keychain: &dyn Keychain, built: &BuiltKeys, id: &Id) -> Result<Account, Error> {
     let item = Item::Account(*id);
     let head = keychain.get(&head_name(id))?.ok_or(Error::Missing(item))?;
     let bytes = if Parts::is_pointer(&head) {
