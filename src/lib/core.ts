@@ -2276,9 +2276,10 @@ export interface RemoteDaemon {
   /** A newer build on the machine's disk, which the daemon there, busy
       with sessions, has not stepped aside for; or null. */
   waiting: string | null;
-  /** How the daemon was put there: `brew` for Homebrew, `script` for
-      anything else, null where it did not say. */
-  installed: "brew" | "script" | null;
+  /** How the daemon was put there: `brew` for Homebrew, `relay` for a
+      build that hosts over the relay and updates itself, `script` for
+      anything else, null where it did not say, as a desktop does. */
+  installed: "brew" | "script" | "relay" | null;
   /** The side to update where the two speak nothing in common: the
       daemon, too old for this app, or this app, too old for it. */
   refused: "daemon" | "app" | null;

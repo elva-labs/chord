@@ -125,6 +125,23 @@ test.describe("the account's machines in Settings", () => {
     );
   });
 
+  test("offers Update there for a machine on an older release than this app", async ({ page }) => {
+    const older = { device: "d-lab", machine: "m-lab", name: "lab", platform: "linux", state: "online", choosable: true, chordVersion: "1.0.0-beta.1", lastSeen: NOW };
+    await boot(page, { relay: { relay: { state: "connected" }, machines: [older] } });
+    await openTab(page);
+    const lab = row(page, "d-lab");
+    await expect(lab.getByTestId("machine-state")).toHaveText("Update available");
+    await expect(lab.getByTestId("machine-inset")).toContainText("It runs Chord 1.0.0-beta.1, older than this app's 1.0.0-test.");
+    const state = await lab.getByTestId("machine-state").boundingBox();
+    const update = await lab.getByTestId("machine-update").boundingBox();
+    expect(update!.y).toBeGreaterThan(state!.y + state!.height);
+    await lab.getByTestId("machine-update").click();
+    await lab.getByTestId("machine-update-confirm").click();
+    await expect(lab.getByTestId("machine-update-said")).toHaveText(
+      "Updated to Chord 1.0.0. lab restarts on it and is listed again once it is back.",
+    );
+  });
+
   test("says a project here is on a machine the account no longer lists", async ({ page }) => {
     await boot(page, { relay: LISTED, open: [PROJECT, GARDEN] });
     await openTab(page);
