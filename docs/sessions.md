@@ -110,7 +110,11 @@ shows in its project under On other machines, and its card continues it
 here, an Antigravity CLI one only where the project is in the same
 folder on both machines: the conversation and its work are placed in
 this checkout or a new worktree, and it opens in Chord with one line
-told to the agent ahead of your first message. A run of continuing that
+told to the agent ahead of your first message. Where that machine lets
+other machines open it and is there, the card leads with Open on that
+machine instead, which opens the session live there; see [opening a
+session on its machine](reference/sessions.md#opening-a-session-on-its-machine).
+A run of continuing that
 waits on you and has no project in use to show under sits in a fold
 named Waits on you at the foot of the sessions pane, above the chats.
 See

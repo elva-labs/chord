@@ -3019,8 +3019,12 @@ the machine, the agent and its account, when it last ran, its notes and how
 its work stands there. Sessions of Claude Code, Codex and Antigravity CLI
 can be continued. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead. It stays listed
-while that machine's project is open here through the relay, and leaves the
-list once it was continued here or while it runs live in this window.
+while that machine's project is open here through the relay, except in
+that project's own fold, where its row stands for it. It leaves the list
+once it was continued here, and while it runs live in this window, as it
+does once [opened on its machine](#opening-a-session-on-its-machine): a
+live row stands for it, so it is listed once. When its run stops or that
+project is closed here, it is listed again.
 
 Antigravity CLI keeps a conversation bound to the folder it was started
 in, and runs its commands there wherever it is resumed. So its session is
@@ -3047,7 +3051,8 @@ The card checks, before anything moves, and shows each check as a line:
 - whether the session is running on the other machine now, was cut off
   mid-turn, or has work there newer than what reached the account. Each is
   a warning above the button, which then reads Continue anyway, with Tell
-  me when it stops or Tell me when its work arrives beside it;
+  me when it stops or Tell me when its work arrives beside it, unless the
+  card offers to open the session on its machine;
 - where the work goes: this checkout when it is clean and no session here
   runs in it, or else a new worktree named for the branch. The line names
   the place and lets you switch. When you pick this checkout and it has
@@ -3125,6 +3130,41 @@ whose project is opened moves to that project. Claiming a run of a
 project that is not open opens the project first, with the continued
 session under it; when the project cannot be opened, nothing is claimed
 and the card says why.
+
+### Opening a session on its machine
+
+The card of a session on another machine offers Open on that machine when
+the account's relay lists the machine as letting other machines open it,
+as [letting other machines open the
+desktop](../remote.md#letting-other-machines-open-the-desktop) describes.
+The relay's list says, by the machine's id, whether it may be opened and
+whether it is there now:
+
+- open to others and there: Open on leads the card's ways, filled,
+  Continue here comes second, and Tell me when it stops is left out;
+- open to others but asleep, offline, needing an update, or the relay
+  off for the account: Open on stays beside Continue here, off, Continue
+  here takes the fill, and a line under the buttons says why, with when
+  the machine was last seen where it is asleep or offline;
+- not open to others: there is no Open on, only a line saying how to turn
+  it on there.
+
+Open on opens the machine through the relay, as Open a project on another
+machine does, and reads its session store, which keeps each session's
+token with the project it is listed under there. That project opens here
+as any project on another machine does, and its session is selected with
+the focus in its composer: the row another computer runs there, or else
+the conversation taken up from the machine's history, as picking it under
+Earlier would. Of the conversations the store keeps for the
+session's token, one each after a /clear or a resume, the newest in that
+history is taken up. A session that machine's own window holds open, idle
+or running, is not taken up, so as not to run it twice: its running list
+names it without a start from another computer. The card says so and the
+project stays open. While it opens the button says Opening and the other ways are
+off; a failure keeps the card and says why under the buttons.
+
+Once open, the session leaves the fold while its row is live, as
+[continuing a session here](#continuing-a-session-here) says.
 
 ### After a session goes on on another machine
 

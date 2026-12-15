@@ -9,7 +9,12 @@
    * what it did, and one whose home could not be read offers to claim it
    * again, undo it, or keep it as it is. While it runs, the steps take
    * the place of the notes, the work and the checks. A warning about the
-   * other machine offers to tell the user when it ends. Going on from its
+   * other machine offers to tell the user when it ends. Where the session's
+   * machine lets other machines open it and is there, Open on that machine
+   * leads the ways on and opens the session live there, and the offer to
+   * be told is left out; where it is there no longer, Open on stays off
+   * with a line saying why, and where it does not let others open it,
+   * only the line says so. Going on from its
    * notes starts a fresh session of the same harness, briefed with them,
    * and asks first while the session still runs there. The composer under
    * it is off. Its heading takes the focus as it opens, and the checks are
@@ -55,6 +60,7 @@
   import { accounts } from "$lib/accounts.svelte";
   import { installed } from "$lib/harness.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
+  import { openOn, openOnMachine, openOnOf } from "$lib/openOn.svelte";
   import { workspace } from "$lib/workspace.svelte";
 
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
@@ -100,6 +106,12 @@
   let goOnButton = $state<HTMLButtonElement>();
 
   let askRow = $state<HTMLDivElement>();
+  /** What the card offers of opening the session on its machine. */
+  let there = $derived(openOnOf(session, elsewhere.now));
+  /** Open on leads while it can open the machine now. */
+  let opens = $derived(there?.kind === "open");
+  let opening = $derived(openOn.opening === session.token);
+  let openFailed = $derived(openOn.failed[session.token] ?? null);
 
   // The ask is about a turn running there; once it is not, it goes, and
   // the focus it held moves to the way on.
@@ -181,6 +193,10 @@
       return;
     }
     void goOn();
+  }
+
+  async function openThere() {
+    if ((await openOnMachine(session)) !== null) focusPane("agent");
   }
 
   async function goOn() {
@@ -428,15 +444,24 @@
           </div>
         {:else if listed}
           <div class="ways">
+            {#if there !== null && there.kind === "open"}
+              <button class="btn pri" class:busy={opening} onclick={() => void openThere()} disabled={opening} data-testid="open-on"
+                >{#if opening}<span class="spin on-accent" aria-hidden="true"></span>Opening {there.name}…{:else}Open on {there.name}{/if}</button
+              >
+            {/if}
             <button
-              class="btn pri"
+              class="btn"
+              class:pri={!opens}
               bind:this={continueButton}
               onclick={() => void goContinue()}
-              disabled={!ready || checks === null || !checks.canContinue}
+              disabled={opening || !ready || checks === null || !checks.canContinue}
               aria-describedby={checksFailed !== null ? "continue-off" : undefined}
               data-testid="continue-here">{checks?.warned ? "Continue anyway" : "Continue here"}</button
             >
-            {#if watchable !== null}
+            {#if there !== null && there.kind === "off"}
+              <button class="btn" disabled aria-describedby="open-on-line" data-testid="open-on">Open on {there.name}</button>
+            {/if}
+            {#if watchable !== null && !opens}
               {@const on = watch?.kind === watchable}
               <button
                 class="btn"
@@ -453,7 +478,7 @@
               class="btn t"
               bind:this={goOnButton}
               onclick={askOrGoOn}
-              disabled={going || off !== null}
+              disabled={going || opening || off !== null}
               aria-describedby={off !== null ? "elsewhere-go-on-off" : undefined}
               data-testid="elsewhere-go-on">Go on from its notes</button
             >
@@ -461,8 +486,14 @@
               <span class="why" id="elsewhere-go-on-off" data-testid="elsewhere-go-on-off">{off}</span>
             {/if}
           </div>
+          {#if there !== null && there.kind !== "open"}
+            <p class="why line" id="open-on-line" data-testid="open-on-line">{there.line}</p>
+          {/if}
           {#if checksFailed !== null}
             <p class="why" id="continue-off" data-testid="continue-off">It cannot continue here: {checksFailed}</p>
+          {/if}
+          {#if openFailed !== null}
+            <p class="failed" role="alert" data-testid="open-on-failed">{openFailed}</p>
           {/if}
         {/if}
       {/if}
@@ -702,6 +733,10 @@
     font-size: 12px;
     color: var(--ink-3);
   }
+  .why.line {
+    display: block;
+    margin: 8px 0 0;
+  }
   .ask {
     display: flex;
     flex-wrap: wrap;
@@ -715,6 +750,7 @@
   }
   .btn:disabled {
     cursor: default;
+    color: var(--ink-3);
   }
   /* Off, a button drops its fill for an outline, as the system's do. */
   .btn.pri:disabled {
@@ -722,6 +758,13 @@
     box-shadow: inset 0 0 0 1px var(--rule-strong);
     color: var(--ink-3);
     filter: none;
+  }
+  /* Opening, the button keeps its fill while it is off. */
+  .btn.pri.busy:disabled {
+    background: var(--accent);
+    box-shadow: none;
+    color: var(--on-accent, var(--surface));
+    filter: brightness(0.92);
   }
   .btn:focus-visible {
     outline: 2px solid var(--accent);
@@ -820,6 +863,12 @@
     border: 1.5px solid var(--rule-strong);
     border-top-color: var(--accent);
     animation: turn 0.9s linear infinite;
+  }
+  /* On the accent's fill, the spinner turns in the fill's own ink. */
+  .spin.on-accent {
+    margin: 0;
+    border-color: color-mix(in srgb, var(--on-accent, var(--surface)) 45%, transparent);
+    border-top-color: var(--on-accent, var(--surface));
   }
   @media (prefers-reduced-motion: reduce) {
     .spin {
