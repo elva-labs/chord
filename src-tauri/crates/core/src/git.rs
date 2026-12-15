@@ -1213,6 +1213,22 @@ pub(crate) fn command(dir: &Path) -> std::process::Command {
     command
 }
 
+/// Git as [`command`] builds it, reading every object as its own id names
+/// it. What else may say what a commit or a file is, and any session can
+/// write, is passed over: the replacements under `refs/replace`, the
+/// parents `info/grafts` gives and the commit-graph file.
+fn as_named(dir: &Path) -> std::process::Command {
+    let mut command = command(dir);
+    command.env("GIT_GRAFT_FILE", "/dev/null").args([
+        "--no-replace-objects",
+        "-c",
+        "core.commitGraph=false",
+        "-c",
+        "advice.graftFileDeprecated=false",
+    ]);
+    command
+}
+
 /// Runs git as a program, with what the caller passes as arguments alone
 /// and never as a line for a shell.
 pub(crate) fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -1276,7 +1292,7 @@ pub fn head(dir: &Path) -> Option<String> {
 /// `at`, by the date it carries.
 pub fn committed_before(dir: &Path, base: Option<&str>, at: i64) -> bool {
     let range = base.map_or_else(|| "HEAD".to_string(), |base| format!("{base}..HEAD"));
-    run(dir, &["log", "--format=%ct", &range, "--"]).is_ok_and(|dates| {
+    printed(as_named(dir).args(["log", "--format=%ct", &range, "--"])).is_ok_and(|dates| {
         dates
             .lines()
             .filter_map(|date| date.trim().parse::<i64>().ok())
@@ -1287,7 +1303,7 @@ pub fn committed_before(dir: &Path, base: Option<&str>, at: i64) -> bool {
 /// The newest commit both commits come from, as the folder's repository
 /// knows them; none when either is not in it or they share no history.
 pub fn merge_base(dir: &Path, one: &str, other: &str) -> Option<String> {
-    run(dir, &["merge-base", "--end-of-options", one, other])
+    printed(as_named(dir).args(["merge-base", "--end-of-options", one, other]))
         .ok()
         .filter(|hash| !hash.is_empty())
 }
@@ -1309,7 +1325,7 @@ pub fn tree_hash(dir: &Path) -> Result<String, String> {
     let top = PathBuf::from(run(dir, &["rev-parse", "--show-toplevel"])?);
     let index = Path::new(&git_dir).join(format!("chord-index-{}", uuid::Uuid::new_v4()));
     let in_index = |args: &[&str]| -> Result<String, String> {
-        let output = command(&top)
+        let output = as_named(&top)
             .env("GIT_INDEX_FILE", &index)
             .args([
                 "-c",
@@ -1383,7 +1399,7 @@ fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
 /// The tree of the commit the folder's branch is on, none before its first
 /// commit.
 pub fn head_tree(dir: &Path) -> Option<String> {
-    run(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
+    printed(as_named(dir).args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]))
         .ok()
         .filter(|hash| !hash.is_empty())
 }
@@ -1445,30 +1461,24 @@ pub fn changed_paths(
     tree: &str,
 ) -> Result<Vec<String>, String> {
     let listed = match since {
-        Some(commit) => run(
-            dir,
-            &[
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "-z",
-                "--end-of-options",
-                commit,
-                tree,
-            ],
-        )?,
-        None => run(
-            dir,
-            &[
-                "ls-tree",
-                "-r",
-                "--name-only",
-                "--full-tree",
-                "-z",
-                "--end-of-options",
-                tree,
-            ],
-        )?,
+        Some(commit) => printed(as_named(dir).args([
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            "--end-of-options",
+            commit,
+            tree,
+        ]))?,
+        None => printed(as_named(dir).args([
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "--full-tree",
+            "-z",
+            "--end-of-options",
+            tree,
+        ]))?,
     };
     Ok(listed
         .split('\0')
@@ -2025,6 +2035,28 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
     })
 }
 
+/// The repository `path` is in, for asking which commits come before which:
+/// it reads each commit itself and never the commit-graph file, whose word
+/// on a commit's parents libgit2 takes unchecked. The file is looked for
+/// beside the first objects folder added, so that is this program, which
+/// is a file and has nothing in it. Nothing can be written through it.
+/// `info/grafts` and `shallow` are still taken at their word; see
+/// [`crate::default_branch`].
+pub(crate) fn open_for_history(path: &Path) -> Result<Repository, String> {
+    let repo = open(path)?;
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let objects = repo.commondir().join("objects");
+    (|| {
+        let odb = git2::Odb::new()?;
+        for dir in [&program, &objects] {
+            odb.add_disk_alternate(&dir.to_string_lossy())?;
+        }
+        repo.set_odb(&odb)
+    })()
+    .map_err(|e: git2::Error| e.message().to_string())?;
+    Ok(repo)
+}
+
 /// Whether `commit` is `start` or comes after it, which anchors what the
 /// followed remote's default branch says to the work the run began at.
 pub(crate) fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid) -> bool {
@@ -2040,7 +2072,7 @@ pub(crate) fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid)
 /// such branch, no start, or either cannot be read.
 pub fn merged(dir: &Path, tree: &str, start: Option<&str>, tip: Option<&str>) -> bool {
     (|| -> Option<bool> {
-        let repo = open(dir).ok()?;
+        let repo = open_for_history(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
         let tip = git2::Oid::from_str(tip?).ok()?;
         if !from_start(&repo, tip, start) {
@@ -2081,7 +2113,7 @@ pub fn without_landed(
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start?).ok()?;
         let tip = git2::Oid::from_str(tip?).ok()?;
-        if !from_start(&repo, tip, start) {
+        if !from_start(&open_for_history(dir).ok()?, tip, start) {
             return None;
         }
         let on_main = repo.find_commit(tip).ok()?.tree().ok()?;
@@ -2170,7 +2202,7 @@ pub fn branch(dir: &Path) -> Option<String> {
 pub fn moved_base(dir: &Path, start: Option<&str>, tip: Option<&str>) -> Option<String> {
     let start_text = start?;
     let moved = (|| -> Option<String> {
-        let repo = open(dir).ok()?;
+        let repo = open_for_history(dir).ok()?;
         let start = git2::Oid::from_str(start_text).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?.id();
         let tip = git2::Oid::from_str(tip?).ok()?;
@@ -4137,7 +4169,7 @@ mod tests {
             landed: None,
             pushed: None,
         };
-        let known = crate::default_branch::read(&run, start.as_slice(), &[]);
+        let known = crate::default_branch::read(&run, &[], crate::default_branch::Patience::Answer);
         super::merged(dir, tree, start, known.tip.as_deref())
     }
 

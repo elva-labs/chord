@@ -337,22 +337,32 @@ folder follows, the remote's address, its default branch and the commit that
 branch was at there. The run follows that branch at that address for as long
 as it lasts, whatever the repository says later. The remote is the one
 `remote.pushDefault` names, else `origin`, when its address is not a path.
-The default branch is the one the remote's `HEAD` names there, else `main`,
-else `master`. The remote a branch tracks is not followed, so in a fork
+The default branch is the one the repository's own `origin/HEAD` names as the
+run begins, which a clone sets and a later fetch may leave as it was, else
+`main`, else `master`. Where the remote's default branch was renamed since,
+`git remote set-head origin --auto` before the run begins sets it right. The
+remote a branch tracks is not followed, so in a fork
 whose work tracks another remote, such as `upstream`, a rebase onto that
 remote's main puts the approval out of date.
 
-Once a fetch moves the branch here, Chord asks the remote at the recorded
-address what it holds, with `git ls-remote`, and takes the branch as it is
-here when the remote's is the same or comes after it. What was taken is kept
-with the run and needs no asking again, so a remote that is out of reach
-later changes nothing already known. What is new on the branch counts as
-the run's, and is held by the gate, where:
+Once the branch here moves past the commit last known, Chord asks the remote
+at the recorded address what it holds, with `git ls-remote`, and takes the
+branch as it is here when the remote's is the same or comes after it. What was
+taken is kept with the run and needs no asking again, so a remote that is out
+of reach later changes nothing already known.
 
-- the remote does not answer within 10 seconds, refuses, or has no such
-  branch. Chord tries again a minute later at the earliest. It asks with
-  no prompt of git's own, but an SSH agent that asks the user about each
-  use of a key asks for this one too;
+The remote is asked once about each commit the branch moves to, whatever comes
+of it, and again only after a fetch in a folder of the run or once Chord was
+started again. It is asked with no prompt of git's own, but an SSH agent that
+asks the user about each use of a key asks for this one too. The window and
+the gates tool wait for the answer, for 10 seconds at most. A hook, such as
+the one that holds the lead's stop, waits 2 seconds and then holds while the
+asking goes on.
+
+What is new on the branch counts as the run's, and is held by the gate, where:
+
+- the remote does not answer within 10 seconds, cannot be reached, or has no
+  such branch. `git fetch` once it can be reached has Chord ask again;
 - the branch here is not what the remote holds, or the remote has moved on
   to a commit not fetched yet, which a fetch sets right;
 - git's settings for reaching the remote, such as `url.<base>.insteadOf`,
@@ -367,9 +377,20 @@ the run's, and is held by the gate, where:
 - the run follows no branch: none was known when it began, or a Chord that
   records none began it.
 
+Nothing at all counts as merged, old or new, while a repository of the run has
+an `info/grafts` file, or its `shallow` file is not as it was when its folder
+joined the run. Both can give a commit other parents than its own, and so make
+any work look merged. `git fetch --depth` and `git fetch --unshallow` change
+the second. Replacements under `refs/replace` and the commit-graph file can do
+the same, and Chord passes them over when it reads the change.
+
 While a gate on the change is open, the hand-over's refusal, the lead's held
-stop and the gates tool say which of these it is. The gate's agent approving
-the change clears the gate in each case.
+stop and the gates tool say which of these it is and what clears it. The
+gate's agent approving the change clears the gate in each case.
+
+These checks do not prove that work on the default branch was reviewed. The
+end of [what a run holds](#what-a-run-holds) lists the ways past them, and
+branch protection on the remote is the real check for those.
 
 ### Another round
 
@@ -837,9 +858,19 @@ What the holds do not see:
 - the window's own routes. A session with a shell can reach
   `chord-remote serve` as the window does, and so waive a gate or end a
   run, as it can write the store.
-- a push to the followed remote's default branch that leaves no record in a
-  repository of the run: one to the remote's address instead of its name,
-  one from a clone no session of the run works in, or one whose record was
-  edited out before Chord next read the run. The work is then on the
-  remote's default branch as if merged there, and is left out of the change
-  once fetched.
+- a push to the followed remote's default branch that git does not record in
+  a repository of the run. Git records one only when it is made to a remote
+  by its name, such as `git push origin main`. One to the remote's address,
+  such as `git push https://example.com/p.git HEAD:main`, one from a clone no
+  session of the run works in, one made through the host's API, and one whose
+  record was edited out before Chord next read the run leave none. The work is
+  then on the remote's default branch as if merged there, and is left out of
+  the change once fetched;
+- a change to how the remote is reached that is not in git's settings: in
+  `~/.ssh/config` or the SSH keys, in the `PATH` that git and `ssh` are found
+  on, in those programs themselves, or in the machine's name lookup. A
+  session that makes one can have another server answer for the remote.
+
+The real check for these two is branch protection on the remote. With a
+default branch that takes no direct push and only reviewed pull requests, no
+work gets there unreviewed, whatever the gate was led to believe.

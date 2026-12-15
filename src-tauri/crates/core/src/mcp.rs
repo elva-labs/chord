@@ -2799,7 +2799,7 @@ fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
     let Some(token) = session else {
         return Vec::new();
     };
-    let Ok(Some(state)) = crate::run::state_of(home, token) else {
+    let Ok(Some(state)) = crate::run::state_of_at_once(home, token) else {
         return Vec::new();
     };
     let mut listed = Vec::new();

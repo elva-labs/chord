@@ -142,7 +142,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde::{Deserialize, Serialize};
 
 use crate::agents::Agent;
-use crate::default_branch::{self, Followed, Landed};
+use crate::default_branch::{self, Followed, Landed, Patience};
 use crate::git;
 use crate::notes::now;
 use crate::stores::{make_own, RUNS};
@@ -291,6 +291,11 @@ pub struct Member {
     /// there before it joined count in its change. None, counting every
     /// path of the folder, when the two share no history.
     pub base: Option<String>,
+    /// A digest of where its repository's history was cut off when it
+    /// joined; see [`default_branch::cut_off`]. None for a folder in no
+    /// repository, and for a member an earlier Chord recorded.
+    #[serde(skip)]
+    pub shallow: Option<String>,
 }
 
 /// A gate of the run: one of the team's, or one the lead added.
@@ -1360,26 +1365,23 @@ impl Runs {
 
     /// What is known of the default branch the lead's run follows, keeping
     /// what was found out. The remote may be asked, so the caller holds no
-    /// write.
-    fn landed(&self, lead: &str) -> Result<Landed, String> {
+    /// write. `patience` says how long its answer is waited for.
+    fn landed(&self, lead: &str, patience: Patience) -> Result<Landed, String> {
         let Some(run) = self.run(lead)? else {
             return Ok(Landed::default());
         };
         let members = self.members(lead)?;
-        let mut starts: Vec<&str> = run.base.as_deref().into_iter().collect();
-        starts.extend(members.iter().filter_map(|member| member.base.as_deref()));
-        let folders: Vec<&Path> = members
-            .iter()
-            .map(|member| member.folder.as_path())
-            .collect();
-        let landed = default_branch::read(&run, &starts, &folders);
+        let landed = default_branch::read(&run, &members, patience);
         let recorded = run.followed.as_ref().map(|followed| &followed.tip);
         let known = run.landed.as_ref().or(recorded);
-        if landed.tip.as_ref() != known || landed.pushed != run.pushed {
+        // No commit is known while the history cannot be trusted, and the one
+        // kept counts again once it can.
+        let tip = landed.tip.as_ref().or(known);
+        if tip != known || landed.pushed != run.pushed {
             // Where it cannot be kept, it is found out again.
             let _ = self.conn.execute(
                 "UPDATE runs SET landed = ?1, pushed = ?2 WHERE lead = ?3 AND at = ?4",
-                params![landed.tip, landed.pushed, lead, run.at],
+                params![tip, landed.pushed, lead, run.at],
             );
         }
         Ok(landed)
@@ -1388,7 +1390,7 @@ impl Runs {
     pub fn member(&self, token: &str) -> Result<Option<Member>, String> {
         self.conn
             .query_row(
-                "SELECT token, lead, agent, session, reads_only, brief, folder, base FROM members
+                "SELECT token, lead, agent, session, reads_only, brief, folder, base, shallow FROM members
                  WHERE token = ?1",
                 params![token],
                 member_from,
@@ -1401,7 +1403,7 @@ impl Runs {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT token, lead, agent, session, reads_only, brief, folder, base FROM members
+                "SELECT token, lead, agent, session, reads_only, brief, folder, base, shallow FROM members
                  WHERE lead = ?1 ORDER BY rowid",
             )
             .map_err(failed)?;
@@ -1803,6 +1805,7 @@ fn member_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         brief: row.get(5)?,
         folder: PathBuf::from(row.get::<_, String>(6)?),
         base: row.get(7)?,
+        shallow: row.get(8)?,
     })
 }
 
@@ -2056,13 +2059,16 @@ impl Runs {
                 .zip(git::head(folder))
                 .and_then(|(base, head)| git::merge_base(folder, base, &head))
         };
+        let shallow = git::open(folder)
+            .ok()
+            .map(|repo| default_branch::cut_off(&repo));
         if let Some(session) = session {
             runs.went_on(token, session)?;
         }
         runs.conn
             .execute(
-                "INSERT INTO members (token, lead, agent, session, reads_only, brief, folder, base)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO members (token, lead, agent, session, reads_only, brief, folder, base, shallow)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (token) DO UPDATE SET session = COALESCE(?4, session)",
                 params![
                     token,
@@ -2072,7 +2078,8 @@ impl Runs {
                     reads_only,
                     brief,
                     folder.to_string_lossy(),
-                    base
+                    base,
+                    shallow
                 ],
             )
             .map_err(failed)?;
@@ -2506,7 +2513,7 @@ pub fn allow_round(
         return Err(ROUND_NOT_SHOWN.into());
     }
     let runs = Runs::existing(home)?.ok_or("That lead has no run.")?;
-    let landed = runs.landed(lead)?;
+    let landed = runs.landed(lead, Patience::Answer)?;
     // The gate is read and the allowances written in one write, so two
     // calls at once cannot both find it waiting and both allow a round.
     runs.at_once(|runs| {
@@ -2887,7 +2894,7 @@ pub fn hand_over(
         );
     }
     let runs = Runs::existing(home)?.ok_or(ONLY_THE_LEAD)?;
-    let landed = runs.landed(lead)?;
+    let landed = runs.landed(lead, Patience::Answer)?;
     runs.at_once(|runs| {
         let now_state = state_in(runs, lead, landed)?.ok_or(ONLY_THE_LEAD)?;
         if let Some(held) = now_state.handing_over_held() {
@@ -3007,6 +3014,14 @@ pub fn state_of(home: &Path, token: &str) -> Result<Option<State>, String> {
     }
 }
 
+/// [`state_of`], waiting as [`state_at_once`] does.
+pub fn state_of_at_once(home: &Path, token: &str) -> Result<Option<State>, String> {
+    match lead_of(home, token)? {
+        Some(lead) => state_at_once(home, &lead),
+        None => Ok(None),
+    }
+}
+
 /// The lead of the run the session a token names is in, as its lead or a
 /// member, or none.
 pub fn lead_of(home: &Path, token: &str) -> Result<Option<String>, String> {
@@ -3056,8 +3071,18 @@ impl From<State> for View {
 
 /// The run of a lead as it stands now, or none where it has none.
 pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
+    state_by(home, lead, Patience::Answer)
+}
+
+/// [`state`] for what holds an agent up until it returns, so it waits only
+/// a moment on the remote the run follows.
+pub fn state_at_once(home: &Path, lead: &str) -> Result<Option<State>, String> {
+    state_by(home, lead, Patience::Hook)
+}
+
+fn state_by(home: &Path, lead: &str, patience: Patience) -> Result<Option<State>, String> {
     match Runs::existing(home)? {
-        Some(runs) => state_in(&runs, lead, runs.landed(lead)?),
+        Some(runs) => state_in(&runs, lead, runs.landed(lead, patience)?),
         None => Ok(None),
     }
 }
@@ -4147,7 +4172,7 @@ pub fn start_held(
     if reads_only || paused(registry, home) {
         return Ok(None);
     }
-    Ok(state_of(home, caller)?.and_then(|state| state.building_held()))
+    Ok(state_of_at_once(home, caller)?.and_then(|state| state.building_held()))
 }
 
 /// Whether the session a token names leads a run that holds: one that has
@@ -4251,7 +4276,7 @@ pub fn stop_hold(
     home: &Path,
     token: &str,
 ) -> Option<StopHold> {
-    let state = state(home, token).ok().flatten()?;
+    let state = state_at_once(home, token).ok().flatten()?;
     if state.waits_for_the_user() || paused(registry, home) {
         return None;
     }
@@ -4312,7 +4337,7 @@ fn sending_held(
     if paused(registry, home) {
         return None;
     }
-    match state_of(home, token) {
+    match state_of_at_once(home, token) {
         Ok(state) => state.and_then(|state| state.sending_held(sent)),
         Err(e) => Some(format!(
             "Handing over is held: the team's run this session is in cannot be read: {e}"

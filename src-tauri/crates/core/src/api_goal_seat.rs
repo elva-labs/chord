@@ -59,7 +59,7 @@ fn past_its_gates(
     home: &Path,
     lead: &str,
 ) -> Result<Vec<String>, Wait> {
-    let state = match crate::run::state(home, lead) {
+    let state = match crate::run::state_at_once(home, lead) {
         Ok(Some(state)) => state,
         Ok(None) => return Ok(Vec::new()),
         Err(_) if !crate::run::in_run(registry, home, lead) => return Ok(Vec::new()),

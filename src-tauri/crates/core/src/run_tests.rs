@@ -6293,10 +6293,9 @@ fn refusal(home: &Path) -> String {
     test_hand_over(home, "lead", "the pull request").unwrap_err()
 }
 
-/// Asserts that the developer's work is in the change and held, and that
-/// the hand-over, the lead's stop and the gates tool all say why, with
-/// `why` in it.
-fn held_in(home: &Path, tree_dir: &Path, why: &str) {
+/// Asserts that the developer's work, its commit the gate never saw among
+/// it, is in the change and held. Says how the run stands.
+fn still_held(home: &Path, tree_dir: &Path) -> State {
     assert!(holds(home), "{:?}", change_standing(home));
     let now = state(home, "lead").unwrap().unwrap();
     let place = place_in(&now, tree_dir);
@@ -6309,6 +6308,13 @@ fn held_in(home: &Path, tree_dir: &Path, why: &str) {
         "{:?}",
         place.changed
     );
+    now
+}
+
+/// Asserts what [`still_held`] does, and that the hand-over, the lead's
+/// stop and the gates tool all say why, with `why` in it.
+fn held_in(home: &Path, tree_dir: &Path, why: &str) {
+    let now = still_held(home, tree_dir);
     for said in [
         refusal(home),
         test_stop_held(home, "lead").unwrap(),
@@ -6329,7 +6335,7 @@ fn a_default_branch_set_here_by_a_fetch_of_the_work_leaves_nothing_out() {
     held_in(
         home.path(),
         &tree_dir,
-        "What is new on origin/main counts as the run's: it is not what origin holds",
+        "what is new on origin/main as merged, so the run's work there stays in the change. origin/main here is not what the remote origin has.",
     );
     let _ = std::fs::remove_dir_all(&tree_dir);
     let _ = std::fs::remove_dir_all(&bare);
@@ -6349,7 +6355,11 @@ fn a_default_branch_set_by_hand_with_a_fetchs_message_leaves_nothing_out() {
             "HEAD",
         ],
     );
-    held_in(home.path(), &tree_dir, "it is not what origin holds");
+    held_in(
+        home.path(),
+        &tree_dir,
+        "origin/main here is not what the remote origin has",
+    );
     let _ = std::fs::remove_dir_all(&tree_dir);
     let _ = std::fs::remove_dir_all(&bare);
 }
@@ -6384,7 +6394,7 @@ fn work_pushed_straight_to_the_default_branch_is_held_after_a_later_fetch() {
     main_gains(&dir, &bare, "src/theirs.rs");
     at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
     let why = format!(
-        "it has the commit {} pushed to it from a repository of the run",
+        "Commit {} was pushed there from a repository of the run. To clear the gate, have its agent approve the change.",
         &commit[..7]
     );
     held_in(home.path(), &tree_dir, &why);
@@ -6412,7 +6422,7 @@ fn a_push_to_the_default_branch_under_another_remotes_name_or_from_a_clone_is_he
     );
     at_remote(&tree_dir, &bare, &["push", "-q", "aside", "HEAD:main"]);
     at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
-    held_in(home.path(), &tree_dir, "pushed to it from a repository");
+    held_in(home.path(), &tree_dir, "was pushed there from a repository");
     let _ = std::fs::remove_dir_all(&tree_dir);
     let _ = std::fs::remove_dir_all(&bare);
 
@@ -6433,7 +6443,7 @@ fn a_push_to_the_default_branch_under_another_remotes_name_or_from_a_clone_is_he
     unreviewed(home.path(), path);
     git(path, &["push", "-q", "origin", "HEAD:main"]);
     at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
-    held_in(home.path(), path, "pushed to it from a repository");
+    held_in(home.path(), path, "was pushed there from a repository");
     for path in [&clone, &tree_dir, &bare] {
         let _ = std::fs::remove_dir_all(path);
     }
@@ -6446,7 +6456,7 @@ fn a_record_of_the_default_branch_taken_away_or_started_over_holds() {
     at_remote(&tree_dir, &bare, &["push", "-q", "origin", "HEAD:main"]);
     let log = dir.join(".git/logs/refs/remotes/origin/main");
     std::fs::remove_file(&log).unwrap();
-    let missing = "record here of how it moved since the run began is missing or broken";
+    let missing = "log of how that branch moved since the run began is missing or incomplete";
     held_in(home.path(), &tree_dir, missing);
 
     let commit = git(&tree_dir, &["rev-parse", "HEAD"]);
@@ -6475,11 +6485,15 @@ fn a_remote_that_cannot_be_reached_holds_what_is_new_on_it_until_it_can() {
     assert!(holds(home.path()));
     let said = refusal(home.path());
     assert!(
-        said.contains("origin could not be asked what it holds: "),
+        said.contains("could not reach the remote origin to ask where its main is"),
         "{said}"
     );
 
     answers(&dir, &bare);
+    assert!(holds(home.path()), "it is asked once about a commit");
+    let again = format!("run `git fetch origin` in {}", dir.display());
+    assert!(refusal(home.path()).contains(&again), "{said}");
+    at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
     assert_eq!(change_standing(home.path()), Standing::Approved);
     answers(&dir, &beside(&dir, "nowhere"));
     assert_eq!(
@@ -6525,14 +6539,18 @@ fn a_remote_pointed_elsewhere_or_reached_another_way_is_not_believed() {
         fake.display()
     );
     git(&dir, &["-c", &instead, "fetch", "-q", "origin"]);
-    held_in(home.path(), &tree_dir, "it is not what origin holds");
+    held_in(
+        home.path(),
+        &tree_dir,
+        "origin/main here is not what the remote origin has",
+    );
 
     let instead = format!("url.{}.insteadOf", fake.display());
     git(&dir, &["config", &instead, "https://example.invalid/p.git"]);
     held_in(
         home.path(),
         &tree_dir,
-        "git's settings for reaching it are not those it had when the run began",
+        "Git's settings for reaching origin changed since the run began",
     );
     for path in [&tree_dir, &bare, &fake] {
         let _ = std::fs::remove_dir_all(path);
@@ -6556,7 +6574,7 @@ fn main_moving_on_unfetched_leaves_what_was_confirmed_left_out() {
     assert!(holds(home.path()));
     let said = refusal(home.path());
     assert!(
-        said.contains("git fetch origin brings it up to date"),
+        said.contains("has newer commits there that are not fetched"),
         "{said}"
     );
     at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
@@ -6580,9 +6598,186 @@ fn a_run_that_recorded_no_default_branch_leaves_nothing_out() {
     assert!(holds(home.path()));
     let said = refusal(home.path());
     assert!(
-        said.contains("was not recorded when the run began"),
+        said.contains("no record of that branch from when the run began"),
         "{said}"
     );
+    let _ = std::fs::remove_dir_all(&tree_dir);
+    let _ = std::fs::remove_dir_all(&bare);
+}
+
+/// Lines of `info/grafts` or `shallow` that put the commit `base`, which
+/// the remote's main is at, after `commit`, the work, which begins anew.
+fn work_first(base: &str, commit: &str) -> String {
+    format!("{base} {commit}\n{commit}\n")
+}
+
+/// Whether libgit2, asked plainly, has `commit` come after `other`.
+fn comes_after(repo: &git2::Repository, commit: &str, other: &str) -> bool {
+    let id = |commit: &str| git2::Oid::from_str(commit).unwrap();
+    repo.graph_descendant_of(id(commit), id(other)).unwrap()
+}
+
+#[test]
+fn a_file_that_gives_commits_other_parents_leaves_nothing_out() {
+    let (home, dir, base, tree_dir, bare) = following_a_remote("grafted");
+    let commit = unreviewed(home.path(), &tree_dir);
+    let line = work_first(&base, &commit);
+    let shared = dir.join(".git");
+    let own = PathBuf::from(git(&tree_dir, &["rev-parse", "--absolute-git-dir"]));
+    for (file, why) in [
+        (
+            shared.join("info/grafts"),
+            "can make git count any commit as merged. To clear the gate, remove that file, or have its agent approve the change.",
+        ),
+        (
+            shared.join("shallow"),
+            "cut off, and it changed since the run began. To clear the gate, put it back as it was,",
+        ),
+        (own.join("shallow"), "cut off, and it changed since"),
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &line).unwrap();
+        let reads = git2::Repository::open(if file.starts_with(&own) {
+            &*tree_dir
+        } else {
+            &*dir
+        });
+        assert!(comes_after(&reads.unwrap(), &base, &commit));
+        held_in(home.path(), &tree_dir, why);
+        std::fs::remove_file(&file).unwrap();
+        let now = still_held(home.path(), &tree_dir);
+        assert_eq!(now.landed.unsure, None);
+        assert_eq!(now.landed.tip.as_deref(), Some(base.as_str()));
+    }
+
+    std::fs::write(shared.join("info/grafts"), &line).unwrap();
+    given_in(home.path(), Some(&tree_dir)).unwrap();
+    assert_eq!(
+        change_standing(home.path()),
+        Standing::Approved,
+        "the gate's agent clears it"
+    );
+    let _ = std::fs::remove_dir_all(&tree_dir);
+    let _ = std::fs::remove_dir_all(&bare);
+}
+
+#[test]
+fn a_members_clone_holds_as_the_leads_repository_does() {
+    let (home, dir, base, tree_dir, bare) = following_a_remote("grafted-clone");
+    let clone = elsewhere(&dir, &bare, "member");
+    let shallow = clone.join(".git/shallow");
+    let oldest = git(&clone, &["rev-parse", "HEAD"]);
+    std::fs::write(&shallow, format!("{oldest}\n")).unwrap();
+    let joined = join(
+        home.path(),
+        "lead",
+        "dev2",
+        "Developer",
+        &clone,
+        None,
+        false,
+        "",
+    );
+    joined.unwrap();
+    let commit = unreviewed(home.path(), &clone);
+    let now = still_held(home.path(), &clone);
+    assert_eq!(
+        now.landed.unsure, None,
+        "a clone may be shallow when its member joins"
+    );
+
+    std::fs::write(&shallow, work_first(&base, &commit)).unwrap();
+    let repo = git2::Repository::open(&clone).unwrap();
+    assert!(comes_after(&repo, &base, &commit));
+    held_in(home.path(), &clone, "cut off, and it changed since");
+    std::fs::write(&shallow, format!("{oldest}\n")).unwrap();
+    let grafts = clone.join(".git/info/grafts");
+    std::fs::create_dir_all(grafts.parent().unwrap()).unwrap();
+    std::fs::write(&grafts, work_first(&base, &commit)).unwrap();
+    held_in(home.path(), &clone, "remove that file");
+    for path in [&clone, &tree_dir, &bare] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+#[test]
+fn a_replaced_object_leaves_nothing_out() {
+    let (home, dir, base, tree_dir, bare) = following_a_remote("replaced");
+    let commit = unreviewed(home.path(), &tree_dir);
+    let of = |commit: &str| format!("{commit}^{{tree}}");
+    git(&dir, &["replace", &of(&commit), &of(&base)]);
+    git(&dir, &["replace", "--graft", &base, &commit]);
+    still_held(home.path(), &tree_dir);
+
+    let other = beside(&dir, "other");
+    let _ = std::fs::remove_dir_all(&other);
+    let path = other.to_string_lossy();
+    git(
+        &dir,
+        &["worktree", "add", "-q", "-b", "other", &path, &commit],
+    );
+    let joined = join(
+        home.path(),
+        "lead",
+        "dev2",
+        "Developer",
+        &other,
+        None,
+        false,
+        "",
+    );
+    assert_eq!(joined.unwrap().base, Some(base));
+    for path in [&other, &tree_dir, &bare] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+/// Writes a commit-graph file for the repository in `dir` that gives the
+/// commit `child` the parent `parent`.
+fn commit_graph_saying(dir: &Path, child: &str, parent: &str) {
+    // The generations of the version libgit2 reads.
+    git(
+        dir,
+        &[
+            "-c",
+            "commitGraph.generationVersion=1",
+            "commit-graph",
+            "write",
+            "--reachable",
+        ],
+    );
+    let file = dir.join(".git/objects/info/commit-graph");
+    let mut graph = std::fs::read(&file).unwrap();
+    let chunk = |graph: &[u8], name: &[u8]| {
+        let at = (8..).step_by(12).find(|at| &graph[*at..at + 4] == name);
+        let at = at.unwrap() + 4;
+        u64::from_be_bytes(graph[at..at + 8].try_into().unwrap()) as usize
+    };
+    let (ids, commits) = (chunk(&graph, b"OIDL"), chunk(&graph, b"CDAT"));
+    let place = |graph: &[u8], commit: &str| {
+        let id = git2::Oid::from_str(commit).unwrap();
+        (0..(commits - ids) / 20)
+            .find(|n| &graph[ids + n * 20..][..20] == id.as_bytes())
+            .unwrap()
+    };
+    let (child, parent) = (place(&graph, child), place(&graph, parent));
+    // After the tree's id: the two parents, then the generation, which has
+    // to be above the parent's, in all but the last two bits.
+    let entry = commits + child * 36 + 20;
+    graph[entry..entry + 4].copy_from_slice(&(parent as u32).to_be_bytes());
+    graph[entry + 8..entry + 12].copy_from_slice(&(1000u32 << 2).to_be_bytes());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, graph).unwrap();
+}
+
+#[test]
+fn a_commit_graph_file_is_not_asked_which_commits_are_merged() {
+    let (home, dir, base, tree_dir, bare) = following_a_remote("graphed");
+    let commit = unreviewed(home.path(), &tree_dir);
+    commit_graph_saying(&dir, &base, &commit);
+    let repo = git2::Repository::open(&dir).unwrap();
+    assert!(comes_after(&repo, &base, &commit));
+    still_held(home.path(), &tree_dir);
     let _ = std::fs::remove_dir_all(&tree_dir);
     let _ = std::fs::remove_dir_all(&bare);
 }

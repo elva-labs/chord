@@ -73,8 +73,8 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "runs",
         2,
         "followed branch",
-        "909068fc285db1ac",
-        "d183c1b33c6499f2",
+        "538aa766615a8fc8",
+        "d913c86041374e40",
     ),
     (
         "notes",
