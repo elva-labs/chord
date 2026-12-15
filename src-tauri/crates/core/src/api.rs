@@ -3678,8 +3678,9 @@ impl Core {
 
     /// The images of a conversation's history that the refs of the same
     /// history read with its images apart name, in their order, each with
-    /// its data; None for one the history no longer holds. The history is
-    /// read once for all of them.
+    /// its data; None for one its records no longer hold. They are read in
+    /// one go, wherever the conversation is held and however much of it a
+    /// history holds.
     pub fn history_images(
         &self,
         agent: &str,
@@ -3689,11 +3690,10 @@ impl Core {
         config_dir: Option<&str>,
         refs: &[String],
     ) -> Result<Vec<Option<crate::integrated::Image>>, String> {
-        let Some(history) = self.integrated_history(agent, project, cwd, session, config_dir)?
-        else {
+        let Some((records, ctx)) = self.records(agent, config_dir) else {
             return Err(format!("the history of {agent} is not read here"));
         };
-        Ok(refs.iter().map(|at| history.image(at).cloned()).collect())
+        records.images(&ctx, project, cwd, session, refs)
     }
 
     /// A harness's records and what they are read with under the account
@@ -6686,6 +6686,137 @@ pub(crate) mod tests {
         assert_eq!(messages(), ["m-1", "m-2", "m-3", "m-4", "m-6"]);
         assert_eq!(core.held.at(session, Some("a-6")), None, "let go");
         assert!(!held());
+    }
+
+    /// A Claude Code transcript of turns whose user messages carry the
+    /// images given, each answered, for the image tests below.
+    fn transcript_with_images(path: &Path, turns: &[Vec<String>]) {
+        let mut lines = Vec::new();
+        for (at, images) in turns.iter().enumerate() {
+            let parent = if at == 0 {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(format!("a-{}", at - 1))
+            };
+            let mut content =
+                vec![serde_json::json!({"type": "text", "text": format!("look {at}")})];
+            content.extend(images.iter().map(|data| {
+                serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}})
+            }));
+            lines.push(serde_json::json!({
+                "type": "user", "uuid": format!("u-{at}"), "parentUuid": parent,
+                "timestamp": "2026-03-04T10:00:00Z",
+                "message": {"role": "user", "content": content},
+            }));
+            lines.push(serde_json::json!({
+                "type": "assistant", "uuid": format!("a-{at}"), "parentUuid": format!("u-{at}"),
+                "timestamp": "2026-03-04T10:00:01Z",
+                "message": {"id": format!("a-{at}"), "model": "m", "content": [{"type": "text", "text": "Seen."}], "stop_reason": "end_turn"},
+            }));
+        }
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// The refs of the images of a history read with its images apart, in
+    /// its order.
+    fn image_refs(history: &crate::integrated::History) -> Vec<String> {
+        history
+            .items
+            .iter()
+            .flat_map(|said| match &said.event {
+                crate::integrated::Event::Message { images, .. } => images.clone(),
+                _ => vec![],
+            })
+            .filter_map(|image| image.at)
+            .collect()
+    }
+
+    /// The images of a conversation that went back are read by their refs
+    /// wherever it is held: a message gone back to before, put back in the
+    /// composer, goes again with its images.
+    #[test]
+    fn images_are_read_by_ref_wherever_the_conversation_is_held() {
+        let home = Scratch::new("api-held-images");
+        let claude = home.join(".claude-work");
+        let folder = Path::new("/projects/demo");
+        let dir = crate::claude_records::directory_for(&claude, folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = ("Zmlyc3Q=".to_string(), "c2Vjb25k".to_string());
+        transcript_with_images(
+            &dir.join("s1.jsonl"),
+            &[vec![first.clone()], vec![second.clone(), String::new()]],
+        );
+        let core = core_at(&home);
+        let config = claude.to_string_lossy().to_string();
+        let history = core
+            .integrated_history_apart("claude-code", folder, None, "s1", Some(&config))
+            .unwrap()
+            .unwrap();
+        // An image with no data has no ref, and stays one no longer there.
+        let refs = image_refs(&history);
+        assert_eq!(refs, ["u-0/0", "u-1/0"]);
+        core.held.hold("s1", "a-0", "a-1");
+        let read = core
+            .history_images("claude-code", folder, None, "s1", Some(&config), &refs)
+            .unwrap();
+        let data: Vec<Option<String>> = read
+            .into_iter()
+            .map(|image| image.map(|image| image.data))
+            .collect();
+        assert_eq!(data, [Some(first), Some(second)]);
+        let empty = core
+            .history_images(
+                "claude-code",
+                folder,
+                None,
+                "s1",
+                Some(&config),
+                &["u-1/1".to_string()],
+            )
+            .unwrap();
+        assert_eq!(empty, [None]);
+    }
+
+    /// Every ref of a history read with its images apart reads, however
+    /// much of the conversation a history read with its images inside
+    /// would leave out for the room they take.
+    #[test]
+    fn every_ref_a_history_gives_reads_however_much_its_images_take() {
+        let home = Scratch::new("api-images-kept");
+        let claude = home.join(".claude-work");
+        let folder = Path::new("/projects/demo");
+        let dir = crate::claude_records::directory_for(&claude, folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = |at: u8| {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(vec![at; 12 * 1024])
+        };
+        let turns: Vec<Vec<String>> = (0..10).map(|at| vec![picture(at)]).collect();
+        transcript_with_images(&dir.join("s1.jsonl"), &turns);
+        let core = core_at(&home);
+        let config = claude.to_string_lossy().to_string();
+        let whole = core
+            .integrated_history("claude-code", folder, None, "s1", Some(&config))
+            .unwrap()
+            .unwrap();
+        assert!(whole.cut, "the images inside leave the first turns out");
+        let history = core
+            .integrated_history_apart("claude-code", folder, None, "s1", Some(&config))
+            .unwrap()
+            .unwrap();
+        let refs = image_refs(&history);
+        assert_eq!(refs.len(), 10);
+        let read = core
+            .history_images("claude-code", folder, None, "s1", Some(&config), &refs)
+            .unwrap();
+        // Whether each reads as the image its turn sent.
+        let same: Vec<bool> = read
+            .iter()
+            .zip(&turns)
+            .map(|(image, sent)| image.as_ref().map(|image| &image.data) == sent.first())
+            .collect();
+        assert_eq!(same, [true; 10]);
     }
 
     /// A Claude Code conversation forks from the entry before a message, as

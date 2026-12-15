@@ -76,6 +76,25 @@ impl Records for ClaudeCodeRecords {
         ))
     }
 
+    /// Read from the session's transcript wherever the conversation is
+    /// held, only the messages the refs name.
+    fn images(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        refs: &[String],
+    ) -> Result<Vec<Option<crate::integrated::Image>>, String> {
+        let Some(path) = crate::claude_history::find(&ctx.dir, project, cwd, session) else {
+            return Err(format!(
+                "Claude Code has no transcript of it in {}",
+                crate::account::shown(ctx.home, &ctx.dir)
+            ));
+        };
+        Ok(crate::claude_history::images_in(&path, refs))
+    }
+
     /// Whole where the transcript folders could not be read, missing where
     /// they hold no transcript of it or Claude Code has made none yet,
     /// whole with notes off, and otherwise judged and briefed as it stands

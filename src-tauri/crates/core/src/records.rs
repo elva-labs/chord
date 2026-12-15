@@ -126,6 +126,30 @@ pub trait Records: Send + Sync {
         session: &str,
     ) -> Result<History, String>;
 
+    /// The images that refs of the conversation's history read with its
+    /// images apart name, in their order, each with its data; None for one
+    /// its records no longer hold. By default its history is read once,
+    /// whole, for all of them.
+    fn images(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        refs: &[String],
+    ) -> Result<Vec<Option<crate::integrated::Image>>, String> {
+        let history = self.history(ctx, project, cwd, session)?;
+        Ok(refs
+            .iter()
+            .map(|at| {
+                history
+                    .image(at)
+                    .filter(|image| !image.data.is_empty())
+                    .cloned()
+            })
+            .collect())
+    }
+
     /// How a conversation is taken up again: whole, missing where its
     /// records were read and hold nothing of it, or from its notes where it
     /// is cold and large, or always with `take.always`. Each harness checks

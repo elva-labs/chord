@@ -1800,7 +1800,8 @@ impl History {
 impl History {
     /// Takes each image's data out, leaving its media type and a ref the
     /// image is found by again: the message it went with and its place
-    /// among that message's images.
+    /// among that message's images. An image with no data has no ref, and
+    /// one that has a ref already keeps it.
     pub fn images_apart(&mut self) {
         for said in &mut self.items {
             if let Event::Message {
@@ -1808,8 +1809,10 @@ impl History {
             } = &mut said.event
             {
                 for (at, image) in images.iter_mut().enumerate() {
-                    image.data = String::new();
-                    image.at = Some(format!("{message}/{at}"));
+                    if image.at.is_none() && !image.data.is_empty() {
+                        image.data = String::new();
+                        image.at = Some(format!("{message}/{at}"));
+                    }
                 }
             }
         }
