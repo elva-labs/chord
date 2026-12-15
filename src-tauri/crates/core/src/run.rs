@@ -13,7 +13,12 @@
 //! other than the lead's, the newest commit it shares with the run's, or
 //! where a rebase on the followed remote's default branch moved it, the
 //! newest commit the branch shares with that branch as last fetched,
-//! unless that leaves nothing changed; see [`git::moved_base`]. The change
+//! unless that leaves nothing changed; see [`git::moved_base`]. Only the
+//! run's own part of a place's history counts: a commit no reflog of the
+//! run's folders says was written there was made outside the run, and
+//! where such commits are all those up to one, the change counts from
+//! that one, and where they are all those after one of the run's, it ends
+//! there; see [`git::own_line`]. The change
 //! is the paths changed since the base and a hash of the lines taken out
 //! and put in there, with no lines around them, each run placed in the
 //! file as the base has it; see [`git::change_hash`]. Paths, in the change
@@ -130,7 +135,7 @@
 //! the tool server and read by the window and the harnesses' holds.
 //! Nothing of it is in the project.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -616,37 +621,60 @@ impl Place {
     /// the work, leaving nothing changed, is no base: the change counts
     /// from `start`, so a remote's branch moved onto the work never empties
     /// it.
-    fn read(folder: &Path, from: &str, start: Option<&str>) -> Place {
-        let mut place = Place::of_tree(folder, from, start, git::tree_hash(folder));
+    ///
+    /// Only the run's own part of the folder's history counts, as
+    /// [`git::own_line`] reads it from the commits `made` says were
+    /// written in the run's folders: commits brought in from elsewhere
+    /// move where the change counts from past them, and those on top of
+    /// the run's own leave the change ending at its own, read from that
+    /// commit's files while nothing in the folder is uncommitted.
+    fn read(
+        folder: &Path,
+        from: &str,
+        start: Option<&str>,
+        made: impl FnOnce() -> Option<HashSet<String>>,
+    ) -> Place {
+        let line = git::own_line(folder, start, made);
+        let start = line.start.as_deref();
+        let tree = git::tree_hash(folder);
+        let clean = tree.as_ref().ok() == git::head_tree(folder).as_ref();
+        let (at, tree) = match line.tip.as_deref() {
+            Some(tip) if clean => (Some(tip), git::commit_tree(folder, tip)),
+            _ => (None, tree),
+        };
+        let mut place = Place::of_tree(folder, from, start, at, tree);
         place.merged = place.changed_any()
             && place
                 .tree
                 .as_deref()
-                .is_ok_and(|tree| git::merged(folder, tree, start));
+                .is_ok_and(|tree| git::merged_at(folder, at, tree, start));
         place
     }
 
-    /// The place a folder with the tree `tree` is.
+    /// The place a folder with the tree `tree` is, its work standing at
+    /// the commit `at`, or at its `HEAD` when none is named.
     fn of_tree(
         folder: &Path,
         from: &str,
         start: Option<&str>,
+        at: Option<&str>,
         tree: Result<String, String>,
     ) -> Place {
-        let base = git::moved_base(folder, start);
-        let moved = Place::from_base(folder, from, start, base, tree.clone());
+        let base = git::moved_base_at(folder, at, start);
+        let moved = Place::from_base(folder, from, start, at, base, tree.clone());
         if moved.base.as_deref() == start
             || !moved.changed.as_ref().is_ok_and(|paths| paths.is_empty())
         {
             return moved;
         }
-        Place::from_base(folder, from, start, start.map(str::to_string), tree)
+        Place::from_base(folder, from, start, at, start.map(str::to_string), tree)
     }
 
     fn from_base(
         folder: &Path,
         from: &str,
         start: Option<&str>,
+        at: Option<&str>,
         base: Option<String>,
         tree: Result<String, String>,
     ) -> Place {
@@ -667,7 +695,10 @@ impl Place {
             folder: folder.to_path_buf(),
             base,
             start: start.map(str::to_string),
-            head: git::head_tree(folder),
+            head: match at {
+                Some(at) => git::commit_tree(folder, at).ok(),
+                None => git::head_tree(folder),
+            },
             tree,
             change,
             changed,
@@ -821,7 +852,8 @@ impl State {
                 .places
                 .iter()
                 .filter_map(|place| {
-                    let mine = Place::of_tree(own, "", place.start.as_deref(), Ok(tree.clone()));
+                    let mine =
+                        Place::of_tree(own, "", place.start.as_deref(), None, Ok(tree.clone()));
                     (mine.change.is_ok() && place.change_from(mine.base.as_deref()) == mine.change)
                         .then_some((place, mine.base))
                 })
@@ -2926,9 +2958,11 @@ fn state_in(runs: &Runs, lead: &str) -> Result<Option<State>, String> {
         }
     }
     let from = git::prefix(&run.folder).unwrap_or_default();
+    let made = std::cell::OnceCell::new();
+    let made_in_run = || made.get_or_init(|| made_in(&folders, &gone)).clone();
     let places: Vec<Place> = folders
         .iter()
-        .map(|(folder, start)| Place::read(folder, &from, *start))
+        .map(|(folder, start)| Place::read(folder, &from, *start, made_in_run))
         .collect();
     let mut paths: Vec<String> = plan
         .as_ref()
@@ -2980,6 +3014,22 @@ fn state_in(runs: &Runs, lead: &str) -> Result<Option<State>, String> {
     };
     state.handed_over = handed.filter(|handed| state.handed_over_stands(handed));
     Ok(Some(state))
+}
+
+/// The commits written in the run's folders where they change files, the
+/// lead's and each member's that does, as each folder's record of its
+/// `HEAD` has them; see [`git::made_in`]. None while one of those folders
+/// is gone or keeps no record that can be read, since a commit written
+/// there cannot then be told from one made outside the run.
+fn made_in(folders: &[(&Path, Option<&str>)], gone: &[PathBuf]) -> Option<HashSet<String>> {
+    if !gone.is_empty() {
+        return None;
+    }
+    let mut made = HashSet::new();
+    for (folder, _) in folders {
+        made.extend(git::made_in(folder)?);
+    }
+    Some(made)
 }
 
 /// The places a gate on the change is judged in: those something changed
