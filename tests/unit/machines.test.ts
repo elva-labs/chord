@@ -26,6 +26,8 @@ vi.mock("$lib/core", () => ({
 import {
   followMachines,
   heardDaemon,
+  isDesktop,
+  learnDesktop,
   machines,
   putAway,
   putToastAway,
@@ -35,6 +37,7 @@ import {
   toastKey,
   updateCommands,
 } from "$lib/machines.svelte";
+import { relay, resetRelay } from "$lib/relay.svelte";
 import { sessions, type Session } from "$lib/sessions.svelte";
 
 const HOST = "chord://box";
@@ -132,6 +135,37 @@ describe("what a machine was last seen with", () => {
     expect(machines.seen[HOST]).toEqual({ version: "0.9.4", at: 5_000 });
     expect(machines.heard[HOST]).toBeUndefined();
     stop();
+  });
+});
+
+describe("which of the account's machines are desktops", () => {
+  const listed = (device: string, machine: string | null) =>
+    ({ device, machine, name: device, platform: "darwin", state: "online", choosable: true, chordVersion: "0.9.3", lastSeen: 0 }) as const;
+
+  it("is learned from a hello by device id, kept across app starts, and let go of when a daemon answers", async () => {
+    resetRelay();
+    relay.machines = [listed("d-studio", "studio")];
+    let stop = await followMachines(() => false);
+    heardDaemon(seen({ host: "chord://studio", installed: null }));
+    await vi.waitFor(() => expect(machines.desktops).toEqual({ "d-studio": true }));
+    stop();
+
+    resetMachines();
+    expect(isDesktop("d-studio", "chord://studio")).toBe(false);
+    stop = await followMachines(() => false);
+    expect(isDesktop("d-studio", "chord://studio")).toBe(true);
+    heardDaemon(seen({ host: "chord://studio", installed: "relay" }));
+    expect(isDesktop("d-studio", "chord://studio")).toBe(false);
+    await vi.waitFor(() => expect(machines.desktops).toEqual({}));
+    stop();
+    resetRelay();
+  });
+
+  it("is not read from a hello that refused this app", () => {
+    heardDaemon(seen({ host: "chord://lab", installed: null, refused: "daemon" }));
+    expect(isDesktop("d-lab", "chord://lab")).toBe(false);
+    learnDesktop("d-lab", true);
+    expect(isDesktop("d-lab", "chord://lab")).toBe(true);
   });
 });
 

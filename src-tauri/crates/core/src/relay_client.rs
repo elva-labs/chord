@@ -36,7 +36,7 @@ use crate::relay::mqtt::Carrier;
 use crate::relay_host::HostAccount;
 use crate::served::Served;
 
-pub use run::Event;
+pub use run::{Event, DESKTOP_UPDATES};
 
 /// The event a desktop sends each machine attached to it as it goes to
 /// sleep, so the machine can say it is asleep rather than offline:

@@ -23,6 +23,13 @@ function comparePart(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+const VERSION = /^v?\d+(\.\d+)*(-[0-9a-z-]+(\.[0-9a-z-]+)*)?(\+.*)?$/i;
+
+/** Whether `version` reads as a version, and so can be ordered. */
+export function isVersion(version: string | null): version is string {
+  return version !== null && VERSION.test(version.trim());
+}
+
 /** Below 0 where `a` comes before `b`, above 0 where after, 0 where they
     are the same release. */
 export function compareVersions(a: string, b: string): number {
@@ -42,9 +49,8 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** Whether `version` is an older release than `than`. Unknown or empty on
-    either side is not older. */
+/** Whether `version` is an older release than `than`. Where either does
+    not read as a version, it is not older. */
 export function olderThan(version: string | null, than: string | null): boolean {
-  if (version === null || than === null || version.trim() === "" || than.trim() === "") return false;
-  return compareVersions(version, than) < 0;
+  return isVersion(version) && isVersion(than) && compareVersions(version, than) < 0;
 }

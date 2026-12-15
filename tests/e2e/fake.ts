@@ -3062,8 +3062,8 @@ export async function installFakeCore(
           return { host, version: machine.chordVersion };
         },
         // A machine asked to update answers as `fake.relayUpdate` says, by
-        // device: `{ updated }`, `{ current }` or `{ error }`, and updated
-        // to 1.0.0 where it says nothing. Each ask is in `__remoteCalls`.
+        // device: `{ updated }`, `{ current }`, `{ desktop: true }` or
+        // `{ error }`, and updated to 1.0.0 where it says nothing. Each ask is in `__remoteCalls`.
         relayUpdate: async (device: string) => {
           remoteCalls().push(`relay update ${device}`);
           const said = JSON.parse(localStorage.getItem("fake.relayUpdate") ?? "{}")[device] ?? { updated: "1.0.0" };

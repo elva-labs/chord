@@ -9,10 +9,13 @@
  * this window cannot use them until one side is updated. Each toast shows
  * once per app start for a machine and comes back only when what it says
  * changes. The version each machine was last seen with is kept across app
- * starts, for Settings.
+ * starts, for Settings, and so is which of the account's machines are
+ * desktops, which update themselves as apps.
  */
 
 import { core, type RemoteDaemon } from "$lib/core";
+import { relay } from "$lib/relay.svelte";
+import { CHORD } from "$lib/remotePath";
 
 /** Where a machine's Chord stands against this app. */
 export type MachineState =
@@ -52,6 +55,7 @@ export interface Restarting {
 }
 
 const SEEN_KEY = "chord.machines.seen";
+const DESKTOPS_KEY = "chord.machines.desktops";
 
 export const machines = $state({
   /** What the latest opening of each machine heard this run, by host. */
@@ -60,6 +64,9 @@ export const machines = $state({
   app: null as string | null,
   /** What each machine was last seen with, across app starts, by host. */
   seen: {} as Record<string, Seen>,
+  /** The account's machines known to be desktops, across app starts, by
+      device id. */
+  desktops: {} as Record<string, true>,
   /** The machines the window asked to restart, by host. */
   restarting: {} as Record<string, Restarting>,
   /** The toasts put away, by host: what each said as it was. */
@@ -163,6 +170,53 @@ function readSeen(): Record<string, Seen> {
   }
 }
 
+/** Whether the machine `host` was heard this run to be a desktop, or a
+    daemon, by its answer to the hello: a daemon's says how it was
+    installed. Null where none was heard, or one that refused this app,
+    which may be too old to say. */
+function heardDesktop(host: string | null): boolean | null {
+  const heard = host === null ? undefined : machines.heard[host];
+  return heard === undefined || heard.refused !== null ? null : heard.installed === null;
+}
+
+/** Whether one of the account's machines is a desktop, as it said this run
+    or an earlier one. One that never said is taken for a daemon. */
+export function isDesktop(device: string, host: string | null): boolean {
+  return heardDesktop(host) ?? machines.desktops[device] === true;
+}
+
+/** Keeps whether one of the account's machines is a desktop, as its answer
+    to a hello or to Update there said. */
+export function learnDesktop(device: string, desktop: boolean) {
+  if ((machines.desktops[device] === true) === desktop) return;
+  if (desktop) machines.desktops[device] = true;
+  else delete machines.desktops[device];
+  try {
+    localStorage.setItem(DESKTOPS_KEY, JSON.stringify(machines.desktops));
+  } catch {
+    // It is then known for this run only.
+  }
+}
+
+function readDesktops(): Record<string, true> {
+  try {
+    const kept = JSON.parse(localStorage.getItem(DESKTOPS_KEY) ?? "{}") as unknown;
+    if (kept === null || typeof kept !== "object" || Array.isArray(kept)) return {};
+    return Object.fromEntries(Object.entries(kept).flatMap(([device, is]) => (is === true ? [[device, true as const]] : [])));
+  } catch {
+    return {};
+  }
+}
+
+/** Keeps what the account's machines heard this run said of being
+    desktops, by the device each is listed as. */
+function learnDesktops() {
+  for (const { device, machine } of relay.machines) {
+    const desktop = machine === null ? null : heardDesktop(`${CHORD}${machine}`);
+    if (desktop !== null) learnDesktop(device, desktop);
+  }
+}
+
 /** Asks a machine with a newer build waiting to step aside for it, where
     `idle` says nothing runs there for this window: once each time it goes
     from something running to nothing, and once for each build. The daemon
@@ -190,6 +244,7 @@ export function retireIdle(idle: (host: string) => boolean) {
     machine, where a waiting build goes in by itself. */
 export async function followMachines(idle: (host: string) => boolean): Promise<() => void> {
   machines.seen = { ...readSeen(), ...machines.seen };
+  machines.desktops = { ...readDesktops(), ...machines.desktops };
   // What is heard before the app says what it heard is newer, so it is
   // taken in after.
   let early: RemoteDaemon[] | null = [];
@@ -207,6 +262,7 @@ export async function followMachines(idle: (host: string) => boolean): Promise<(
     .catch(() => {});
   const stop = $effect.root(() => {
     $effect(() => retireIdle(idle));
+    $effect(learnDesktops);
   });
   return () => {
     off();
@@ -219,6 +275,7 @@ export function resetMachines() {
   machines.heard = {};
   machines.app = null;
   machines.seen = {};
+  machines.desktops = {};
   machines.restarting = {};
   machines.putAway = {};
   machines.asking = null;

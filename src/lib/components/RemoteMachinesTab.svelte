@@ -11,8 +11,10 @@
    * doing opens under its row: Restart for an update waiting, the command
    * to run there for a machine too old, with Update there, which asks
    * first, and Try again. A machine through the account on an older
-   * release than this app offers the same Update there, but a desktop,
-   * which updates itself as an app, says to update Chord there instead.
+   * release than this app offers the same Update there. A desktop, which
+   * updates itself as an app, says to update Chord there instead, from
+   * when it is known to be one: it said so as it was opened, or as it
+   * refused Update there.
    * The last row opens the machine picker.
    *
    * At the foot, signed in to the account, this machine: the switch that
@@ -25,11 +27,11 @@
   import { core, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
   import { chordAccount, loadMachines, openSetUp, seenWords } from "$lib/chordAccount.svelte";
-  import { machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
+  import { isDesktop, learnDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
-  import { olderThan } from "$lib/version";
+  import { isVersion, olderThan } from "$lib/version";
   import { lookAgain, platformWord, relay, standingWords } from "$lib/relay.svelte";
   import {
     attachedLine,
@@ -135,12 +137,13 @@
   }
 
   /** A machine the relay reaches: whether its dot is lit, its line, its
-      word, and what opens under it. */
+      word, none where its version cannot be held against this app's, and
+      what opens under it. */
   type Through = {
     live: boolean;
     dim: boolean;
     line: string;
-    word: Word;
+    word: Word | null;
     need: "waiting" | "restart" | "update" | "behind" | "desktop" | "newer" | "closed" | null;
   };
 
@@ -153,6 +156,7 @@
     const host = relayHost(machine);
     const platform = platformWord(machine.platform);
     const version = machine.chordVersion === "" ? null : `Chord ${machine.chordVersion}`;
+    const desktop = isDesktop(machine.device, host);
     const parts = (...all: (string | null)[]) => all.filter((part) => part !== null).join(" · ");
     switch (machine.state) {
       case "asleep":
@@ -180,7 +184,7 @@
           dim: false,
           line: parts("Online", "through your account", platform, version),
           word: { text: "Too old", tone: "bad" },
-          need: "update",
+          need: desktop ? "desktop" : "update",
         };
       case "app_update":
         return {
@@ -198,7 +202,8 @@
         if (heard !== undefined && host !== null) {
           const said = word(host);
           if (said.text !== "Not connected" && said.text !== "Up to date") {
-            return { live: true, dim: false, line, word: said, need: need(host) };
+            const needs = need(host);
+            return { live: true, dim: false, line, word: said, need: needs === "update" && desktop ? "desktop" : needs };
           }
         }
         if (olderThan(machine.chordVersion, machines.app)) {
@@ -207,9 +212,11 @@
             dim: false,
             line,
             word: { text: "Update available", tone: "warn" },
-            // A desktop's hello says nothing of how it was installed.
-            need: heard !== undefined && heard.installed === null ? "desktop" : "behind",
+            need: desktop ? "desktop" : "behind",
           };
+        }
+        if (!isVersion(machine.chordVersion) || !isVersion(machines.app)) {
+          return { live: true, dim: false, line, word: null, need: null };
         }
         return { live: true, dim: false, line, word: { text: "Up to date", tone: null }, need: null };
       }
@@ -234,6 +241,10 @@
     delete updateSaid[device];
     try {
       const said = await core().relayUpdate(device);
+      if (said.desktop === true) {
+        learnDesktop(device, true);
+        return;
+      }
       updateSaid[device] =
         said.updated !== undefined
           ? { text: `Updated to Chord ${said.updated}. ${name} restarts on it and is listed again once it is back.`, bad: false }
@@ -320,7 +331,9 @@
               ></span
             >
             <div class="s-ctl">
-              <span class="s-value {told.word.tone ?? ''}" data-testid="machine-state">{told.word.text}</span>
+              {#if told.word !== null}
+                <span class="s-value {told.word.tone ?? ''}" data-testid="machine-state">{told.word.text}</span>
+              {/if}
             </div>
           </div>
           {#if told.need !== null}
@@ -370,10 +383,16 @@
                   </div>
                 {/if}
               {:else if told.need === "desktop"}
-                <span data-testid="machine-desktop"
-                  >It runs Chord {machine.chordVersion}, older than this app's {machines.app}. {name} runs the desktop app, which
-                  updates itself: update Chord on {name}.</span
-                >
+                {@const tooOld = told.word?.text === "Too old"}
+                <div class="s-line">
+                  <span class="grow" data-testid="machine-desktop"
+                    >It runs Chord {machine.chordVersion}, {tooOld ? "too old for this app" : `older than this app's ${machines.app}`}.
+                    {name} runs the desktop app, which updates itself: update Chord on {name}.</span
+                  >
+                  {#if tooOld}
+                    <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
+                  {/if}
+                </div>
               {:else if told.need === "newer"}
                 <div class="s-line">
                   <span class="grow">{name} runs a newer Chord than this app. Update Chord here to use it.</span>

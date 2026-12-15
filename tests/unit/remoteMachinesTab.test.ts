@@ -5,7 +5,7 @@ import type { RelayMachine, RemoteDaemon } from "$lib/core";
 vi.mock("$lib/platform", () => ({ isMac: () => true, isWindows: () => false }));
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
 
-const fake = { updates: [] as string[] };
+const fake = { updates: [] as string[], desktop: false };
 
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
@@ -13,15 +13,18 @@ vi.mock("$lib/core", async (original) => ({
     remoteHosts: async () => ({ configured: [], saved: [] }),
     relayUpdate: async (device: string) => {
       fake.updates.push(device);
-      return { updated: "1.0.0-beta.24" };
+      return fake.desktop ? { desktop: true } : { updated: "1.0.0-beta.24" };
     },
+    onRemoteDaemon: async () => () => {},
+    remoteDaemons: async () => [],
+    aboutInfo: async () => ({ version: "1.0.0-beta.24" }),
     relayMachines: async () => ({ relay: { state: "connected" }, machines: [] }),
   }),
 }));
 
 const { default: RemoteMachinesTab } = await import("$lib/components/RemoteMachinesTab.svelte");
 const { relay, resetRelay } = await import("$lib/relay.svelte");
-const { machines, resetMachines } = await import("$lib/machines.svelte");
+const { followMachines, machines, resetMachines } = await import("$lib/machines.svelte");
 
 const APP = "1.0.0-beta.24";
 
@@ -55,6 +58,8 @@ beforeEach(() => {
   machines.app = APP;
   relay.standing = { state: "connected" };
   fake.updates = [];
+  fake.desktop = false;
+  localStorage.clear();
 });
 
 describe("where a machine through the account stands", () => {
@@ -88,6 +93,42 @@ describe("where a machine through the account stands", () => {
     expect(studio.getByTestId("machine-state").textContent).toBe("Update available");
     expect(studio.getByTestId("machine-desktop").textContent).toContain("update Chord on studio");
     expect(studio.queryByTestId("machine-update")).toBeNull();
+  });
+
+  it.each([
+    ["older", "online", "older than this app's 1.0.0-beta.24"],
+    ["too old", "update", "too old for this app"],
+  ] as const)("turns a desktop's refusal into the line to update Chord there, across starts, where it is %s", async (_, state, why) => {
+    fake.desktop = true;
+    relay.machines = [machine("studio", "1.0.0-beta.22", state)];
+    const first = render(RemoteMachinesTab);
+    await fireEvent.click(row("studio").getByTestId("machine-update"));
+    await fireEvent.click(row("studio").getByTestId("machine-update-confirm"));
+    const told = async () => {
+      const line = await row("studio").findByTestId("machine-desktop");
+      expect(line.textContent).toContain("update Chord on studio");
+      expect(line.textContent).toContain(why);
+      expect(row("studio").queryByTestId("machine-update")).toBeNull();
+      expect(row("studio").getByTestId("machine-inset").textContent).not.toContain("chord-remote update");
+    };
+    await told();
+    first.unmount();
+
+    resetMachines();
+    const stop = await followMachines(() => false);
+    machines.app = APP;
+    render(RemoteMachinesTab);
+    await told();
+    stop();
+  });
+
+  it("has no version word for a version missing or malformed", () => {
+    relay.machines = [machine("blank", ""), machine("odd", "dev")];
+    render(RemoteMachinesTab);
+    for (const device of ["blank", "odd"]) {
+      expect(row(device).queryByTestId("machine-state")).toBeNull();
+      expect(row(device).queryByTestId("machine-inset")).toBeNull();
+    }
   });
 
   it("offers Update there for a daemon heard on an older release", () => {

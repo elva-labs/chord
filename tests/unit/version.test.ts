@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareVersions, olderThan } from "$lib/version";
+import { compareVersions, isVersion, olderThan } from "$lib/version";
 
 describe("the order of Chord's versions", () => {
   it("orders releases by their numbers", () => {
@@ -31,5 +31,12 @@ describe("the order of Chord's versions", () => {
     expect(olderThan("1.0.0", "1.0.0-beta.24")).toBe(false);
     expect(olderThan("", "1.0.0-beta.24")).toBe(false);
     expect(olderThan("1.0.0-beta.22", null)).toBe(false);
+    expect(olderThan("dev", "1.0.0-beta.24")).toBe(false);
+    expect(olderThan("1.0.0-beta.22", "dev")).toBe(false);
+  });
+
+  it("knows what reads as a version", () => {
+    for (const version of ["1.0.0", "v1.2", "1.0.0-beta.24", "1.0.0-test", "1.0.0-beta.24+abc"]) expect(isVersion(version)).toBe(true);
+    for (const version of ["", " ", "dev", "1.x", "1.0.0-", "beta.22", null]) expect(isVersion(version)).toBe(false);
   });
 });

@@ -16,8 +16,9 @@ use crate::relay_host::Status;
 
 use super::{lock, unix_now, Event, Running};
 
-/// The answer to a hello asking a desktop to update.
-pub(crate) const DESKTOP_UPDATES: &str =
+/// The answer to a hello asking a desktop to update. The app that asked
+/// knows a desktop by these words, so they stay as they are.
+pub const DESKTOP_UPDATES: &str =
     "Chord on that machine is the desktop app, which updates itself; update it there";
 
 /// What the desktop hosts with while it lets itself be opened.

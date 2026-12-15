@@ -5019,8 +5019,9 @@ export interface Core {
   /** Asks one of the account's machines, by its device id, to update its
       chord-remote to the latest of its channel and start it, which stops
       what runs there: `updated` is the version put there, `current` the
-      one it already ran. */
-  relayUpdate(device: string): Promise<{ updated?: string; current?: string }>;
+      one it already ran, and `desktop` says it is a desktop, which updates
+      itself and is not updated from here. */
+  relayUpdate(device: string): Promise<{ updated?: string; current?: string; desktop?: true }>;
   /** Where the relay stands or which machines are there changed. */
   onRelayChanged(handler: () => void): Promise<() => void>;
   /** Whether other machines may open this one, and who is attached. */
@@ -5757,7 +5758,7 @@ const tauriCore: Core = {
   relayMachines: () => invoke<RelayMachines>("relay_machines"),
   relayLook: () => invoke<void>("relay_look"),
   relayOpen: (device) => invoke<{ host: string; version: string }>("relay_open", { device }),
-  relayUpdate: (device) => invoke<{ updated?: string; current?: string }>("relay_update", { device }),
+  relayUpdate: (device) => invoke<{ updated?: string; current?: string; desktop?: true }>("relay_update", { device }),
   async onRelayChanged(handler) {
     return listen("relay_changed", () => handler());
   },

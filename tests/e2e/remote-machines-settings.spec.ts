@@ -142,6 +142,25 @@ test.describe("the account's machines in Settings", () => {
     );
   });
 
+  test("says to update Chord on a desktop once it refused Update there, after a reload too", async ({ page }) => {
+    const older = { device: "d-studio", machine: null, name: "studio", platform: "darwin", state: "online", choosable: true, chordVersion: "1.0.0-beta.1", lastSeen: NOW };
+    await page.addInitScript(() => localStorage.setItem("fake.relayUpdate", JSON.stringify({ "d-studio": { desktop: true } })));
+    await boot(page, { relay: { relay: { state: "connected" }, machines: [older] } });
+    await openTab(page);
+    const studio = row(page, "d-studio");
+    await studio.getByTestId("machine-update").click();
+    await studio.getByTestId("machine-update-confirm").click();
+    await expect(studio.getByTestId("machine-desktop")).toBeVisible();
+    await expect(studio.getByTestId("machine-update")).toHaveCount(0);
+    await expect(studio.getByTestId("machine-inset")).not.toContainText("chord-remote update");
+
+    await page.reload();
+    await expect(page.getByTestId("status-bar")).toBeVisible();
+    await openTab(page);
+    await expect(studio.getByTestId("machine-desktop")).toContainText("update Chord on studio");
+    await expect(studio.getByTestId("machine-update")).toHaveCount(0);
+  });
+
   test("says a project here is on a machine the account no longer lists", async ({ page }) => {
     await boot(page, { relay: LISTED, open: [PROJECT, GARDEN] });
     await openTab(page);
