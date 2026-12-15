@@ -601,7 +601,9 @@ export async function installFakeCore(
             ? orchestratorTranscripts
             : project === chatsFolder
               ? chatTranscripts
-              : [];
+              : // Any other project's, as a test puts them in `fake.past`
+                // by its path, such as a project on another machine.
+                ((JSON.parse(localStorage.getItem("fake.past") ?? "{}") as Record<string, typeof transcripts>)[project] ?? []);
 
       // The core's side of leaving with unsaved edits: what the window last
       // said, and the questions asked. A test quits through `__quit` and
@@ -3051,6 +3053,10 @@ export async function installFakeCore(
           if (machine === undefined || !machine.choosable) throw new Error(`${device} is not there to open`);
           const host = `chord://${machine.machine}`;
           remoteCalls().push(`relay open ${device}`);
+          // A machine that stops answering as it is opened, as a test says
+          // in `fake.relayOpenFails`.
+          const fails = localStorage.getItem("fake.relayOpenFails");
+          if (fails !== null) throw new Error(fails);
           // A machine whose Chord is too old for this app: its daemon
           // refuses the hello, and the app says what it heard first.
           const old = (window as unknown as { __openTooOld?: Record<string, unknown> }).__openTooOld;

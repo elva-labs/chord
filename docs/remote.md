@@ -153,6 +153,11 @@ execution state on Windows, and an idle inhibitor lock through
 `systemd-inhibit` on Linux where there is one. It is let go when the last
 machine leaves, and never stops a sleep the person asks for.
 
+A session of such a desktop that another machine lists under On other
+machines opens live from its card there, with Open on the desktop's name,
+as [opening a session on its
+machine](reference/sessions.md#opening-a-session-on-its-machine) says.
+
 ## The pieces
 
 **The core** is everything that does not need a window, as
