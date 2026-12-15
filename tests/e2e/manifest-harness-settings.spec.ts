@@ -395,6 +395,19 @@ test("a file that arrived through the account says where from, shows its command
   ]);
 });
 
+test("a file whose program is a shell says its arguments are code it runs", async ({ page }) => {
+  await openSetup(page, "shell");
+  const grok = row(page, "grok.toml");
+  const code = grok.getByTestId("manifest-code");
+  await expect(code).toHaveText("bash is a shell or interpreter, so the arguments below are code it runs.");
+  await expect(code.locator("code")).toHaveText("bash");
+  // The line stands above the commands, and only this row has it.
+  const line = await code.boundingBox();
+  const commands = await grok.locator(".cmds").boundingBox();
+  expect(line!.y + line!.height).toBeLessThanOrEqual(commands!.y);
+  await expect(page.getByTestId("manifest-code")).toHaveCount(1);
+});
+
 test("where the files sync, Remove asks to remove everywhere and names how many machines", async ({ page }) => {
   await openSetup(page, "syncedOn");
   const grok = row(page, "grok.toml");

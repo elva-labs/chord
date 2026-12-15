@@ -41,6 +41,7 @@ use crate::adapter::{
 };
 use crate::codex_commands::{builtin_commands, renamed, review_target, Skills};
 use crate::codex_harness::CODEX_HARNESS;
+use crate::codex_settings::CodexSettings;
 use crate::env::find_on_path;
 use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard, Refusal};
 use crate::integrated::{
@@ -1264,6 +1265,9 @@ struct AppServer {
     start_model: Option<String>,
     start_mode: Option<String>,
     start_effort: Option<String>,
+    /// Codex's own settings the session is set to: speed, reasoning
+    /// summary and web search.
+    own: CodexSettings,
     tool_server: Option<PathBuf>,
     /// The token the workbench chose for the session, which the tool
     /// server is given.
@@ -1284,6 +1288,8 @@ struct AppServer {
     /// The core's home and the session's token, where a team's run it
     /// leads or is in may hold handing the work over.
     run: Option<(PathBuf, String)>,
+    /// The core's home, where the running plugins' tools are published.
+    home: Option<PathBuf>,
     /// The workbench's [`crate::show::LEAD_TOOLS`] the user's own
     /// configuration gives no approval, for this session's folder, once
     /// `config/read` has said. Only these does a lead's call answer
@@ -2017,6 +2023,7 @@ impl AppServer {
                 .map(str::to_string),
             start_mode: launch.mode.map(str::to_string),
             start_effort: launch.effort.map(str::to_string),
+            own: CodexSettings::new(launch.agent),
             tool_server: launch.tool_server.map(Path::to_path_buf),
             token: launch.token.map(str::to_string),
             orchestrator: launch.orchestrator,
@@ -2027,6 +2034,7 @@ impl AppServer {
                 .home
                 .zip(launch.token)
                 .map(|(home, token)| (home.to_path_buf(), token.to_string())),
+            home: launch.home.map(Path::to_path_buf),
             unapproved: None,
             next: 0,
             sent: HashMap::new(),
@@ -2222,6 +2230,7 @@ impl AppServer {
         if let Some(effort) = &self.start_effort {
             config.insert("model_reasoning_effort".into(), json!(effort));
         }
+        self.own.start(&mut params, &mut config);
         // The same settings a terminal session under a workflow is started
         // with, as the tables their names spell.
         if self.start_only {
@@ -2243,8 +2252,8 @@ impl AppServer {
             // approval of its own. Its other tools, and the servers the
             // user configured, ask as the approval policy says, and the
             // question docks in the conversation as a permission, but for
-            // the calls a team's lead delegates with, which are answered
-            // here.
+            // the calls a team's lead delegates with and a plugin's tools
+            // said to only read, which are answered here.
             let tools: Map<String, Value> = crate::mcp::RUN_UNASKED
                 .iter()
                 .map(|tool| {
@@ -2435,6 +2444,17 @@ impl AppServer {
         }
     }
 
+    /// Codex's own settings as they now stand for the model and the mode
+    /// the session is on.
+    fn own_settings(&self) -> Event {
+        let model = self.model.as_deref();
+        let name = model.map_or("The model", |model| self.model_name(model));
+        let reasons = !self.efforts_of(model).is_empty();
+        Event::AgentSettings {
+            settings: self.own.listed(model, name, reasons, self.mode.as_deref()),
+        }
+    }
+
     /// Says the session is ready, once the thread is there and the account
     /// and the models are known.
     fn introduce(&mut self, out: &mut Reading) {
@@ -2456,6 +2476,7 @@ impl AppServer {
             return;
         };
         self.thread = Some(thread.clone());
+        self.own.started(&started);
         self.unrevertable = unrevertable(&started["thread"]);
         if started["sandbox"]["type"] == "workspaceWrite" {
             self.workspace = Some(started["sandbox"].clone());
@@ -2497,6 +2518,7 @@ impl AppServer {
             commands: builtin_commands(),
             default_model: self.configured_model.clone(),
         });
+        out.events.push(self.own_settings());
         if self.signed_out {
             self.told_signed_out = true;
             out.events.push(Event::Error {
@@ -2572,6 +2594,7 @@ impl AppServer {
             Sent::Models(asked, before) => {
                 let mut next = None;
                 if let Ok(result) = &reply {
+                    self.own.read_models(result);
                     for (info, effort) in listed_models(result) {
                         if !self.models.iter().any(|(held, _)| held.value == info.value) {
                             self.models.push((info, effort));
@@ -2599,6 +2622,7 @@ impl AppServer {
                         self.workspace = configured_workspace(&result["config"]);
                     }
                     self.configured_model = text(&result["config"]["model"]);
+                    self.own.read_config(&result["config"]);
                     self.unapproved = Some(unapproved(&result["config"]));
                 }
                 self.config_known = true;
@@ -3204,6 +3228,9 @@ impl AppServer {
         if let Some(model) = &carried.model {
             params["model"] = json!(model);
         }
+        let model = self.model.as_deref();
+        self.own
+            .put(params, model, !self.efforts_of(model).is_empty());
         if let Some(effort) = &carried.effort {
             params["effort"] = json!(effort);
         }
@@ -4288,8 +4315,15 @@ impl AppServer {
                 // the thread and is not offered.
                 let attached =
                     self.tool_server.is_some() && server == crate::adapter::CODEX_SERVER_KEY;
+                // A plugin's tool the plugin said only reads runs as the
+                // server's own tools that read do, without asking.
+                let reading = attached
+                    && self
+                        .home
+                        .as_deref()
+                        .is_some_and(|home| crate::plugins::reading_tool(home, &tool));
                 // A subagent's delegating is the user's to allow.
-                if attached && child.is_none() && self.delegates(&tool, &input) {
+                if reading || (attached && child.is_none() && self.delegates(&tool, &input)) {
                     out.writes.push(
                         json!({ "id": id, "result": { "action": "accept", "content": null } })
                             .to_string(),
@@ -4833,7 +4867,10 @@ impl Driver for AppServer {
                     self.effort = default.clone();
                     self.changes.effort = default;
                 }
-                local(json!({ "model": model }), vec![self.configured()])
+                local(
+                    json!({ "model": model }),
+                    vec![self.configured(), self.own_settings()],
+                )
             }
             Control::SetEffort(effort) => {
                 if !self.ready {
@@ -4858,7 +4895,21 @@ impl Driver for AppServer {
                     .ok_or_else(|| format!("{value:?} is not a mode Codex runs in"))?;
                 self.mode = Some(found.value.to_string());
                 self.changes.mode = Some(found.value.to_string());
-                local(json!({ "mode": found.value }), vec![self.configured()])
+                local(
+                    json!({ "mode": found.value }),
+                    vec![self.configured(), self.own_settings()],
+                )
+            }
+            Control::SetAgentSetting { key, value } => {
+                if !self.ready {
+                    return Err("Codex is not ready yet".into());
+                }
+                let value = value.trim();
+                if !self.own.takes(key, value) {
+                    return Err(format!("Codex takes no {value:?} for {key:?}"));
+                }
+                self.own.choose(key, value);
+                local(json!({ key.as_str(): value }), vec![self.own_settings()])
             }
             Control::SetReadsOnly(on) => {
                 self.reads_only = *on;

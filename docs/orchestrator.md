@@ -558,8 +558,8 @@ two minutes after the first. A starter that has rested long enough for its
 prompt cache to lapse, an hour for Claude Code and Codex alike and
 four minutes for a Claude Code session another started, would read its conversation again at full price, so its wake waits until
 none of its sessions is at work, or twenty minutes after the first came to
-rest. While a wake is held so, the pointer text on the row's not heard yet
-mark says when it goes. A message from the user carries everything
+rest. While a wake is held so, the pointer text on the starter's line says
+when it goes. A message from the user carries everything
 unheard at once, and a wait answers as soon as a session it watches comes
 to rest, held by none of this. A session that came to rest unheard while
 a window watched stays so across a reload of the window, which then plans
@@ -581,8 +581,8 @@ hook. The keys that answer a permission prompt are the prompt's, not the
 line's, up to the moment the agent is seen at work again, and what the
 terminal answers on its own when the agent asks it something, its
 attributes, the cursor's place or its size, is no key at all. While keys
-of the user's hold a wake, the pointer text on the row's not heard yet
-mark says so. A turn the user cut short, with Escape or the stop button, leaves
+of the user's hold a wake, the pointer text on the starter's line says
+so. A turn the user cut short, with Escape or the stop button, leaves
 the starter unwoken until a turn of the user's has ended as the agent
 ended it. A turn of its own that an error ended, a usage limit among them,
 leaves it unwoken until its agent next ends a turn itself, since a wake
@@ -590,8 +590,8 @@ would meet the same error. A line typed or sent into it, by `send` or by a wake,
 unwoken until a turn of its agent's ends, and lines go into a terminal one
 at a time, each with its Enter, so a line `send` types and a wake never run
 into each other. A session in a terminal without hooks says nothing of how
-its turns end, and is never woken; the row and the next wait still say
-what it has not heard.
+its turns end, and is never woken; the pointer text on its line and the
+next wait still say what it has not heard.
 
 The message is Chord's, never the user's. An in-Chord starter is
 sent it as Chord's own message, which its thread shows on the left
@@ -625,13 +625,13 @@ coming to rest again, after more work, is news again. After five wakes with
 no turn between that Chord did not start, as when a session it
 started ends turns on its own, the starter is not woken again until such a
 turn begins, the user's or one a line from its own starter sets off; the
-row's not heard yet mark carries the rest, and its pointer text says why.
+pointer text on its line names the rest and says why.
 A session another started cannot start sessions of its own, so no two
 sessions can wake each other in turn, and an agent Chord did not
 start has nothing to be woken in. A rest that began before the window first saw the
 session, as after a reload, wakes no one, so a wake is never sent twice;
-the row still says the starter has not heard it, and the next wait tells
-it.
+the pointer text on the starter's line still says it has not heard it, and
+the next wait tells it.
 
 ## Following a workflow
 
@@ -1122,27 +1122,15 @@ and Open, which goes to it.
 
 A starter's second line says in words what the sessions it started are
 doing, each counted once, `2 running, 1 asking, 1 done`, unless its agent
-has left a line there. While the starter is idle and holds no wait, the
-line also says how many of them stopped, asked or ended since it last
-looked, `2 not heard yet` where the model stands, in the line's own colour
-with a small mark in the accent, and the line of each such session carries
-the same mark at its end, which a screen reader hears as not heard by the
-starter yet. The pointer resting on it names the starter, which sessions
-and how it hears of them: on its next wait, or with your next message
-where it gets the note. It is the starter's to read, not yours to answer,
-so it marks nothing unread, and it goes once the starter is told. Once Chord has woken the starter, the same place says what woke it, `woken by
-Fix the cache`, or `woken by 3 sessions` when there were more, quietly in
-the line's own colour, and the pointer resting on it says what each of
-them did. It stays through the turn the wake began and after it, and goes
-when you look at the starter once that turn is over, as the line a row was
-left does, or when a turn of yours begins. Short of room it gives way
-before the line beside it, down to "woken by" and the first letters of the
-name, and only then is the line cut; how many sessions woke it is never
-cut. Once Chord has stopped waking the starter, after five wakes
-in a row, the pointer text on its not heard yet mark says so. Short of
-room it gives way before anything else on the line: the words go, then
-the mark and the count, and what the sessions are doing stands, asking
-included. On a started session's line the mark is the first thing to go. A
+has left a line there. The pointer resting on the line also says what the
+starter has and has not heard of them. While it is idle and holds no wait,
+that is which of them stopped, asked or ended since it last looked, and how
+it hears of them: on its next wait, or with your next message where it gets
+the note. Once Chord has woken it, that is what each session it was woken
+for did, until you look at the starter once that turn is over or a turn of
+yours begins. Once Chord has stopped waking it, after five wakes in a row,
+that is said there too. All of it is the starter's to hear, not yours to
+answer, so the row itself says nothing of it and it marks nothing unread. A
 starter can be folded, from the chevron at the end of its second line or
 with Left on the keyboard, and Right lets them out again: folded, its second
 line says what they are doing whatever the agent left, with a small dot for

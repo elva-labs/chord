@@ -1,6 +1,6 @@
 [package]
 name = "chord-core"
-version = "1.0.0-beta.21"
+version = "1.0.0-beta.24"
 license = "MIT"
 description = "Chord core: ptys, git, watching, transcripts and hooks, with no window attached"
 edition = "2021"
@@ -53,6 +53,7 @@ zstd = { version = "0.14.5", default-features = false }
 getrandom = { version = "0.4.3", features = ["sys_rng"] }
 rand_core = "0.10.1"
 zeroize = { version = "1.9.2", features = ["derive"] }
+subtle = "2.6.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

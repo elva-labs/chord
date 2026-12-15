@@ -2,7 +2,7 @@
 //! account it is signed in to, connects when the relay is on for it, asks
 //! who is there with a `here`, and opens a sealed session to one of the
 //! account's machines whenever a project there is opened. A session
-//! carries Chord's protocol as JSON lines, as ssh does, so the router hands
+//! carries Chord's protocol as JSON lines, so the router hands
 //! it to a [`crate::client::Connection`] and nothing above the transport
 //! knows the difference.
 //!

@@ -51,7 +51,7 @@ test("a new conversation starts on the model and mode last chosen, after a resta
   await page.getByTestId("project-new-session").click();
   await startNew(page);
   await expect(chip(page, "model")).toHaveText("Haiku");
-  await expect(chip(page, "mode")).toHaveText("Accept edits");
+  await expect(chip(page, "mode")).toHaveText("Edits");
   expect((await starts(page)).at(-1)!.options).toMatchObject({ model: "haiku", mode: "acceptEdits" });
 
   // After a restart the third does too.
@@ -59,7 +59,7 @@ test("a new conversation starts on the model and mode last chosen, after a resta
   await page.getByTestId("project-new-session").click();
   await startNew(page);
   await expect(chip(page, "model")).toHaveText("Haiku");
-  await expect(chip(page, "mode")).toHaveText("Accept edits");
+  await expect(chip(page, "mode")).toHaveText("Edits");
   expect((await starts(page)).at(-1)!.options).toMatchObject({ model: "haiku", mode: "acceptEdits" });
 
   // Plan is not carried over; the agent's default model is.
@@ -69,7 +69,7 @@ test("a new conversation starts on the model and mode last chosen, after a resta
   await page.getByTestId("project-new-session").click();
   await startNew(page);
   await expect(chip(page, "model")).toHaveText("Sonnet");
-  await expect(chip(page, "mode")).toHaveText("Accept edits");
+  await expect(chip(page, "mode")).toHaveText("Edits");
   const last = (await starts(page)).at(-1)!.options!;
   expect(last.model).toBeUndefined();
   expect(last.mode).toBe("acceptEdits");
@@ -86,7 +86,7 @@ test("a model the account does not offer falls back to the default, and the chip
   expect((await starts(page)).at(-1)!.options).toMatchObject({ model: "opus", mode: "acceptEdits" });
   await expect(chip(page, "model")).toHaveText("Default");
   await expect(page.getByTestId("thread")).toContainText("Opus is not offered here, so the session runs on Default.");
-  await expect(chip(page, "mode")).toHaveText("Accept edits");
+  await expect(chip(page, "mode")).toHaveText("Edits");
 });
 
 test("a terminal session is launched on the model and mode last chosen", async ({ page }) => {
@@ -123,4 +123,44 @@ test("the settings say what new sessions start on, and go back to the agent's ow
     return writes.at(-1)?.lastChosen;
   });
   expect(stored).toEqual({});
+});
+
+test("the settings list Codex's switches kept for new sessions, and what a terminal starts with", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["codex"],
+    settings: {
+      lastChosen: { codex: { effort: "high", agentSettings: { speed: "priority", summary: "detailed", search: "live" } } },
+    },
+  } as Parameters<typeof installFakeCore>[1]);
+  await page.goto("/");
+  await expect(page.getByTestId("start-agent")).toBeVisible();
+  await page.keyboard.press(`${MOD}+,`);
+  await page.getByTestId("settings-tab-sessions").click();
+  const row = page.locator("[data-testid='chosen'][data-agent='codex']");
+  await expect(row.getByTestId("chosen-line")).toHaveText(
+    "High in conversations · Fast · Detailed summary · Live search",
+  );
+  await expect(row.getByTestId("chosen-terminal")).toHaveText(
+    "In a terminal it starts with Fast, the summary and search. Codex's own /fast changes the speed there.",
+  );
+  await row.getByTestId("chosen-forget").click();
+  await expect(row.getByTestId("chosen-line")).toHaveText("Its own defaults");
+  await expect(row.getByTestId("chosen-terminal")).toHaveCount(0);
+});
+
+test("a terminal Codex is launched on the switches last chosen", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["codex"],
+    settings: { lastChosen: { codex: { agentSettings: { speed: "priority" } } } },
+  } as Parameters<typeof installFakeCore>[1]);
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { __spawns?: Record<string, unknown>[] }).__spawns?.at(-1) ?? null),
+    )
+    .toMatchObject({ agent: "codex", agentSettings: { speed: "priority" } });
 });

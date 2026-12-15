@@ -342,6 +342,10 @@ export interface ManifestHarness {
   /** Whether the running core offers it. A switch that differs takes
       effect when Chord starts again. */
   running: boolean;
+  /** The shell or interpreter its commands start, as the file names it:
+      its program, or the one `env` starts. Its arguments are code that
+      program runs. */
+  interpreter?: string | null;
   /** Where its program is on the PATH, for a file that reads. */
   found?: string | null;
   /** Where a program of its name is on the PATH when its version output does
@@ -528,6 +532,14 @@ export interface SpawnOptions {
       the session is that plugin's to send to, this run and every run of it
       after. */
   pluginStart?: string;
+  /** The harness's own agent the session runs as, by name: one of the
+      user's own installed agents that runs as itself. The core refuses the
+      start for any other. Absent for the harness's default agent. */
+  harnessAgent?: string;
+  /** The agent's own settings the session starts on, by key, such as
+      Codex's speed, given on its command line. One the agent does not have
+      is left out. */
+  agentSettings?: AgentValues;
   cols: number;
   rows: number;
 }
@@ -602,6 +614,10 @@ export interface IntegratedStartOptions {
   /** The plugin's request the user allowed this session for, as for
       `spawn`. */
   pluginStart?: string;
+  /** The harness's own agent the session runs as, by name: one of the
+      user's own installed agents that runs as itself. The core refuses the
+      start for any other. Absent for the harness's default agent. */
+  harnessAgent?: string;
   /** The team a lead session is started with, by name: the team's run
       begins before the first turn and its gates hold from then on. */
   team?: string;
@@ -617,6 +633,9 @@ export interface IntegratedStartOptions {
       the agent: a lead's first start with a team takes the team's
       instead, where the team gives one. */
   lastChosen?: { model: boolean; effort: boolean };
+  /** The agent's own settings the session starts on, by key, such as
+      Codex's speed. One the agent does not have is left out. */
+  agentSettings?: AgentValues;
   /** For a session another started as one of its agents: the starter's
       token, the agent's title and the prompt it is started with. Where the
       starter is in a team's run, the session joins it, and an agent the
@@ -728,10 +747,26 @@ export function isHeld(error: unknown): boolean {
 }
 
 /** An image attached to a message: base64 data and its media type, one of
-    png, jpeg, gif or webp. */
+    png, jpeg, gif or webp. An image of a history read with its images
+    apart has no data and a `ref` in its place, which `historyImages` reads
+    it by from the history it came in; `from` is that history, which the
+    window sets on it. */
 export interface IntegratedImage {
   mediaType: string;
   data: string;
+  ref?: string;
+  from?: HistoryOf;
+}
+
+/** Whose history a session's is: its conversation id, the project, the
+    folder under it the session ran in, and the account's configuration
+    directory. */
+export interface HistoryOf {
+  agent: HarnessId;
+  project: string;
+  cwd?: string;
+  session: string;
+  configDir?: string;
 }
 
 /** An answer to a permission request. `allowSession` and `allowAlways`
@@ -773,9 +808,34 @@ export interface IntegratedSettings {
 }
 
 /** What the session runs on and whether it reads only, as the core keeps
-    them; `readsOnly` is absent from a core that does not say. */
+    them; `readsOnly` is absent from a core that does not say. `agent`
+    holds the agent's own settings chosen for the session. */
 export interface IntegratedRunsOn extends IntegratedSettings {
   readsOnly?: boolean;
+  agent?: AgentValues;
+}
+
+/** The agent's own settings, by key, each a short word. */
+export type AgentValues = Record<string, string>;
+
+/** One of the agent's own settings beyond the model, the mode and the
+    effort, such as Codex's speed: what it is set to, what the agent runs
+    on when nothing sets it, and its choices. `chosen` is the value the
+    session was given, where the start or the user gave one, and `unchosen`
+    what a session given none runs on, which the user's configuration may
+    move from the default. `held` says why the value does not
+    apply now, and `later` when a value set now applies, where that is not
+    the next message. */
+export interface AgentSetting {
+  key: string;
+  name: string;
+  value: string;
+  default: string;
+  unchosen: string;
+  chosen?: string;
+  choices: { value: string; name: string; description: string | null }[];
+  held?: string;
+  later?: string;
 }
 
 export interface IntegratedHunk {
@@ -944,6 +1004,7 @@ export type IntegratedEventBody =
       that change files are refused. A session started reading only says
       so right after `ready`. */
   | { type: "readsOnly"; on: boolean }
+  | { type: "agentSettings"; settings: AgentSetting[] }
   /** Where a sent message stands before the turn that answers it: sent
       to the agent with nothing ahead of it, waiting behind a running turn,
       taken into the running turn, dropped, or withdrawn: taken back by the
@@ -1316,6 +1377,9 @@ export interface IntegratedSnapshot {
   turn: boolean;
   settings: IntegratedRunsOn;
   efforts: string[];
+  /** The agent's own settings as they now stand; absent from a core that
+      does not say. */
+  agentSettings?: AgentSetting[];
   ready: Extract<IntegratedEventBody, { type: "ready" }> | null;
   requests: Extract<IntegratedEventBody, { type: "permissionAsked" | "questionAsked" }>[];
   messages: Extract<IntegratedEventBody, { type: "message" }>[];
@@ -1388,15 +1452,13 @@ export interface IntegratedWentBack {
 /** Whose history `integratedHistory` reads: the session's conversation
     id, the project, the folder under it the session ran in, and the
     account's configuration directory. */
-export interface IntegratedHistoryOptions {
-  agent: HarnessId;
-  project: string;
-  cwd?: string;
-  session: string;
-  configDir?: string;
+export interface IntegratedHistoryOptions extends HistoryOf {
   /** It goes on from its notes whatever its size and rest, as one does
       that goes on by itself once a usage limit resets. */
   always?: boolean;
+  /** Its images come apart, each with a ref `historyImages` reads it by,
+      where the core reads them so; an older core sends them whole. */
+  imagesApart?: boolean;
 }
 
 /** A Codex profile of an account: a `<name>.config.toml` in its Codex
@@ -1681,7 +1743,7 @@ export interface SecretRequest {
   name: string;
   /** Why the agent asks, in its words, one line. */
   why: string;
-  /** Where the asking agent runs, `ssh://host/...` on another machine. */
+  /** Where the asking agent runs, `chord://<machine>/...` on another machine. */
   cwd: string;
   /** The token of the session the secret is for. */
   session: string;
@@ -2102,20 +2164,6 @@ export interface ShellOptions {
   about?: About;
 }
 
-/** Machines the window can offer: named in the user's ssh configuration,
-    or set up by the app itself. */
-export interface RemoteHosts {
-  configured: string[];
-  /** Paired machines: named by the token, reached at the address it carried. */
-  saved: {
-    name: string;
-    host: string;
-    user: string;
-    port: number;
-    target: string;
-  }[];
-}
-
 /** Directories under a path on a machine, each with the host on, so any
     of them opens as it is. */
 export interface RemoteDirs {
@@ -2531,8 +2579,11 @@ export interface OwnAgent {
 /** An agent the user installed for a harness, read where the harness keeps
     it and never written. `harness` is the harness it was read for, and
     `source` the place it was read from as the core names it, `project`
-    for the place the list calls the project's own. `text` is what a
-    session is told, and `path` the file it came from. */
+    for the place the list calls the project's own. `text` is how it
+    works, and `path` the file it came from. One that `runsAsItself` is
+    started by its harness as that agent, with its own tools, servers and
+    model, and a session is told none of it; any other is told to a session
+    as the user's own agents are. Absent from a core that does not say. */
 export interface InstalledAgent {
   source: string;
   harness: HarnessId;
@@ -2543,6 +2594,7 @@ export interface InstalledAgent {
   readsOnly: boolean;
   text: string;
   path: string;
+  runsAsItself?: boolean;
 }
 
 /** A harness and model a team's member runs on. */
@@ -2930,7 +2982,10 @@ export interface Settings {
   /** The model, the effort and the permission mode the user last chose
       for each harness's sessions, by the harness's id, which a new
       session on that harness starts on. A file from before has none. */
-  lastChosen?: Record<string, { model?: string; effort?: string; mode?: string; reviewer?: string }>;
+  lastChosen?: Record<
+    string,
+    { model?: string; effort?: string; mode?: string; reviewer?: string; agentSettings?: AgentValues }
+  >;
   /** Whether a new conversation goes on by itself once the usage limit
       that cut it short resets: the user's last choice on a conversation.
       A file from before has none, which reads as off. */
@@ -4014,6 +4069,9 @@ export interface Core {
   /** Where the middle of the sessions pane's header is, in CSS pixels
       from the window's top, for the platform's own controls to sit on. */
   controlsCentre(centre: number): Promise<void>;
+  /** Opens the system's emoji palette, which puts what is chosen where the
+      keyboard is. Only macOS has one an app can open. */
+  emojiPalette(): Promise<void>;
   /** Where the cursor is, in CSS pixels from the window's top left, as the
       window itself knows it, outside the page too; null when it cannot
       say. */
@@ -4122,7 +4180,7 @@ export interface Core {
       off, each that is given. Resolves to what the session now runs on. */
   integratedConfigure(
     id: string,
-    settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean },
+    settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues },
   ): Promise<IntegratedRunsOn>;
   /** What a window that comes to the session late reads to catch up.
       Resolves once every event that went out before it has arrived. */
@@ -4131,6 +4189,10 @@ export interface Core {
       history the core does not read. Rejects where the agent could not
       read it, as for a thread Codex does not know. */
   integratedHistory(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
+  /** The images of a history read with its images apart, by their refs,
+      in the order asked, each with its data; null for one the history no
+      longer holds. The history is read once for them all. */
+  historyImages(of: HistoryOf, refs: string[]): Promise<(IntegratedImage | null)[]>;
   /** The agents installed for each harness, harness by harness, read on
       the project's machine under the harness's directory for the account,
       or its own, harness by harness in the order they are offered. */
@@ -4512,8 +4574,10 @@ export interface Core {
       not write that can change what an agent does there. The core makes
       it when asked, and refuses a link or a file in its place. */
   chatsDir(): Promise<ChatsFolder>;
-  /** The worktrees the app made under a project, with what is in them. */
-  worktrees(project: string): Promise<Worktree[]>;
+  /** The worktrees of those names the app made under a project, with what
+      is in them. Each takes a status of the whole tree to read. An older
+      core on another machine answers with every one of them. */
+  worktrees(project: string, names: string[]): Promise<Worktree[]>;
   /** Removes one of those and its branch, and what the hooks put in each
       account's agent state for it. Refused for a tree with uncommitted
       work or a branch with commits the project lacks. */
@@ -4549,7 +4613,7 @@ export interface Core {
       settings it holds. A core that cannot say leaves it out. */
   onSettingsMissing?(handler: () => void): Promise<() => void>;
   /** Reads the session store of the core owning `project` (empty string for
-      the local machine, `ssh://host/...` for a remote machine). */
+      the local machine, `chord://<machine>/...` for a remote machine). */
   sessionStoreGet(project: string): Promise<StoredSessionStore>;
   /** One-time handover of legacy window storage to the core owning `project`.
       Creates the file when missing or merges per conversation without
@@ -4941,12 +5005,6 @@ export interface Core {
       it would close. */
   menuText(state: Record<string, string>): Promise<void>;
 
-  /** Machines to offer: the ssh configuration's and the app's own. */
-  remoteHosts(): Promise<RemoteHosts>;
-  /** Opens the connection to a target, putting the daemon there first if it is missing. */
-  remoteConnect(target: string): Promise<{ host: string; version: string }>;
-  /** Takes in the token the daemon printed on a machine, then connects. */
-  remotePair(token: string): Promise<{ host: string; version: string }>;
   /** Directories under a path on the target, or under its home for "". */
   remoteDirs(target: string, path: string): Promise<RemoteDirs>;
   /** Where the relay stands, and the account's other machines. */
@@ -4978,7 +5036,6 @@ export interface Core {
   onHostingChanged(handler: () => void): Promise<() => void>;
   /** Lets go of a host, leaving its sessions running there. */
   remoteDisconnect(target: string): Promise<void>;
-  remoteForget(target: string): Promise<void>;
   /** Tries a host whose connection was lost, or let go of, again now. */
   remoteRetry(host: string): Promise<void>;
   /** Stops every session and terminal on a host. */
@@ -5098,6 +5155,7 @@ const tauriCore: Core = {
 
   openAppMenu: () => invoke("app_menu"),
   controlsCentre: (centre) => invoke("controls_centre", { centre }),
+  emojiPalette: () => invoke("emoji_palette"),
   async cursorInWindow() {
     const at = await invoke<[number, number] | null>("cursor_in_window");
     return at === null ? null : { x: at[0], y: at[1] };
@@ -5172,10 +5230,12 @@ const tauriCore: Core = {
       mode: settings.mode ?? null,
       effort: settings.effort ?? null,
       readsOnly: settings.readsOnly ?? null,
+      ...(settings.agent === undefined ? {} : { agent: settings.agent }),
     }),
   integratedSnapshot: (id) => invoke<IntegratedSnapshot>("integrated_snapshot", { id }),
   integratedHistory: (options) =>
     invoke<IntegratedHistory | null>("integrated_history", { ...options }),
+  historyImages: (of, refs) => invoke<(IntegratedImage | null)[]>("history_images", { ...of, refs }),
   installedAgents: (project, account) =>
     invoke<InstalledAgent[]>("installed_agents", { project, account }),
   harnessModels: (agent, project, configDir) => invoke<HarnessModels>("harness_models", { agent, project, configDir }),
@@ -5441,7 +5501,7 @@ const tauriCore: Core = {
     invoke<string>("worktree_add", { project, name, accounts }),
   orchestratorDir: () => invoke<string>("orchestrator_dir"),
   chatsDir: () => invoke<ChatsFolder>("chats_dir"),
-  worktrees: (project) => invoke<Worktree[]>("worktrees", { project }),
+  worktrees: (project, names) => invoke<Worktree[]>("worktrees", { project, names }),
   worktreeRemove: (project, name, accounts) =>
     invoke<void>("worktree_remove", { project, name, accounts }),
 
@@ -5692,11 +5752,6 @@ const tauriCore: Core = {
   menuEnabled: (state) => invoke("menu_enabled", { state }),
   menuText: (state) => invoke("menu_text", { state }),
 
-  remoteHosts: () => invoke<RemoteHosts>("remote_hosts"),
-  remoteConnect: (host) =>
-    invoke<{ host: string; version: string }>("remote_connect", { host }),
-  remotePair: (token) =>
-    invoke<{ host: string; version: string }>("remote_pair", { token }),
   remoteDirs: (host, path) => invoke<RemoteDirs>("remote_dirs", { host, path }),
   relayMachines: () => invoke<RelayMachines>("relay_machines"),
   relayLook: () => invoke<void>("relay_look"),
@@ -5713,7 +5768,6 @@ const tauriCore: Core = {
     return listen("hosting_changed", () => handler());
   },
   remoteDisconnect: (host) => invoke<void>("remote_disconnect", { host }),
-  remoteForget: (target) => invoke<void>("remote_forget", { target }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
   remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
   remoteRestart: (host) => invoke<void>("remote_restart", { host }),
@@ -5800,6 +5854,7 @@ const detachedCore: Core = {
   async windowControl() {},
   async openAppMenu() {},
   async controlsCentre() {},
+  async emojiPalette() {},
   async cursorInWindow() {
     return null;
   },
@@ -5868,6 +5923,9 @@ const detachedCore: Core = {
   },
   async integratedHistory() {
     return null;
+  },
+  async historyImages() {
+    throw new Error("not connected to Chord's core");
   },
   async installedAgents() {
     return [];
@@ -6503,15 +6561,6 @@ const detachedCore: Core = {
   async menuKeys() {},
   async menuEnabled() {},
   async menuText() {},
-  async remoteHosts() {
-    return { configured: [], saved: [] };
-  },
-  async remoteConnect() {
-    throw new Error("no core to reach a machine with");
-  },
-  async remotePair() {
-    throw new Error("no core to reach a machine with");
-  },
   async remoteDirs() {
     throw new Error("no core to reach a machine with");
   },
@@ -6540,7 +6589,6 @@ const detachedCore: Core = {
     return () => {};
   },
   async remoteDisconnect() {},
-  async remoteForget() {},
   async remoteRetry() {},
   async remoteStopSessions() {},
   async remoteRestart() {},

@@ -24,6 +24,8 @@ run left some. This needs the app run from its
 bundle; a development build shows its notifications as the Terminal's and
 leaves them be.
 
+The system's emoji palette opens from More emojis…, the last row of the composer's emoji menu, and what is chosen goes in at the caret. Windows and Linux have no way for an app to open theirs, so the row does not show there; the emoji menu itself works on every platform.
+
 ## Linux
 
 WebKitGTK renders the window. Building needs the WebKitGTK development
@@ -91,5 +93,5 @@ forward rather than opened twice.
 A project on another machine runs the daemon there. Builds ship for Linux
 x86_64 and aarch64 and both macOS architectures. On Linux and macOS the
 daemon keeps its sessions running when the connection drops; on Linux that
-can take `loginctl enable-linger` on the machine, and Windows has no such
-daemon. See [remote](remote.md#the-daemon-that-stays).
+takes lingering, which `chord-remote sign-in` asks to turn on, and Windows
+has no such daemon. See [remote](remote.md#the-daemon-that-stays).

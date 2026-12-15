@@ -218,7 +218,8 @@ pub fn rollout_path(codex_home: &Path, id: &str) -> Option<PathBuf> {
 /// through where its index falls behind, or in its archived sessions
 /// folder. False where the index or either folder cannot be read, which
 /// says nothing either way; an archive folder Codex has not made yet holds
-/// nothing.
+/// nothing, and neither does a sessions folder it has not made yet, which
+/// is one that is not there while the index holds no thread at all.
 pub fn thread_missing(codex_home: &Path, id: &str) -> bool {
     let Some(db) = open(codex_home) else {
         return false;
@@ -240,11 +241,22 @@ pub fn thread_missing(codex_home: &Path, id: &str) -> bool {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         archived => archived,
     };
-    matches!(archived, Ok(false))
-        && matches!(
-            stored_rollout(&codex_home.join("sessions"), id, 0),
-            Ok(false)
-        )
+    let sessions = codex_home.join("sessions");
+    let stored = match stored_rollout(&sessions, id, 0) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let absent = matches!(std::fs::symlink_metadata(&sessions), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+            let threads = db.query_row("SELECT EXISTS (SELECT 1 FROM threads)", [], |row| {
+                row.get::<_, bool>(0)
+            });
+            if absent && matches!(threads, Ok(false)) {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+        stored => stored,
+    };
+    matches!(archived, Ok(false)) && matches!(stored, Ok(false))
 }
 
 /// How deep the sessions folder nests rollouts: year, month and day.

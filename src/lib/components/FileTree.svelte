@@ -1134,7 +1134,6 @@
     border: 0;
     background: none;
     font: inherit;
-    line-height: inherit;
     color: var(--ink);
     outline: none;
   }

@@ -340,8 +340,12 @@ the mode the user last chose for it, as
 [sessions in Chord](../integrated.md#what-a-new-session-starts-on) describes, or the
 harness's own defaults where nothing is kept. Codex's Auto review is kept
 as Auto with Codex's reviewer beside it, so a version of Chord that does
-not know Auto review begins in Auto. Each harness's line says what
-it keeps, and Use defaults beside it lets go of all three. Choosing the
+not know Auto review begins in Auto. Codex's line also names the speed,
+the summary and the web search kept for it, and while Codex runs in a
+terminal it says under its name what a terminal session starts with of
+those, and that Codex's own `/fast` changes the speed there. Each
+harness's line says what it keeps, and Use defaults beside it lets go of
+all of it. Choosing the
 harness's own default model on a chip lets go of the model alone. The
 choices are kept by the window as the user makes them, and an agent's
 settings tools refuse them. Whether a Claude Code conversation goes on by
@@ -529,7 +533,7 @@ them.
 Under them, the agents the user installed for the harnesses in the active
 project are listed under where each was found. From Claude Code reads the
 Markdown files in the `agents` folder of the configuration directory of
-the project's [account](#agent-accounts), and From this project those in the
+the project's [account](#harness-accounts), and From this project those in the
 project's `.claude/agents`: a file's frontmatter gives the name, the
 description and the model, and its body how it works; one whose `tools`
 name only tools that read, Read, Grep, Glob, LS, NotebookRead, WebFetch,
@@ -558,8 +562,32 @@ the project is listed and the place lists 64 at most. That is Chord's own
 rule: how the CLI itself settles such a clash is not known. A file that
 cannot be read, has no frontmatter, or has neither a description nor a
 body is skipped.
+
+The Antigravity CLI agents in its folder in the home are the user's own,
+installed by them, and run as themselves. A session of Antigravity CLI
+that works as one is started as that agent, `agy acp --agent <name>` in
+Chord and `agy --agent <name>` in a terminal, by the name the list shows.
+The agent then brings its own tools, servers, agents and model, and the
+commands and skills the session offers are the ones `agy` lists for it.
+Chord tells the session nothing of it and sets none of its model, effort or
+reading only, and makes no guess of whether it reads only: `agy` holds it
+to its tools. The servers it names run, as the user installed them. An
+agent read from a project's folders came with the project's files and is
+never run as itself, so the servers it names are never started for it: a
+session that works as one is told it as Chord's own agents are. A start
+that asks for an agent the project now has one of the same name for is
+refused. That check includes file names and declared names, entries beyond
+what the list shows, and the resolved workspace's ancestors. Project
+entries that cannot be read with certainty also refuse the start. A name
+that is a path or begins with an option is never passed to `--agent`.
+Links from the home's agents to files outside their directory, or links
+for the configuration or agents directory itself, are not trusted to run
+as themselves or to supply servers for calls Chord approves automatically.
+Each account uses its own Antigravity home. On another harness, an agent
+that runs as itself is told as any other.
 Opening one shows its description, how it works, what it runs on and
-the file it came from. Chord never writes them: they are changed where
+the file it came from; for one that runs as itself, the model its file
+names and that it runs as itself, in place of what it runs on. Chord never writes them: they are changed where
 they are kept, and a group with nothing in it is not shown.
 
 ## Workflows
@@ -821,15 +849,15 @@ this version does not know is kept as written.
 
 ## Setup
 
-The Setup tab says what Chord found on the machine: Claude Code, Codex and Antigravity CLI under Agents, one of which Chord needs, and git under Source control, which worktrees and diffs need. Each is looked for on the login shell's PATH, the one a terminal would have, and asked for its version; a program that gives none within five seconds shows as Found. Every program the checks run is stopped after five seconds. A found agent is also looked at for the credentials its sign-in leaves. For Claude Code that is a variable that signs it in, such as an API key or a cloud provider's, its credentials file, the account its state file records, or on macOS the item it keeps in the keychain, of which only the presence is asked. For Codex it is the file its sign-in writes; Codex set to keep its sign-in elsewhere, such as the system's keyring, cannot be looked at, and its row says nothing about sign-in. For Antigravity CLI it is the variable that turns on the machine's Google Cloud credentials, a Gemini API key where its settings name the Gemini API, or on macOS the item its Google login keeps in the keychain; elsewhere, with neither variable, its row says nothing about sign-in. None of this starts a conversation, spends usage or reaches the network. On macOS git counts once the developer tools are installed, since until then the git the system ships only asks for them.
+The Setup tab says what Chord found on the machine: Claude Code, Codex and Antigravity CLI under Harnesses, one of which Chord needs, and git under Source control, which worktrees and diffs need. Each is looked for on the login shell's PATH, the one a terminal would have, and asked for its version; a program that gives none within five seconds shows as Found. Every program the checks run is stopped after five seconds. A found harness is also looked at for the credentials its sign-in leaves. For Claude Code that is a variable that signs it in, such as an API key or a cloud provider's, its credentials file, the account its state file records, or on macOS the item it keeps in the keychain, of which only the presence is asked. For Codex it is the file its sign-in writes; Codex set to keep its sign-in elsewhere, such as the system's keyring, cannot be looked at, and its row says nothing about sign-in. For Antigravity CLI it is the variable that turns on the machine's Google Cloud credentials, a Gemini API key where its settings name the Gemini API, or on macOS the item its Google login keeps in the keychain; elsewhere, with neither variable, its row says nothing about sign-in. None of this starts a conversation, spends usage or reaches the network. On macOS git counts once the developer tools are installed, since until then the git the system ships only asks for them.
 
-A found program shows its version, and a found agent Signed in or Not signed in. An agent that is not signed in shows the command that starts it, which asks for a sign-in on its first run. An Antigravity CLI older than [the oldest Chord's conversations need](../integrated.md#versions) says so where Signed in would stand, with a line to update it, and one that is also not signed in says to update it under the sign-in line; a session of it in a terminal starts all the same, and a session in Chord does not. A version that cannot be read is not held against it. A program that is not found shows Not found, its install command for the platform, which a button copies, and a link to its install guide; with no command for the platform it shows the guide alone. While one agent is found, the others' rows are quiet and open on Install. While none is, every row is open and the tab says to install Claude Code, Codex or Antigravity CLI and check again. When the login shell could not be read, or the checks could not be made, a program not found may be there all the same: the tab says so instead, and nothing is held back. Without git Chord still runs.
+A found program shows its version, and a found harness Signed in or Not signed in. A harness that is not signed in shows the command that starts it, which asks for a sign-in on its first run. An Antigravity CLI older than [the oldest Chord's conversations need](../integrated.md#versions) says so where Signed in would stand, with a line to update it, and one that is also not signed in says to update it under the sign-in line; a session of it in a terminal starts all the same, and a session in Chord does not. A version that cannot be read is not held against it. A program that is not found shows Not found, its install command for the platform, which a button copies, and a link to its install guide; with no command for the platform it shows the guide alone. While one harness is found, the others' rows are quiet and open on Install. While none is, every row is open and the tab says to install Claude Code, Codex or Antigravity CLI and check again. When the login shell could not be read, or the checks could not be made, a program not found may be there all the same: the tab says so instead, and nothing is held back. Without git Chord still runs.
 
 The tab reads the machine each time it is opened, and Check again reads it once more, asking the login shell for its PATH afresh, so a program installed since Chord started is found and sessions started after that find it too. Show welcome opens the welcome over the window. The palette has Check setup, which opens this tab, and Show welcome.
 
 ### Added harnesses
 
-Under Agents and Source control, Added harnesses lists each manifest file in `~/.chord/harnesses`, a harness described in plain data rather than built in; [adding a harness by manifest](../manifests.md) says what a file holds. The group reads the folder each time the tab is opened and on Check again. With no file there it says how to add one and offers Show folder, which opens the folder in the file manager, made first where it is missing. A harness the running core offers from a file is listed here, not under Agents.
+Under Harnesses and Source control, Added harnesses lists each manifest file in `~/.chord/harnesses`, a harness described in plain data rather than built in; [adding a harness by manifest](../manifests.md) says what a file holds. The group reads the folder each time the tab is opened and on Check again. With no file there it says how to add one and offers Show folder, which opens the folder in the file manager, made first where it is missing. A harness the running core offers from a file is listed here, not under Harnesses.
 
 A file that reads shows the harness's name and program, the file's name, and a switch, off until you turn it on. Under them are the commands the switch approves: the commands a conversation, a new terminal session and a resume run, the arguments a start adds for a model, an effort, a mode and a first prompt, the version check, the sign-in commands, the hooks file it writes in each project, and what its conversation sets in the environment, each shown only where the file gives it. A last line says whether it runs in Chord or in a terminal only, and whether Chord hears its turns end, so that workflows can use it. A harness that is on shows its version, Found where it gives none, or that its program is not on the PATH, with a line to install it or turn it off.
 
@@ -895,9 +923,9 @@ Signing in on a machine that has settings of its own, when the account has other
 
 The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc until the app has read the keychain. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
 
-## Agent accounts
+## Harness accounts
 
-An agent account is a login kept apart from the others. Claude Code keeps its
+A harness account is a login kept apart from the others. Claude Code keeps its
 login, its settings and its past sessions in a configuration directory,
 `~/.claude` unless `CLAUDE_CONFIG_DIR` names another; Codex keeps its own
 in a home, `~/.codex` unless `CODEX_HOME` names another, as an absolute
@@ -1185,9 +1213,13 @@ in the settings, by another window, or by an edit to the file itself, which
 reaches an open window at once. A value in the file that the app does not
 know is passed over and the default stands for it in the window, and the file
 keeps it as written until that setting is chosen. A field that is not a
-setting at all is kept in the file as written and not shown.
+setting at all is kept in the file as written and not shown. So is a key that
+the app does not know inside a setting it does, such as one a newer version
+wrote in an account or a shortcut: every save keeps it, until the account or
+the shortcut it belongs to is taken away.
 
-The keys, the hooks, the accounts, the themes, the backgrounds, the cards' shares and the workflows are read one
+The keys, the hooks, the accounts, the themes, the backgrounds, the cards' shares, the workflows, what each harness's new
+sessions start on and the harnesses whose sessions run integrated are read one
 entry at a time. An entry that does not read, a shortcut that is not a key, a
 choice that is neither on nor off, an account with a directory that is not a
 path, a theme with a colour that is not hex, a background with a colour past the

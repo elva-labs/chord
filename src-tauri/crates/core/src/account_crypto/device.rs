@@ -3,8 +3,10 @@
 //! verifies against the ASPK it trusts.
 
 use std::fmt;
+use std::sync::Arc;
 
 use rand_core::CryptoRng;
+use subtle::ConstantTimeEq;
 use x_wing::{Decapsulate, Decapsulator, KeyExport};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -49,10 +51,30 @@ impl fmt::Debug for DeviceSecrets {
 
 /// A device's two keys: the device signing key (DSK), a hybrid of Ed25519
 /// and ML-DSA-65, and the device exchange key (DXK), an X-Wing key, which a
-/// new account key is sealed to. The secrets are zeroized when dropped.
+/// new account key is sealed to.
+///
+/// Building them from their secrets expands the ML-DSA-65 and X-Wing keys,
+/// which is costly, so a clone shares the built keys rather than building
+/// them again. The secrets are zeroized when the last clone is dropped.
+#[derive(Clone)]
 pub struct DeviceKeys {
+    built: Arc<Built>,
+}
+
+struct Built {
     dsk: HybridSigningKey,
     dxk: x_wing::DecapsulationKey,
+}
+
+#[cfg(test)]
+thread_local! {
+    static EXPANSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times keys have been built from their secrets on this thread.
+#[cfg(test)]
+pub(crate) fn expansions() -> usize {
+    EXPANSIONS.with(std::cell::Cell::get)
 }
 
 impl DeviceKeys {
@@ -73,34 +95,54 @@ impl DeviceKeys {
 
     /// Keys from the secrets kept in the keychain.
     pub fn from_secrets(secrets: &DeviceSecrets) -> Self {
+        #[cfg(test)]
+        EXPANSIONS.with(|count| count.set(count.get() + 1));
         DeviceKeys {
-            dsk: HybridSigningKey::from_seeds(&secrets.dsk_ed25519, &secrets.dsk_ml_dsa),
-            dxk: x_wing::DecapsulationKey::from(*secrets.dxk),
+            built: Arc::new(Built {
+                dsk: HybridSigningKey::from_seeds(&secrets.dsk_ed25519, &secrets.dsk_ml_dsa),
+                dxk: x_wing::DecapsulationKey::from(*secrets.dxk),
+            }),
         }
     }
 
     /// The secrets, for the keychain.
     pub fn secrets(&self) -> DeviceSecrets {
-        let (dsk_ed25519, dsk_ml_dsa) = self.dsk.seeds();
+        let (dsk_ed25519, dsk_ml_dsa) = self.built.dsk.seeds();
         DeviceSecrets {
             dsk_ed25519,
             dsk_ml_dsa,
-            dxk: Zeroizing::new(*self.dxk.as_bytes()),
+            dxk: Zeroizing::new(*self.built.dxk.as_bytes()),
         }
+    }
+
+    /// How many clones share these keys.
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> usize {
+        Arc::strong_count(&self.built)
+    }
+
+    /// Whether these are the keys `secrets` build, compared in constant
+    /// time.
+    pub(crate) fn built_from(&self, secrets: &DeviceSecrets) -> bool {
+        let own = self.secrets();
+        let same = own.dsk_ed25519.ct_eq(&*secrets.dsk_ed25519)
+            & own.dsk_ml_dsa.ct_eq(&*secrets.dsk_ml_dsa)
+            & own.dxk.ct_eq(&*secrets.dxk);
+        same.into()
     }
 
     /// The public half of the DSK.
     pub fn dsk_public(&self) -> SigningPublicKey {
-        self.dsk.public()
+        self.built.dsk.public()
     }
 
     /// The public half of the DXK.
     pub fn dxk_public(&self) -> ExchangeKey {
-        exchange_public(&self.dxk)
+        exchange_public(&self.built.dxk)
     }
 
     pub(crate) fn dxk(&self) -> &x_wing::DecapsulationKey {
-        &self.dxk
+        &self.built.dxk
     }
 
     /// Both halves of the DSK over `message`, as a relay frame, a `here` or
@@ -110,7 +152,7 @@ impl DeviceKeys {
     }
 
     pub(crate) fn sign_with(&self, rng: &mut impl CryptoRng, message: &[u8]) -> HybridSignature {
-        self.dsk.sign_with(rng, message)
+        self.built.dsk.sign_with(rng, message)
     }
 
     /// The shared secret of an X-Wing encapsulation to the DXK. X-Wing
@@ -118,6 +160,7 @@ impl DeviceKeys {
     /// secret no other side holds, which the key it derives then refuses.
     pub fn decapsulate(&self, ciphertext: &Encapsulated) -> Zeroizing<[u8; 32]> {
         let mut shared = self
+            .built
             .dxk
             .decapsulate(&x_wing::Ciphertext::from(*ciphertext.as_bytes()));
         let secret = Zeroizing::new(shared.into());

@@ -3,12 +3,15 @@
 //! The hub is the core's [`Sink`] where more than one window, or one that
 //! comes and goes, talks to it. Each client is a writer the hub never waits
 //! on: what goes to it is put in its queue, and a thread of its own drains
-//! the queue to the writer. A client whose queue reaches its limit is cut
-//! off, so a client that stops reading costs memory up to that limit and
-//! never holds up an agent.
+//! the queue to the writer. A client with as many events waiting as the
+//! limit is cut off, so a client that stops reading never holds up an agent.
 //!
 //! Answers go to the client that asked, under the id it gave, so clients
-//! number their requests as they like. Events go to every client, each with
+//! number their requests as they like. An answer is of any size, and a
+//! client may ask for many at once, so answers never count towards what
+//! cuts a client off: past the limit, the thread that carried out the
+//! request waits for room, and the client is cut off only once it has taken
+//! nothing for a while. Events go to every client, each with
 //! the next sequence number, and the latest of them are kept in a bounded
 //! log a client can be replayed from. A pty's bytes go into a ring of its
 //! latest output with their running offset, and from there to the clients
@@ -63,12 +66,16 @@ pub struct Limits {
     /// The most of a pty's latest output its ring holds. A ring that holds
     /// less than that starts at the first clean point after the cut.
     pub ring_bytes: usize,
-    /// The most that may wait for one client before it is cut off. A pty's
+    /// The most events that may wait for one client before it is cut off,
+    /// and the most answers before the next one waits for room. A pty's
     /// bytes are held back from a client while a quarter of this waits,
     /// and sent from the ring once an eighth or less does. Where a pty ends,
     /// what was held back goes out up to half of this, and the oldest of it
     /// is skipped where more would not fit.
     pub queue_bytes: usize,
+    /// How long an answer waits for room while the client takes nothing
+    /// at all, before the client is cut off.
+    pub answer_patience: Duration,
     /// How long a client that left keeps the calls it carries out before
     /// they go to another: long enough for it to connect again, as after
     /// a network drop or waking from sleep.
@@ -100,6 +107,7 @@ impl Default for Limits {
             log_age: Duration::from_secs(10 * 60),
             ring_bytes: 1024 * 1024,
             queue_bytes: 16 * 1024 * 1024,
+            answer_patience: Duration::from_secs(2 * 60),
             handover_grace: Duration::from_secs(45),
         }
     }
@@ -1119,24 +1127,26 @@ impl Hub {
         self.answer(client, &answer);
     }
 
-    /// Sends `message` to one client only.
+    /// Sends `message` to one client only. Waits while as many answers as
+    /// the limit wait for it already, so it is called on a thread nothing
+    /// else waits for, and never under a lock.
     pub fn answer(&self, client: ClientId, message: &Message) {
         let Ok(line) = serde_json::to_string(message) else {
             return;
         };
-        let line: Arc<str> = line.into();
-        let mut state = self.lock();
-        let cut = match state.clients.get(&client) {
-            Some(to) => !to.queue.put(line, self.limits.queue_bytes),
-            None => false,
+        let Some(queue) = self
+            .lock()
+            .clients
+            .get(&client)
+            .map(|to| Arc::clone(&to.queue))
+        else {
+            return;
         };
-        let closers = if cut {
-            self.cut(&mut state, &[client])
-        } else {
-            Vec::new()
-        };
-        drop(state);
-        run(closers);
+        let limits = &self.limits;
+        if !queue.put_answer(line.into(), limits.queue_bytes, limits.answer_patience) {
+            let closers = self.cut(&mut self.lock(), &[client]);
+            run(closers);
+        }
     }
 
     fn pty_attach(&self, client: ClientId, params: Value) -> Result<Value, String> {
@@ -1722,8 +1732,13 @@ struct Queue {
 
 #[derive(Default)]
 struct Waiting {
-    lines: VecDeque<Arc<str>>,
+    lines: VecDeque<Line>,
+    /// How much waits, answers included.
     bytes: usize,
+    /// How much of that is answers.
+    answers: usize,
+    /// How many lines the writer has taken.
+    taken: u64,
     /// A line is being written: it has left the queue but not the client.
     writing: bool,
     closed: bool,
@@ -1732,21 +1747,61 @@ struct Waiting {
     held_back: bool,
 }
 
+/// A line that waits, and whether it is an answer.
+struct Line {
+    text: Arc<str>,
+    answer: bool,
+}
+
+impl Waiting {
+    fn push(&mut self, text: Arc<str>, answer: bool) {
+        self.bytes += text.len();
+        if answer {
+            self.answers += text.len();
+        }
+        self.lines.push_back(Line { text, answer });
+    }
+}
+
 impl Queue {
-    /// Queues a line while less than `limit` waits, however long the line:
-    /// false once that much waits, and the queue holds what it held. So a
-    /// queue holds at most its limit and one line.
+    /// Queues a line while less than `limit` waits besides answers, however
+    /// long the line: false once that much waits, and the queue holds what
+    /// it held. So a queue holds at most its limit and one line, and as
+    /// much again in answers.
     fn put(&self, line: Arc<str>, limit: usize) -> bool {
         let mut waiting = self.inner.lock().expect("queue lock");
         if waiting.closed {
             return true;
         }
-        if waiting.bytes >= limit {
+        if waiting.bytes - waiting.answers >= limit {
             return false;
         }
-        waiting.bytes += line.len();
-        waiting.lines.push_back(line);
+        waiting.push(line, false);
         self.changed.notify_all();
+        true
+    }
+
+    /// Queues an answer, however long, once less than `limit` of answers
+    /// waits: false where the client took no line for all of `patience`.
+    fn put_answer(&self, line: Arc<str>, limit: usize, patience: Duration) -> bool {
+        let mut waiting = self.inner.lock().expect("queue lock");
+        while !waiting.closed && waiting.answers >= limit {
+            let taken = waiting.taken;
+            let (now, waited) = self
+                .changed
+                .wait_timeout_while(waiting, patience, |w| {
+                    !w.closed && w.answers >= limit && w.taken == taken
+                })
+                .expect("queue lock");
+            if waited.timed_out() {
+                return false;
+            }
+            waiting = now;
+        }
+        if !waiting.closed {
+            waiting.push(line, true);
+            self.changed.notify_all();
+        }
         true
     }
 
@@ -1776,6 +1831,7 @@ impl Queue {
         waiting.closed = true;
         waiting.lines.clear();
         waiting.bytes = 0;
+        waiting.answers = 0;
         self.changed.notify_all();
     }
 
@@ -1789,9 +1845,15 @@ impl Queue {
                 return None;
             }
             if let Some(line) = waiting.lines.pop_front() {
-                waiting.bytes -= line.len();
+                waiting.bytes -= line.text.len();
+                if line.answer {
+                    waiting.answers -= line.text.len();
+                }
+                waiting.taken += 1;
                 waiting.writing = true;
-                return Some(line);
+                // An answer may wait for the room this makes.
+                self.changed.notify_all();
+                return Some(line.text);
             }
             waiting = self.changed.wait(waiting).expect("queue lock");
         }
@@ -3106,6 +3168,59 @@ mod tests {
         assert_eq!(heard[0]["id"], 1);
         assert_eq!(heard[0]["result"], json!(big));
         assert_eq!(hub.attached(), 1);
+    }
+
+    #[test]
+    fn answers_past_the_limit_wait_for_room_and_never_cut_their_client_off() {
+        let hub = Hub::new(Limits {
+            queue_bytes: 1024,
+            ..Limits::default()
+        });
+        let gated = Gated::default();
+        let (a, _) = hub.connect(Box::new(gated.clone()), None, None);
+        let big = "x".repeat(8 * 1024);
+        // The client reads nothing: one answer is being written to it and
+        // the next fills the queue past the limit.
+        for id in 1..=2 {
+            hub.answer(a, &Message::ok(id, json!(big)));
+        }
+        hub.emit("tick", json!(null));
+        assert_eq!(hub.attached(), 1, "an event cut the client off");
+        let asked: Vec<_> = (3..=10)
+            .map(|id| {
+                let (hub, big) = (Arc::clone(&hub), big.clone());
+                std::thread::spawn(move || hub.answer(a, &Message::ok(id, json!(big))))
+            })
+            .collect();
+        gated.let_go();
+        for answer in asked {
+            answer.join().unwrap();
+        }
+        let heard = gated.0.until(|lines| lines.len() == 11);
+        let mut ids: Vec<u64> = heard
+            .iter()
+            .filter_map(|line| line.get("id")?.as_u64())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+        assert_eq!(hub.attached(), 1);
+    }
+
+    #[test]
+    fn a_client_that_takes_nothing_is_cut_off_by_the_answers_it_asked_for() {
+        let hub = Hub::new(Limits {
+            queue_bytes: 1024,
+            answer_patience: Duration::ZERO,
+            ..Limits::default()
+        });
+        let stuck = Stuck::default();
+        let (a, _) = hub.connect(Box::new(stuck.clone()), stuck.closer(), None);
+        let big = "x".repeat(8 * 1024);
+        for id in 1..=3 {
+            hub.answer(a, &Message::ok(id, json!(big)));
+        }
+        assert!(stuck.let_gone(), "its transport was never closed");
+        assert_eq!(hub.attached(), 0);
     }
 
     #[test]

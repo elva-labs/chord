@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{
-    name_session, plain_mode, prepare, program, Caps, Description, Harness, LaunchCtx, Own,
+    name_session, prepare, program, said_mode, Caps, Description, Harness, LaunchCtx, Own,
     PermissionMode, SendNow, Start, StartCtx, Surface, TerminalCtx, Watch, WatchCtx,
 };
 use crate::antigravity_install::{ANTIGRAVITY_INSTALLER, START_VAR};
@@ -130,13 +130,37 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
         standing: 1,
         startable: true,
         kept: true,
-        description: None,
+        description: Some(Cow::Borrowed("Asks before edits and commands")),
         stored_as: None,
     },
-    plain_mode("accept-edits", "Accept edits", 2, true, true),
-    plain_mode("auto", "Auto", 4, true, true),
-    plain_mode("plan", "Plan", 0, true, false),
+    said_mode(
+        "accept-edits",
+        "Accept edits",
+        2,
+        true,
+        true,
+        "Edits files, asks before commands",
+    ),
+    said_mode(
+        "auto",
+        "Auto",
+        4,
+        true,
+        true,
+        "Works in a sandbox, a review checks the rest",
+    ),
+    PLAN,
 ];
+
+/// Plan, the same whatever the user's tool permission.
+const PLAN: PermissionMode = said_mode(
+    "plan",
+    "Plan",
+    0,
+    true,
+    false,
+    "Reads and plans, changes nothing",
+);
 
 /// The user's `toolPermission` setting of Antigravity CLI, which decides
 /// what each of its modes asks.
@@ -183,6 +207,9 @@ pub struct AntigravityStart {
     /// How long `agy --version` has to answer where a start asks it the
     /// version. A version not given in time is taken as unknown.
     pub version_within: std::time::Duration,
+    /// The user's own agent the session runs as, by the name `agy` takes
+    /// with `--agent`. None for its default agent.
+    pub agent: Option<String>,
 }
 
 impl Default for AntigravityStart {
@@ -193,6 +220,7 @@ impl Default for AntigravityStart {
             permission: ToolPermission::default(),
             home: None,
             version_within: VERSION_WITHIN,
+            agent: None,
         }
     }
 }
@@ -203,6 +231,7 @@ static NO_ANTIGRAVITY_START: AntigravityStart = AntigravityStart {
     permission: ToolPermission::RequestReview,
     home: None,
     version_within: VERSION_WITHIN,
+    agent: None,
 };
 
 impl AntigravityStart {
@@ -252,7 +281,7 @@ const fn flat_modes(
             asks_first: false,
             stored_as: None,
         },
-        plain_mode("plan", "Plan", 0, true, false),
+        PLAN,
     ]
 }
 
@@ -611,6 +640,16 @@ fn mode_flags(ctx: &LaunchCtx, through_cmd: bool) -> Result<Vec<String>, String>
     }
 }
 
+/// The flags a start gives `agy` and `agy acp` alike: `--agent` for a
+/// session that runs as one of the user's own agents.
+pub fn start_args(start: &Start) -> Vec<String> {
+    AntigravityStart::of(start)
+        .agent
+        .iter()
+        .map(|agent| format!("--agent={agent}"))
+        .collect()
+}
+
 impl Antigravity {
     /// The command for a start or a resume whose own flags are `args`: the
     /// mode, the model and the first prompt follow them.
@@ -626,6 +665,7 @@ impl Antigravity {
                 .to_string()
         })?;
         let through_cmd = crate::cmd_shim::through_cmd(&binary, ctx.env);
+        args.extend(start_args(ctx.start));
         args.extend(mode_flags(ctx, through_cmd)?);
         if let Some(model) = ctx.model {
             args.push(format!("--model={model}"));
@@ -714,6 +754,7 @@ impl Harness for Antigravity {
                 .map(user_tool_permission)
                 .unwrap_or_default(),
             home: ctx.home.map(Path::to_path_buf),
+            agent: ctx.agent.map(str::to_string),
             ..AntigravityStart::default()
         }))
     }

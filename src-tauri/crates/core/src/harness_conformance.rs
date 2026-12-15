@@ -394,6 +394,7 @@ fn commands(registry: &Registry) -> Vec<String> {
                 profile: None,
                 afresh: false,
                 wrap_up_at: None,
+                agent: None,
             })
         };
         conversation_on_disk(harness, &home);
@@ -708,6 +709,7 @@ fn conversation(
             profile: None,
             afresh: false,
             wrap_up_at: None,
+            agent: None,
         })
         .unwrap();
     let names = resume || harness.takes_id();
@@ -731,6 +733,7 @@ fn conversation(
         reads_only: false,
         home: None,
         start: &own,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let recorder = Arc::new(Recorder::default());
     // A stand-in on a loaded machine can be slow to end once its input
@@ -1120,7 +1123,7 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
             conversations(
                 &registry,
                 |harness| (harness.id() == "gemini").then_some(never_ends as StandIn),
-                std::time::Duration::from_secs(20),
+                std::time::Duration::from_secs(5),
             ),
         );
         assert!(

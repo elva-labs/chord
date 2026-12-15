@@ -70,7 +70,7 @@
       {
         "id": "default",
         "label": "Default",
-        "description": null,
+        "description": "Asks before edits and commands",
         "standing": 1,
         "startable": true,
         "kept": true,
@@ -80,7 +80,7 @@
       {
         "id": "acceptEdits",
         "label": "Accept edits",
-        "description": null,
+        "description": "Edits files, asks before commands",
         "standing": 2,
         "startable": true,
         "kept": true,
@@ -90,7 +90,7 @@
       {
         "id": "plan",
         "label": "Plan",
-        "description": null,
+        "description": "Reads and plans, changes nothing",
         "standing": 0,
         "startable": true,
         "kept": false,
@@ -100,7 +100,7 @@
       {
         "id": "auto",
         "label": "Auto",
-        "description": null,
+        "description": "Works alone, a classifier stops risky steps",
         "standing": 4,
         "startable": true,
         "kept": true,
@@ -110,7 +110,7 @@
       {
         "id": "dontAsk",
         "label": "Don't ask",
-        "description": null,
+        "description": "Refuses what it would have asked about",
         "standing": 1,
         "startable": true,
         "kept": true,
@@ -120,7 +120,7 @@
       {
         "id": "bypassPermissions",
         "label": "Bypass permissions",
-        "description": null,
+        "description": "Runs anything without asking",
         "standing": 5,
         "startable": false,
         "kept": false,
@@ -379,7 +379,7 @@
       {
         "id": "default",
         "label": "Default",
-        "description": null,
+        "description": "Asks before edits and commands",
         "standing": 1,
         "startable": true,
         "kept": true,
@@ -389,7 +389,7 @@
       {
         "id": "accept-edits",
         "label": "Accept edits",
-        "description": null,
+        "description": "Edits files, asks before commands",
         "standing": 2,
         "startable": true,
         "kept": true,
@@ -399,7 +399,7 @@
       {
         "id": "auto",
         "label": "Auto",
-        "description": null,
+        "description": "Works in a sandbox, a review checks the rest",
         "standing": 4,
         "startable": true,
         "kept": true,
@@ -409,7 +409,7 @@
       {
         "id": "plan",
         "label": "Plan",
-        "description": null,
+        "description": "Reads and plans, changes nothing",
         "standing": 0,
         "startable": true,
         "kept": false,

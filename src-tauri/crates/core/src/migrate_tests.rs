@@ -121,50 +121,7 @@ fn a_server_of_the_users_own_keeps_its_folder_and_other_lists_are_left() {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn a_pairing_line_runs_the_renamed_daemon_with_its_other_options_kept() {
-    let home = Path::new("/h");
-    let daemons = Daemons::of(home, Path::new("/h/.chord/bin/chord-remote"));
-    assert_eq!(
-        paired_line("command=\"/h/.agent-workbench/bin/agent-workbench-remote serve\",restrict ssh-ed25519 AAAA agent-workbench agent-workbench", &daemons)
-            .as_deref(),
-        Some("command=\"/h/.chord/bin/chord-remote serve\",restrict ssh-ed25519 AAAA chord chord")
-    );
-    assert_eq!(
-        paired_line("from=\"10.0.0.1,10.0.0.2\",command=\"/h/.agent-workbench/bin/agent-workbench-remote serve\",restrict,no-pty ssh-ed25519 AAAA agent-workbench", &daemons)
-            .as_deref(),
-        Some("from=\"10.0.0.1,10.0.0.2\",command=\"/h/.chord/bin/chord-remote serve\",restrict,no-pty ssh-ed25519 AAAA chord")
-    );
-    assert_eq!(
-        paired_line(
-            "command=\"/opt/homebrew/bin/agent-workbench-remote serve\",restrict ssh-ed25519 AAAA me@laptop",
-            &daemons
-        )
-        .as_deref(),
-        Some("command=\"/opt/homebrew/bin/chord-remote serve\",restrict ssh-ed25519 AAAA me@laptop")
-    );
-    assert_eq!(
-        paired_line("ssh-ed25519 AAAA agent-workbench", &daemons),
-        None
-    );
-    assert_eq!(
-        paired_line(
-            "command=\"/usr/bin/other serve\",restrict ssh-ed25519 AAAA agent-workbench",
-            &daemons
-        ),
-        None
-    );
-    assert_eq!(
-        paired_line(
-            "command=\"/h/.chord/bin/chord-remote serve\",restrict ssh-ed25519 AAAA chord chord",
-            &daemons
-        ),
-        None
-    );
-}
-
-/// A line the migration cannot read as a pairing still runs the old
+/// A line that does more than run the daemon is the user's and still runs the old
 /// daemon, so the daemon stays and the note says why.
 #[cfg(unix)]
 #[test]
@@ -178,9 +135,7 @@ fn the_old_daemon_stays_while_a_line_still_runs_it() {
         &home.join(".ssh/authorized_keys"),
         "command=\"agent-workbench-remote serve --weird\" ssh-ed25519 AAAA agent-workbench\n",
     );
-    let note = test_run(&home, Some(&home.join("daemon")), &HashMap::new())
-        .unwrap()
-        .unwrap();
+    let note = test_run(&home, &HashMap::new()).unwrap().unwrap();
     assert_eq!(
         read(&home.join(".chord/bin").join(OLD_DAEMON)),
         "old daemon\n"
@@ -213,7 +168,7 @@ fn a_folder_that_is_a_link_moves_as_a_link() {
         .join(crate::claude_records::mangle(&target.join("orchestrator")));
     std::fs::create_dir_all(&transcripts).unwrap();
 
-    let note = test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    let note = test_run(&home, &HashMap::new()).unwrap();
     assert!(note.is_some());
     assert_eq!(std::fs::read_link(home.join(".chord")).unwrap(), target);
     assert_eq!(
@@ -240,7 +195,7 @@ fn a_folder_that_is_a_link_takes_in_a_chord_folder_made_first() {
     write(&home.join(".chord/settings.json"), "stand-in");
     assert_eq!(crate::home::dir(&home), home.join(OLD_DIR));
 
-    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, &HashMap::new()).unwrap();
     assert_eq!(std::fs::read_link(home.join(".chord")).unwrap(), target);
     assert_eq!(read(&target.join("settings.json")), "mine");
     assert_eq!(read(&target.join(KEPT).join("settings.json")), "stand-in");
@@ -267,7 +222,7 @@ fn a_move_that_fails_leaves_the_old_folder_in_use() {
     use std::os::unix::fs::PermissionsExt;
     let (_scratch, home) = old_home("migrate-in-use");
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let failed = test_run(&home, Some(&home.join("daemon")), &HashMap::new());
+    let failed = test_run(&home, &HashMap::new());
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(failed.unwrap_err().contains("goes on using"));
     assert_eq!(crate::home::dir(&home), home.join(OLD_DIR));
@@ -277,7 +232,7 @@ fn a_move_that_fails_leaves_the_old_folder_in_use() {
     );
     assert!(!home.join(OLD_DIR).join(MOVING).exists());
 
-    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, &HashMap::new()).unwrap();
     assert_eq!(crate::home::dir(&home), home.join(".chord"));
 }
 
@@ -287,7 +242,7 @@ fn a_move_that_fails_leaves_the_old_folder_in_use() {
 fn a_chord_that_is_not_a_folder_leaves_the_old_one_in_use() {
     let (_scratch, home) = old_home("migrate-not-a-folder");
     write(&home.join(".chord"), "a file");
-    let error = test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap_err();
+    let error = test_run(&home, &HashMap::new()).unwrap_err();
     assert!(error.contains("not a folder"), "{error}");
     assert_eq!(crate::home::dir(&home), home.join(OLD_DIR));
     assert_eq!(
@@ -304,14 +259,14 @@ fn a_chord_that_is_not_a_folder_leaves_the_old_one_in_use() {
 fn an_old_folder_made_again_after_the_move_is_taken_in() {
     let (_scratch, home) = old_home("migrate-made-again");
     write(&home.join(OLD_DIR).join("sessions.jsonl"), "real\n");
-    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, &HashMap::new()).unwrap();
     std::fs::remove_file(home.join(OLD_DIR)).unwrap();
     write(&home.join(OLD_DIR).join("sessions.jsonl"), "stray\n");
     write(&home.join(OLD_DIR).join("last-tool-use.json"), "{}");
     assert_eq!(crate::home::dir(&home), home.join(".chord"));
     assert!(needed(&home));
 
-    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, &HashMap::new()).unwrap();
     assert_eq!(read(&home.join(".chord/sessions.jsonl")), "real\n");
     assert_eq!(
         read(&home.join(".chord").join(KEPT).join("sessions.jsonl")),
@@ -334,7 +289,7 @@ fn a_file_that_cannot_be_changed_is_tried_again() {
     let (_scratch, home) = old_home("migrate-retry");
     let state = home.join(".claude.json");
     write(&state, "[\"mcp__agent-workbench__start\"]");
-    let error = test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap_err();
+    let error = test_run(&home, &HashMap::new()).unwrap_err();
     assert!(error.contains("migration.md"), "{error}");
     let note = read(&home.join(".chord").join(NOTE));
     assert!(note.contains("### Not changed"), "{note}");
@@ -346,7 +301,7 @@ fn a_file_that_cannot_be_changed_is_tried_again() {
         &state,
         "{\"allowedTools\":[\"mcp__agent-workbench__start\"]}",
     );
-    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, &HashMap::new()).unwrap();
     assert!(read(&state).contains("mcp__chord__start"));
     assert!(!needed(&home));
     let note = read(&home.join(".chord").join(NOTE));
@@ -359,7 +314,7 @@ fn a_file_that_cannot_be_changed_is_tried_again() {
 #[test]
 fn a_project_keeps_the_files_git_tracks() {
     let (_scratch, home) = old_home("migrate-tracked");
-    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, &HashMap::new()).unwrap();
     let project = Scratch::new("migrate-tracked-project");
     let project = dunce::canonicalize(&*project).unwrap();
     let repo = git2::Repository::init(&project).unwrap();
@@ -544,14 +499,7 @@ fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
     let kept = records.join(moved_name(&home.join(OLD_DIR).join("orchestrator")));
     write(&kept.join("a"), "kept");
 
-    let note = run(
-        &registry,
-        &home,
-        Some(&home.join("daemon")),
-        &HashMap::new(),
-    )
-    .unwrap()
-    .unwrap();
+    let note = run(&registry, &home, &HashMap::new()).unwrap().unwrap();
     assert!(read(&note).contains("Moved's transcripts, moved from"));
     assert!(!read(&note).contains("Claude Code's transcripts"));
     assert!(read(&state).contains("mcp__chord__start"));
@@ -698,14 +646,7 @@ fn a_file_two_installers_name_is_edited_and_noted_once() {
         r#"{"permissions":{"deny":["mcp__agent-workbench__stop"]}}"#,
     );
 
-    let note = run(
-        &registry,
-        &home,
-        Some(&home.join("daemon")),
-        &HashMap::new(),
-    )
-    .unwrap()
-    .unwrap();
+    let note = run(&registry, &home, &HashMap::new()).unwrap().unwrap();
     assert!(read(&mcp).contains("\"chord\""));
     assert!(read(&state).contains("mcp__chord__start"));
     assert!(read(&settings).contains("mcp__chord__stop"));
@@ -776,7 +717,7 @@ fn sessions_json_paths_move_with_the_folder() {
         .to_string(),
     );
 
-    test_run(&home, None, &HashMap::new()).unwrap();
+    test_run(&home, &HashMap::new()).unwrap();
 
     let moved: serde_json::Value =
         serde_json::from_str(&read(&home.join(".chord").join("sessions.json"))).unwrap();

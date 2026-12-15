@@ -33,13 +33,32 @@ async function open(page: Page, relay: unknown) {
 }
 
 test.describe("opening one of the account's machines", () => {
-  test("lists none while the relay is off, and the ssh ways stay", async ({ page }) => {
+  test("says why it lists none while the relay is off", async ({ page }) => {
     await open(page, null);
     await expect(page.getByTestId("remote").locator("h2")).toHaveText("Open a project on another machine");
     await expect(page.getByTestId("relay-machines")).toHaveCount(0);
-    await expect(page.getByTestId("remote-token")).toBeFocused();
+    await expect(page.getByTestId("remote-none")).toHaveText("Opening machines through the account is not on for your account yet.");
+    await expect(page.getByTestId("remote")).toBeFocused();
     // Opening the dialog asks the account again who is there.
     await expect.poll(() => page.evaluate(() => (window as unknown as { __relayLooks?: number }).__relayLooks)).toBe(1);
+  });
+
+  test("points at the Chord account where this app is signed out", async ({ page }) => {
+    await open(page, { relay: { state: "signed_out" }, machines: [] });
+    await expect(page.getByTestId("remote-none")).toHaveText(
+      "Sign in to your Chord account here to open your other machines through it.",
+    );
+    await expect(page.getByTestId("remote-account")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("remote")).toHaveCount(0);
+    await expect(page.getByTestId("settings-heading")).toHaveText("Chord account");
+  });
+
+  test("says how to sign another machine in where the account has no other", async ({ page }) => {
+    await open(page, { relay: { state: "connected" }, machines: [] });
+    await expect(page.getByTestId("remote-none")).toContainText("No other machine is signed in to your Chord account.");
+    await expect(page.getByTestId("remote-none")).toContainText("chord-remote sign-in");
+    await expect(page.getByTestId("remote-account")).toHaveCount(0);
   });
 
   test("lists the machines, greying the ones it cannot open", async ({ page }) => {
@@ -145,6 +164,65 @@ test.describe("a project on one of the account's machines out of reach", () => {
     await expect(page.getByTestId("reach-line")).toContainText("studio doesn't let other machines open it.");
     await expect(page.getByTestId("reach-status")).toHaveCount(0);
     await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveText("Not open");
+  });
+
+  test("puts the offline line away until the machine has been online again", async ({ page }) => {
+    await onStudio(page, studio({ state: "offline", choosable: false, lastSeen: NOW - 3 * 86400 }));
+    await tellRemote(page, dropped(STUDIO, { trying: false }));
+    const line = page.getByTestId("reach-line");
+    const close = line.getByRole("button", { name: "Close" });
+    await expect(close).toBeVisible();
+    // The close sits in the card's top corner, clear of the words and
+    // above Try now.
+    const card = (await line.boundingBox())!;
+    const x = (await close.boundingBox())!;
+    const act = (await page.getByTestId("reach-action").boundingBox())!;
+    expect(x.x + x.width).toBeLessThanOrEqual(card.x + card.width);
+    expect(x.y).toBeGreaterThanOrEqual(card.y);
+    expect(x.y + x.height).toBeLessThanOrEqual(act.y);
+    const words = await line.locator(".reach-text").evaluate((p) => {
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      return Math.max(...[...range.getClientRects()].map((r) => r.right));
+    });
+    expect(words).toBeLessThanOrEqual(x.x);
+
+    await close.click();
+    await expect(line).toHaveCount(0);
+    // The project, its session and the machine's chip stay as they are.
+    await expect(page.getByTestId("project-host")).toHaveText("studio");
+    await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveText("Offline");
+
+    // It stays away across a restart.
+    await page.reload();
+    await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveText("Offline");
+    await expect(line).toHaveCount(0);
+
+    // Online again, then offline again: the line is back.
+    await setRelay(page, studio({}));
+    await tellRemote(page, { host: STUDIO, state: "connected", resumed: true, ended: [] });
+    await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveCount(0);
+    await setRelay(page, studio({ state: "offline", choosable: false, lastSeen: NOW }));
+    await tellRemote(page, dropped(STUDIO, { trying: false }));
+    await expect(line).toContainText("studio is offline.");
+    await expect(close).toBeVisible();
+  });
+
+  test("puts the asleep line away too, and not one that asks for something", async ({ page }) => {
+    await onStudio(page, studio({ state: "asleep", choosable: false, lastSeen: NOW - 60 }));
+    await tellRemote(page, dropped(STUDIO, { trying: false }));
+    const line = page.getByTestId("reach-line");
+    // From the keyboard, Delete on the line puts it away as its × does.
+    await page.getByTestId("session-row").click();
+    await page.locator(".nav").focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(line).toHaveClass(/cursor/);
+    await page.keyboard.press("Delete");
+    await expect(line).toHaveCount(0);
+    await expect(page.getByTestId("session-row")).toHaveCount(1);
+    await setRelay(page, studio({ state: "closed", choosable: false }));
+    await expect(line).toContainText("studio doesn't let other machines open it.");
+    await expect(line.getByRole("button", { name: "Close" })).toHaveCount(0);
   });
 
   test("with the relay off, points at Settings › Remote machines", async ({ page }) => {

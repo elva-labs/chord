@@ -186,6 +186,35 @@ fn a_pass_over_sessions_that_did_not_change_writes_nothing() {
 }
 
 #[test]
+fn reading_the_feed_parses_the_state_no_more_for_more_records() {
+    let world = World::new();
+    let (a, _) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let sessions: Vec<SessionHere> = (0..40)
+        .map(|n| SessionHere {
+            token: format!("token-{n}"),
+            ..session(&project, "", false)
+        })
+        .collect();
+    a.engine
+        .sessions_here(&sessions, &[], &[], T0 + 100)
+        .unwrap();
+    while !a.engine.flush(T0 + 5_000, true).unwrap().is_empty() {}
+    assert_eq!(world.live("session").len(), sessions.len());
+
+    let folder = a.engine.folder();
+    super::state::known(folder);
+    let (feed, before) = (a.state().feed, super::state::parsed(folder));
+    a.engine.pull(T0 + 6_000).unwrap();
+    assert!(a.state().feed >= feed + 40, "the records were in the feed");
+    let parsed = super::state::parsed(folder) - before;
+    assert!(parsed < 10, "parsed {parsed} times for 40 records");
+}
+
+#[test]
 fn a_project_switched_off_hides_its_sessions_and_on_again_shows_them() {
     let world = World::new();
     let (a, b) = two(&world);

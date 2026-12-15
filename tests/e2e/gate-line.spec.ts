@@ -161,12 +161,20 @@ test("a lead read to be in no run says nothing is held, and that its run ended o
     "The run of Ship with checks has ended, so nothing is held. It holds again from this session's next start.",
   );
   await expect(page.getByTestId("gate-line")).toHaveCount(0);
+  // A narrow pane shows the words whole, beside the name on its line.
+  await page.setViewportSize({ width: 760, height: 900 });
+  expect(await why.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const name = (await ended.locator("b").boundingBox())!;
+  const words = (await why.boundingBox())!;
+  expect(words.height).toBeGreaterThan(name.height * 1.5);
+  expect(words.x).toBeGreaterThan(name.x + name.width);
+  expect(Math.abs(words.y - name.y)).toBeLessThan(4);
   const box = await ended.boundingBox();
   const composer = await page.getByTestId("composer-input").boundingBox();
   expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
 });
 
-test("a run the core cannot read says so with why, and one read before stays", async ({ page }) => {
+test("a run the core cannot read says so in a box that opens to why, and one read before stays", async ({ page }) => {
   const team = { name: "Ship with checks", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "change" }] };
   await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [team] } });
   await page.goto("/");
@@ -194,17 +202,45 @@ test("a run the core cannot read says so with why, and one read before stays", a
       [own, state, fails ?? null] as const,
     );
   const unread = page.getByTestId("gate-line-unread");
-  await tell(null, "the run could not be read or written: no such column: w.run_at");
+  const WHY = "the run could not be read or written: no such column: a.grant_of in SELECT a.gate, a.folder, a.at, a.covers, a.grant_of, a.id FROM allowed_rounds a JOIN runs r ON r.lead = a.lead AND r.at = a.run_at";
+  await tell(null, WHY);
   await page.getByTestId("composer-input").fill("Add refresh tokens");
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("gate-line-unread-why")).toHaveText(
-    "The team's run cannot be read: the run could not be read or written: no such column: w.run_at",
-  );
+  await expect(page.getByTestId("gate-line-unread-why")).toHaveText("The team's run can't be read");
   await expect(page.getByTestId("gate-line")).toHaveCount(0);
   await expect(page.getByTestId("gate-line-ended")).toHaveCount(0);
   const box = await unread.boundingBox();
   const composer = await page.getByTestId("composer-input").boundingBox();
   expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
+  // It stands in the box the run's line has, with an edge and a fill.
+  const look = await unread.evaluate((el) => {
+    const { boxShadow, backgroundColor } = getComputedStyle(el);
+    return { boxShadow, backgroundColor };
+  });
+  expect(look.boxShadow).toContain("inset");
+  expect(look.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+
+  // The core's words are a click away, whole within the box, and copied.
+  const toggle = page.getByTestId("gate-line-unread-toggle");
+  const detail = page.getByTestId("gate-line-unread-detail");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(detail).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(detail).toHaveText(WHY);
+  await expect(unread).toContainText(
+    "Until it can be read, nothing passes its gates: this session's pushes, pull requests and the sessions it starts are refused, and its goal waits.",
+  );
+  expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const opened = await unread.boundingBox();
+  const inside = await detail.boundingBox();
+  expect(inside!.x).toBeGreaterThanOrEqual(opened!.x);
+  expect(inside!.x + inside!.width).toBeLessThanOrEqual(opened!.x + opened!.width);
+  await page.getByTestId("gate-line-unread-copy").click();
+  await expect(page.getByTestId("gate-line-unread-copy")).toHaveText("Copied");
+  expect(await page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)).toEqual([WHY]);
+  await toggle.click();
+  await expect(detail).toHaveCount(0);
 
   // Read again, the run takes the line's place; failing after, it stays.
   await tell(run(own, "Gates 1 of 2 · Reviewer has not reviewed the change"));

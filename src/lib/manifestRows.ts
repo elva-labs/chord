@@ -22,6 +22,10 @@
  * whose file a removal from another machine deleted shows only its name,
  * where it was removed and that it runs until Chord starts again.
  *
+ * A harness whose commands start a shell or an interpreter, as its
+ * program or through `env`, says that their arguments are code that
+ * program runs.
+ *
  * The row shows everything its switch approves that runs: the commands,
  * the arguments added to a start, the checks and sign-in commands, and the
  * hooks file it writes in each project.
@@ -81,6 +85,9 @@ export type ManifestRow =
       /** The line above the commands, for one that wants something done. */
       say: { before: string; code?: string; after?: string } | null;
       commands: ManifestCommand[];
+      /** For commands that start a shell or interpreter, the line saying
+          their arguments are code it runs, with the programs in backticks. */
+      code: string | null;
       /** What it can do, in one line, none for one whose file is gone. */
       can: string | null;
       /** Where its switch is. */
@@ -244,6 +251,7 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
         before: `${name} was removed on ${where}, so its file is gone from this machine too and it is off. Chord keeps running it until it starts again.`,
       },
       commands: [],
+      code: null,
       can: null,
       on: false,
       switchable: false,
@@ -259,6 +267,7 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     binary,
     hash: harness.hash ?? null,
     commands: approved(harness),
+    code: codeLine(binary, harness.interpreter ?? null),
     can: ability(harness),
     on: harness.on,
     switchable: true,
@@ -362,4 +371,14 @@ export function addedIds(harnesses: ManifestHarness[] | null): Set<string> {
   return new Set(
     (harnesses ?? []).filter((harness) => harness.running && harness.id).map((harness) => harness.id!),
   );
+}
+
+/** The line saying the commands' arguments are code `interpreter` runs,
+    naming `binary` too where it is `env` starting another program. */
+function codeLine(binary: string, interpreter: string | null): string | null {
+  if (interpreter == null) return null;
+  if (interpreter === binary) {
+    return `\`${binary}\` is a shell or interpreter, so the arguments below are code it runs.`;
+  }
+  return `\`${binary}\` starts \`${interpreter}\`, a shell or interpreter, so the arguments below are code it runs.`;
 }

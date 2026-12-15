@@ -84,6 +84,7 @@
     goTo,
     onScreen,
     makeInactive,
+    removeLeftover,
     pick,
     projectLabel,
     refreshProject,
@@ -111,11 +112,12 @@
     type Woken,
   } from "$lib/conductor.svelte";
   import { isInstalled } from "$lib/hook.svelte";
-  import { hostLabel, hostOf, openRemote } from "$lib/remote.svelte";
+  import { hostOf, openRemote, pathOn } from "$lib/remote.svelte";
   import {
     actOnReach,
     askStopSessions,
     awayNote,
+    closeReach,
     disconnect,
     machineName,
     offFor,
@@ -159,7 +161,6 @@
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
   import { tick, untrack } from "svelte";
-  import { flip } from "svelte/animate";
   import { rowFade, rowMove } from "$lib/motion";
   import { linkOf, reviewingOf } from "$lib/integrated.svelte";
   import type { SessionKind } from "$lib/sessionKind.svelte";
@@ -419,7 +420,7 @@
     {
       id: "open-remote",
       label: "Open a project on another machine…",
-      title: "A project on one of your account's machines, or one ssh reaches",
+      title: "A project on one of your account's machines",
       disabled: workspace.opening,
       run: openRemote,
     },
@@ -1000,14 +1001,11 @@
       .join(", ");
   }
 
-  /** What a starter's row says of the sessions it started that stopped,
-      asked or ended since it last looked: how many, and on hover which,
-      and how it hears of them. Your next message tells it only where the
-      workbench gives it the note: running integrated, or with hooks. */
-  function newsWords(news: Session[]): string {
-    return `${news.length} not heard yet`;
-  }
-
+  /** What the sessions a starter started did that it has not heard, and how
+      it hears of them, for the pointer resting on its line: the row itself
+      says nothing of it, being the starter's to hear. Your next message
+      tells it only where Chord gives it the note: running integrated, or
+      with hooks. */
   function newsTitle(starter: Session, news: Session[]): string {
     const what = (kid: Session) =>
       !isLive(kid) ? "ended" : kid.needs === "permission" ? "is asking" : "stopped";
@@ -1026,20 +1024,14 @@
     return `${shownName(starter)} has not heard: ${news.map((kid) => `${shownName(kid)} ${what(kid)}`).join(", ")}. ${hears}${woken}`;
   }
 
-  /** What a woken starter's row says woke it: the session, by the name its
-      row has now, or had then, or how many sessions when there were more.
-      Short of room the name is cut; the count never is. */
-  function wokenWords(woken: Woken): { name: string | null; count: string | null } {
-    return woken.by.length === 1
-      ? { name: wokenName(woken.by[0]), count: null }
-      : { name: null, count: `${woken.by.length} sessions` };
-  }
-
   function wokenName(by: Woken["by"][number]): string {
     const row = byKey(by.key);
     return row === null ? by.name : shownName(row);
   }
 
+  /** What the sessions a starter was woken for did, for the pointer resting
+      on its line. The row itself says nothing of it: that was the starter's
+      to hear. */
   function wokenTitle(starter: Session, woken: Woken): string {
     const what = (by: Woken["by"][number]) =>
       `${wokenName(by)} ${by.rest === "ended" ? "ended" : by.rest === "permission" ? "asked for permission" : "stopped"}`;
@@ -1248,6 +1240,7 @@
       if (reach !== null) out.push({ id: `reach:${path}`, run: () => actOnReach(reach) });
       out.push(...body(path));
     }
+    for (const path of workspace.leftover) out.push({ id: `leftover:${path}`, run: () => removeLeftover(path) });
     if (split.inactive.length > 0) {
       out.push({ id: "inactive", run: () => toggle("inactive") });
       if (opened.inactive) {
@@ -1573,6 +1566,9 @@
       if (startedFor(key) !== null || session === null) return;
       if (isChat(session)) void closeSessionAsking(session);
       else if (!tuckedRow(id)) moveToEarlier(session);
+    } else if (id.startsWith("reach:")) {
+      const reach = reachOf(id.slice("reach:".length));
+      if (reach !== null) closeReach(reach);
     } else if (id.startsWith("past:") && screenProject !== null && !isChatsFolder(screenProject)) {
       disown(screenProject, id.slice("past:".length));
     }
@@ -2250,12 +2246,15 @@
   <!-- The names of the secrets it holds, which its lock says. -->
   {@const held = heldBy(session.token)}
   {@const woken = wokenBy(session)}
+  <!-- What it has and has not heard of the sessions it started, which is
+       its to hear: the pointer alone tells it, resting on its line. -->
+  {@const heardSaid = news.length > 0 ? newsTitle(session, news) : woken !== null ? wokenTitle(session, woken) : null}
   {@const folded = kids.length > 0 && isCollapsed(session)}
   {@const drawnSubs = subGroups.get(session.key) ?? []}
   <!-- Said of the rows drawn, so the line and the rows agree while they
        hold still. -->
   {@const subsSaid =
-    folded || session.note !== null || kids.length > 0 || news.length > 0 || drawnSubs.length === 0
+    folded || session.note !== null || kids.length > 0 || drawnSubs.length === 0
       ? null
       : subagentWords(drawnSubs)}
   <!-- A row its agent's setting would move and has not, and why, for a
@@ -2266,10 +2265,10 @@
        then where the model stands. -->
   {@const resumes = resumesWords(session)}
   {@const resumesSaid =
-    resumes !== null && !folded && session.note === null && kids.length === 0 && news.length === 0}
+    resumes !== null && !folded && session.note === null && kids.length === 0}
   <!-- A chat's sessions are drawn in their own projects: its row says
        how many run and where. -->
-  {@const chatSaid = isChat(session) && session.note === null && news.length === 0 ? chatLine(session) : null}
+  {@const chatSaid = isChat(session) && session.note === null ? chatLine(session) : null}
   <!-- The chat that started a session drawn in its own project. -->
   {@const byChat = chatOf(session)}
   <!-- A call of its that another computer carries out waits on the user
@@ -2281,15 +2280,15 @@
     ? startedWords(kids)
     : (session.note ??
       chatSaid ??
-      (kids.length > 0 || news.length > 0
+      (kids.length > 0
         ? startedWords(kids)
         : resumesSaid
           ? resumes
           : subsSaid))}
   <!-- A team's running lead says the step its run is on, with the team at
        the line's end and marked where an approval waits for the user, unless
-       it or a folded session of its asks, or it has a note unread, something
-       unheard or waits on a limit. -->
+       it or a folded session of its asks, or it has a note unread or waits on
+       a limit. -->
   {@const run = leadRunOf(session)}
   {@const on = run === null ? null : stepNow(run)}
   {@const step =
@@ -2297,7 +2296,6 @@
     on === null ||
     isAsking(session) ||
     (session.unread && session.note !== null) ||
-    news.length > 0 ||
     resumes !== null ||
     (folded && kids.some(isAsking))
       ? null
@@ -2403,7 +2401,7 @@
           {:else if reviewSaid !== null}
             <span class="note" title={reviewSaid} data-testid="session-review">{reviewSaid}</span>
           {:else if step !== null}
-            <span class="note run-step" class:asking={due} data-testid="session-step"
+            <span class="note run-step" class:asking={due} title={heardSaid} data-testid="session-step"
               >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
             >
           {:else if line === null}
@@ -2419,11 +2417,11 @@
                 : subsSaid !== null
                 ? drawnSubs.some((one) => one.state === "asking")
                 : kids.some(isAsking))}
-            class:first-say={news.length > 0}
-            class:shares={!folded && news.length === 0 && woken !== null}
             title={resumesSaid
               ? "Goes on by itself when the usage limit resets"
-              : line}
+              : heardSaid === null
+                ? line
+                : `${line}\n${heardSaid}`}
             data-testid={there !== null
               ? "session-waits-there"
               : owned
@@ -2449,16 +2447,6 @@
                 >{:else if mark.count !== null}<span class="plugin-mark-count">{mark.count}</span>{/if}</span
             >
           {/each}
-          {#if news.length > 0}
-            <!-- What it has not heard from the sessions it started, while it
-                 is idle with no wait held, quietly where the model stands.
-                 Short of room it gives way before the line beside it: the
-                 words go first, then the dot and the count. -->
-            <span class="news" title={newsTitle(session, news)} data-testid="starter-news"
-              ><span class="news-gap"></span><span class="news-count">{news.length}</span
-              ><span class="news-words">{" not heard yet"}</span></span
-            >
-          {/if}
           {#if step !== null && !folded}
             <span class="meta" data-testid="session-team">{session.team}</span>
           {:else if folded}
@@ -2486,27 +2474,13 @@
                   class:permission={kid.needs === "permission"}
                 ></span>{/each}
             </span>
-          {:else if news.length === 0 && woken !== null}
-            <!-- The workbench woke it, idle, with what the sessions it
-                 started did: which, quietly where the model stands, until
-                 the user looks at it with the wake's turn over, or a turn of
-                 theirs begins. -->
-            {@const words = wokenWords(woken)}
-            <span
-              class="meta woken"
-              class:counted={words.count !== null}
-              title={wokenTitle(session, woken)}
-              data-testid="starter-woken"
-              ><span class="woken-by">{"woken by "}</span
-              >{#if words.name !== null}<span class="woken-name">{words.name}</span>{:else}{words.count}{/if}</span
-            >
-          {:else if news.length === 0 && resumes !== null && !resumesSaid}
+          {:else if resumes !== null && !resumesSaid}
             <span
               class="meta"
               title="Goes on by itself when the usage limit resets"
               data-testid="session-resumes">{resumes}</span
             >
-          {:else if news.length === 0 && rowModelLine(session) !== null}
+          {:else if rowModelLine(session) !== null}
             <span class="meta" data-testid="session-model">{rowModelLine(session)}</span>
           {/if}
         </span>
@@ -2514,9 +2488,7 @@
       <!-- The dot says what the agent is doing; the words are for a
            screen reader and for anything reading the row's text. -->
       <span class="state told"
-        >{stateWord(session)}{#if news.length > 0}, {newsWords(news)}{/if}{#if woken !== null}, woken by {wokenWords(
-            woken,
-          ).name ?? wokenWords(woken).count}{/if}{#if stays !== null}, {stays.line}{/if}{#each marks as mark (mark.plugin)}, {markLabel(
+        >{stateWord(session)}{#if stays !== null}, {stays.line}{/if}{#each marks as mark (mark.plugin)}, {markLabel(
             mark,
           )}{/each}</span
       >
@@ -2717,7 +2689,6 @@
   {@const kids = childrenOf(parent)}
   {@const run = leadRunOf(parent)}
   {@const runStep = run === null ? null : stepNow(run)}
-  {@const news = unheard(parent)}
   {#if kids.length > 0 && !isCollapsed(parent)}
     <div class="kids" class:after-subs={subGroups.has(parent.key)} data-testid="started-rail">
       {#each kids as kid, index (kid.key)}
@@ -2776,15 +2747,6 @@
               {#if !isAsking(kid) && role === null && does === null && (kid.runsOn ?? kid.model) !== null}
                 <span class="model" data-testid="started-model">{sessionModelName(kid)}</span>
               {/if}
-              {#if news.includes(kid)}
-                <!-- What its starter has not heard, which the starter's row
-                     counts: last on the line, so it goes before the rest. -->
-                <span
-                  class="news-mark"
-                  title="{shownName(parent)} has not heard this yet"
-                  data-testid="started-news"
-                ></span>
-              {/if}
             </span>
             {#if isAsking(kid)}
               <span class="model asking" data-testid="started-asking">asking</span>
@@ -2801,7 +2763,7 @@
             {/if}
             <span class="when">{since(activeShown(kid, now), now)}</span>
             <span class="state told"
-              >{stateWord(kid)}{#if news.includes(kid)}, not heard by {shownName(parent)} yet{/if}{#if kidStays !== null}, {kidStays.line}{/if}</span
+              >{stateWord(kid)}{#if kidStays !== null}, {kidStays.line}{/if}</span
             >
           </button>
           <span class="actions">
@@ -3082,7 +3044,7 @@
       {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account"
           >{accountOf(project.path)}</span
         >{/if}
-      {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{hostLabel(hostOf(project.path)!)}</span>{/if}
+      {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}
       {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
     </button>
     {@render moreButton(project.path)}
@@ -3106,7 +3068,23 @@
 {#snippet reachLine(path: string)}
   {@const reach = reachOf(path)}
   {#if reach !== null}
-    <div class="reach" class:cursor={current === `reach:${path}`} data-row="reach:{path}" data-testid="reach-line">
+    <div
+      class="reach"
+      class:closable={reach.closable}
+      class:cursor={current === `reach:${path}`}
+      data-row="reach:{path}"
+      data-testid="reach-line"
+    >
+      {#if reach.closable}
+        <button
+          class="reach-close"
+          tabindex="-1"
+          onclick={() => closeReach(reach)}
+          aria-label="Close"
+          title="Close"
+          data-testid="reach-close"><Icon name="x" size={10} /></button
+        >
+      {/if}
       <p class="reach-text">{reach.text}</p>
       <div class="reach-foot">
         {#if reach.status !== null}
@@ -3126,6 +3104,35 @@
   {/if}
 {/snippet}
 
+<!-- A project kept from when Chord reached machines over ssh: its name and
+     machine, what to do to have it back, and Remove. Nothing opens it. -->
+{#snippet leftoverProject(path: string)}
+  {@const name = machineName(hostOf(path) ?? path)}
+  <section class="proj" data-testid="leftover-project">
+    <div class="project">
+      <div class="row project-row leftover" title={path}>
+        <span class="name">{lastSegment(pathOn(path))}</span>
+        <span class="host" data-testid="project-host">{name}</span>
+      </div>
+    </div>
+    <div class="reach" class:cursor={current === `leftover:${path}`} data-row="leftover:{path}">
+      <p class="reach-text">
+        Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then open the project again with Open a
+        project on another machine.
+      </p>
+      <div class="reach-foot">
+        <button
+          class="reach-act"
+          tabindex="-1"
+          onclick={() => removeLeftover(path)}
+          aria-label="Remove {lastSegment(pathOn(path))}"
+          data-testid="leftover-remove">Remove</button
+        >
+      </div>
+    </div>
+  </section>
+{/snippet}
+
 <!-- What stands under a project's name, in the order the keyboard walks
      it. Each row is drawn in a slot of its own, which is what fades and
      what moves: a row that goes leaves the ones below it to close the gap
@@ -3135,7 +3142,7 @@
   {@const { entries, tail } = bodies.get(path) ?? NO_BODY}
   {@const open = opened[`more:${path}`] === true}
   {#each entries as entry (entry.id)}
-    <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+    <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
       {@render entryRows(path, entry, false)}
     </div>
   {/each}
@@ -3160,7 +3167,7 @@
     </button>
     {#if open && tail.length > 0}
       {#each tail as entry (entry.id)}
-        <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
           {@render entryRows(path, entry, true)}
         </div>
       {/each}
@@ -3200,7 +3207,7 @@
     </button>
     {#if thereOpen}
       {#each there as one (one.token)}
-        <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
           {@render awayRow(path, one)}
         </div>
       {/each}
@@ -3475,6 +3482,10 @@
         </section>
       {/each}
 
+      {#each workspace.leftover as path (path)}
+        {@render leftoverProject(path)}
+      {/each}
+
       <!-- The projects nobody has used for a while, folded at the foot:
            each with when it was last used, and its menu on hover in that
            time's place. Picking one brings it forward, and it is in use
@@ -3533,7 +3544,7 @@
         >
       {/if}
                   {#if accountOf(project.path) !== null}<span class="tag account">{accountOf(project.path)}</span>{/if}
-                  {#if hostOf(project.path) !== null}<span class="host">{hostLabel(hostOf(project.path)!)}</span>{/if}
+                  {#if hostOf(project.path) !== null}<span class="host">{machineName(hostOf(project.path)!)}</span>{/if}
                   <span class="when" data-testid="inactive-when">{used === null ? "" : since(used, now)}</span>
                 </button>
                 <span class="actions">{@render moreButton(project.path)}</span>
@@ -3575,7 +3586,7 @@
       </button>
       {#if waitsOpen}
         {#each alone as one (one.session.token)}
-          <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+          <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
             {@render awayRow(null, one.session)}
           </div>
         {/each}
@@ -3766,6 +3777,7 @@
     height: 30px;
     display: grid;
     place-items: center;
+    padding: 0;
     border: 0;
     border-radius: var(--radius);
     background: var(--accent);
@@ -4083,6 +4095,13 @@
     gap: 7px;
   }
 
+  /* A project nothing reaches is told, not pressed. */
+  .project-row.leftover,
+  .project-row.leftover:hover {
+    background: none;
+    cursor: default;
+  }
+
   /* The account a project runs under, in the header's quieter hand. */
   .project .tag.account {
     color: var(--ink-2);
@@ -4096,6 +4115,7 @@
     margin-right: calc(var(--row-pad-x) - 6px);
     display: grid;
     place-items: center;
+    padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
     background: none;
@@ -4213,6 +4233,7 @@
   }
 
   .reach {
+    position: relative;
     margin: 2px var(--row-inset) 6px;
     padding: 8px 10px;
     border-radius: var(--radius);
@@ -4224,6 +4245,32 @@
 
   .reach-text {
     margin: 0;
+  }
+
+  /* The text keeps clear of the close button in the card's corner. */
+  .reach.closable .reach-text {
+    padding-right: 16px;
+  }
+
+  /* Its middle stands on the first line of the text. */
+  .reach-close {
+    position: absolute;
+    top: 6px;
+    right: 4px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .reach-close:hover {
+    color: var(--ink);
   }
 
   .reach-foot {
@@ -4474,38 +4521,6 @@
   .plugin-mark[data-state="failed"] {
     color: var(--del);
     font-weight: 600;
-  }
-
-  /* What woke a starter gives way before the line beside it, down to
-     "woken by" and the first letters of the name; how many sessions woke
-     it is never cut. Its shrink so outweighs the line's that the line
-     gives not a fraction of a pixel, which would cut its last letter,
-     until the mark is down to its least. */
-  .second .note.shares {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  .meta.woken {
-    flex: 0 1000 auto;
-    min-width: calc(13ch + 10px);
-    overflow: hidden;
-    gap: 0;
-  }
-
-  .meta.woken.counted {
-    flex: none;
-  }
-
-  .woken-by {
-    flex: none;
-    white-space: pre;
-  }
-
-  .woken-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   /* A starter keeps the end of its second line for its chevron. */
@@ -5170,63 +5185,6 @@
 
   .model.asking {
     color: var(--accent);
-  }
-
-  /* What a starter has not heard from the sessions it started: a step
-     above the model it stands in for, with a small mark in the accent. It
-     is the starter's to read, not yours to answer, so it stays quiet. */
-  /* Beside the count, the line takes the room it needs first, and gives
-     any up only once the count has none left. */
-  .second .note.first-say {
-    flex: 0 1 auto;
-  }
-
-  /* It takes only the room the line beside it leaves, and inside it what
-     does not fit wraps onto a line out of sight, so what goes goes whole:
-     the words first, then the dot and the count. */
-  .news {
-    flex: 1 1 0;
-    min-width: 0;
-    height: calc(var(--label-size) * 1.35);
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    align-items: baseline;
-    overflow: hidden;
-    white-space: pre;
-    color: var(--ink-2);
-  }
-
-  /* Holds the line's baseline, and the line itself once the rest has gone. */
-  .news-gap::before {
-    content: "\200b";
-  }
-
-  .news-count {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-left: 10px;
-  }
-
-  .news-count::before,
-  .news-mark::before {
-    content: "";
-    flex: none;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--accent);
-  }
-
-  /* At the end of the started session's line, beside its time, and the
-     first thing on it to go. */
-  .news-mark {
-    flex: none;
-    align-self: center;
-    display: flex;
-    margin-left: auto;
-    padding-left: 8px;
   }
 
   /* A starter folded: a small dot for each session it started. */

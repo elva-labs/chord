@@ -38,8 +38,9 @@ use crate::Core;
 /// Homebrew's on a machine signed in to an account. `about` is whether the
 /// daemon hosts over the relay, and `None` for a desktop, which says
 /// nothing of how it was put in place since nothing on another machine
-/// updates it.
-fn answer_line(message: Message, about: Option<bool>) -> Option<String> {
+/// updates it. `waiting`, where a newer build is on the disk, is told as
+/// [`Waiting::tell`] tells it.
+fn answer_line(message: Message, about: Option<bool>, waiting: Option<&Waiting>) -> Option<String> {
     let mut line = serde_json::to_value(message).ok()?;
     if let Some((how, hosting)) = installed().zip(about) {
         let how = if hosting && how == "script" {
@@ -49,8 +50,42 @@ fn answer_line(message: Message, about: Option<bool>) -> Option<String> {
         };
         line["about"] = json!({ "installed": how });
     }
+    if let Some(waiting) = waiting.filter(|_| about.is_some()) {
+        if !line["about"].is_object() {
+            line["about"] = json!({});
+        }
+        waiting.tell(&mut line["about"]);
+    }
     serde_json::to_string(&line).ok()
 }
+
+/// A newer build on the disk than the daemon that runs: its version, and
+/// what the daemon runs, which a restart stops, where that is known.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Waiting {
+    pub(crate) version: String,
+    /// The integrated sessions and the terminals.
+    pub(crate) running: Option<(usize, usize)>,
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+impl Waiting {
+    /// Tells `about`, the `about` of an answer to a hello, that this build
+    /// waits: `about.waiting` holds its version and `about.running` what
+    /// the daemon runs, so the desktop can say an update waits there and
+    /// what a restart stops.
+    pub(crate) fn tell(&self, about: &mut Value) {
+        about["waiting"] = json!(self.version);
+        if let Some((integrated, ptys)) = self.running {
+            about["running"] = json!({ "integrated": integrated, "ptys": ptys });
+        }
+    }
+}
+
+/// What the build on the disk says its version is, where it says one.
+#[cfg(unix)]
+pub type DiskVersion = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// How this build was put where it runs from, where its path is known:
 /// `brew` for Homebrew's, `script` for anything else, as the install
@@ -116,6 +151,10 @@ pub struct Served {
     /// the service starts the build on the disk.
     #[cfg(unix)]
     service: AtomicBool,
+    /// What the build on the disk says its version is, which a hello's
+    /// answer compares with this build's.
+    #[cfg(unix)]
+    disk: Mutex<Option<Arc<DiskVersion>>>,
 }
 
 /// What starts the host over the relay, where this daemon may host, and
@@ -196,6 +235,8 @@ impl Served {
             hosting: Mutex::new(Hosting::default()),
             #[cfg(unix)]
             service: AtomicBool::new(false),
+            #[cfg(unix)]
+            disk: Mutex::new(None),
         }
     }
 
@@ -311,7 +352,12 @@ impl Served {
         let mut answer = match result {
             Ok(answer) => answer,
             Err(error) => {
-                let line = answer_line(Message::err(hello.id, error), self.daemon.then_some(false));
+                let waiting = self.waiting();
+                let line = answer_line(
+                    Message::err(hello.id, error),
+                    self.daemon.then_some(false),
+                    waiting.as_ref(),
+                );
                 return Err(self
                     .hub
                     .join(writer, closer, None, Hello::default(), |_| line)
@@ -347,6 +393,7 @@ impl Served {
         let account = self.relay_status().and_then(|status| status.account());
         let machine = self.machine.lock().expect("machine lock").clone();
         let about = self.daemon.then_some(account.is_some());
+        let waiting = self.waiting();
         let (client, _) = self.hub.join(
             writer,
             closer,
@@ -393,7 +440,7 @@ impl Served {
                         "stopped": stopped,
                     });
                 }
-                answer_line(Message::ok(id, answer), about)
+                answer_line(Message::ok(id, answer), about, waiting.as_ref())
             },
         );
         Ok(client)
@@ -416,6 +463,14 @@ impl Served {
             }
             served.hub.serve(&served.core, client, request);
         });
+    }
+}
+
+#[cfg(not(unix))]
+impl Served {
+    /// No build waits on the disk where no daemon runs.
+    pub(crate) fn waiting(&self) -> Option<Waiting> {
+        None
     }
 }
 
@@ -473,6 +528,33 @@ impl Served {
     /// Whether a service keeps this daemon running.
     pub fn service(&self) -> bool {
         self.service.load(Ordering::SeqCst)
+    }
+
+    /// Keeps what reads the version of the build on the disk, for the
+    /// answer to a hello to say where a newer one waits.
+    pub fn know_disk(&self, version: DiskVersion) {
+        *self.disk.lock().expect("disk lock") = Some(Arc::new(version));
+    }
+
+    /// The newer build waiting on the disk, with what this daemon runs,
+    /// where the build there is newer than this one. A build there that is
+    /// older, the same, missing or says no version waits for nothing.
+    pub(crate) fn waiting(&self) -> Option<Waiting> {
+        if !self.daemon {
+            return None;
+        }
+        let disk = self.disk.lock().expect("disk lock").clone()?;
+        let version = disk()?;
+        if !crate::daemon::newer_waits(env!("CARGO_PKG_VERSION"), &version) {
+            return None;
+        }
+        Some(Waiting {
+            version,
+            running: Some((
+                self.core.integrated_standings().len(),
+                self.core.pty_standings().len(),
+            )),
+        })
     }
 
     /// Stops every session and ends the daemon, so that its service starts

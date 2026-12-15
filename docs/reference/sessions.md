@@ -33,8 +33,8 @@ each time the window comes back into view, so a session run in it from a
 terminal wakes it; it is read again as it leaves Inactive.
 
 The pane's title row carries two small buttons at its end: the order the
-projects are listed in, and a menu with Open project, Open remote project,
-for a folder on another machine, and Settings; see [remote](../remote.md).
+projects are listed in, and a menu with Open project, Open a project on
+another machine, for a folder there, and Settings; see [remote](../remote.md).
 Under it sits a
 field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens
@@ -370,8 +370,9 @@ it on the row, with the words on hover and for a screen reader; the status
 bar spells the state out. A session that goes quiet, ends, or
 rings for attention while nobody is looking at it is **unread**: the accent dot, the
 name a step stronger than a live session's that has been read, as it is
-while a session asks for a permission, `waiting for you` in the status bar
-and a count at its end, and the same count on the app's icon. Having it on
+while a session asks for a permission, and a count on the app's icon. While
+the sessions pane is out of sight, the status bar says the same count at its
+end, as `2 waiting for you`. Having it on
 screen in a focused window reads it. A session read stays read until the
 agent does something new: a turn that ends, a permission it asks for, a
 line it leaves, its ending, or a bell while it works. A notice that only
@@ -589,7 +590,7 @@ A subagent's thread is not listed among a project's past sessions.
 
 ## Accounts
 
-With accounts named in the [settings](settings.md#agent-accounts), a project
+With accounts named in the [settings](settings.md#harness-accounts), a project
 runs under one of them, and its header carries the account's name as a tag
 when that is not the harnesses' own. A new session's line in the palette
 then names the account it starts under, and Change asks for the account
@@ -930,7 +931,8 @@ same two ways. An image is never fetched: one with a web address shows as a
 link to it, and any other as typed. A mention inside a link is its plain
 `@` word.
 
-A fenced block keeps its lines and scrolls sideways. A message with none of
+A fenced block wraps or keeps its lines and scrolls sideways by the same
+rule as one in a reply, described below. A message with none of
 this reads exactly as typed. Anything unseen in a message, inside code and
 in a link's address too, shows as its marker. A message waiting to be sent,
 one read back after a rewind or a restart, draws the same way; a command
@@ -1097,7 +1099,10 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. A question that may
+where it takes them; a secret answer is typed hidden. The options' names
+and their descriptions stand in a column each, the same two for every
+question on the card, and in a narrow pane a description goes under its
+name. A question that may
 be left blank says Optional after its words, and Send is offered once every
 question not so marked is answered; until then Send says which are left.
 A question left blank shows as Left blank in the conversation. A lone
@@ -1285,8 +1290,16 @@ no model or one on that harness, lowered to the nearest the model takes, and
 whether the session reads only. The effort chip's title then says the agent
 set it. Its description goes ahead of the next message once, behind a fold
 that reads As, the agent's title and what it set, and the run that answers
-is headed by the title. While the session reads only, the mode chip says
-Reads only with a lock ahead of the mode, and its title says that file
+is headed by the title. An installed agent that [runs as
+itself](settings.md#agents) on the session's harness, which the menu says
+under its title, sets none of these and is told nothing: the session's run
+is started as it. Picked before the first message, the run starts again as
+it at once; after, the run starts again on the same conversation before
+the next message goes, and the thread says so. A session started as such
+an agent elsewhere, by the palette, another session or a plugin, terminals
+included, starts as it, and so does every later run of the session.
+While the session reads only, the mode chip says Reads only with a lock
+ahead of it, and its title names the mode behind it and says that file
 edits are refused, the agent is told to change nothing, and a command it
 runs is left to the mode; picking a mode there ends it. See
 [sessions in Chord](../integrated.md#the-mode-a-session-starts-in) for what
@@ -1295,6 +1308,24 @@ works as is kept for the 500 sessions last given one; a session past that
 works as none, and reads only no more, once the app starts again. An agent and a workflow are not both
 chosen: either one takes the other off the plus. The chip waits while the
 session is not ready.
+
+A Codex session's plus also offers Speed, Summary and Web search, the
+settings of Codex's own that [sessions in
+Chord](../integrated.md#how-codex-is-started) describes. Each opens its
+menu over the plus, with the value it runs on now ticked and Codex's default
+marked. Once away from its default each has a chip of its own after the
+mode, with an icon and its value: a bolt and Fast, a thought and Detailed,
+a globe and Live. Where the row has no room, the chip goes behind the plus
+like the others, which counts it and lists it with its value. A value that
+does not apply now, such as Fast on a model without it, is drawn greyed and
+its tooltip and menu say why, as does its line in the plus. A web search
+changed after the session started applies from the session's next start. It
+is greyed the same way until then and says what the session still searches
+with; its chip stays until that start, also back at its default. Any
+other chip back at its default goes once the pointer and the keyboard leave
+the row. The
+value picked is kept for the conversation and, once Codex has taken it,
+for new Codex sessions, but for a session under a Codex profile.
 
 A new session in Chord can be given its agent before it starts, in the
 palette's New session, as [the palettes](../focus-model.md#the-palettes)
@@ -1412,6 +1443,39 @@ backticks stays as written. Copy and putting a message back in the
 composer give the mentions as they were typed. A message whose mentions
 were not kept, from another session or another window's store, shows its
 words as they are.
+
+A colon typed at the start of the composer or after whitespace, followed by
+at least two letters, digits, underscores, plus signs or dashes, opens the
+same kind of menu with the emojis that name fits, each row the emoji and
+its name with the matched letters marked. A name that is the one typed
+comes first, then names that begin with it, then a word inside a name, then
+a keyword. Of those as good as each other the commonly used come first and
+flags last, then the shorter name. A number lists only the emoji it names,
+as `:100` does, so a time or a port after a colon is text. The names are GitHub's and
+Slack's, so `:thinking:` and `:thinking_face:` are the same emoji; where the
+two give a name to different emojis, GitHub's holds. The list leaves out
+emojis that macOS 13, the oldest macOS Chord supports, cannot draw, and is
+read from a file of its own as the first colon that can start a name is
+typed. Only typing opens the menu: a name that was pasted, brought back by
+undo or only passed with the caret leaves Enter and the arrows as they
+are. A colon after a word, as in
+`std::thread`, `12:30`, `key: value`, `http://` and `{{secret:NAME}}`, a
+smiley, a double colon, a colon inside code between backticks or a fenced
+block, and a slash command or a file mention never open it. Tab or Enter
+puts the marked emoji in place of the name, with nothing after it. With no
+emoji to list, Enter sends the message. A name typed whole and closed with
+a colon, `:thinking:`, becomes its emoji at that colon, and one undo brings
+the typed name back, the caret after it. A pasted one stays as it is, as
+does one in a command for the shell. The emoji itself is sent; an agent's reply with a code
+in it stays as written.
+
+On macOS the menu ends with More emojis…, which takes the typed name out
+and opens the system's emoji palette. What is chosen there goes in at the
+caret, as it does from the palette's own keys, Ctrl+Cmd+Space and Fn+E.
+Windows and Linux have no way for an app to open their palette, so the row
+does not show there. The emoji data comes from the
+emojibase-data package, under the MIT licence, whose text is kept beside the
+generated list.
 
 A `!` typed as the first thing in the composer makes what follows a
 command for the shell, which the empty composer's hint names. The field
@@ -1575,9 +1639,28 @@ the command to run in a terminal instead, which a button copies. Try again
 starts the session again for an account signed in some other way.
 Antigravity CLI signs in only from its own prompt, the same for every
 account, so its pane offers Open in a terminal, which runs `agy` in a
-terminal of the session's; once that terminal closes, the session starts
-again. A session on another machine is never signed in from this one,
-since the browser would open there, so its pane gives only the command.
+terminal of the session's; once that terminal ends or is closed, the
+session starts again. For a session on another machine the pane offers Open a terminal
+there, which runs the sign-in command for the session's account in a shell
+on that machine, where the user follows what it prints. Once that terminal
+ends or is closed, the session starts again if it still waits for a
+sign-in. Pressed while the terminal runs, either button brings it to the
+front; one whose shell ended with an error or never came up is replaced by
+a new one. The command
+is under it to copy, for a terminal of the user's own on that machine, and
+Try again starts the session once it has run there.
+
+Where the run that could not sign in began a conversation and the agent
+answered nothing in it, that conversation holds nothing to go on with, and
+the session starts again on a new one. Antigravity CLI is refused before
+it has begun one, and the session then starts again from where that run
+did: on a new conversation, or from the one before it. Either way, what
+the user had written to the run goes back to the composer, to be sent once
+the session is signed in. A first prompt the session was started with, and
+messages from another session, a plugin or Chord, are sent again by
+themselves. A conversation signed out partway through, with answers in it,
+goes on where it was.
+
 Chord never signs in unasked and never holds the credentials: the agent
 writes them into the account's directory itself. A
 session that ended or could not start says why, and Resume starts it again
@@ -2090,13 +2173,27 @@ or for Codex, no thread in its index and no rollout under `sessions/` or
 `archived_sessions/`, or for Antigravity CLI, no record of it in the
 folder the CLI keeps its conversations in or a cleaned conversation whose
 stored database and index entry were both removed even while its readable
-log remains. Claude Code names a project's
+log remains. An account in which nothing was ever said may have no folder
+for conversations yet, since the agent makes it with the first one. The
+core takes that as nothing stored only where the account's directory shows
+the agent has run there: for Claude Code, what it makes each time it
+starts, and for Codex, an index that holds no thread. An account's
+directory that is missing, empty or holds neither, as when its disk is not
+mounted, says nothing either way. Claude Code names a project's
 folder after its path, and where that name runs past 200 characters, by
 its first 200, a dash and a short hash of the path; the core looks under
 both, and where the shortened folder is not there it cannot tell it
 looked in the right place, so it says nothing. A folder it could not
 read says nothing either way, and the conversation is resumed whole as
 before, so the failure shows and the next start can find it.
+
+In one case the window knows that a conversation holds nothing though the
+core cannot tell, as an older one on another machine may not: the row's
+own run began it, gave it its id and ended at the sign-in with nothing
+answered. That row passes over it. An agent saying that it does not have a
+conversation never starts a fresh one by itself, since the folder may only
+be out of reach for the moment: the row says why it failed in the agent's
+words, and Resume asks for the same conversation again.
 
 Where nothing is stored under the id, the row goes on with the newest
 conversation it went on through that is stored, judged as its own would
@@ -2361,8 +2458,9 @@ turn as it starts, and a turn's end says the count it ended at; the turn
 is still the last while the count is still that, whether or not Chord
 has yet heard of what moved it on.
 
-A turn, or a goal's start, held back by a session still at work or a gate
-open is kept and taken up once that clears: when another session's turn
+A turn, or a goal's start, held back by a session still at work, a gate
+open or a team's run that cannot be read is kept and taken up once that
+clears: when another session's turn
 or session ends, and every fifteen seconds besides. It is not judged
 while it is held. A message of the user's or a turn that starts drops
 what is held, a start included, since the session has taken up other

@@ -187,7 +187,7 @@ describe("a message the user typed", () => {
     expect(found(drawn("**a**\n\nb"), ".gap")).toHaveLength(1);
     expect(found(drawn("> q\n\n\nafter"), "blockquote + .gap + .gap + p")).toHaveLength(1);
     expect(found(drawn("* a\n\n* b\n* c\n\nd"), ".gap")).toHaveLength(2);
-    expect(found(drawn("```\nx\n```\n\n\n- l"), "pre + .gap + .gap + ul")).toHaveLength(1);
+    expect(found(drawn("```\nx\n```\n\n\n- l"), ".fence + .gap + .gap + ul")).toHaveLength(1);
     expect(found(drawn("**a**\nb"), ".gap")).toHaveLength(0);
   });
 
@@ -231,5 +231,35 @@ describe("a message the user typed", () => {
     const text = `> quoted ${wire("a.ts")}\n* **one**\n* two`;
     expect(sentText(text, [{ start: 9, end: 9 + wire("a.ts").length, path: "a.ts" }])).toBe("quoted @a.ts\none\ntwo");
     expect(sentText("plain 2 * 3", [])).toBe("plain 2 * 3");
+  });
+});
+
+describe("a fenced block in a sent message", () => {
+  const fence = (lang: string, ...lines: string[]) => drawn(["```" + lang, ...lines, "```"].join("\n"));
+
+  it("wraps prose, with each line hanging under its words and the text as typed", () => {
+    for (const lang of ["", "email", "Markdown"]) {
+      const html = fence(lang, "Hi,", "", "  - an item");
+      expect(found(html, "pre[data-wrap]")).toHaveLength(1);
+      const lines = found(html, ".line");
+      expect(lines.map((line) => line.getAttribute("style"))).toEqual(["--hang:0ch", "--hang:0ch", "--hang:4ch"]);
+      expect(found(html, "pre")[0].textContent).toBe("Hi,\n\n  - an item");
+    }
+  });
+
+  it("keeps the lines of code and of text laid out by its lines", () => {
+    for (const [lang, line] of [["ts", "const a = 1;"], ["", "| a | b |"], ["", "@@ -1 +1 @@"], ["", "name    size"]]) {
+      const html = fence(lang, line);
+      expect(found(html, "pre[data-wrap], .line")).toHaveLength(0);
+      expect(found(html, "pre code")[0].textContent).toBe(line);
+    }
+  });
+
+  it("wraps in a list and a quote, with mentions and hidden characters drawn", () => {
+    expect(found(drawn("- a\n\n  ```\n  words\n  ```"), "li pre[data-wrap]")).toHaveLength(1);
+    expect(found(drawn("> ```\n> words\n> ```"), "blockquote pre[data-wrap]")).toHaveLength(1);
+    const html = sentHtml([{ text: "```\nsee " }, { text: "@a.ts", path: "a.ts" }, { text: " and\u202Ethis\n```" }]);
+    expect(found(html, "pre[data-wrap] .line .mention")[0].textContent).toBe("@a.ts");
+    expect(found(html, "pre[data-wrap] .line .unseen")).toHaveLength(1);
   });
 });

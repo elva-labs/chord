@@ -13,6 +13,22 @@ async function fresh() {
 beforeEach(() => localStorage.clear());
 
 describe("the agent a session works as", () => {
+  it("runs as itself where it is an installed agent that does, and is told nothing, after a restart too", async () => {
+    let store = await fresh();
+    const fixer = { key: "antigravity:Fixer", title: "Fixer", text: "You fix.", readsOnly: false, runsAs: "Fixer" };
+    store.pickAgent("row-1", null, { ...fixer, harness: "antigravity" });
+    expect(store.agentAhead("row-1")).toBeNull();
+    expect(store.runsAsOn("row-1", null, "antigravity")).toBe("Fixer");
+    expect(store.runsAsOn("row-1", null, "claude-code")).toBeNull();
+    store.agentIdentified("row-1", "conv-1", null);
+    store = await fresh();
+    expect(store.runsAsOn("another-row", "conv-1", "antigravity")).toBe("Fixer");
+    // One not known as the harness's own is told as any other.
+    store.pickAgent("row-2", null, fixer);
+    expect(store.runsAsOn("row-2", null, "antigravity")).toBeNull();
+    expect(store.agentAhead("row-2")).toMatch(/work as the agent "Fixer"/);
+  });
+
   it("is the one picked on the row, and none before a pick", async () => {
     const store = await fresh();
     expect(store.agentOfRow("row-1", null)).toBeNull();

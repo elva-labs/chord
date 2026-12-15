@@ -53,7 +53,7 @@ See [sessions](reference/settings.md#sessions).
 
 ## Agents
 
-An agent is a role: a title, a description whose first line is what lists show, and the model, effort and whether it reads only. The Agents tab lists your teams first, then the agents Chord ships, which you can change and reset, then your own, which you make, change and remove there, and under them the agents you installed for Claude Code, Codex or Antigravity CLI, read from where those keep them and never written. See [agents](reference/settings.md#agents).
+An agent is a role: a title, a description whose first line is what lists show, and the model, effort and whether it reads only. The Agents tab lists your teams first, then the agents Chord ships, which you can change and reset, then your own, which you make, change and remove there, and under them the agents you installed for Claude Code, Codex or Antigravity CLI, read from where those keep them and never written. Your own Antigravity CLI agents run as themselves, with their own tools, servers and model; a project's are told to the session instead. See [agents](reference/settings.md#agents).
 
 ## Workflows
 
@@ -71,9 +71,9 @@ What Chord found on the machine: Claude Code, Codex and Antigravity CLI, one of 
 
 An optional account, signed in with GitHub, that keeps your look, agents and preferences in step on every machine you sign in on, encrypted on the machine before they leave it. It shows only in a development build, a beta build and a build made with `VITE_CHORD_ACCOUNT=1`. The Chord account tab, at the foot of the Settings sidebar, holds the account, the changes from other machines that wait for your yes, a switch for each part of what syncs and the account's machines; the mark at the right end of the status bar shows where the sync stands. The welcome asks you to sign in until you do or put it off once, a machine that went through the welcome before included. The first machine makes the account key, which opens what syncs, and asks you to save it; another machine joins with a code approved on a machine that is signed in, or with the key. The tab shows the key after the system asks who is there, and can make a new one. It also signs every machine out, exports what the account holds as one zip, and deletes the account after the GitHub login is typed. See [Chord account](reference/settings.md#chord-account).
 
-## Agent accounts
+## Harness accounts
 
-An agent account is a separate login: a directory of its own for each harness, such as `~/.claude-work` for Claude Code and `~/.codex-work` for Codex. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. On macOS an Antigravity CLI account is a home of its own, signed in with `HOME` set to it; its sessions run under that home, while the commands the agent runs in zsh keep your own home, git identity and `gh` login. Elsewhere Antigravity CLI runs on the login of your own home, whatever the account. See [agent accounts](reference/settings.md#agent-accounts).
+A harness account is a separate login: a directory of its own for each harness, such as `~/.claude-work` for Claude Code and `~/.codex-work` for Codex. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. On macOS an Antigravity CLI account is a home of its own, signed in with `HOME` set to it; its sessions run under that home, while the commands the agent runs in zsh keep your own home, git identity and `gh` login. Elsewhere Antigravity CLI runs on the login of your own home, whatever the account. See [harness accounts](reference/settings.md#harness-accounts).
 
 ## Plugins
 

@@ -66,6 +66,10 @@ pub struct RecordsCtx<'a> {
     pub vars: &'a HashMap<String, String>,
     /// The points conversations went back to, held until they go on.
     pub held: &'a Held,
+    /// A history read is to have its images apart: a harness that can
+    /// leaves their data out as it reads, and the core takes out what is
+    /// left.
+    pub images_apart: bool,
 }
 
 impl<'a> RecordsCtx<'a> {
@@ -89,6 +93,7 @@ impl<'a> RecordsCtx<'a> {
                 .map(|dir| crate::account::expand(home, dir)),
             vars,
             held,
+            images_apart: false,
         }
     }
 }
@@ -120,6 +125,30 @@ pub trait Records: Send + Sync {
         cwd: Option<&Path>,
         session: &str,
     ) -> Result<History, String>;
+
+    /// The images that refs of the conversation's history read with its
+    /// images apart name, in their order, each with its data; None for one
+    /// its records no longer hold. By default its history is read once,
+    /// whole, for all of them.
+    fn images(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        refs: &[String],
+    ) -> Result<Vec<Option<crate::integrated::Image>>, String> {
+        let history = self.history(ctx, project, cwd, session)?;
+        Ok(refs
+            .iter()
+            .map(|at| {
+                history
+                    .image(at)
+                    .filter(|image| !image.data.is_empty())
+                    .cloned()
+            })
+            .collect())
+    }
 
     /// How a conversation is taken up again: whole, missing where its
     /// records were read and hold nothing of it, or from its notes where it

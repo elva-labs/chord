@@ -62,6 +62,7 @@ import {
   unheardReason,
 } from "$lib/harness.svelte";
 import { modelTier, offeredHarnesses } from "$lib/models";
+import { lastSegment } from "$lib/paths";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { keepMode } from "$lib/sessionModes";
@@ -145,7 +146,7 @@ import { logUsage } from "$lib/usageLog";
 import { defaultModelOf } from "$lib/lastChosen.svelte";
 import { failureOnScreen, type Failure } from "$lib/turnFailure";
 import { agentNote, atWorkLine, holdsAgentNote, holdsUnansweredNote, OUTCOME_ASK, OUTCOME_ASK_TERMINAL, REPORTS_HEAD, stillOutLine } from "$lib/instructions";
-import { agentByKey, agentByTitle, agentEfforts, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
+import { agentByKey, agentByTitle, agentEfforts, agentOn, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
 import { askCatalog, catalogsOf } from "$lib/modelCatalog.svelte";
 import { startAs, startAtOwnEffort } from "$lib/sessionAgents.svelte";
 import { nameKeptBy, outsideCaller, outsideFolder, senderOf, startersFrom } from "$lib/senders.svelte";
@@ -2657,8 +2658,8 @@ function gaveUp(key: string) {
   if (row !== null) row.turnEnd = null;
 }
 
-// A woken starter's mark stays while the turn its wake began runs and
-// after, and goes once a turn begins that the workbench did not start: the
+// What a starter was woken for is kept while the turn its wake began runs
+// and after, and goes once a turn begins that the workbench did not start: the
 // user's, or a line another session sent. Such a turn starts the count of
 // its wakes over.
 onTurn((session) => {
@@ -2670,8 +2671,8 @@ onTurn((session) => {
   delete conductor.wakesInRow[session.key];
 });
 
-/** Lets a woken starter's mark go once the user has looked at it with the
-    turn its wake began over, as looking clears the line a row was left,
+/** Lets what a starter was woken for go once the user has looked at it with
+    the turn its wake began over, as looking clears the line a row was left,
     and with its row. */
 function forgetWoken() {
   for (const key of Object.keys(conductor.woken)) {
@@ -2697,7 +2698,7 @@ export function wakesSpent(session: Session): boolean {
   return spent(session);
 }
 
-/** The starter's mark: the sessions it was woken for, while it is kept. */
+/** The sessions a starter was woken for, while they are kept. */
 export function wokenBy(session: Session): Woken | null {
   return conductor.woken[session.key] ?? null;
 }
@@ -3050,12 +3051,15 @@ async function startFitted(
   const chosen = fit === null ? (text(request, "model") ?? roleModel) : (fit.model ?? roleModel);
   const below = chosen === null && fit?.place.kind !== "review" ? modelBelow(callingSession(request), agent, account) : null;
   const model = chosen ?? below;
+  // An installed agent that runs as itself on the session's harness is
+  // started as it and told nothing.
+  const as = role === null ? null : agentOn(role, agent);
   const session = create(
     project,
     null,
     agent,
     startIn,
-    `${role === null ? "" : `${agentNote(role.title, role.text, role.readsOnly)}\n\n`}${oneLine(prompt)} ${outcomeAsk(agent)}`,
+    `${as === null || as.runsAs !== undefined ? "" : `${agentNote(as.title, as.text, as.readsOnly)}\n\n`}${oneLine(prompt)} ${outcomeAsk(agent)}`,
     model,
     account,
     null,
@@ -3064,11 +3068,11 @@ async function startFitted(
   session.profile = profileHandedOn(callingSession(request), agent, account, project);
   // The agent's effort is its own harness's, so it goes only with its model
   // or where it names none. An effort the start names goes before it.
-  if (role !== null)
+  if (as !== null)
     startAs(
       session.key,
-      role,
-      role.model === null || (role.model.harness === agent && model === role.model.model) ? role.effort : null,
+      as,
+      as.model === null || (as.model.harness === agent && model === as.model.model) ? as.effort : null,
     );
   startAtOwnEffort(session.key, asked);
   const works =
@@ -3223,7 +3227,7 @@ async function undoStart(key: string, project: string, tree: string | null) {
   close(key);
   if (tree === null) return;
   try {
-    const made = (await core().worktrees(project)).find(
+    const made = (await core().worktrees(project, [lastSegment(tree)])).find(
       (candidate) => candidate.path === tree,
     );
     if (made !== undefined) {
@@ -3998,7 +4002,7 @@ async function bringBack(request: Placed, entry: Gone, line: string): Promise<An
 /** Whether a worktree is still one of the project's. */
 export async function treeStands(project: string, worktree: string): Promise<boolean> {
   try {
-    const trees = await core().worktrees(project);
+    const trees = await core().worktrees(project, [lastSegment(worktree)]);
     return trees.some((tree) => tree.path === worktree);
   } catch {
     // A project that cannot say has no worktrees to resume in.

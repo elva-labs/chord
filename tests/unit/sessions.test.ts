@@ -117,6 +117,7 @@ import {
   reset as resetShells,
   started as shellStarted,
 } from "$lib/terminals.svelte";
+import { hostOf } from "$lib/remotePath";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 
 const A = "/home/ada/dev/one";
@@ -152,7 +153,7 @@ function holdAgent(agent: string): () => void {
   });
   return release;
 }
-const LAB = "ssh://ada@lab/srv/one";
+const LAB = "chord://lab/srv/one";
 let cwdAnswer: string | null = null;
 let cwdAsks = 0;
 /** The name the user gave a Claude Code session, by its id, as the core
@@ -246,7 +247,7 @@ vi.mock("$lib/core", () => ({
             ? (historyByDir[dir] ?? [])
             : historyAnswer;
       if (agent === "claude-code" && dir === undefined) historyReads += 1;
-      const hold = holds[projects[0]?.split("/")[2] ?? ""];
+      const hold = holds[hostOf(projects[0] ?? "") ?? ""];
       if (hold !== undefined) await hold;
       if (dir === undefined && agentHolds[agent] !== undefined) await agentHolds[agent];
       if (dir === undefined && agentAnswers[agent] !== undefined) return projects.map(() => agentAnswers[agent]);
@@ -628,6 +629,7 @@ describe("labels", () => {
 
   it("keeps a long first line whole up to the length a name keeps, and cuts it after", () => {
     expect(firstWords("a".repeat(NAME_LENGTH))).toBe("a".repeat(NAME_LENGTH));
+    expect(firstWords("a".repeat(NAME_LENGTH - 2) + "🤔".repeat(9))).toBe(`${"a".repeat(NAME_LENGTH - 2)}…`);
     const words = firstWords("a".repeat(NAME_LENGTH + 20))!;
     expect(words).toHaveLength(NAME_LENGTH);
     expect(words.endsWith("…")).toBe(true);
@@ -806,11 +808,11 @@ describe("history", () => {
   });
 
   it("splits the projects by the machine they are on", () => {
-    const groups = groupByHost([A, LAB, B, "ssh://ada@lab/srv/two", "ssh://ada@box/x"]);
+    const groups = groupByHost([A, LAB, B, "chord://lab/srv/two", "chord://box/x"]);
     expect([...groups]).toEqual([
       [null, [A, B]],
-      ["ada@lab", [LAB, "ssh://ada@lab/srv/two"]],
-      ["ada@box", ["ssh://ada@box/x"]],
+      ["chord://lab", [LAB, "chord://lab/srv/two"]],
+      ["chord://box", ["chord://box/x"]],
     ]);
     expect(groupByHost([]).size).toBe(0);
   });
@@ -823,7 +825,7 @@ describe("history", () => {
   });
 
   it("puts a machine's answer in when it arrives, whatever the others are doing", async () => {
-    const release = hold("ada@lab");
+    const release = hold("chord://lab");
     const pending = loadHistories([A, LAB]);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(sessions.history[A]).toBeDefined();
@@ -873,7 +875,7 @@ describe("history", () => {
 
   it("does not let a host that does not answer hold up the refresh of the others", async () => {
     const stop = followHistory(() => [A, LAB]);
-    const release = hold("ada@lab");
+    const release = hold("chord://lab");
     const stalled = refreshHistory();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(sessions.history[A]).toBeDefined();
@@ -987,11 +989,11 @@ describe("history", () => {
   it("does not let an older answer overwrite a newer one", async () => {
     const stop = followHistory(() => [LAB]);
     historyAnswer = [{ id: "s", title: "before", modified: 1000, size: 1 }];
-    const release = hold("ada@lab");
+    const release = hold("chord://lab");
     const slow = loadHistory(LAB);
     await new Promise((resolve) => setTimeout(resolve, 0));
     historyAnswer = [{ id: "s", title: "after", modified: 2000, size: 2 }];
-    delete holds["ada@lab"];
+    delete holds["chord://lab"];
     await loadHistory(LAB);
     expect(sessions.history[LAB][0].title).toBe("after");
     release();
@@ -1009,11 +1011,11 @@ describe("history", () => {
     historyByDir["~/.claude-work"] = [
       { id: "work", title: "work", modified: 2000, size: 1 },
     ];
-    const release = hold("ada@lab");
+    const release = hold("chord://lab");
     const slow = loadMissingHistories([LAB]);
     await new Promise((resolve) => setTimeout(resolve, 0));
     resetAccounts();
-    delete holds["ada@lab"];
+    delete holds["chord://lab"];
     await loadMissingHistories([LAB]);
     expect(sessions.history[LAB].map((t) => t.id)).toEqual([]);
     release();
@@ -1279,6 +1281,25 @@ describe("the effort a terminal start names", () => {
     await launch(carried.key, 80, 24, () => {});
     expect(spawned.at(-1)?.effort).toBe("medium");
     resetLastChosen();
+  });
+});
+
+describe("the agent's own settings a terminal start names", () => {
+  it("are those last chosen for the agent, on a new session the user started alone", async () => {
+    const own = describeMadeUp("own-settings");
+    adoptLastChosen({ "own-settings": { agentSettings: { speed: "priority" } } });
+    try {
+      const fresh = create(A, null, own);
+      await launch(fresh.key, 80, 24, () => {});
+      expect(spawned.at(-1)?.agentSettings).toEqual({ speed: "priority" });
+      const id = byKey(fresh.key)!.id!;
+      close(fresh.key);
+      const again = create(A, id, own);
+      await launch(again.key, 80, 24, () => {});
+      expect(spawned.at(-1)?.agentSettings).toBeUndefined();
+    } finally {
+      resetLastChosen();
+    }
   });
 });
 

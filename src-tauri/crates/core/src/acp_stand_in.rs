@@ -85,6 +85,7 @@ static ABORTING: Profile = Profile {
     label: "Aborting agent",
     binary: "agy",
     args: &["acp"],
+    start_args: None,
     env: &[],
     busy: Busy::Aborts,
     uses: Uses {
@@ -421,6 +422,7 @@ fn start_heard(
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     adjust(&mut launch);
     let log = Arc::new(Mutex::new(Log::default()));
@@ -2787,6 +2789,7 @@ fn real_agy_takes_a_turn_and_closes() {
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let log = Arc::new(Mutex::new(Log::default()));
     let checked = CheckedAcp {

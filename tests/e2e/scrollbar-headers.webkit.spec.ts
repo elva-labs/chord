@@ -1,23 +1,27 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeCore, startNew } from "./fake";
+import { installFakeCore } from "./fake";
 
 const SESSIONS = "section[data-pane='sessions']";
 const PROJECTS = Array.from({ length: 12 }, (_, n) => `/home/ada/dev/project${String(n + 1).padStart(2, "0")}`);
 
+/** Twelve projects with three sessions open in each, restored as the
+    window opens rather than started one by one. */
 async function open(page: Page, settings: Record<string, unknown>) {
   await page.setViewportSize({ width: 1440, height: 520 });
   await installFakeCore(page, { open: PROJECTS, settings });
+  await page.addInitScript(
+    ({ projects }) => {
+      if (localStorage.getItem("chord.open") !== null) return;
+      const open = projects.flatMap((project, p) =>
+        [0, 1, 2].map((s) => ({ project, id: `p${p}-s${s}`, agent: "claude-code", startIn: null, model: null })),
+      );
+      localStorage.setItem("chord.open", JSON.stringify({ open, active: open[0].id }));
+    },
+    { projects: PROJECTS },
+  );
   await page.goto("/");
   await expect(page.locator(`${SESSIONS} [data-testid='project-head']`)).toHaveCount(12);
-  for (const path of PROJECTS) {
-    // A project that starts a session comes forward, so each is found by its path.
-    const proj = page.locator(`${SESSIONS} section.proj`).filter({ has: page.locator(`[data-row="project:${path}"]`) });
-    for (let s = 0; s < 3; s += 1) {
-      await proj.getByTestId("project-new-session").click();
-      await startNew(page);
-      await expect(proj.getByTestId("session-row")).toHaveCount(s + 1);
-    }
-  }
+  await expect(page.locator(`${SESSIONS} [data-testid='session-row']`)).toHaveCount(36);
 }
 
 for (const look of ["modern", "terminal"] as const) {

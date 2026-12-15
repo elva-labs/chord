@@ -30,7 +30,7 @@ vi.mock("$lib/core", () => ({
 
 const rows: Record<string, { key: string; token: string; project: string; agent: string }> = {
   "tok-1": { key: "k-1", token: "tok-1", project: "/home/ada/dev/demo", agent: "claude-code" },
-  "tok-2": { key: "k-2", token: "tok-2", project: "ssh://ada@devbox/home/ada/dev/demo", agent: "codex" },
+  "tok-2": { key: "k-2", token: "tok-2", project: "chord://devbox/home/ada/dev/demo", agent: "codex" },
 };
 
 vi.mock("$lib/sessions.svelte", () => ({
@@ -61,6 +61,7 @@ const {
   secretWaits,
   secrets,
 } = await import("$lib/secrets.svelte");
+const { relay, resetRelay } = await import("$lib/relay.svelte");
 
 const ask = (over: Partial<SecretRequest> = {}): SecretRequest => ({
   id: "s-1",
@@ -72,6 +73,7 @@ const ask = (over: Partial<SecretRequest> = {}): SecretRequest => ({
 });
 
 afterEach(() => {
+  resetRelay();
   resetSecrets();
   gives.length = 0;
   forgets.length = 0;
@@ -123,7 +125,8 @@ describe("the asks", () => {
   });
 
   it("says which machine a remote ask's value goes to", () => {
-    expect(remoteOf("ssh://ada@devbox/home/ada/dev/demo")).toBe("devbox");
+    relay.names.devbox = "devbox";
+    expect(remoteOf("chord://devbox/home/ada/dev/demo")).toBe("devbox");
     expect(remoteOf("/home/ada/dev/demo")).toBeNull();
   });
 });
@@ -149,11 +152,11 @@ describe("the names held", () => {
     changed({ session: "tok-1", names: ["A"] });
     changed({ session: "tok-2", names: ["B"] });
     names = {};
-    await readSecretNames("ssh://ada@devbox/");
+    await readSecretNames("chord://devbox/");
     expect(heldBy("tok-2")).toEqual([]);
     expect(heldBy("tok-1")).toEqual(["A"]);
     names = { "tok-2": ["C"] };
-    await readSecretNames("ssh://ada@devbox/");
+    await readSecretNames("chord://devbox/");
     expect(heldBy("tok-2")).toEqual(["C"]);
   });
 });
@@ -163,7 +166,7 @@ describe("the check of text for held values", () => {
 
   it("asks the core that runs the session, by its path and token", async () => {
     expect(await swapSecrets(session, "hello")).toEqual({
-      text: "ssh://ada@devbox/home/ada/dev/demo tok-2 hello",
+      text: "chord://devbox/home/ada/dev/demo tok-2 hello",
       names: [],
     });
   });

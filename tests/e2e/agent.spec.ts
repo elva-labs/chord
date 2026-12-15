@@ -419,7 +419,6 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
           const w = window as unknown as { __sessionsGone?: string[] };
           (w.__sessionsGone ??= []).push(...tokens);
         },
-        remoteHosts: async () => ({ configured: [], saved: [] }),
         sessionTitle: async (_agent: string, id: string) =>
           fake.codexTitles[id] ?? null,
         onFileDrag: async (handler: (drag: unknown) => void) => {
@@ -1177,13 +1176,13 @@ test.describe("working, and waiting for you", () => {
       timeout: 6000,
     });
     await expect(named(page, "session 1").locator(".dot")).toHaveClass(/unread/);
-    await expect(page.getByTestId("waiting-readout")).toHaveText(/1 waiting/);
+    await expect(page.locator("[data-testid='session-row'] .dot.unread")).toHaveCount(1);
     expect((await page.evaluate(() => window.__fake.badges)).at(-1)).toBe(1);
 
     // Looking at it reads it.
     await named(page, "session 1").click();
     await expect(named(page, "session 1")).not.toContainText("waiting for you");
-    await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
+    await expect(page.locator("[data-testid='session-row'] .dot.unread")).toHaveCount(0);
     expect((await page.evaluate(() => window.__fake.badges)).at(-1)).toBeNull();
   });
 
@@ -1348,7 +1347,7 @@ test.describe("working, and waiting for you", () => {
     await expect(dot).not.toHaveClass(/unread/);
     await expect(named(page, "session 1")).not.toContainText("waiting for you");
     await expect(named(page, "session 1").getByTestId("session-note")).toHaveCount(0);
-    await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
+    await expect(page.locator("[data-testid='session-row'] .dot.unread")).toHaveCount(0);
     expect(await page.evaluate(() => window.__fake.badges.length)).toBe(badges);
 
     await event("prompt");

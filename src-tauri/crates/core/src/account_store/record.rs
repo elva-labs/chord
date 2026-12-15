@@ -128,13 +128,16 @@ fn device_secrets(keys: &DeviceKeys) -> Zeroizing<Vec<u8>> {
     value
 }
 
-fn take_device_keys(bytes: &mut &[u8]) -> Result<DeviceKeys, Unreadable> {
+/// Builds device keys from their secrets, or finds them built already.
+pub(super) type Build<'a> = dyn FnMut(&DeviceSecrets) -> DeviceKeys + 'a;
+
+fn take_device_keys(bytes: &mut &[u8], build: &mut Build) -> Result<DeviceKeys, Unreadable> {
     let secrets = DeviceSecrets {
         dsk_ed25519: Zeroizing::new(array::<32>(take(bytes, 32)?)?),
         dsk_ml_dsa: Zeroizing::new(array::<32>(take(bytes, 32)?)?),
         dxk: Zeroizing::new(array::<32>(take(bytes, 32)?)?),
     };
-    Ok(DeviceKeys::from_secrets(&secrets))
+    Ok(build(&secrets))
 }
 
 fn push_aspk(value: &mut Vec<u8>, aspk: &SigningPublicKey) {
@@ -406,7 +409,17 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
 }
 
 /// Reads an account's record. A version 1 record reads as an empty one.
+#[cfg(test)]
 pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unreadable> {
+    decode_account_with(expected, bytes, &mut DeviceKeys::from_secrets)
+}
+
+/// Reads an account's record, with `build` making its device keys.
+pub(super) fn decode_account_with(
+    expected: &Id,
+    bytes: &[u8],
+    build: &mut Build,
+) -> Result<Account, Unreadable> {
     if version_of(ACCOUNT, bytes)? == ACCOUNT_RETIRED_VERSION {
         return Ok(Account::empty(*expected));
     }
@@ -418,7 +431,7 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
             tag::PENDING_DEVICE => {
                 let mut rest = value;
                 let device = id(take(&mut rest, 16)?)?;
-                let keys = take_device_keys(&mut rest)?;
+                let keys = take_device_keys(&mut rest, build)?;
                 if !rest.is_empty() {
                     return Err(Unreadable::Corrupt);
                 }
@@ -437,7 +450,7 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
             tag::DEVICE => account.device = Some(id(value)?),
             tag::DEVICE_KEYS => {
                 let mut rest = value;
-                let keys = take_device_keys(&mut rest)?;
+                let keys = take_device_keys(&mut rest, build)?;
                 if !rest.is_empty() {
                     return Err(Unreadable::Corrupt);
                 }
@@ -521,7 +534,7 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
                 let epoch = take_u32(&mut rest)?;
                 let epoch_key =
                     EpochKey::from_bytes(epoch, &mut array::<32>(take(&mut rest, 32)?)?);
-                let device_keys = take_device_keys(&mut rest)?;
+                let device_keys = take_device_keys(&mut rest, build)?;
                 let device = id(rest)?;
                 account.pending = Some(PendingKeys {
                     key,

@@ -183,7 +183,7 @@ fn a_feed_moved_by_a_build_that_does_not_note_kinds_lists_every_kind() {
     {
         let mut locked = b.engine.folder().lock().unwrap();
         let feed = world.server.state().feed.len() as u64;
-        locked.state = moved_by_an_older_build(&locked.state, feed);
+        locked.state = moved_by_an_older_build(&locked.state, feed).into();
         locked.save().unwrap();
     }
     assert_eq!(

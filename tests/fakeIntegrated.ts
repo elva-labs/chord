@@ -1,8 +1,11 @@
 import type {
+  AgentSetting,
+  AgentValues,
   By,
   HarnessDescriptor,
   HarnessCaps,
   HarnessId,
+  HistoryOf,
   HarnessMode,
   IntegratedCommand,
   ReviewTarget,
@@ -66,10 +69,11 @@ export type IntegratedCall =
   | {
       method: "configure";
       id: string;
-      settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean };
+      settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues };
     }
   | { method: "snapshot"; id: string }
   | { method: "history"; options: IntegratedHistoryOptions }
+  | { method: "historyImages"; of: HistoryOf; refs: string[] }
   | { method: "rewindPoints"; id: string }
   | { method: "rewindPreview"; id: string; message: string }
   | { method: "rewind"; id: string; message: string; conversation: boolean; files: string[] | null }
@@ -246,7 +250,7 @@ export interface FakeIntegrated {
   reply(id: string, request: string, answers: string[][] | null): void;
   configure(
     id: string,
-    settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean },
+    settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues },
   ): IntegratedRunsOn;
   snapshot(id: string): IntegratedSnapshot;
   /** Whether a session is here, as the core's integrated sessions hold it. */
@@ -258,6 +262,13 @@ export interface FakeIntegrated {
       steps, and a thread it does not have is an error, in the core's
       words; so is a conversation Claude Code wrote no transcript of. */
   history(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
+  /** The images of a history read with its images apart, by their refs,
+      as the core reads them again from its transcript; null for one it
+      no longer holds. */
+  historyImages(of: HistoryOf, refs: string[]): Promise<(IntegratedImage | null)[]>;
+  /** Reads histories with their images inside whatever is asked, as a
+      core from before images came apart does. */
+  imagesInside(): void;
   /** Where the session's conversation can go back to, as the core says:
       every message of the user's in its transcript as it is kept now,
       oldest first. Of Claude Code's, one before the conversation was last
@@ -502,6 +513,11 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     settings: IntegratedSettings;
     readsOnly: boolean;
     efforts: string[];
+    /** Codex's own settings it was set to, by key: speed, summary and web
+        search. */
+    own: AgentValues;
+    /** The web search it was started with. */
+    ownStarted: string;
     ready: Extract<IntegratedEventBody, { type: "ready" }> | null;
     /** The ready event, held until the test says the agent is ready. */
     heldReady: Extract<IntegratedEventBody, { type: "ready" }> | null;
@@ -736,12 +752,12 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       goalMetChecked: true,
       caps: CLAUDE_CODE_CAPS,
       modes: [
-        described("default", "Default", 1, { asksFirst: true }),
-        described("acceptEdits", "Accept edits", 2),
-        described("plan", "Plan", 0),
-        described("auto", "Auto", 4),
-        described("dontAsk", "Don't ask", 1),
-        described("bypassPermissions", "Bypass permissions", 5, { startable: false }),
+        described("default", "Default", 1, { asksFirst: true, description: "Asks before edits and commands" }),
+        described("acceptEdits", "Accept edits", 2, { description: "Edits files, asks before commands" }),
+        described("plan", "Plan", 0, { description: "Reads and plans, changes nothing" }),
+        described("auto", "Auto", 4, { description: "Works alone, a classifier stops risky steps" }),
+        described("dontAsk", "Don't ask", 1, { description: "Refuses what it would have asked about" }),
+        described("bypassPermissions", "Bypass permissions", 5, { startable: false, description: "Runs anything without asking" }),
       ],
     },
     {
@@ -833,10 +849,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       goalMetChecked: false,
       caps: ANTIGRAVITY_CAPS,
       modes: [
-        described("default", "Default", 1, { asksFirst: true }),
-        described("accept-edits", "Accept edits", 2),
-        described("auto", "Auto", 4),
-        described("plan", "Plan", 0),
+        described("default", "Default", 1, { asksFirst: true, description: "Asks before edits and commands" }),
+        described("accept-edits", "Accept edits", 2, { description: "Edits files, asks before commands" }),
+        described("auto", "Auto", 4, { description: "Works in a sandbox, a review checks the rest" }),
+        described("plan", "Plan", 0, { description: "Reads and plans, changes nothing" }),
       ],
     },
   ];
@@ -878,6 +894,68 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     command("code-review", "Review the current diff for bugs", "[level]", "user", true),
     command("run", "Launch the app to see a change working", null, "project", true),
   ];
+  /** Codex's own settings as the core tells them, for a session on
+      `model` in `mode`: Fast on GPT-5-Codex alone, web search live under
+      full access, and a search changed after the start applying from the
+      next. */
+  function codexSettings(own: AgentValues, model: string | null, mode: string | null, started: string): AgentSetting[] {
+    const full = mode === "full-access";
+    const runs = (search: string) => (full && (search === "cached" || search === "live") ? "live" : search);
+    const speed = own.speed ?? "default";
+    const fast = model === "gpt-5-codex";
+    const choice = (value: string, name: string, description: string) => ({ value, name, description });
+    const search = own.search ?? "cached";
+    const searches = [
+      choice("disabled", "Off", "Codex does not search."),
+      choice("cached", "Cached", full ? "Live while the mode is Full access." : "OpenAI's index, no live fetch."),
+      choice("indexed", "Indexed", "Live pages where the index allows."),
+      choice("live", "Live", "Searches and reads the live web."),
+    ];
+    return [
+      {
+        key: "speed",
+        name: "Speed",
+        value: speed,
+        default: "default",
+        unchosen: "default",
+        chosen: own.speed,
+        choices: [
+          choice("default", "Standard", "The usual speed and use of your plan."),
+          choice("priority", "Fast", "2x speed, increased usage"),
+        ],
+        ...(speed !== "default" && !fast ? { held: `${model ?? "The model"} has no Fast` } : {}),
+      },
+      {
+        key: "summary",
+        name: "Summary",
+        value: own.summary ?? "none",
+        default: "none",
+        unchosen: "none",
+        chosen: own.summary,
+        choices: [
+          choice("auto", "Auto", "As much of its thinking as Codex finds useful."),
+          choice("concise", "Concise", "A short summary of its thinking."),
+          choice("detailed", "Detailed", "A fuller summary of its thinking."),
+          choice("none", "None", "No thinking shown."),
+        ],
+      },
+      {
+        key: "search",
+        name: "Web search",
+        value: runs(search),
+        default: runs("cached"),
+        unchosen: "cached",
+        chosen: own.search,
+        choices: searches,
+        ...(runs(search) !== runs(started) ? { later: `${searches.find((one) => one.value === runs(started))!.name} until the session's next start` } : {}),
+      },
+    ];
+  }
+
+  function ownSettings(session: Session): AgentSetting[] {
+    return codexSettings(session.own, session.settings.model, session.settings.mode, session.ownStarted);
+  }
+
   const CODEX_MODELS = [
     { value: "gpt-5-codex", name: "GPT-5-Codex", description: null, efforts: ["low", "medium", "high"] },
   ];
@@ -927,6 +1005,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   /** The conversations Codex keeps, the rest being Claude Code's. */
   const threads = new Set<string>();
   let historyHeld: { wait: Promise<void>; release: () => void } | null = null;
+  let inside = false;
   /** What answers and replies tell, held until released. */
   let answersHeld: (() => void)[] | null = null;
   const told = (tell: () => void) => (answersHeld === null ? tell() : answersHeld.push(tell));
@@ -1357,6 +1436,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     configure(id, settings) {
       const session = live(id);
       fake.calls.push({ method: "configure", id, settings });
+      const before = session.settings;
       const next = {
         model: settings.model ?? session.settings.model,
         mode: settings.mode ?? session.settings.mode,
@@ -1370,7 +1450,14 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         fake.emit(id, { type: "configured", ...next, efforts: efforts(next.model) });
       if (settings.readsOnly !== undefined && settings.readsOnly !== session.readsOnly)
         fake.emit(id, { type: "readsOnly", on: settings.readsOnly });
-      return { ...session.settings, readsOnly: session.readsOnly };
+      const agent = settings.agent ?? {};
+      if (Object.keys(agent).length > 0) {
+        if (session.agent !== "codex") throw new Error(`${session.agent} has no setting ${Object.keys(agent)[0]}`);
+        session.own = { ...session.own, ...agent };
+      }
+      if (session.agent === "codex" && (Object.keys(agent).length > 0 || next.model !== before.model || next.mode !== before.mode))
+        fake.emit(id, { type: "agentSettings", settings: ownSettings(session) });
+      return { ...session.settings, readsOnly: session.readsOnly, agent: chosenValues(session) };
     },
 
     holds(id) {
@@ -1383,8 +1470,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       return {
         state: (session.state as IntegratedSnapshot["state"] | null) ?? "idle",
         turn: session.turn,
-        settings: { ...session.settings, readsOnly: session.readsOnly },
+        settings: { ...session.settings, readsOnly: session.readsOnly, agent: chosenValues(session) },
         efforts: [...session.efforts],
+        ...(session.agent === "codex" && session.ready !== null ? { agentSettings: ownSettings(session) } : {}),
         ready: session.ready,
         requests: [...session.asked.values()].map((asked) => asked.event),
         messages: session.pending.flatMap((message) => {
@@ -1411,7 +1499,33 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (codex && !own) throw new Error("Codex does not have this conversation");
       if (!codex && !kept)
         throw new Error(`Claude Code has no transcript of it in ${historyOptions.configDir ?? "~/.claude"}`);
+      if (historyOptions.imagesApart === true && !inside)
+        for (const item of items)
+          if (item.event.type === "message")
+            for (const [at, image] of item.event.images.entries())
+              if (image.data !== "") Object.assign(image, { data: "", ref: `${item.event.message}/${at}` });
       return { items, cut: false };
+    },
+
+    async historyImages(of, refs) {
+      fake.calls.push({ method: "historyImages", of, refs });
+      if (!transcripts.has(of.session))
+        throw new Error(`Claude Code has no transcript of it in ${of.configDir ?? "~/.claude"}`);
+      const items = transcripts.get(of.session) ?? [];
+      return refs.map((ref) => {
+        const cut = ref.lastIndexOf("/");
+        const [message, at] = [ref.slice(0, cut), Number(ref.slice(cut + 1))];
+        for (const item of items)
+          if (item.event.type === "message" && item.event.message === message && item.event.images.length > 0) {
+            const image = item.event.images[at];
+            return image === undefined || image.data === "" ? null : { mediaType: image.mediaType, data: image.data };
+          }
+        return null;
+      });
+    },
+
+    imagesInside() {
+      inside = true;
     },
 
     transcript(session, items, agent = "claude-code", configDir) {
@@ -2011,6 +2125,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       // sets it.
       readsOnly: startOptions.readsOnly ?? (startOptions.team !== undefined && leadOnlyReads(startOptions.team)),
       efforts: [],
+      own: codex ? { ...(startOptions.agentSettings ?? {}) } : {},
+      ownStarted: startOptions.agentSettings?.search ?? "cached",
       ready: null,
       heldReady: null,
       pending: [],
@@ -2091,6 +2207,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       model: parent.settings.model ?? undefined,
       mode: parent.settings.mode ?? undefined,
       effort: parent.settings.effort ?? undefined,
+      agentSettings: chosenValues(parent),
     });
     const id = started.sessionId ?? sessions.get(started.id)!.heldReady!.sessionId;
     transcripts.set(id, JSON.parse(JSON.stringify(written.slice(0, at))) as Written[]);
@@ -2144,6 +2261,14 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     const ready = session.heldReady;
     session.heldReady = null;
     if (ready !== null) fake.emit(id, ready);
+    if (ready !== null && session.agent === "codex")
+      fake.emit(id, { type: "agentSettings", settings: ownSettings(session) });
+  }
+
+  /** The values chosen for a Codex session's own settings, as the core
+      keeps them. */
+  function chosenValues(session: Session): AgentValues {
+    return session.agent === "codex" ? { ...session.own } : {};
   }
 
   /** Why a session is not at rest, which going back takes, in the core's

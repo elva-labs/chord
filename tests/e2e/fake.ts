@@ -468,21 +468,41 @@ export async function installFakeCore(
     ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
       const state = { fixture, changed: null as unknown, opened };
       (window as unknown as Record<string, unknown>).__fixture = state;
-      const remotes = { reachable: new Set(["lab", "ada@lab"]) };
+      const hostFromProject = (project: string): string | null => /^chord:\/\/[^/#]*/.exec(project)?.[0] ?? null;
       // A pty on another machine is named with its host, as the app names
       // it.
       const ptyOn = (project: string | undefined, id: string) => {
-        const host = project?.startsWith("ssh://") ? project.slice(6).split(/[/#]/)[0] : null;
-        return host === null ? id : `ssh://${host}#${id}`;
+        const host = hostFromProject(project ?? "");
+        return host === null ? id : `${host}#${id}`;
       };
       // A pty on another machine is kept there, past a reload.
       const keepRemote = (id: string) => {
-        if (!id.startsWith("ssh://")) return;
+        if (!id.startsWith("chord://")) return;
         const kept: string[] = JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]");
         localStorage.setItem("fake.remotePtys", JSON.stringify([...kept, id]));
       };
       const remoteCalls = () =>
         ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
+      const relayOfOpen = () => {
+        const ids = [...new Set(open.flatMap((path) => hostFromProject(path)?.slice("chord://".length) ?? []))];
+        return {
+          relay: { state: ids.length === 0 ? "off" : "connected" },
+          machines: ids.map((id) => ({
+            device: `d-${id}`,
+            machine: id,
+            name: id,
+            platform: "linux",
+            state: "online",
+            choosable: true,
+            chordVersion: "1.0.0",
+            lastSeen: Math.floor(Date.now() / 1000),
+          })),
+        };
+      };
+      const relayRead = (): ReturnType<typeof relayOfOpen> => {
+        const put = localStorage.getItem("fake.relay");
+        return put === null ? relayOfOpen() : JSON.parse(put);
+      };
       const remoteState = () =>
         (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
       // The machines away, as `fake.remoteStates` holds them across a
@@ -496,13 +516,12 @@ export async function installFakeCore(
       };
       const awayHost = (): string | null => standings()[0]?.host ?? null;
       // A machine in `fake.unreachable` is out of reach as the app starts,
-      // and the app knows nothing of it: the first call to it fails as ssh
-      // does, and the app tells the window it is reconnecting, as `Remotes`
+      // and the app knows nothing of it: the first call to it fails, and the app tells the window it is reconnecting, as `Remotes`
       // does once a first opening fails.
       const unreachable = (): string | null => {
         const host = localStorage.getItem("fake.unreachable");
         if (host === null || awayHost() === host) return null;
-        const news = { host, state: "reconnecting", kept: true, tries: 1, trying: false, nextIn: 2000, offline: false, reason: `ssh: connect to host ${host} port 22: Operation timed out` };
+        const news = { host, state: "reconnecting", kept: true, tries: 1, trying: false, nextIn: 2000, offline: false, reason: "the relay could not reach it" };
         const tell = () => {
           const heard = remoteState();
           if (heard === undefined) setTimeout(tell, 20);
@@ -1016,12 +1035,6 @@ export async function installFakeCore(
         placeholder: data.placeholderNames.includes(id),
         ...(id in data.tokens ? { token: data.tokens[id] } : {}),
       });
-      const hostFromProject = (project: string): string | null => {
-        if (!project.startsWith("ssh://")) return null;
-        const rest = project.slice("ssh://".length);
-        const end = rest.search(/[/#]/);
-        return end === -1 ? rest : rest.slice(0, end);
-      };
       const sessionKeyFor = (project: string) => {
         const host = hostFromProject(project);
         return host === null ? sessionStoreFile : `${sessionStoreFile}@${host}`;
@@ -1717,6 +1730,11 @@ export async function installFakeCore(
             window as unknown as { __controlsCentre?: number }
           ).__controlsCentre = centre;
         },
+        // How many times the window asked for the system's emoji palette.
+        emojiPalette: async () => {
+          const w = window as unknown as { __emojiPalette?: number };
+          w.__emojiPalette = (w.__emojiPalette ?? 0) + 1;
+        },
         // Where the window says the cursor is: what a test sets as
         // `__cursor`, where the page hears no move, or nothing.
         cursorInWindow: async () =>
@@ -1813,14 +1831,15 @@ export async function installFakeCore(
           settings: Parameters<FakeIntegrated["configure"]>[1],
         ) => integrated().configure(id, settings),
         integratedSnapshot: async (id: string) => {
-          const ssh = unreachable();
-          if (ssh !== null) throw new Error(ssh);
+          const unreached = unreachable();
+          if (unreached !== null) throw new Error(unreached);
           const away = awayHost();
           if (away !== null) throw new Error(`Reconnecting to ${away}.`);
           return integrated().snapshot(id);
         },
         integratedHistory: async (options: Parameters<FakeIntegrated["history"]>[0]) =>
           integrated().history(options),
+        historyImages: async (...args: Parameters<FakeIntegrated["historyImages"]>) => integrated().historyImages(...args),
         accountLimits: async (asked: { agent: string; configDir?: string; read: boolean; state?: boolean }) => {
           // A test puts the figures each machine holds in __accountLimits,
           // and where its reads stand in __limitsStates, each by agent and
@@ -1964,8 +1983,8 @@ export async function installFakeCore(
         ptyReattach: async (id: string, onOutput: (bytes: Uint8Array) => void) => {
           const kept: string[] = JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]");
           if (!kept.includes(id)) throw new Error(`no such session: ${id}`);
-          const ssh = unreachable();
-          if (ssh !== null) throw new Error(ssh);
+          const unreached = unreachable();
+          if (unreached !== null) throw new Error(unreached);
           const away = awayHost();
           if (away !== null) throw new Error(`Reconnecting to ${away}.`);
           const w = window as unknown as { __outputs?: Record<string, (bytes: Uint8Array) => void>; __reattached?: string[] };
@@ -2283,6 +2302,10 @@ export async function installFakeCore(
         },
         onSessionEnded: async (handler: (event: { id: string; code: number | null; clean: boolean }) => void) => {
           endedHandlers.add(handler);
+          // A test ends a shell the way it says through `__endPty`.
+          (window as unknown as { __endPty?: typeof handler }).__endPty = (event) => {
+            for (const told of endedHandlers) told(event);
+          };
           return () => endedHandlers.delete(handler);
         },
         // A test tells the window an agent's minted id through `__identify`.
@@ -2506,12 +2529,15 @@ export async function installFakeCore(
           return { dir: chatsFolder, foreign: chatsForeign };
         },
         // The worktrees a test has put under a project, in __worktrees by
-        // project; removing one takes it out of the list.
-        worktrees: async (project: string) => {
+        // project, and what was asked for, in __worktreeReads; removing one
+        // takes it out of the list.
+        worktrees: async (project: string, names: string[]) => {
           const w = window as unknown as {
             __worktrees?: Record<string, { name: string }[]>;
+            __worktreeReads?: string[][];
           };
-          return w.__worktrees?.[project] ?? [];
+          (w.__worktreeReads ??= []).push(names);
+          return (w.__worktrees?.[project] ?? []).filter((tree) => names.includes(tree.name));
         },
         worktreeRemove: async (project: string, name: string) => {
           const w = window as unknown as {
@@ -3010,52 +3036,29 @@ export async function installFakeCore(
           return { mime: "image/png", size: 70 };
         },
 
-        // Two ways in: `lab`, which the user's own ssh setup reaches, and a
-        // token from a machine's `chord-remote connect`, and the machines a
-        // test paired before the window loaded, in `fake.savedHosts`.
-        remoteHosts: async () => ({
-          configured: ["lab", "work"],
-          saved: JSON.parse(localStorage.getItem("fake.savedHosts") ?? "[]"),
-        }),
-        remoteConnect: async (target: string) => {
-          if (!remotes.reachable.has(target)) {
-            throw new Error(
-              `ssh: Could not resolve hostname ${target}: Name or service not known`,
-            );
-          }
-          return { host: target, version: "0.1.0" };
-        },
-        remotePair: async (token: string) => {
-          // A machine whose Chord is too old for this app: its daemon
-          // refuses the hello, and the app says what it heard first.
-          const old = (window as unknown as { __pairTooOld?: Record<string, unknown> }).__pairTooOld;
-          if (old !== undefined) {
-            const heard = (window as unknown as { __remoteDaemon?: (seen: unknown) => void }).__remoteDaemon;
-            heard?.({ waiting: null, installed: null, running: null, refused: "daemon", at: Date.now(), ...old });
-            throw new Error(`${old.host}: the daemon speaks protocol 1, this app 2 to 3`);
-          }
-          if (token !== "awb1.demo")
-            throw new Error("the token is not whole; copy all of it");
-          remotes.reachable.add("ada@lab.example");
-          return { host: "ada@lab.example", version: "0.1.0" };
-        },
-        // The relay, as the account has it for a test: off unless a test
-        // puts `{ relay, machines }` in `fake.relay` before the window
+        // The relay, as the account has it for a test: on, with the machines
+        // of the projects open, each named by its id, or off where none is
+        // on another machine, unless a test puts `{ relay, machines }` in `fake.relay` before the window
         // loads, or changes it later with `__setRelay`. Each look is
         // counted in `__relayLooks`, and each opening in `__remoteCalls`.
-        relayMachines: async () =>
-          JSON.parse(localStorage.getItem("fake.relay") ?? '{"relay":{"state":"off"},"machines":[]}'),
+        relayMachines: async () => relayRead(),
         relayLook: async () => {
           const w = window as unknown as { __relayLooks?: number };
           w.__relayLooks = (w.__relayLooks ?? 0) + 1;
         },
         relayOpen: async (device: string) => {
-          const read = JSON.parse(localStorage.getItem("fake.relay") ?? '{"machines":[]}');
-          const machine = read.machines.find((m: { device: string }) => m.device === device);
+          const machine = relayRead().machines.find((m: { device: string }) => m.device === device);
           if (machine === undefined || !machine.choosable) throw new Error(`${device} is not there to open`);
           const host = `chord://${machine.machine}`;
           remoteCalls().push(`relay open ${device}`);
-          remotes.reachable.add(host);
+          // A machine whose Chord is too old for this app: its daemon
+          // refuses the hello, and the app says what it heard first.
+          const old = (window as unknown as { __openTooOld?: Record<string, unknown> }).__openTooOld;
+          if (old !== undefined) {
+            const heard = (window as unknown as { __remoteDaemon?: (seen: unknown) => void }).__remoteDaemon;
+            heard?.({ host, waiting: null, installed: null, running: null, refused: "daemon", at: Date.now(), ...old });
+            throw new Error(`${host}: the daemon speaks protocol 1, this app 2 to 3`);
+          }
           return { host, version: machine.chordVersion };
         },
         // A machine asked to update answers as `fake.relayUpdate` says, by
@@ -3116,8 +3119,7 @@ export async function installFakeCore(
           };
         })(),
         remoteDirs: async (target: string, path: string) => {
-          const root = target.startsWith("chord://") ? target : `ssh://${target}`;
-          const base = path === "" ? `${root}/home/ada` : path;
+          const base = path === "" ? `${target}/home/ada` : path;
           const names = base.endsWith("/home/ada")
             ? ["dev", "notes"]
             : base.endsWith("/dev")
@@ -3135,7 +3137,6 @@ export async function installFakeCore(
           remoteCalls().push(`disconnect ${host}`);
           remoteState()?.({ host, state: "disconnected" });
         },
-        remoteForget: async () => {},
         remoteRetry: async (host: string) => {
           remoteCalls().push(`retry ${host}`);
           remoteState()?.({
@@ -3840,7 +3841,14 @@ export async function installFakeCore(
                   (entry) =>
                     typeof entry !== "object" ||
                     entry === null ||
-                    Object.values(entry).some((one) => one !== null && typeof one !== "string"),
+                    Object.entries(entry).some(([name, one]) =>
+                      name === "agentSettings"
+                        ? typeof one !== "object" ||
+                          one === null ||
+                          Array.isArray(one) ||
+                          Object.values(one).some((setting) => typeof setting !== "string")
+                        : one !== null && typeof one !== "string",
+                    ),
                 )
               )
                 throw new Error("lastChosen is a table by harness of the model, the effort and the mode last chosen");

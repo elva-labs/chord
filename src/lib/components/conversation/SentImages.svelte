@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { IntegratedImage } from "$lib/core";
+  import ImageOf from "./ImageOf.svelte";
 
   interface Props {
     /** The images a message carried, in the order they were attached. */
@@ -10,16 +11,18 @@
   }
 
   let { images, onOpen }: Props = $props();
+
+  /** The source of each image drawn, by its place, once it can be. */
+  let sources = $state<(string | null)[]>([]);
 </script>
 
 <div class="images">
   {#each images as image, at (at)}
-    {@const src = `data:${image.mediaType};base64,${image.data}`}
     {@const name = `Open image ${at + 1} of ${images.length}`}
-    {#if image.data === ""}
+    {#if image.data === "" && image.ref === undefined}
       <span class="gone" data-testid="sent-image-gone">Image {at + 1} is no longer available</span>
     {:else if onOpen === undefined}
-      <img {src} alt="Attached image {at + 1}" />
+      <ImageOf {image} alt="Attached image {at + 1}" bind:src={sources[at]} />
     {:else}
       <!-- Walked with the thread's other controls: the arrows reach it. -->
       <button
@@ -28,8 +31,12 @@
         data-thread-item
         aria-label={name}
         title={name}
-        onclick={() => onOpen({ src, caption: images.length === 1 ? "Sent image" : `Sent image ${at + 1} of ${images.length}` })}
-        data-testid="sent-image"><img {src} alt="" /></button
+        disabled={!sources[at]}
+        onclick={() => {
+          const src = sources[at];
+          if (src) onOpen({ src, caption: images.length === 1 ? "Sent image" : `Sent image ${at + 1} of ${images.length}` });
+        }}
+        data-testid="sent-image"><ImageOf {image} alt="" bind:src={sources[at]} /></button
       >
     {/if}
   {/each}
@@ -43,7 +50,7 @@
     margin-bottom: 6px;
   }
 
-  img {
+  .images :global(img) {
     display: block;
     max-width: 160px;
     max-height: 120px;
@@ -52,6 +59,8 @@
   }
 
   .thumb {
+    --image-frame-width: 160px;
+    --image-frame-height: 120px;
     padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
@@ -59,7 +68,7 @@
     cursor: pointer;
   }
 
-  .thumb:hover img {
+  .thumb:hover :global(img) {
     opacity: 0.85;
   }
 

@@ -1,8 +1,9 @@
 import type { Conversation } from "$lib/conversation.svelte";
-import type { HarnessId, Workflow } from "$lib/core";
+import type { AgentSetting, AgentValues, HarnessId, Workflow } from "$lib/core";
 import type { Agent } from "$lib/agents.svelte";
 import { agentEffort, configure, linkOf } from "$lib/integrated.svelte";
-import { choose as keepChoice } from "$lib/lastChosen.svelte";
+import { choose as keepChoice, chooseOwn as keepOwnChoice } from "$lib/lastChosen.svelte";
+import { modeAbout, standing } from "$lib/modeFit";
 import { modelLabel } from "$lib/models";
 import { byKey, cannotDirect } from "$lib/sessions.svelte";
 import { switches } from "$lib/switches.svelte";
@@ -31,6 +32,8 @@ export interface Choice {
   end?: string;
   /** An icon ahead of its name. */
   icon?: string;
+  /** The icon is a warning, drawn in the warning's colour. */
+  warns?: boolean;
   /** A rule is drawn above it, setting it apart from the choices before. */
   rule?: boolean;
   /** The part of the list it is in, which starts with this heading under a
@@ -71,32 +74,62 @@ export function modeName(conversation: Conversation, mode: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** The modes the agent offers, after one it runs in from its own
-    configuration, which it does not offer and which is not to be come back
-    to once left. */
-export function modeChoices(conversation: Conversation): Choice[] {
+/** Where a harness's mode that asks for nothing stands. */
+const UNGUARDED = 5;
+
+/** The icon that says how far a mode goes: a lock where it changes
+    nothing, a warning where it runs anything unasked, and a shield where it
+    asks or keeps to some bound. A mode the harness does not describe, such
+    as a Codex approval policy and sandbox, goes by its sandbox. */
+export function modeIcon(harness: HarnessId, mode: string): "lock" | "shield" | "warn" {
+  const at = standing(harness, mode);
+  if (at === UNGUARDED || (at === null && /\bdanger-full-access$/.test(mode))) return "warn";
+  return at === 0 || /\bread-only$/.test(mode) ? "lock" : "shield";
+}
+
+/** The word or two the chip has for a mode whose own name is long. */
+const SHORT_MODES: Record<string, string> = {
+  acceptEdits: "Edits",
+  "accept-edits": "Edits",
+  bypassPermissions: "Bypass",
+  "untrusted, workspace-write": "Ask first",
+};
+
+/** A mode as the chip says it; the menu and the chip's title have its
+    whole name. */
+export function modeWord(conversation: Conversation, mode: string): string {
+  return SHORT_MODES[mode] ?? modeName(conversation, mode);
+}
+
+/** The modes the agent offers, from the one that may do least to the one
+    that may do most, each with its icon. One the session runs in from the
+    agent's own configuration, which the agent does not offer and which is
+    not to be come back to once left, is at its place among them, or first
+    where nothing says how far it goes. */
+export function modeChoices(conversation: Conversation, harness: HarnessId): Choice[] {
   const modes = conversation.ready?.modes ?? [];
   const mode = conversation.settings.mode;
-  const own =
-    mode !== null && !modes.some((known) => known.value === mode)
-      ? [
-          {
-            value: mode,
-            name: modeName(conversation, mode),
-            about: "From the agent's own settings. Once another is chosen, it comes back only in a new session.",
-            on: true,
-          },
-        ]
-      : [];
-  return [
-    ...own,
-    ...modes.map((known) => ({
-      value: known.value,
-      name: known.name,
-      about: known.description,
-      on: known.value === mode,
-    })),
-  ];
+  const listed = modes.map((known) => ({
+    value: known.value,
+    name: known.name,
+    about: known.description,
+    on: known.value === mode,
+  }));
+  if (mode !== null && !modes.some((known) => known.value === mode)) {
+    const does = modeAbout(harness, mode);
+    listed.unshift({
+      value: mode,
+      name: modeName(conversation, mode),
+      about: `${does === null ? "" : `${does}. `}From the agent's own settings. Once another is chosen, it comes back only in a new session.`,
+      on: true,
+    });
+  }
+  return listed
+    .map((choice) => {
+      const icon = modeIcon(harness, choice.value);
+      return { ...choice, icon, ...(icon === "warn" ? { warns: true } : {}) };
+    })
+    .sort((one, other) => (standing(harness, one.value) ?? -1) - (standing(harness, other.value) ?? -1));
 }
 
 /** What an effort is called, and a line on what it does where the agent
@@ -196,6 +229,52 @@ export function choose(
       void configure(key, { model: value }).then(keep);
     else keep();
   } else if (value !== conversation.settings[setting]) void configure(key, { [setting]: value }).then(keep);
+  else keep();
+}
+
+/** The choices of one of the agent's own settings, such as Codex's speed:
+    the one it is set to ticked, its default marked. */
+export function ownChoices(setting: AgentSetting): Choice[] {
+  return setting.choices.map((choice) => ({
+    value: choice.value,
+    name: choice.name,
+    about: choice.description,
+    on: choice.value === setting.value,
+    ...(choice.value === setting.default ? { end: "Default" } : {}),
+  }));
+}
+
+/** The name of the choice one of the agent's own settings is set to. */
+export function ownValueName(setting: AgentSetting): string {
+  return setting.choices.find((choice) => choice.value === setting.value)?.name ?? setting.value;
+}
+
+/** Each of the agent's own settings kept for its new sessions, in a few
+    words, for where no session tells their names: Codex's speed, summary
+    and web search, in that order. A value the window has no words for is
+    said as it is kept. */
+export function ownWords(values: AgentValues): string[] {
+  const WORDS: Record<string, Record<string, string>> = {
+    speed: { default: "Standard speed", priority: "Fast" },
+    summary: { auto: "Auto summary", concise: "Concise summary", detailed: "Detailed summary", none: "No summary" },
+    search: { disabled: "No web search", cached: "Cached search", indexed: "Indexed search", live: "Live search" },
+  };
+  const order = Object.keys(WORDS);
+  return Object.entries(values)
+    .sort(([a], [b]) => (order.indexOf(a) + 1 || order.length + 1) - (order.indexOf(b) + 1 || order.length + 1))
+    .map(([key, value]) => WORDS[key]?.[value] ?? `${key} ${value}`);
+}
+
+/** Sets one of the agent's own settings, such as Codex's speed. Once the
+    agent has taken it, new sessions of the agent start on it, but for a
+    session under a Codex profile, whose file says such settings. */
+export function chooseOwn(key: string, setting: AgentSetting, value: string) {
+  const session = byKey(key);
+  const keep = () => {
+    if (session === null || linkOf(key)?.configureError != null || session.profile !== null) return;
+    keepOwnChoice(session.agent, setting.key, value, setting.unchosen);
+  };
+  if (value !== setting.value) void configure(key, { agent: { [setting.key]: value } }).then(keep);
   else keep();
 }
 

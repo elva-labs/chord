@@ -6,38 +6,54 @@
     browse,
     choose,
     closeRemote,
-    connect,
-    hostLabel,
     machineName,
     openMachine,
-    pair,
     parentOf,
     pathOn,
     remote,
   } from "$lib/remote.svelte";
   import { machines, updateCommands } from "$lib/machines.svelte";
-  import { platformWord, relay, stateWords } from "$lib/relay.svelte";
+  import { platformWord, relay, standingWords, stateWords } from "$lib/relay.svelte";
+  import { chordAccount, openSetUp } from "$lib/chordAccount.svelte";
+  import { openChordAccount } from "$lib/settings.svelte";
+  import SheetClose from "$lib/components/SheetClose.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
 
   /**
    * Reaching a machine. Over the workbench like the settings, and closed the
-   * same ways. One of the account's machines the relay reaches, picked from
-   * a list where the relay is on for the account; or, below, a token pasted
-   * from the machine or the name of a host the user's ssh already reaches.
-   * Then the machine's folders.
+   * same ways. One of the account's machines is picked from a list, then a
+   * folder on it. With no machine to list, it says why and what to do.
    */
 
   let dialog: HTMLDivElement;
-  let tokenField = $state<HTMLTextAreaElement | null>(null);
 
   // The keyboard is taken on the way in and handed back on the way out,
   // whichever way the dialog closed.
   onMount(() => {
     dialog.focus();
-    const machine = dialog.querySelector<HTMLElement>("[data-testid='relay-machine']:not(:disabled)");
-    (machine ?? tokenField)?.focus();
     return returnFocus;
   });
+
+  /** The keyboard goes to the first machine that can be picked, also when
+      the list comes after the dialog, or to the button that signs in. */
+  $effect(() => {
+    void relay.machines;
+    void relay.standing.state;
+    untrack(() => {
+      if (remote.step !== "pick" || document.activeElement !== dialog) return;
+      const choice =
+        dialog.querySelector<HTMLElement>("[data-testid='relay-machine']:not(:disabled)") ??
+        dialog.querySelector<HTMLElement>("[data-testid='remote-account']");
+      choice?.focus();
+    });
+  });
+
+  /** Signing in is done in the account's own dialog or Settings page. */
+  function toAccount() {
+    closeRemote();
+    if (chordAccount.overview.signedIn) openSetUp();
+    else openChordAccount();
+  }
 
   /** The clock the last-seen words are read against, moved on each time
       the list changes. */
@@ -59,14 +75,6 @@
   function onWindowKeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !dialog.contains(e.target as Node)) closeRemote();
   }
-
-  /** Every name worth suggesting: the configuration's hosts and the paired
-      machines, once each. */
-  let suggestions = $derived(
-    Array.from(
-      new Set([...remote.hosts.configured, ...remote.hosts.saved.map((saved) => saved.target)]),
-    ),
-  );
 
   let up = $derived(remote.listing === null ? null : parentOf(remote.listing.path));
 
@@ -109,7 +117,7 @@
     first()?.focus();
   }
 
-  // Connecting puts the folders in place of the fields, and the button the
+  // Connecting puts the folders in place of the machines, and the button the
   // keyboard was on goes with them: the keyboard goes to the folders.
   $effect(() => {
     if (dirs === null) return;
@@ -123,13 +131,21 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#snippet folder(up = false)}
+  <svg class="folder" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
+    >{#if up}<path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7" />{:else}<path
+        d="M2 4.5a1 1 0 0 1 1-1h3.2l1.5 1.7H13a1 1 0 0 1 1 1v5.3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"
+      />{/if}</svg
+  >
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="scrim" onclick={closeRemote} use:coversBrowser data-testid="remote-scrim">
+<div class="s-scrim" onclick={closeRemote} use:coversBrowser data-testid="remote-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
-    class="dialog"
+    class="dialog s-dialog s-sheet"
     data-card
     role="dialog"
     aria-modal="true"
@@ -140,29 +156,29 @@
     onkeydown={onKeydown}
     data-testid="remote"
   >
-    <header>
-      <h2 id="remote-title">
+    <header class="s-sheet-head">
+      <h2 class="s-sheet-title" id="remote-title">
         {#if remote.step === "browse" && remote.target !== null}
-          On {hostLabel(remote.target)}
+          On {machineName(remote.target)}
         {:else}
           Open a project on another machine
         {/if}
       </h2>
-      <button class="tool" onclick={closeRemote} data-testid="remote-close">Esc</button>
+      <SheetClose onclick={closeRemote} testid="remote-close" />
     </header>
 
-    <div class="body">
-      {#if remote.step === "connect"}
+    <div class="s-sheet-body">
+      {#if remote.step === "pick"}
         {#if relay.machines.length > 0}
-          <p class="note">
+          <p class="s-say">
             The machines in your Chord account that let others open them. Pick one, then a folder on it.
           </p>
-          <div class="machines" role="listbox" aria-label="Machines" data-testid="relay-machines">
+          <div class="s-card s-opts" role="listbox" aria-label="Machines" data-testid="relay-machines">
             {#each relay.machines as machine (machine.device)}
               {@const platform = platformWord(machine.platform)}
               <!-- svelte-ignore a11y_role_has_required_aria_props -->
               <button
-                class="machine"
+                class="s-opt machine"
                 class:off={!machine.choosable}
                 role="option"
                 disabled={!machine.choosable || remote.busy}
@@ -171,98 +187,54 @@
                 data-state={machine.state}
               >
                 <span class="dot" class:on={machine.state !== "asleep" && machine.state !== "offline" && machine.state !== "closed"}></span>
-                <span class="label"
-                  ><span class="name">{machine.name ?? "Unnamed machine"}</span
-                  >{#if platform !== null}<span class="platform">{" · "}{platform}</span>{/if}</span
+                <span class="s-opt-name"
+                  ><span class="name">{machine.name ?? "Unnamed machine"}</span>{#if platform !== null}<span class="s-opt-sub"
+                      >{platform}</span
+                    >{/if}</span
                 >
-                <span class="state">{stateWords(machine, now)}</span>
+                <span class="s-opt-aside state">{stateWords(machine, now)}</span>
               </button>
             {/each}
           </div>
-          <p class="note quiet">
+          <p class="s-say quiet">
             A machine is listed once it signs in to your account: on a server, run <code>chord-remote sign-in</code> there.
           </p>
+        {:else if relay.standing.state === "connected"}
+          <p class="s-say" data-testid="remote-none">
+            No other machine is signed in to your Chord account. On a server, run <code>chord-remote sign-in</code> there. On
+            a computer with Chord, sign in, then turn on Let your other machines open this one in Settings › Remote machines.
+          </p>
+        {:else}
+          <p class="s-say" data-testid="remote-none">{standingWords(chordAccount.overview.login).line}</p>
+          {#if relay.standing.state === "signed_out"}
+            <div class="s-sheet-foot">
+              <button class="s-btn pri" onclick={toAccount} data-testid="remote-account">Chord account…</button>
+            </div>
+          {/if}
         {/if}
-        <p class="note">
-          On the machine, run <code>chord-remote connect</code> and paste what it
-          prints. It brings the key, the address and the user with it.
-        </p>
-        <form
-          class="fields"
-          onsubmit={(e) => {
-            e.preventDefault();
-            pair();
-          }}
-        >
-          <textarea
-            bind:this={tokenField}
-            bind:value={remote.token}
-            rows="3"
-            placeholder="awb1.…"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Token"
-            data-testid="remote-token"
-          ></textarea>
-          <div class="actions">
-            <button class="primary" type="submit" disabled={remote.busy} data-testid="remote-pair">
-              {remote.busy ? "Connecting…" : "Connect"}
-            </button>
-          </div>
-        </form>
-        <p class="note quiet">Or a host your ssh already reaches, as you would name it there.</p>
-        <form
-          class="fields"
-          onsubmit={(e) => {
-            e.preventDefault();
-            connect();
-          }}
-        >
-          <label>
-            <span>Host</span>
-            <input
-              bind:value={remote.host}
-              list="remote-hosts"
-              placeholder="name, or user@name"
-              autocomplete="off"
-              spellcheck="false"
-              data-testid="remote-host"
-            />
-            <datalist id="remote-hosts">
-              {#each suggestions as name (name)}
-                <option value={name}></option>
-              {/each}
-            </datalist>
-          </label>
-          <div class="actions">
-            <button class="primary" type="submit" disabled={remote.busy} data-testid="remote-connect">
-              {remote.busy ? "Connecting…" : "Connect"}
-            </button>
-          </div>
-        </form>
       {:else if remote.listing !== null}
         <p class="path" data-testid="remote-path">{pathOn(remote.listing.path)}</p>
         <!-- No folder is ever chosen, so none says it is not, which a
              screen reader would read out on each. -->
-        <div class="dirs" role="listbox" aria-label="Folders" bind:this={dirs}>
+        <div class="s-card dirs" role="listbox" aria-label="Folders" bind:this={dirs}>
           {#if up !== null}
             <!-- svelte-ignore a11y_role_has_required_aria_props -->
             <button class="dir up" role="option" onclick={() => into(up!)} disabled={remote.busy} data-testid="remote-up">
-              ..
+              {@render folder(true)}..
             </button>
           {/if}
           {#each remote.listing.dirs as dir (dir.path)}
             <!-- svelte-ignore a11y_role_has_required_aria_props -->
             <button class="dir" role="option" onclick={() => into(dir.path)} disabled={remote.busy} data-testid="remote-dir">
-              {dir.name}
+              {@render folder()}<span class="label">{dir.name}</span>
             </button>
           {:else}
-            <p class="note quiet">No folders in here.</p>
+            <p class="s-say quiet none">No folders in here.</p>
           {/each}
         </div>
-        <div class="actions">
+        <div class="s-sheet-foot">
           <button
-            class="primary"
+            class="s-btn pri"
             onclick={() => choose(remote.listing!.path)}
             disabled={remote.busy}
             data-testid="remote-open"
@@ -276,7 +248,7 @@
         {@const name = machineName(tooOld.host)}
         <div class="old" data-testid="remote-too-old">
           <p class="error">
-            {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then Connect again:
+            {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then pick it again:
           </p>
           <UpdateCommand commands={updateCommands(tooOld.host)} />
         </div>
@@ -288,293 +260,121 @@
 </div>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    background: color-mix(in srgb, var(--bg) 70%, transparent);
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding-top: 8vh;
-  }
-
   .dialog {
     width: min(520px, calc(100vw - 48px));
-    max-height: 84vh;
-    display: flex;
-    flex-direction: column;
-    background: var(--paint-surface);
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
-    box-shadow: 0 18px 48px color-mix(in srgb, black 35%, transparent);
-    outline: none;
   }
 
-  header {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    padding: 9px var(--pane-pad);
-    border-bottom: 1px solid var(--head-rule);
-    flex: none;
+  .none {
+    padding: 8px 14px;
   }
 
-  h2 {
-    margin: 0;
-    font-family: var(--chrome);
-    font-size: var(--title-size);
-    letter-spacing: var(--label-track);
-    text-transform: var(--label-case);
-    font-weight: 500;
-    color: var(--accent);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .body {
-    overflow-y: auto;
-    padding: 10px var(--pane-pad) 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .note {
-    margin: 0;
-    font-size: 12.5px;
-    line-height: 1.5;
-    color: var(--ink-2);
-  }
-
-  .note.quiet {
-    color: var(--ink-3);
-  }
-
-
-  .fields {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  label {
-    display: grid;
-    grid-template-columns: 8ch 1fr;
-    align-items: center;
-    gap: 8px;
-    font-family: var(--chrome);
-    font-size: 10.5px;
-    letter-spacing: var(--label-track-tight);
-    text-transform: var(--label-case);
-    color: var(--ink-3);
-  }
-
-  .note code {
+  code {
     font-family: var(--mono);
     font-size: 11.5px;
     color: var(--ink);
-  }
-
-  textarea {
-    width: 100%;
-    box-sizing: border-box;
-    resize: vertical;
-    font-family: var(--mono);
-    font-size: 11.5px;
-    line-height: 1.4;
-    padding: 6px 8px;
-    border: 1px solid var(--field-border);
-    border-radius: var(--radius);
-    background: var(--bg);
-    color: var(--ink);
-    outline: none;
-    word-break: break-all;
-  }
-
-  textarea:focus {
-    border-color: var(--accent);
-  }
-
-  input {
-    font-family: var(--chrome);
-    font-size: 12.5px;
-    padding: 5px 8px;
-    border: 1px solid var(--field-border);
-    border-radius: var(--radius);
-    background: var(--bg);
-    color: var(--ink);
-    outline: none;
-  }
-
-  /* On a card that lets a background through, a field is the ink let
-     through rather than the window's ground. */
-  :global(:root[data-cards]) :is(input, textarea) {
-    background: var(--field-bg);
-  }
-
-  input:focus {
-    border-color: var(--accent);
-  }
-
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-
-  .primary {
-    font-family: var(--chrome);
-    font-size: var(--btn-size);
-    font-weight: var(--btn-weight);
-    letter-spacing: var(--label-track-tight);
-    text-transform: var(--label-case);
-    padding: 4px 10px;
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
-    background: var(--accent-soft);
-    color: var(--accent);
-    cursor: pointer;
-  }
-
-  .primary:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-
-  .tool {
-    border: 0;
-    border-radius: var(--radius);
-    background: none;
-    font-family: var(--chrome);
-    font-size: var(--btn-size);
-    letter-spacing: var(--label-track-tight);
-    text-transform: var(--label-case);
-    color: var(--ink-3);
-    cursor: pointer;
-    padding: 2px 6px;
-  }
-
-  .tool:hover {
-    color: var(--accent);
   }
 
   .path {
     margin: 0;
-    font-family: var(--chrome);
-    font-size: 11.5px;
-    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-2);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .s-opts {
+    overflow: hidden;
+  }
+
+  .machine {
+    gap: 7px;
+  }
+
   .dirs {
     display: flex;
+    flex: none;
     flex-direction: column;
     max-height: 40vh;
+    padding: 4px;
     overflow-y: auto;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius);
+    scrollbar-width: thin;
   }
 
   .dir {
-    text-align: left;
-    padding: 4px 10px;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
     border: 0;
-    border-bottom: 1px solid var(--rule);
+    border-radius: var(--radius-sm);
     background: none;
     font-family: var(--chrome);
-    font-size: 12px;
-    color: var(--ink-2);
+    font-size: 12.5px;
+    text-align: left;
+    color: var(--ink);
     cursor: pointer;
   }
 
-  .dir:last-child {
-    border-bottom: 0;
+  .folder {
+    flex: none;
+    fill: none;
+    stroke: var(--ink-3);
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .dir:hover:not(:disabled) {
-    color: var(--accent);
+    background: color-mix(in srgb, var(--ink) 5%, transparent);
+  }
+
+  /* The folder the keyboard is on is lit, since Enter goes into it. */
+  .dir:focus:not(:disabled) {
     background: var(--accent-soft);
+  }
+
+  .dir:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .dir:disabled {
+    cursor: default;
   }
 
   .dir.up {
     color: var(--ink-3);
   }
 
-  .machines {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius);
-  }
-
-  .machine {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    text-align: left;
-    padding: 4px 10px;
-    border: 0;
-    border-bottom: 1px solid var(--rule);
-    background: none;
-    font-family: var(--chrome);
-    font-size: 12px;
-    color: var(--ink);
-    cursor: pointer;
-  }
-
-  .machine:last-child {
-    border-bottom: 0;
-  }
-
-  /* The row the keyboard is on is lit as the pointer lights one, from the
-     moment the dialog opens, since Enter opens it. */
-  .machine:hover:not(:disabled),
-  .machine:focus {
-    color: var(--accent);
-    background: var(--accent-soft);
-    outline: none;
-  }
-
-  .machine:disabled {
-    cursor: default;
-  }
-
-  .machine.off {
-    color: var(--ink-3);
+  .label {
+    flex: 1;
+    min-width: 0;
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .dot {
     flex: none;
-    align-self: center;
-    width: 6px;
-    height: 6px;
+    align-self: flex-start;
+    width: 7px;
+    height: 7px;
+    margin-top: calc((var(--s-row-label) * 1.4 - 7px) / 2);
     border-radius: 50%;
-    background: var(--ink-3);
+    background: color-mix(in srgb, var(--ink-3) 70%, transparent);
   }
 
   .dot.on {
     background: var(--add);
   }
 
-  .label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .platform {
-    color: var(--ink-3);
-  }
-
-  .state {
-    margin-left: auto;
-    color: var(--ink-2);
-    white-space: nowrap;
+  /* A machine that cannot be opened from here is greyed. */
+  .machine.off .s-opt-name {
+    opacity: 0.55;
   }
 
   .machine.off .state {
@@ -583,7 +383,7 @@
 
   .error {
     margin: 0;
-    font-size: 12px;
+    font-size: 12.5px;
     line-height: 1.5;
     color: var(--del);
   }
@@ -591,6 +391,6 @@
   .old {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 </style>

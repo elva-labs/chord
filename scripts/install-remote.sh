@@ -1,10 +1,10 @@
 #!/bin/sh
 #
-# Puts the Chord daemon on this machine, for a desktop to reach
-# over ssh: the build for this machine from the latest release, under
-# ~/.chord/bin, and has it move over an install made under the app's
-# earlier name, a pairing included. Then `chord-remote connect` prints the
-# token to paste into the desktop.
+# Puts the Chord daemon on this machine, for a desktop to reach through
+# the user's Chord account: the build for this machine from the latest
+# release, under ~/.chord/bin, and has it move over an install made under
+# the app's earlier name. Then `chord-remote sign-in` signs the machine in
+# to the account, which lists it on every desktop signed in there.
 #
 #   curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh
 #
@@ -38,4 +38,4 @@ chmod +x "$dir/chord-remote.new"
 mv "$dir/chord-remote.new" "$dir/chord-remote"
 echo "installed $("$dir/chord-remote" version) at $dir/chord-remote"
 "$dir/chord-remote" migrate
-echo "to pair this machine with a desktop, run: $dir/chord-remote connect"
+echo "to open this machine from a desktop, sign it in to your Chord account: $dir/chord-remote sign-in"

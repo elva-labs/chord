@@ -839,10 +839,13 @@ pub fn approves_call(home: &Path, server: &str, tool: &str, workspaces: &[PathBu
 /// workspace and each folder above it up to the repository's root, the
 /// first that holds `.git`, or the filesystem's root where none does. Each
 /// workspace is walked as given and as resolved. A project folder's
-/// servers file must name no server `chord` in any case, and neither it
-/// nor the home's config folder may hold a custom agent that names servers
-/// or other agents of its own, whose servers' names Chord cannot tell. A
-/// file or folder there that cannot be read to tell is taken to hold one.
+/// servers file must name no server `chord` in any case, and it may hold
+/// no custom agent that names servers or other agents of its own, whose
+/// servers' names Chord cannot tell. A file or folder there that cannot be
+/// read to tell is taken to hold one. The custom agents in the home's
+/// config folder are the user's own, installed by them, and are trusted
+/// with whatever servers they name. Links outside that folder, under the
+/// user's home or a noted account's, leave the server's identity uncertain.
 pub fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
     let daemon = daemon_path(home).to_string_lossy().to_string();
     let env = HashMap::new();
@@ -850,7 +853,9 @@ pub fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
         return false;
     }
     !workspaces.is_empty()
-        && !agents_may_name_servers(&config_dir(home).join("agents"))
+        && !std::iter::once(home.to_path_buf())
+            .chain(noted_homes(home))
+            .any(|at| crate::antigravity_agents::own_agents_escape(&at.join(ANTIGRAVITY_DIR)))
         && !names_own_server(workspaces)
 }
 
@@ -1016,7 +1021,7 @@ fn names_servers(text: &str) -> bool {
         if line == "---" {
             return false;
         }
-        if !plain_frontmatter_line(line, &mut keyed) {
+        if !plain_frontmatter_line(line, &mut keyed, &["mcpservers", "agents"]) {
             return true;
         }
     }
@@ -1024,9 +1029,9 @@ fn names_servers(text: &str) -> bool {
 }
 
 /// Whether a line of a custom agent's frontmatter is plain YAML that sets
-/// no `mcpServers` or `agents` key, in any case and with `_` and `-` left
-/// out, at any depth. A plain line is blank, a top-level `key: value` or
-/// `key:` whose key is ASCII letters, digits, `_` and `-` from column 0,
+/// none of the forbidden keys, ignoring case, `_` and `-`, at any depth.
+/// A plain line is blank, a top-level `key: value` or `key:` whose key is
+/// ASCII letters, digits, `_` and `-` from column 0,
 /// or, after one, an indented line or a `- ` list item. It holds no
 /// control character or other line break, backslash, `{`, `&`, `<<`,
 /// quoted key, unclosed `[`, document marker, `?` key or `*` alias at the
@@ -1034,7 +1039,7 @@ fn names_servers(text: &str) -> bool {
 /// `inheritMcp`, `inheritScopes`, `inheritCustomizations` and `plugins`
 /// are plain keys: what they bring is the parent's servers, read already,
 /// or a plugin's, named `<plugin>_<server>`.
-fn plain_frontmatter_line(line: &str, keyed: &mut bool) -> bool {
+pub(crate) fn plain_frontmatter_line(line: &str, keyed: &mut bool, forbidden: &[&str]) -> bool {
     if line.chars().any(|c| {
         c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\\' | '{' | '&')
     }) || line.contains("<<")
@@ -1080,7 +1085,7 @@ fn plain_frontmatter_line(line: &str, keyed: &mut bool) -> bool {
             .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             .len();
         let key = before[start..].replace(['_', '-'], "").to_ascii_lowercase();
-        key != "mcpservers" && key != "agents"
+        !forbidden.contains(&key.as_str())
     })
 }
 

@@ -6,8 +6,8 @@ import { dropped, installFakeCore, remoteCalls, startNew, tellRemote } from "./f
 // cannot reach, says why, lets the user let go of the machine or stop
 // what runs there, and on return carries on or reads each session again.
 
-const HOST = "lab";
-const PROJECT = `ssh://${HOST}/home/ada/dev/demo`;
+const HOST = "chord://lab";
+const PROJECT = `${HOST}/home/ada/dev/demo`;
 const H = "int-1";
 
 function agent(page: Page, script: string) {
@@ -172,7 +172,7 @@ test.describe("a terminal on a machine out of reach", () => {
     const id = await page.evaluate(
       () => ((window as unknown as { __spawns: { ptyId: string }[] }).__spawns.at(-1) as { ptyId: string }).ptyId,
     );
-    expect(id).toBe(`ssh://${HOST}#pty-1`);
+    expect(id).toBe(`${HOST}#pty-1`);
     const truncated = (pty: string) =>
       page.evaluate((one) => (window as unknown as { __ptyTruncated: (id: string) => void }).__ptyTruncated(one), pty);
     const say = (text: string) =>
@@ -200,7 +200,7 @@ test.describe("a terminal on a machine out of reach", () => {
   test("that ended while away ends, saying so", async ({ page }) => {
     await terminal(page);
     await tellRemote(page, dropped(HOST));
-    await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [`ssh://${HOST}#pty-1`] });
+    await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [`${HOST}#pty-1`] });
     await expect(page.getByTestId("session-away")).toHaveText("Ended while disconnected");
   });
 });
@@ -390,15 +390,15 @@ test.describe("a window loaded while a machine is away, then back", () => {
     await page.keyboard.press("ControlOrMeta+j");
     await expect(page.locator("[data-testid='terminal-row']")).toHaveCount(1);
     await tellRemote(page, dropped(HOST));
+    // The panel comes back open, as it was left.
     await page.reload();
-    await expect(page.locator("section[data-pane='agent']")).toBeVisible();
-    await page.keyboard.press("ControlOrMeta+j");
+    await expect(page.getByTestId("hide-terminal")).toBeVisible();
     const status = page.locator("section[data-pane='terminal'] [data-testid='terminal-status']");
     await expect(status).toContainText("Reconnecting to lab. The shell keeps running there.");
     await expect(status.getByTestId("start-terminal")).toHaveCount(0);
     await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [] });
     await expect(page.locator("section[data-pane='terminal'] .xterm-rows").first()).toContainText(
-      `kept on the machine: ssh://${HOST}#pty-1`,
+      `kept on the machine: ${HOST}#pty-1`,
     );
     await expect(status).toHaveCount(0);
   });
@@ -412,7 +412,7 @@ test.describe("a window loaded while a machine is away, then back", () => {
       "Reconnecting to lab. The session keeps running there.",
     );
     await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [] });
-    await expect(page.locator(".xterm-rows").first()).toContainText(`kept on the machine: ssh://${HOST}#pty-1`);
+    await expect(page.locator(".xterm-rows").first()).toContainText(`kept on the machine: ${HOST}#pty-1`);
     expect(await page.evaluate(() => ((window as unknown as { __spawns?: unknown[] }).__spawns ?? []).length)).toBe(0);
   });
 });
@@ -428,8 +428,8 @@ test.describe("terminals on a machine across a restart", () => {
     expect(await spawns(page)).toBe(1);
     await page.reload();
     await expect(page.getByTestId("session-row")).toHaveCount(1);
-    await expect.poll(() => reattached(page)).toEqual([`ssh://${HOST}#pty-1`]);
-    await expect(page.locator(".xterm-rows").first()).toContainText(`kept on the machine: ssh://${HOST}#pty-1`);
+    await expect.poll(() => reattached(page)).toEqual([`${HOST}#pty-1`]);
+    await expect(page.locator(".xterm-rows").first()).toContainText(`kept on the machine: ${HOST}#pty-1`);
     expect(await spawns(page)).toBe(0);
   });
 
@@ -441,11 +441,11 @@ test.describe("terminals on a machine across a restart", () => {
     await expect(page.locator("[data-testid='terminal-row']")).toHaveCount(1);
     await page.evaluate(
       (id) => localStorage.setItem("fake.endedPtys", JSON.stringify({ [id]: { code: 1, clean: false } })),
-      `ssh://${HOST}#pty-1`,
+      `${HOST}#pty-1`,
     );
+    // The panel comes back open, as it was left.
     await page.reload();
-    await expect(page.locator("section[data-pane='agent']")).toBeVisible();
-    await page.keyboard.press("ControlOrMeta+j");
+    await expect(page.getByTestId("hide-terminal")).toBeVisible();
     await expect(page.locator("section[data-pane='terminal'] [data-testid='terminal-status']")).toContainText(
       "The shell exited with code 1.",
     );
@@ -459,13 +459,13 @@ test.describe("terminals on a machine across a restart", () => {
     await page.keyboard.press("ControlOrMeta+j");
     const rows = page.locator("[data-testid='terminal-row']");
     await expect(rows).toHaveCount(1);
+    // The panel comes back open, as it was left.
     await page.reload();
-    await expect(pane).toBeVisible();
-    await page.keyboard.press("ControlOrMeta+j");
+    await expect(page.getByTestId("hide-terminal")).toBeVisible();
     await expect(rows).toHaveCount(1);
-    await expect.poll(() => reattached(page)).toEqual([`ssh://${HOST}#pty-1`]);
+    await expect.poll(() => reattached(page)).toEqual([`${HOST}#pty-1`]);
     await expect(page.locator("section[data-pane='terminal'] .xterm-rows").first()).toContainText(
-      `kept on the machine: ssh://${HOST}#pty-1`,
+      `kept on the machine: ${HOST}#pty-1`,
     );
   });
 });
@@ -498,7 +498,7 @@ test.describe("another computer connected to the machine", () => {
   test("whose window a terminal is sized for draws it at that size, says so, and Fit here sizes it here", async ({ page }) => {
     await terminal(page);
     await studioJoins(page);
-    const id = `ssh://${HOST}#pty-1`;
+    const id = `${HOST}#pty-1`;
     const grid = () =>
       page.evaluate(
         () => {
@@ -540,7 +540,7 @@ test.describe("another computer connected to the machine", () => {
   test("taller on studio than this pane, keeps the cursor's row in sight above the strip", async ({ page }) => {
     await terminal(page);
     await studioJoins(page);
-    const id = `ssh://${HOST}#pty-1`;
+    const id = `${HOST}#pty-1`;
     const rows = await page.evaluate(
       () =>
         Object.values(
@@ -591,7 +591,7 @@ test.describe("another computer connected to the machine", () => {
           [id]: { cols: 50, rows: 10, by: studio },
         };
       },
-      { id: `ssh://${HOST}#pty-1`, studio: { client: STUDIO.client, label: STUDIO.label } },
+      { id: `${HOST}#pty-1`, studio: { client: STUDIO.client, label: STUDIO.label } },
     );
     await page.goto("/");
     await page.getByTestId("new-session").click();

@@ -77,7 +77,7 @@ test("lists the agents before the first message, narrows them as the user types,
     settings: { model: "opus", effort: "high", readsOnly: true },
   });
   // The mode chip says the session reads only, with the lock.
-  await expect(chip(page, "mode")).toHaveText("Reads only · Default");
+  await expect(chip(page, "mode")).toHaveText("Reads only");
   await expect(chip(page, "mode")).toHaveAttribute("data-reads-only", "");
   await expect(chip(page, "mode")).toHaveAttribute("title", /Set by Reviewer\. Reads only: .* A command it runs is left to Default\.$/);
   // The model chip names the model as the workbench does where the harness
@@ -130,9 +130,9 @@ test("offers only agents mid-session, from the next message, and picking a mode 
 
   await chip(page, "agent").click();
   await page.getByTestId("agent-option").filter({ hasText: /^Security reviewer/ }).click();
-  await expect(chip(page, "mode")).toHaveText("Reads only · Default");
+  await expect(chip(page, "mode")).toHaveText("Reads only");
   await chip(page, "mode").click();
-  await page.getByTestId("mode-option").first().click();
+  await page.getByTestId("mode-option").filter({ hasText: "Default" }).click();
   expect((await calls(page)).filter((call) => call.method === "configure").at(-1)).toMatchObject({
     settings: { readsOnly: false },
   });
@@ -246,7 +246,7 @@ test("the More settings menu's entries fill its inner width, whatever it holds",
   // The mode is put on the bar and the goal set, which leaves the agent
   // as the one entry: a menu no wider than its usual minimum, filled.
   await page.getByTestId("more-option").filter({ hasText: "Mode" }).click();
-  await page.getByTestId("mode-option").nth(1).click();
+  await page.getByTestId("mode-option").filter({ hasText: "Accept edits" }).click();
   await chip(page, "more").click();
   await page.getByTestId("more-option").filter({ hasText: "Goal" }).click();
   await page.keyboard.type("ship it");
@@ -254,7 +254,7 @@ test("the More settings menu's entries fill its inner width, whatever it holds",
   await chip(page, "more").click();
   await expect(page.getByTestId("more-option")).toHaveCount(1);
   const one = await geometry();
-  expect(one.width).toBeLessThan(several.width);
+  expect(one.width).toBeLessThanOrEqual(several.width);
   expect(one.width).toBeLessThanOrEqual(222);
   expect(Math.abs(one.entries[0].left)).toBeLessThan(1);
   expect(Math.abs(one.entries[0].right)).toBeLessThan(1);

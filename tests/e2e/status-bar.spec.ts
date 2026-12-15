@@ -135,35 +135,63 @@ test.describe("the session on screen", () => {
     expect([...xs].sort((a, b) => a - b)).toEqual(xs);
   });
 
-  test("puts what waits for you and the passing word at the right end", async ({ page }) => {
+  test("says nothing of what waits while the sessions pane is in sight, and nothing in the bar moves when a session starts waiting", async ({ page }) => {
     await open(page);
-    // A second session, which finishes while the first is on screen.
+    await page.getByTestId("new-session").click();
+    await startNew(page);
+    await expect(page.getByTestId("session-row")).toHaveCount(2);
+    await sessionRowOf(page, 1).click();
+    await report(page, THREE);
+    await expect(page.getByTestId("limits-readout")).toBeVisible();
+    const placed = () =>
+      page.evaluate(() =>
+        ["limits-readout", "account-mark"].map((id) => {
+          const box = document.querySelector(`[data-testid='${id}']`)?.getBoundingClientRect();
+          return box === undefined ? null : [box.x, box.y, box.width, box.height];
+        }),
+      );
+    const before = await placed();
+    await agent(page, `f.turn("int-2", "Done.");`);
+    await expect(page.locator("[data-testid='session-row'] .dot.unread")).toHaveCount(1);
+    await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
+    expect(await placed()).toEqual(before);
+    // The word in passing ends just before the account's mark at the bar's end.
+    const foot = (await bar(page).boundingBox())!;
+    const mark = (await page.getByTestId("account-mark").boundingBox())!;
+    expect(foot.x + foot.width - (mark.x + mark.width)).toBeLessThan(40);
+    await page.keyboard.press("ControlOrMeta+=");
+    await expect(page.getByTestId("flash-readout")).not.toHaveText("");
+    const word = (await page.getByTestId("flash-readout").boundingBox())!;
+    expect(word.x + word.width).toBeLessThanOrEqual(mark.x);
+    expect(mark.x - (word.x + word.width)).toBeLessThan(20);
+    expect(await placed()).toEqual(before);
+    // Without accounts named the figures stand alone.
+    await expect(page.getByTestId("account-readout")).toHaveCount(0);
+    await expect(page.getByTestId("limit-figure")).toHaveCount(3);
+  });
+
+  test("puts what waits for you before the account's mark while the sessions pane is folded away", async ({ page }) => {
+    await open(page);
     await page.getByTestId("new-session").click();
     await startNew(page);
     await expect(page.getByTestId("session-row")).toHaveCount(2);
     await sessionRowOf(page, 1).click();
     await report(page, THREE);
     await agent(page, `f.turn("int-2", "Done.");`);
+    await expect(page.locator("[data-testid='session-row'] .dot.unread")).toHaveCount(1);
+    await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+b");
+    await expect(page.getByTestId("unfold-sessions")).toBeVisible();
     await expect(page.getByTestId("waiting-readout")).toHaveText("1 waiting for you");
-    const foot = (await bar(page).boundingBox())!;
     const waiting = (await page.getByTestId("waiting-readout").boundingBox())!;
     const figures = (await page.getByTestId("limits-readout").boundingBox())!;
     expect(waiting.x).toBeGreaterThan(figures.x + figures.width);
-    // Only the Chord account's mark comes after it, at the bar's end.
     const mark = (await page.getByTestId("account-mark").boundingBox())!;
-    expect(mark.x).toBeGreaterThan(waiting.x + waiting.width);
     expect(mark.x - (waiting.x + waiting.width)).toBeLessThan(20);
-    expect(foot.x + foot.width - (mark.x + mark.width)).toBeLessThan(40);
-    // A word in passing stands just before what waits, which stays put.
-    await page.keyboard.press("ControlOrMeta+=");
-    await expect(page.getByTestId("flash-readout")).not.toHaveText("");
-    const word = (await page.getByTestId("flash-readout").boundingBox())!;
-    expect(word.x + word.width).toBeLessThanOrEqual(waiting.x);
-    expect(waiting.x - (word.x + word.width)).toBeLessThan(20);
-    expect((await page.getByTestId("waiting-readout").boundingBox())!.x).toBe(waiting.x);
-    // Without accounts named the figures stand alone.
-    await expect(page.getByTestId("account-readout")).toHaveCount(0);
-    await expect(page.getByTestId("limit-figure")).toHaveCount(3);
+    // Drawn again, the pane tells it and the bar does not.
+    await page.keyboard.press("ControlOrMeta+b");
+    await expect(page.getByTestId("unfold-sessions")).toHaveCount(0);
+    await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
   });
 
   for (const appearance of ["light", "dark"])
@@ -419,6 +447,7 @@ test.describe("a narrow window", () => {
     await expect(page.getByTestId("session-row")).toHaveCount(2);
     await sessionRowOf(page, 1).click();
     await agent(page, `f.turn("int-2", "Done."); f.configure("${H}", { effort: "high" });`);
+    await page.keyboard.press("ControlOrMeta+b");
     await expect(page.getByTestId("waiting-readout")).toHaveText("1 waiting for you");
     await report(page, [
       { kind: "session", percent: 38, resetsAt: 3 * HOUR },

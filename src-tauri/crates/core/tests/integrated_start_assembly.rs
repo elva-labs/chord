@@ -65,6 +65,8 @@ struct Bench {
     starts: usize,
     /// The figure the next start is given to wrap up at.
     wrap_up_at: Option<u64>,
+    /// The harness's own agent the next start runs as.
+    harness_agent: Option<String>,
 }
 
 impl Bench {
@@ -72,7 +74,7 @@ impl Bench {
         let home = Scratch::new("integrated-start-assembly");
         let bin = home.join("bin");
         std::fs::create_dir_all(bin.join("out")).unwrap();
-        for program in ["claude", "codex"] {
+        for program in ["claude", "codex", "agy"] {
             chord_core::executable::write(bin.join(program), STAND_IN).unwrap();
         }
         let folder = home.join("project");
@@ -91,6 +93,7 @@ impl Bench {
             core,
             starts: 0,
             wrap_up_at: None,
+            harness_agent: None,
         }
     }
 
@@ -148,6 +151,8 @@ impl Bench {
             self.wrap_up_at.take(),
             None,
             None,
+            self.harness_agent.take().as_deref(),
+            Default::default(),
         )?;
         self.starts += 1;
         Ok((started, self.recorded(self.starts)))
@@ -378,4 +383,45 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     let compaction = started.compaction.unwrap();
     assert_eq!(compaction.compact_at, None);
     assert!(!compaction.compacts_as_set);
+
+    // Antigravity CLI run as one of the user's own agents is started as
+    // `agy acp --agent <name>`, by the name the CLI reads, and as its
+    // default agent with no `--agent`. One a project's agent stands for is
+    // refused before anything is started.
+    let own = home.join(".gemini").join("config").join("agents");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(
+        own.join("reviewer.md"),
+        "---\nname: Reviewer\ndescription: Reviews.\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        own.join("tester.md"),
+        "---\nname: Tester\ndescription: Tests.\n---\n",
+    )
+    .unwrap();
+    let project_s = bench.folder.join(".agents").join("agents");
+    std::fs::create_dir_all(&project_s).unwrap();
+    std::fs::write(
+        project_s.join("tester.md"),
+        "---\nname: Tester\ndescription: Tests here.\n---\n",
+    )
+    .unwrap();
+    bench.harness_agent = Some("reviewer".into());
+    let (_, run) = bench
+        .start("antigravity", None, None, None, None, false, None, None)
+        .unwrap();
+    assert_eq!(run.args, ["acp", "--agent=Reviewer"]);
+    let (_, run) = bench
+        .start("antigravity", None, None, None, None, false, None, None)
+        .unwrap();
+    assert_eq!(run.args, ["acp"]);
+    let before = bench.starts;
+    bench.harness_agent = Some("Tester".into());
+    let refused = bench
+        .start("antigravity", None, None, None, None, false, None, None)
+        .err()
+        .unwrap();
+    assert!(refused.contains("an agent of the project's"), "{refused}");
+    assert_eq!(bench.starts, before);
 }

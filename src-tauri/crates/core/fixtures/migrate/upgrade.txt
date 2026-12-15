@@ -269,7 +269,7 @@ approval_mode = "approve"
 - `HOME/.codex-work/config.toml`: the tool server's table renamed, its tools' approvals as they were
 - `HOME/.codex/config.toml`: the orchestrator folder's trust moved to its new path
 - `HOME/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were
-- `HOME/.ssh/authorized_keys`: the pairings' lines run the renamed daemon
+- `HOME/.ssh/authorized_keys`: the keys that only ran Chord's daemon are removed
 - `HOME/dev/demo/.claude/settings.json`: the tool server's old name changed to the new where it stood, nothing else in the file touched
 - `HOME/dev/demo/.claude/settings.local.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
 - `HOME/dev/demo/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were

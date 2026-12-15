@@ -73,7 +73,7 @@ import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
 import { beganHere, heldBefore, startsFromHere, takenUpOf } from "$lib/teamSwitch.svelte";
 import { setAgentsOn, switches } from "$lib/switches.svelte";
-import { forgetAgentRow, keepLastAgent, lastAgent } from "$lib/sessionAgents.svelte";
+import { forgetAgentRow, keepLastAgent, lastAgent, resetSessionAgents, startAs } from "$lib/sessionAgents.svelte";
 import {
   agentNamed,
   byKey,
@@ -2332,6 +2332,212 @@ describe("an integrated session behind its row", () => {
     expect(fake.calls.map((call) => call.method)).toEqual(["start", "stop", "start"]);
   });
 
+  /** A core too old to tell that nothing is stored, as another machine's
+      may be: it finds every conversation and resumes it whole. */
+  function coreThatCannotTell(stored: Record<string, unknown> = {}) {
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.goingOn = async (options: { session: string }) =>
+      stored[options.session] ?? { context: null, idle: null, goesOn: false, briefing: null };
+  }
+  const startsOf = () => fake.calls.flatMap((call) => (call.method === "start" ? [call.options] : []));
+  const sendsOf = () => fake.calls.flatMap((call) => (call.method === "send" ? [call] : []));
+  /** A message's turn refused for want of a sign-in, as Claude Code does. */
+  function refusesTurn(handle: string) {
+    fake.startTurn(handle);
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    fake.emit(handle, { type: "text", block: "b-refused", parent: null, text: "Not logged in · Please run /login", done: true });
+    fake.endTurn(handle, "failed", "Not logged in", 0);
+  }
+
+  it.each(["claude-code", "codex", "antigravity"] as const)(
+    "starts a %s conversation never signed in afresh, whatever the core says, and puts its message back",
+    async (agent) => {
+      coreThatCannotTell();
+      const row = create(PROJECT, null, agent, null, null, null, null, undefined, "integrated");
+      await launch(row.key);
+      const key = row.key;
+      const id = byKey(key)!.id;
+      send(key, "Count the files");
+      refusesTurn(handleOf(key)!);
+      await startAgain(key);
+      expect(startsOf()).toHaveLength(2);
+      expect(startsOf()[1].session).toBeUndefined();
+      if (id !== null) expect(byKey(key)!.id).not.toBe(id);
+      expect(linkFor(key).draft).toBe("Count the files");
+      expect(sendsOf()).toHaveLength(1);
+      // Nothing of the refused run stands in the thread.
+      expect(conversationOf(key).entries).toEqual([]);
+      expect(conversationOf(key).order).toEqual([]);
+      expect(conversationOf(key).notLoggedIn).toBe(false);
+    },
+  );
+
+  it("starts afresh each time it is tried again, with every message back in the order sent", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    await startAgain(key);
+    send(key, "First");
+    refusesTurn(handleOf(key)!);
+    send(key, "Second");
+    refusesTurn(handleOf(key)!);
+    linkFor(key).draft = "Third";
+    await startAgain(key);
+    expect(startsOf().map((start) => start.session)).toEqual([undefined, undefined, undefined]);
+    expect(linkFor(key).draft).toBe("First\n\nSecond\n\nThird");
+  });
+
+  it("sends the first prompt and another session's message again once signed in", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started({ prompt: "Build the importer" });
+    refusesTurn(handle);
+    send(key, "And test it", [], "lead-token");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(sendsOf().map((call) => call.text)).toEqual(["Build the importer", "And test it", "Build the importer", "And test it"]);
+    expect(sendsOf().at(-1)!.id).toBe(handleOf(key));
+    expect(linkFor(key).draft).toBe("");
+  });
+
+  it("goes on where it was when signed out partway through", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id;
+    send(key, "Count the files");
+    fake.turn(handle, "There are 12.");
+    send(key, "And the folders");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(startsOf().at(-1)!.session).toBe(id);
+    expect(agentTexts(conversationOf(key))[0]).toBe("There are 12.");
+    expect(linkFor(key).draft).toBe("");
+  });
+
+  it("goes on where it was when the refused run ended while the window was away, as it may have been answered", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id;
+    send(key, "Count the files");
+    refusesTurn(handle);
+    endedAway(key);
+    await resume(key);
+    expect(startsOf()).toHaveLength(2);
+    expect(startsOf()[1].session).toBe(id);
+    expect(linkFor(key).draft).toBe("");
+    expect(sendsOf()).toHaveLength(1);
+  });
+
+  it("goes back to the conversation it went on from where the fresh run was never signed in", async () => {
+    const briefing = `${GOING_ON_HEAD}\nBRIEFING\n${GOING_ON_END}`;
+    const COLD = { context: 400_000, idle: 7_200, goesOn: true, briefing };
+    coreThatCannotTell({ "old-conversation": COLD });
+    const { key, handle } = await started({ resumedFrom: "old-conversation" });
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(wentOn(key)).toMatchObject({ from: "old-conversation" });
+    expect(linkFor(key).draft).toBe("Go on");
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+  });
+
+  /** Antigravity CLI turning a run down as it opens: it says so and ends,
+      and is never ready. */
+  function refusesOpening(handle: string) {
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Antigravity CLI is not signed in." });
+    fake.end(handle, false);
+  }
+
+  it("goes on from the conversation before it where Antigravity CLI is refused as it opens", async () => {
+    const briefing = `${GOING_ON_HEAD}\nBRIEFING\n${GOING_ON_END}`;
+    coreThatCannotTell({ "old-conversation": { context: 400_000, idle: 7_200, goesOn: true, briefing } });
+    fake.holdReady = true;
+    const row = create(PROJECT, "old-conversation", "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    const key = row.key;
+    expect(startsOf()[0].session).toBeUndefined();
+    send(key, "Go on");
+    refusesOpening(handleOf(key)!);
+    expect(byKey(key)!.id).toBe("old-conversation");
+    for (let tries = 0; tries < 2; tries += 1) {
+      await startAgain(key);
+      expect(wentOn(key)).toMatchObject({ from: "old-conversation", briefing });
+      expect(linkFor(key).draft).toBe("Go on");
+      refusesOpening(handleOf(key)!);
+    }
+    fake.holdReady = false;
+    await startAgain(key);
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+    expect(lineage()[byKey(key)!.id!]).toBe("old-conversation");
+  });
+
+  it("resumes the conversation before it whole where Antigravity CLI is refused as it opens it", async () => {
+    coreThatCannotTell();
+    fake.holdReady = true;
+    const row = create(PROJECT, "old-conversation", "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    refusesOpening(handleOf(row.key)!);
+    await startAgain(row.key);
+    expect(startsOf().map((start) => start.session)).toEqual(["old-conversation", "old-conversation"]);
+  });
+
+  it("puts back what was sent to a new Antigravity CLI session refused as it opens", async () => {
+    coreThatCannotTell();
+    fake.holdReady = true;
+    const row = create(PROJECT, null, "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    send(row.key, "Count the files");
+    refusesOpening(handleOf(row.key)!);
+    expect(byKey(row.key)!.id).toBeNull();
+    await startAgain(row.key);
+    expect(startsOf()[1].session).toBeUndefined();
+    expect(linkFor(row.key).draft).toBe("Count the files");
+    expect(conversationOf(row.key).order).toEqual([]);
+  });
+
+  it("sends a first prompt and another session's message again where Antigravity CLI was refused as it opened", async () => {
+    coreThatCannotTell();
+    fake.holdReady = true;
+    const row = create(PROJECT, null, "antigravity", null, "Build the importer", null, null, undefined, "integrated");
+    await launch(row.key);
+    send(row.key, "And test it", [], "lead-token");
+    refusesOpening(handleOf(row.key)!);
+    fake.holdReady = false;
+    await startAgain(row.key);
+    expect(sendsOf().slice(2)).toMatchObject([
+      { id: handleOf(row.key), text: "Build the importer" },
+      { id: handleOf(row.key), text: "And test it" },
+    ]);
+    expect(linkFor(row.key).draft).toBe("");
+  });
+
+  it.each([
+    "claude ended with code 1: No conversation found with session ID: old-conversation",
+    "Codex could not resume the thread old-conversation: Model provider `corp` not found",
+    "Antigravity CLI does not have this conversation: Resource not found",
+  ])("resumes a conversation again whatever its agent said of it, where the core cannot tell: %s", async (said) => {
+    coreThatCannotTell();
+    const { key, handle } = await started({ resumedFrom: "old-conversation" });
+    fake.emit(handle, { type: "error", kind: "agent", message: said });
+    fake.end(handle, false);
+    await resume(key);
+    expect(startsOf().map((start) => start.session)).toEqual(["old-conversation", "old-conversation"]);
+    expect(wentOn(key)).toBeNull();
+  });
+
+  it("asks after a conversation never answered as after any, opened from the past sessions", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id!;
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(startsOf()[1].session).toBeUndefined();
+    await started({ resumedFrom: id });
+    expect(startsOf()[2].session).toBe(id);
+  });
+
   it("fails with the core's reason when the start fails otherwise", async () => {
     const session = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
     (window as unknown as { __CHORD_CORE__: { integratedStart: () => Promise<never> } }).__CHORD_CORE__.integratedStart =
@@ -2362,11 +2568,11 @@ describe("the account's limits", () => {
   });
 
   it("are kept apart for a session on another machine", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const session = create(remote, null, "claude-code", null, null, null, "Work", undefined, "integrated");
     await launch(session.key);
     fake.limits(handleOf(session.key)!, [{ kind: "weekly", percent: 70 }]);
-    expect(limitsOf("ada@build", "claude-code", "Work")?.windows[0].kind).toBe("weekly");
+    expect(limitsOf("chord://build", "claude-code", "Work")?.windows[0].kind).toBe("weekly");
     expect(limitsOf(null, "claude-code", "Work")).toBeNull();
   });
 
@@ -2390,7 +2596,7 @@ describe("what a resumed session said before", () => {
     const { session, handle } = await started({ resumedFrom: "old-conversation" });
     expect(fake.calls[0]).toEqual({
       method: "history",
-      options: { agent: "claude-code", project: PROJECT, session: "old-conversation" },
+      options: { agent: "claude-code", project: PROJECT, session: "old-conversation", imagesApart: true },
     });
     const conversation = conversationOf(session.key);
     await vi.waitFor(() => expect(conversation.earlier).toBe("read"));
@@ -2404,6 +2610,31 @@ describe("what a resumed session said before", () => {
     fake.turn(handle, "Four of them.");
     expect(agentTexts(conversation)).toEqual(["There are 12.", "Four of them."]);
     expect(conversation.entries.findIndex((entry) => entry.key === line.after)).toBe(1);
+  });
+
+  it("goes on in the order sent when a message carries an earlier image that is read first", async () => {
+    const { session, handle } = await started();
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    let answer: (found: IntegratedImage[]) => void = () => {};
+    seam.historyImages = () => new Promise<IntegratedImage[]>((resolve) => (answer = resolve));
+    const earlier: IntegratedImage = {
+      mediaType: "image/png",
+      data: "",
+      ref: "u-0/0",
+      from: { agent: "claude-code", project: PROJECT, session: "old-conversation" },
+    };
+    send(session.key, "This again", [earlier]);
+    send(session.key, "And this");
+    await settled();
+    const sent = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string; images: IntegratedImage[] }[];
+    expect(sent()).toEqual([]);
+    answer([{ mediaType: "image/png", data: "aW1hZ2U=" }]);
+    await vi.waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent().map((call) => [call.id, call.text, call.images])).toEqual([
+      [handle, "This again", [{ mediaType: "image/png", data: "aW1hZ2U=" }]],
+      [handle, "And this", []],
+    ]);
+    delete seam.historyImages;
   });
 
   it("of an orchestrator, is drawn above as for any session, and the orchestrator is told its workflow afresh", async () => {
@@ -2529,7 +2760,7 @@ describe("what a resumed session said before", () => {
     adoptWorkflows({ list: [defaultWorkflow()], default: null, overrides: {} });
     await launching;
     await vi.waitFor(() => expect(conversation.earlier).toBe("read"));
-    const read = { agent: "claude-code", project: PROJECT, cwd: "/home/ada/dev/demo/.claude/worktrees/fix", session: "old-conversation", configDir: "~/.claude-work" };
+    const read = { agent: "claude-code", project: PROJECT, cwd: "/home/ada/dev/demo/.claude/worktrees/fix", session: "old-conversation", configDir: "~/.claude-work", imagesApart: true };
     expect(fake.calls.find((call) => call.method === "history")).toEqual({ method: "history", options: read });
     expect(fake.calls.find((call) => call.method === "start")).toMatchObject({
       options: { session: "old-conversation", cwd: read.cwd, configDir: read.configDir },
@@ -2696,10 +2927,10 @@ describe("the model a session runs on", () => {
   });
 
   it("keeps the models a Codex session on another machine lists under that machine", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const session = create(remote, null, "codex", null, null, null, null, undefined, "integrated");
     await launch(session.key);
-    expect(catalogOf("codex", "ada@build", null)?.length).toBeGreaterThan(0);
+    expect(catalogOf("codex", "chord://build", null)?.length).toBeGreaterThan(0);
     expect(catalogOf("codex", null, null)).toBeNull();
   });
 
@@ -2954,7 +3185,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     seam.integratedSnapshot = async () => {
       throw "Reconnecting to lab.";
     };
-    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    const row = reopened("chord://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
     expect(await reattach(row.key, before.handle)).toBe("failed");
     expect(handleOf(row.key)).toBeNull();
     expect(keptHandle(row.key)).toBe(before.handle);
@@ -2966,7 +3197,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     expect(keptHandle(row.key)).toBe(before.handle);
     // The machine is back: the session it ran all along is the row's.
     seam.integratedSnapshot = snapshot;
-    retakeConversations("lab");
+    retakeConversations("chord://lab");
     await vi.waitFor(() => expect(handleOf(row.key)).toBe(before.handle));
     expect(byKey(row.key)!.status).toBe("running");
     expect(keptHandle(row.key)).toBeNull();
@@ -2982,7 +3213,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     seam.integratedSnapshot = async () => {
       throw "Reconnecting to lab.";
     };
-    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    const row = reopened("chord://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
     expect(await reattach(row.key, "int-9")).toBe("failed");
     seam.integratedSnapshot = snapshot;
     const startsBefore = fake.calls.filter((call) => call.method === "start").length;
@@ -5282,18 +5513,18 @@ describe("a started Claude Code conversation whose context reached its figure", 
   });
 
   it("tells a run on another machine the figure itself until that machine's core says what a run was told", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const starter = create(PROJECT, "conversation-0", "claude-code", null, null, null, null, undefined, "terminal");
     startedTerminal(starter.key, "pty-7", "conversation-0");
     const row = create(remote, null, "claude-code", null, null, null, null, undefined, "integrated");
     conductor.startedBy[row.key] = byKey(starter.key)!.token;
-    expect(backstopsOn("ada@build")).toBe(false);
+    expect(backstopsOn("chord://build")).toBe(false);
     expect(compactsAt(byKey(row.key)!)).toBe(300_000);
     await launch(row.key);
     expect(starts().at(-1)!.options.compactAt).toBe(300_000);
     expect(starts().at(-1)!.options.wrapUpAt).toBeUndefined();
     // Its core said, so the next start there is told the figure above.
-    expect(backstopsOn("ada@build")).toBe(true);
+    expect(backstopsOn("chord://build")).toBe(true);
     expect(compactsAt(byKey(row.key)!)).toBe(400_000);
     send(row.key, "first", [], "Starter");
     await settled();
@@ -5467,7 +5698,7 @@ describe("a team's lead", () => {
       await settled();
       await vi.waitFor(() => expect(byKey(key)!.model).toBe("opus"));
       const id = byKey(key)!.id!;
-      expect(ranOn(id, "claude-code")).toEqual({ model: "opus", effort: "low" });
+      expect(ranOn(id, "claude-code")).toEqual({ model: "opus", effort: "low", agentSettings: {} });
       fake.end(handleOf(key)!, true);
       close(key);
       await started({ resumedFrom: id });
@@ -5724,14 +5955,18 @@ describe("a team's lead", () => {
     const { id } = byKey(key)!;
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     core.runEnd = async () => true;
-    // The line is laid by its time among what was said, and one made in
+    // A line is laid by its time among what was said, and one made in
     // the same millisecond as the message before it would stand above it.
-    const said = Date.now();
-    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(said));
+    const nextMillisecond = async () => {
+      const said = Date.now();
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(said));
+    };
+    await nextMillisecond();
     await leadFromHere(key, "Quick fix");
     send(key, "Plan it");
     fake.turn(handleOf(key)!, "Planned.");
     await settled();
+    await nextMillisecond();
     await leadFromHere(key, null);
     expect(handle).not.toBe(handleOf(key));
     const before = conversationOf(key).entries.map((entry) => (entry.kind === "team" ? entry.text : entry.kind));
@@ -5895,5 +6130,153 @@ describe("the line a continued session is told", () => {
     expect(lineFor(token)).toBe("MOVED HERE");
     send(row.key, "again");
     expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nagain");
+  });
+});
+
+describe("an installed agent that runs as itself", () => {
+  // The fake gives each conversation the same id, by which a pick is kept.
+  beforeEach(() => resetSessionAgents());
+
+  const starts = () =>
+    fake.calls.filter((call) => call.method === "start") as unknown as { options: Record<string, unknown>; id: string }[];
+  const sends = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string }[];
+  const fixer = (harness: HarnessId) => ({
+    key: "antigravity:Fixer",
+    kind: "installed" as const,
+    title: "Fixer",
+    firstLine: "Fixes bugs.",
+    text: "Fixes bugs.\n\nYou fix them.",
+    model: null,
+    effort: null,
+    readsOnly: false,
+    harness,
+    runsAs: "Fixer",
+    ownModel: { harness, model: "gemini-4-neon" },
+  });
+
+  it("starts the run as the agent before anything is said, and tells it nothing", async () => {
+    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    expect(starts()[0].options.harnessAgent).toBeUndefined();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await vi.waitFor(() => expect(starts()).toHaveLength(2));
+    expect(starts()[1].options.harnessAgent).toBe("Fixer");
+    await settled();
+    send(session.key, "The cache is stale");
+    await settled();
+    expect(sends().at(-1)).toMatchObject({ id: handleOf(session.key), text: "The cache is stale" });
+    expect(fake.calls.some((call) => call.method === "configure" && "model" in call.settings)).toBe(false);
+  });
+
+  it("starts a run partway through again as a resume as the agent, before the next message", async () => {
+    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    const handle = handleOf(session.key)!;
+    send(session.key, "first");
+    fake.turn(handle, "done");
+    await settled();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await settled();
+    expect(starts()).toHaveLength(1);
+    send(session.key, "next");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1].options).toMatchObject({ session: byKey(session.key)!.id, harnessAgent: "Fixer" });
+    expect(sends().at(-1)!.id).not.toBe(handle);
+    const notes = conversationOf(session.key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
+    expect(notes).toContain('Antigravity CLI started again on this conversation as its agent "Fixer".');
+    // Once started as it, the run is the agent's: no further start.
+    fake.turn(handleOf(session.key)!, "ok");
+    await settled();
+    send(session.key, "and again");
+    await settled();
+    expect(starts()).toHaveLength(2);
+  });
+
+  it("starts a terminal of its harness as the agent", async () => {
+    const row = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "terminal");
+    startAs(row.key, fixer("antigravity" as HarnessId), null);
+    await launchTerminal(row.key, 80, 24, () => {});
+    expect(pty.spawned.at(-1)).toMatchObject({ agent: "antigravity", harnessAgent: "Fixer" });
+    const plain = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "terminal");
+    await launchTerminal(plain.key, 80, 24, () => {});
+    expect((pty.spawned.at(-1) as { harnessAgent?: string }).harnessAgent).toBeUndefined();
+  });
+
+  it("is told to a session on another harness as any other agent is", async () => {
+    const { session } = await started();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await settled();
+    expect(starts()).toHaveLength(1);
+    send(session.key, "The cache is stale");
+    await settled();
+    expect(sends().at(-1)!.text).toMatch(/^From Chord, not the user: from this message on, work as the agent "Fixer"/);
+  });
+});
+
+describe("the agent's own settings a run starts on", () => {
+  const starts = () => fake.calls.flatMap((call) => (call.method === "start" ? [call.options] : []));
+  const SPEED = {
+    key: "speed",
+    name: "Speed",
+    value: "priority",
+    default: "default",
+    unchosen: "default",
+    chosen: "priority",
+    choices: [
+      { value: "default", name: "Standard", description: null },
+      { value: "priority", name: "Fast", description: null },
+    ],
+  };
+
+  it("takes those the conversation last ran with, taken up again", async () => {
+    const { key, handle } = await started();
+    expect(starts().at(-1)!.agentSettings).toBeUndefined();
+    fake.emit(handle, { type: "agentSettings", settings: [SPEED] });
+    await vi.waitFor(() => expect(conversationOf(key).agentSettings).toEqual([SPEED]));
+    const id = byKey(key)!.id!;
+    expect(ranOn(id, "claude-code")?.agentSettings).toEqual({ speed: "priority" });
+    fake.end(handle, true);
+    close(key);
+    await started({ resumedFrom: id });
+    expect(starts().at(-1)).toMatchObject({ session: id, agentSettings: { speed: "priority" } });
+  });
+
+  it("keeps a default chosen over an earlier value, and nothing the configuration sets", async () => {
+    const { key, handle } = await started();
+    const id = byKey(key)!.id!;
+    const { chosen: _, ...configured } = SPEED;
+    fake.emit(handle, { type: "agentSettings", settings: [{ ...configured, unchosen: "priority" }] });
+    await vi.waitFor(() => expect(conversationOf(key).agentSettings).toHaveLength(1));
+    expect(ranOn(id, "claude-code")?.agentSettings ?? {}).toEqual({});
+    const standard = { ...SPEED, value: "default", chosen: "default" };
+    fake.emit(handle, { type: "agentSettings", settings: [standard] });
+    await vi.waitFor(() => expect(conversationOf(key).agentSettings).toEqual([standard]));
+    fake.end(handle, true);
+    close(key);
+    await started({ resumedFrom: id });
+    expect(starts().at(-1)).toMatchObject({ session: id, agentSettings: { speed: "default" } });
+  });
+
+  it("takes none last chosen for a conversation gone on with that chose none", async () => {
+    adoptLastChosen({ "claude-code": { agentSettings: { speed: "priority" } } });
+    try {
+      await started({ resumedFrom: "never-kept" });
+      expect(starts().at(-1)!.agentSettings).toBeUndefined();
+    } finally {
+      resetLastChosen();
+    }
+  });
+
+  it("takes those last chosen for the agent on a new session, never on one given a prompt", async () => {
+    adoptLastChosen({ "claude-code": { agentSettings: { speed: "priority" } } });
+    try {
+      await started();
+      expect(starts().at(-1)!.agentSettings).toEqual({ speed: "priority" });
+      await started({ prompt: "Go." });
+      expect(starts().at(-1)!.agentSettings).toBeUndefined();
+    } finally {
+      resetLastChosen();
+    }
   });
 });

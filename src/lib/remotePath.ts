@@ -1,47 +1,40 @@
 /**
- * Where a path or a pty id points: a plain path is on this machine,
- * `ssh://user@host/path` on a machine reached over ssh, and
+ * Where a path or a pty id points: a plain path is on this machine, and
  * `chord://<machine id>/path` on one of the account's machines, reached
- * through the relay. A host is what comes before the path: `user@host`
- * for ssh, and the whole `chord://<machine id>` for the relay. Nothing
- * here reads a store, so any module may use it.
+ * through the relay. A host is the whole start its paths share,
+ * `chord://<machine id>`. Nothing here reads a store, so any module may
+ * use it.
+ *
+ * `ssh://user@name/path` is a project kept from when Chord reached
+ * machines over ssh. It is on another machine, so it is never taken for a
+ * path here, and nothing reaches it.
  */
-
-export const SCHEME = "ssh://";
 
 /** The start of a path on one of the account's machines. */
 export const CHORD = "chord://";
 
+/** The start of a path kept from when Chord reached machines over ssh. */
+export const SSH = "ssh://";
+
 export function isRemote(path: string): boolean {
-  return path.startsWith(SCHEME) || path.startsWith(CHORD);
+  return path.startsWith(CHORD) || path.startsWith(SSH);
 }
 
-/** Whether a host is one of the account's machines, reached through the
-    relay, rather than one ssh reaches. */
-export function isRelayHost(host: string): boolean {
-  return host.startsWith(CHORD);
-}
-
-/** The start every path and pty id on a host shares. */
-export function rootOf(host: string): string {
-  return isRelayHost(host) ? host : `${SCHEME}${host}`;
+/** Whether a path or a host is kept from ssh, which nothing reaches. */
+export function isFromSsh(path: string): boolean {
+  return path.startsWith(SSH);
 }
 
 /** The host a path or a pty id is on, or null for one here. */
 export function hostOf(path: string): string | null {
-  const scheme = path.startsWith(SCHEME) ? SCHEME : path.startsWith(CHORD) ? CHORD : null;
-  if (scheme === null) return null;
-  const rest = path.slice(scheme.length);
-  const end = rest.search(/[/#]/);
-  const host = end === -1 ? rest : rest.slice(0, end);
-  return scheme === CHORD ? `${CHORD}${host}` : host;
+  return /^(?:chord|ssh):\/\/[^/#]*/.exec(path)?.[0] ?? null;
 }
 
 /** The path on the machine, without the host. */
 export function pathOn(path: string): string {
   const host = hostOf(path);
   if (host === null) return path;
-  const rest = path.slice(rootOf(host).length);
+  const rest = path.slice(host.length);
   return rest.startsWith("/") ? rest : "/";
 }
 
@@ -52,6 +45,5 @@ export function parentOf(path: string): string | null {
   const on = pathOn(path).replace(/\/+$/, "");
   if (on === "") return null;
   const cut = on.lastIndexOf("/");
-  return `${rootOf(host)}${cut <= 0 ? "/" : on.slice(0, cut)}`;
+  return `${host}${cut <= 0 ? "/" : on.slice(0, cut)}`;
 }
-

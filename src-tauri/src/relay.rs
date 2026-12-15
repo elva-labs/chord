@@ -391,12 +391,9 @@ impl Relay {
         Ok(relay_host(&machine))
     }
 
-    /// The machine's name as it was last listed, or a stand-in.
-    pub fn name(&self, machine: &str) -> String {
-        lock(&self.names)
-            .get(machine)
-            .cloned()
-            .unwrap_or_else(|| "The machine".to_string())
+    /// The machine's name as it was last listed, where it has been.
+    pub fn name(&self, machine: &str) -> Option<String> {
+        lock(&self.names).get(machine).cloned()
     }
 }
 

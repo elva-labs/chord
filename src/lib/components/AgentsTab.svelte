@@ -564,7 +564,17 @@
         <div class="ro" data-testid="agent-text">{workings(reading)}</div>
       </div>
     {/if}
-    <p class="runs" data-testid="agent-facts">{@render facts(reading)}</p>
+    {#if reading.runsAs !== undefined}
+      <p class="runs" data-testid="agent-facts">
+        {#each agentFacts(reading) as fact, at (fact)}{#if at > 0}&ensp;·&ensp;{/if}{fact}{/each}
+      </p>
+      <p class="note" data-testid="agent-runs-as-itself">
+        A session started as it runs it with its own tools, servers, agents and model, and is told none of this
+        page.
+      </p>
+    {:else}
+      <p class="runs" data-testid="agent-facts">{@render facts(reading)}</p>
+    {/if}
     <p class="whence note" data-testid="agent-whence">
       Read from <code>{reading.path}</code>; it is changed where it is kept.
     </p>
@@ -803,7 +813,6 @@
     min-height: 196px;
     padding: 8px 10px;
     font-size: 12.5px;
-    line-height: 1.6;
     resize: vertical;
   }
 

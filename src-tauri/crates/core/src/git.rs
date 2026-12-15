@@ -1271,6 +1271,19 @@ pub fn head(dir: &Path) -> Option<String> {
         .filter(|hash| !hash.is_empty())
 }
 
+/// Whether a commit after `base` up to the folder's HEAD, or any commit
+/// to its HEAD where there is no base, was committed before the Unix time
+/// `at`, by the date it carries.
+pub fn committed_before(dir: &Path, base: Option<&str>, at: i64) -> bool {
+    let range = base.map_or_else(|| "HEAD".to_string(), |base| format!("{base}..HEAD"));
+    run(dir, &["log", "--format=%ct", &range, "--"]).is_ok_and(|dates| {
+        dates
+            .lines()
+            .filter_map(|date| date.trim().parse::<i64>().ok())
+            .any(|date| date < at)
+    })
+}
+
 /// The newest commit both commits come from, as the folder's repository
 /// knows them; none when either is not in it or they share no history.
 pub fn merge_base(dir: &Path, one: &str, other: &str) -> Option<String> {
@@ -2091,6 +2104,69 @@ pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
     .unwrap_or(false)
 }
 
+/// The tree `tree` with each file it changed since the commit `base` set
+/// back to what `base` has where its contents and mode are already those
+/// on the default branch of the remote the folder follows, as a fetch, a
+/// pull or a clone last set it, where [`fetched_tip`] says it was not
+/// moved by hand, so a change measured to it leaves those files out. A
+/// file taken away counts as already there where that branch has none.
+/// That branch counts only where it is `start`, the commit the folder's
+/// work began at, or comes after it, so a file put back to what it was
+/// before the work began is never left out. The tree as given where there
+/// is no such branch, no base or start, or any of them cannot be read.
+pub fn without_landed(
+    dir: &Path,
+    base: Option<&str>,
+    start: Option<&str>,
+    tree: &str,
+) -> Result<String, String> {
+    let landed = (|| -> Option<String> {
+        let repo = open(dir).ok()?;
+        let start = git2::Oid::from_str(start?).ok()?;
+        let tip = fetched_tip(&repo)?;
+        if !from_start(&repo, tip, start) {
+            return None;
+        }
+        let on_main = repo.find_commit(tip).ok()?.tree().ok()?;
+        let base = repo
+            .find_commit(git2::Oid::from_str(base?).ok()?)
+            .ok()?
+            .tree()
+            .ok()?;
+        let now = repo.find_tree(git2::Oid::from_str(tree).ok()?).ok()?;
+        let diff = repo.diff_tree_to_tree(Some(&base), Some(&now), None).ok()?;
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        let mut any = false;
+        for delta in diff.deltas() {
+            let (old, new) = (delta.old_file(), delta.new_file());
+            let path = new.path().or(old.path())?;
+            let there = on_main.get_path(path).ok();
+            let landed = match there {
+                None => !new.exists(),
+                Some(entry) => {
+                    new.exists()
+                        && entry.id() == new.id()
+                        && entry.filemode() == i32::from(new.mode())
+                }
+            };
+            if !landed {
+                continue;
+            }
+            if old.exists() {
+                update.upsert(path, old.id(), old.mode());
+            } else {
+                update.remove(path);
+            }
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        Some(update.create_updated(&repo, &now).ok()?.to_string())
+    })();
+    Ok(landed.unwrap_or_else(|| tree.to_string()))
+}
+
 /// The git directory of the folder's repository that all of its
 /// worktrees share, where its branches are, as an absolute path; none for
 /// a folder that is not in a repository.
@@ -2251,6 +2327,12 @@ fn merged_into_head(project: &Path, reference: &str) -> bool {
         .is_ok()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many worktrees this thread has read the status of.
+    static TREES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A worktree as git lists it: its path, the commit it has checked out and
 /// the branch it is on.
 type Listed = (PathBuf, Option<String>, Option<String>);
@@ -2304,15 +2386,24 @@ pub fn worktree_paths(project: &Path) -> Result<Vec<PathBuf>, String> {
 /// about whose path is under `.claude/worktrees`, with enough about each
 /// to say whether it can go. A worktree the user made elsewhere is theirs
 /// and is not listed.
-pub fn worktrees(project: &Path) -> Result<Vec<Worktree>, String> {
+///
+/// With `names`, only the ones of those names, which is all that is read:
+/// what is in a worktree takes a status of all of it.
+pub fn worktrees(project: &Path, names: Option<&[String]>) -> Result<Vec<Worktree>, String> {
+    if names.is_some_and(<[String]>::is_empty) {
+        return Ok(Vec::new());
+    }
     let mut trees: Vec<Worktree> = Vec::new();
     for (path, head, reference) in made_worktrees(project)? {
         let Some(name) = path
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
+            .filter(|name| names.is_none_or(|names| names.contains(name)))
         else {
             continue;
         };
+        #[cfg(test)]
+        TREES_READ.with(|read| read.set(read.get() + 1));
         // What the tree holds is its branch, or the commit it has checked
         // out when it is on no branch.
         let reference = reference.or(head).unwrap_or_default();
@@ -2346,9 +2437,8 @@ pub fn worktree_remove(project: &Path, name: &str) -> Result<(), String> {
             "{name:?} is not a name for a worktree: letters, digits, dashes and underscores"
         ));
     }
-    let tree = worktrees(project)?
-        .into_iter()
-        .find(|tree| tree.name == name)
+    let tree = worktrees(project, Some(&[name.to_string()]))?
+        .pop()
         .ok_or_else(|| format!("{name} is not a worktree of this project"))?;
     if tree.dirty {
         return Err(format!("{name} has uncommitted work"));
@@ -3415,7 +3505,7 @@ mod tests {
             ],
         );
 
-        let trees = worktrees(&dir).unwrap();
+        let trees = worktrees(&dir, None).unwrap();
         assert_eq!(trees.len(), 1, "{trees:?}");
         assert_eq!(trees[0].name, "review");
         assert_eq!(trees[0].branch, "review");
@@ -3429,6 +3519,31 @@ mod tests {
     }
 
     #[test]
+    fn reads_only_the_worktrees_asked_for() {
+        let dir = repo("worktree-named");
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        for name in ["one", "two", "three"] {
+            worktree_add(&dir, name).unwrap();
+        }
+        let read = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            let before = TREES_READ.get();
+            let trees = worktrees(&dir, Some(&names)).unwrap();
+            let found: Vec<String> = trees.into_iter().map(|tree| tree.name).collect();
+            (found, TREES_READ.get() - before)
+        };
+        assert_eq!(read(&["two"]), (vec!["two".to_string()], 1));
+        assert_eq!(read(&["gone"]), (vec![], 0));
+        assert_eq!(read(&[]), (vec![], 0));
+
+        let before = TREES_READ.get();
+        worktree_remove(&dir, "three").unwrap();
+        assert_eq!(TREES_READ.get() - before, 1, "a removal reads its own");
+        assert_eq!(worktrees(&dir, None).unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_worktree_with_commits_of_its_own_stays_until_they_are_merged() {
         let dir = repo("worktree-unmerged");
         write(&dir, "a.txt", "one\n");
@@ -3437,7 +3552,7 @@ mod tests {
         write(&path, "b.txt", "two\n");
         commit(&path);
 
-        let trees = worktrees(&dir).unwrap();
+        let trees = worktrees(&dir, None).unwrap();
         assert!(!trees[0].merged);
         assert!(!trees[0].dirty);
         let refused = worktree_remove(&dir, "work").unwrap_err();
@@ -3448,10 +3563,10 @@ mod tests {
         assert!(path.exists());
 
         git(&dir, &["merge", "-q", "--no-edit", "work"]);
-        assert!(worktrees(&dir).unwrap()[0].merged);
+        assert!(worktrees(&dir, None).unwrap()[0].merged);
         worktree_remove(&dir, "work").unwrap();
         assert!(!path.exists(), "the tree is gone");
-        assert!(worktrees(&dir).unwrap().is_empty());
+        assert!(worktrees(&dir, None).unwrap().is_empty());
         let branches = git(&dir, &["branch", "--list", "work"]);
         assert!(branches.is_empty(), "the branch is gone too: {branches}");
     }
@@ -3464,7 +3579,7 @@ mod tests {
         let path = PathBuf::from(worktree_add(&dir, "busy").unwrap());
         write(&path, "a.txt", "changed\n");
 
-        let trees = worktrees(&dir).unwrap();
+        let trees = worktrees(&dir, None).unwrap();
         assert!(trees[0].dirty);
         assert!(trees[0].merged, "it has committed nothing");
         let refused = worktree_remove(&dir, "busy").unwrap_err();
@@ -3491,7 +3606,7 @@ mod tests {
             missing.contains("is not a worktree of this project"),
             "{missing}"
         );
-        assert_eq!(worktrees(&dir).unwrap().len(), 1);
+        assert_eq!(worktrees(&dir, None).unwrap().len(), 1);
     }
 
     #[test]
