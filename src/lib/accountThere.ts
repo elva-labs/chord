@@ -15,27 +15,41 @@ import { hostOf, machineName } from "$lib/remote.svelte";
  *
  * A start that names no account of its own, and would run under one the
  * machine lacks, runs under the project's account where the machine has
- * it, else under Default. A start that names the account is refused, with
- * a line naming the account and the ones the machine has. Where the machine
- * cannot be asked, as one running an older Chord, the start goes on under
- * the account it was given.
+ * it, else under Default, and says so in a line. A start that names the
+ * account is refused, with a line saying its folder is not on the machine
+ * and naming the accounts the machine has. Where the machine cannot be
+ * asked, as one running an older Chord, the start goes on under the
+ * account it was given.
  */
 
-/** The account to start under, null for Default, or why the start is
-    refused. */
-export type There = { account: string | null } | { refusal: string };
+/** The account to start under, null for Default, with the line saying why
+    where it is not the one given; or why the start is refused. */
+export type There = { account: string | null; instead?: string } | { refusal: string };
 
-/** Where a start that names an account the machine lacks is refused. */
-export function missingLine(account: string, machine: string, agent: HarnessId, here: string[]): string {
+/** The account's folder for the harness is not on the machine. */
+function notThere(account: string, machine: string, agent: HarnessId): string {
   const dir = dirFor(account, agent);
-  const own = `${OWN_LABEL} for the harnesses' own login`;
+  return `The account ${account} has no folder for ${harnessLabel(agent)} on ${machine}: ${dir ?? "its folder"} is not there.`;
+}
+
+/** Why a start that names an account whose folder is not on the machine
+    is refused, with the accounts the machine has. */
+export function missingLine(account: string, machine: string, agent: HarnessId, here: string[]): string {
+  const own = `${OWN_LABEL} for ${harnessLabel(agent)}'s own login`;
   const others = here.filter((name) => name !== account);
   return (
-    `There is no account called ${account} on ${machine} for ${harnessLabel(agent)}: ${dir ?? "its directory"} is not there. ` +
+    `${notThere(account, machine, agent)} ` +
     (others.length === 0
       ? `The only account there is ${own}.`
       : `The accounts there are ${others.join(", ")}, and ${own}.`)
   );
+}
+
+/** What a start that gave way to another account says of it. */
+export function insteadLine(account: string, used: string | null, project: string, machine: string, agent: HarnessId): string {
+  const under =
+    used === null ? OWN_LABEL : used === accountOf(project) ? `the project's account, ${used}` : used;
+  return `Started under ${under}. ${notThere(account, machine, agent)}`;
 }
 
 /** Whether the machine `project` is on is asked about the account: a
@@ -65,7 +79,9 @@ export async function accountThere(
     return { account };
   }
   if (here.includes(account)) return { account };
-  if (named) return { refusal: missingLine(account, machineName(host), agent, here) };
+  const machine = machineName(host);
+  if (named) return { refusal: missingLine(account, machine, agent, here) };
   const own = accountOf(project);
-  return { account: own !== null && here.includes(own) ? own : null };
+  const used = own !== null && here.includes(own) ? own : null;
+  return { account: used, instead: insteadLine(account, used, project, machine, agent) };
 }

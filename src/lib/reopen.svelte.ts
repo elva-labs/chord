@@ -100,6 +100,10 @@ interface Open {
   account?: string | null;
   /** The Codex profile it ran under, by name. None for no profile. */
   profile?: string;
+  /** Its start named its account, so another machine without the
+      account's folder refuses it. A record from before says nothing,
+      which reads as not. */
+  named?: boolean;
   /** How it ran. A record from before there were integrated sessions has
       none, which reads as a terminal. */
   kind?: "terminal" | "integrated";
@@ -273,6 +277,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     runsOn,
     account,
     profile,
+    named,
     kind,
     handle,
     spoken,
@@ -296,6 +301,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (runsOn === undefined || typeof runsOn === "string") &&
     (account === undefined || account === null || typeof account === "string") &&
     (profile === undefined || (typeof profile === "string" && isProfileName(profile))) &&
+    (named === undefined || typeof named === "boolean") &&
     (kind === undefined || kind === "terminal" || kind === "integrated") &&
     (handle === undefined || handle === null || typeof handle === "string") &&
     (spoken === undefined || typeof spoken === "boolean") &&
@@ -541,6 +547,7 @@ export function reopen(
     row.runsOn = entry.runsOn ?? null;
     row.activeAt = entry.active ?? null;
     row.profile = entry.profile ?? null;
+    row.accountNamed = entry.named === true;
     if (entry.over === true) cameBackOver(row.key);
     if (entry.moves !== undefined) recordMove(row.key, entry.moves);
     if (entry.plugin !== undefined) pluginStarted(row.key, entry.plugin);
@@ -643,6 +650,7 @@ export function reopen(
             ...(session.runsOn !== null ? { runsOn: session.runsOn } : {}),
             account: session.account,
             ...(session.profile !== null ? { profile: session.profile } : {}),
+            ...(session.accountNamed ? { named: true } : {}),
             kind: session.kind,
             ...(session.ownWay ? { own: true } : {}),
             ...(session.madeTree ? { made: true } : {}),

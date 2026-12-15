@@ -85,6 +85,7 @@ import {
   byKey,
   byToken,
   close,
+  accountSettled,
   create,
   disown,
   drafting,
@@ -2987,7 +2988,8 @@ async function startFitted(
   if (!capsOf(agent).heard) return refused(unheardReason(agent));
   const under = underFor(request, project, agent, wanted);
   // On another machine the account is one that machine has.
-  const there = asksThere(project, agent, under.account)
+  const askedThere = asksThere(project, agent, under.account);
+  const there = askedThere
     ? await accountThere(project, agent, under.account, wanted !== null)
     : { account: under.account };
   if ("refusal" in there) return refused(there.refusal);
@@ -3084,6 +3086,9 @@ async function startFitted(
     null,
   );
   session.madeTree = startIn !== null;
+  session.accountNamed = wanted !== null;
+  // The machine was asked about the account above, and is not again.
+  if (askedThere) accountSettled(session.key);
   session.profile = profileHandedOn(callingSession(request), agent, account, project);
   // The agent's effort is its own harness's, so it goes only with its model
   // or where it names none. An effort the start names goes before it.
