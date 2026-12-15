@@ -199,9 +199,14 @@ export function defaultModelOf(agent: HarnessId, account: string | null): string
     agent's own default. */
 export function modelToStart(agent: HarnessId, account: string | null): string | null {
   const model = chosenFor(agent).model ?? null;
-  if (model === null) return null;
+  return model !== null && modelOffered(agent, account, model) ? model : null;
+}
+
+/** Whether the account offers the model for the agent, as far as its
+    sessions have said: one never heard of is taken to. */
+export function modelOffered(agent: HarnessId, account: string | null, model: string): boolean {
   const offered = offers.get(offersKey(agent, account));
-  return offered === undefined || offered.includes(model) ? model : null;
+  return offered === undefined || offered.includes(model);
 }
 
 /** Test seam. */

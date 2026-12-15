@@ -37,7 +37,7 @@ import { browser } from "$lib/browser.svelte";
 import { layout } from "$lib/layout.svelte";
 import { accounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { capsOf, harnesses } from "$lib/harness.svelte";
-import { create, exact, reset, select, sessions, started } from "$lib/sessions.svelte";
+import { byKey, create, exact, reset, select, sessions, started, toldAtStart } from "$lib/sessions.svelte";
 import { activate, bringForward, onScreen, reset as resetWorkspace, startSession, workspace } from "$lib/workspace.svelte";
 import { projects, resetProjects } from "$lib/projects.svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
@@ -78,6 +78,7 @@ vi.mock("$lib/core", () => ({
       listed.asked.push({ agent, project, configDir });
       return capsOf(agent).hasProfiles ? listed.profiles : [];
     },
+    accountsHere: async () => [],
     pluginPalettePick: async (request: unknown) => {
       picks.made.push(request);
       if (picks.refuse !== null) throw picks.refuse;
@@ -1296,6 +1297,23 @@ describe("a new session", () => {
     beginNew(A);
     const [own] = stepItems("");
     expect(own.kind === "ready" && own.detail).toBe("Claude Code · Default");
+  });
+
+  it("names an account picked for another machine, and keeps it as the pick only once the start goes on", async () => {
+    const R = "chord://box/home/ada/dev/four";
+    workspace.open.push(repo(R));
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
+    beginNew(R);
+    choose("Change");
+    const outcome = choose("Work");
+    if (outcome.type === "close") outcome.then();
+    const row = sessions.all.find((session) => session.project === R)!;
+    expect(row).toMatchObject({ account: "Work", accountNamed: true });
+    expect(accounts.picked).toEqual({});
+    // The machine has no folder for Work, so the start is refused.
+    expect(await toldAtStart(row.key)).toBeNull();
+    expect(byKey(row.key)!.status).toBe("failed");
+    expect(accounts.picked).toEqual({});
   });
 
   it("does not take the defaults' line as a pick", () => {

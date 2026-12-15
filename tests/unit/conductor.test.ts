@@ -83,6 +83,8 @@ import {
   close,
   create,
   ended,
+  pickedForStart,
+  toldAtStart,
   exact,
   failed,
   forProject,
@@ -116,6 +118,7 @@ import {
   accounts,
   adoptAccounts,
   dirFor,
+  lastPicked,
   reset as resetAccounts,
 } from "$lib/accounts.svelte";
 import { register, resetScreens, type Screen } from "$lib/screens";
@@ -205,8 +208,19 @@ const allowedRounds: { lead: string; gate: number }[] = [];
 /** The past sessions each project's agents list. */
 let past: Record<string, { id: string; title: string; modified: number; size: number; cwd: null }[]> = {};
 
+/** The accounts the project's machine has, as the core answers for one
+    elsewhere; null for every account asked about. */
+let accountsHere: string[] | "unknown" | null = null;
+/** How many times a machine was asked for its accounts. */
+let accountsAsked = 0;
+
 vi.mock("$lib/core", () => ({
   core: () => ({
+    async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
+      accountsAsked++;
+      if (accountsHere === "unknown") throw new Error("unknown method: accounts_here");
+      return accountsHere ?? Object.keys(given);
+    },
     async conductAsking() {},
     async conductAnswer(
       id: string,
@@ -415,6 +429,8 @@ async function startAllowed(
   id: string,
 ) {
   const answering = handle(request);
+  // A start elsewhere asks that machine for its accounts before the user.
+  await settle();
   if (conductor.asking !== null) allow();
   await settle();
   const row = forProject(String(request.arguments.project)).at(-1)!;
@@ -453,6 +469,8 @@ beforeEach(() => {
   writeFails = null;
   standing = {};
   teamRun = null;
+  accountsHere = null;
+  accountsAsked = 0;
   allowedRounds.length = 0;
   past = {};
   calls = 0;
@@ -1130,6 +1148,7 @@ describe("the account a started session runs under", () => {
     from: Partial<ConductRequest> = { session: "caller-1" },
   ) {
     void handle(call("start", { project: A, prompt: "Fix it", ...args }, from));
+    await settle();
     expect(conductor.asking).not.toBeNull();
     const named = conductor.asking!.named;
     refuse();
@@ -1267,6 +1286,159 @@ describe("the account a started session runs under", () => {
       // answer say it.
       accounts.overrides[B] = "Home";
       expect(await question({ project: B, account: "default" })).toBe("Under the Default account, not the project's own.");
+    });
+  });
+
+  describe("an account the project's machine lacks", () => {
+    const MISSING_WORK =
+      "The account Work has no folder for Claude Code on another machine: ~/.claude-work is not there. The accounts there are Home, and Default for Claude Code's own login.";
+
+    beforeEach(() => {
+      workspace.open.push(repo(REMOTE), repo(`${REMOTE}-too`));
+    });
+
+    it("gives way to Default where the machine lacks the project's account too, and says so", async () => {
+      accounts.everywhere = "Work";
+      accountsHere = ["Home"];
+      caller(A, "Work");
+      const row = await start({ project: REMOTE });
+      expect(last().error).toBeNull();
+      expect(row.account).toBeNull();
+      expect(last().content).toContain(`in ${REMOTE}, under the Default account.`);
+    });
+
+    it("gives way to the project's account where the machine has it", async () => {
+      accounts.overrides[`${REMOTE}-too`] = "Home";
+      accountsHere = ["Home"];
+      caller(REMOTE, "Work");
+      const row = await start({ project: `${REMOTE}-too` });
+      expect(row.account).toBe("Home");
+      expect(last().content).toContain(`in ${REMOTE}-too, under the project's account, Home.`);
+    });
+
+    it("asks the machine once for a start", async () => {
+      accounts.everywhere = "Work";
+      accountsHere = ["Home"];
+      caller(A, "Work");
+      void handle(call("start", { project: REMOTE, prompt: "Fix it" }, { session: "caller-1" }));
+      await settle();
+      allow();
+      await settle();
+      const row = forProject(REMOTE).at(-1)!;
+      expect(row.account).toBeNull();
+      expect(await toldAtStart(row.key)).not.toBeNull();
+      expect(accountsAsked).toBe(1);
+    });
+
+    it("is refused where the start names it, with the accounts the machine has", async () => {
+      accountsHere = ["Home"];
+      caller(A, null);
+      await handle(call("start", { project: REMOTE, prompt: "Fix it", account: "Work" }, { session: "caller-1" }));
+      await settle();
+      expect(conductor.asking).toBeNull();
+      expect(last().error).toBe(MISSING_WORK);
+      expect(forProject(REMOTE)).toHaveLength(0);
+    });
+
+    it("is refused where the start names it on a machine with no accounts of its own", async () => {
+      accountsHere = [];
+      await handle(call("start", { project: REMOTE, prompt: "Fix it", account: "Home" }));
+      expect(last().error).toBe(
+        "The account Home has no folder for Claude Code on another machine: ~/.claude-home is not there. The only account there is Default for Claude Code's own login.",
+      );
+    });
+
+    it("starts under one it names that the machine has", async () => {
+      accountsHere = ["Home"];
+      const row = await start({ project: REMOTE, account: "Home" });
+      expect(last().error).toBeNull();
+      expect(row.account).toBe("Home");
+    });
+
+    it("goes on under the account given where the machine's answer does not read", async () => {
+      accountsHere = "not a list" as unknown as string[];
+      const row = await start({ project: REMOTE, account: "Work" });
+      expect(row.account).toBe("Work");
+    });
+
+    it("goes on under the account given where the machine runs a Chord that does not know the question", async () => {
+      accountsHere = "unknown";
+      const row = await start({ project: REMOTE, account: "Work" });
+      expect(last().error).toBeNull();
+      expect(row.account).toBe("Work");
+    });
+  });
+
+  describe("a new row on another machine as it starts", () => {
+    beforeEach(() => {
+      workspace.open.push(repo(REMOTE));
+      accountsHere = ["Home"];
+    });
+
+    it("gives way to an account the machine has where its start named none, and says so on the row", async () => {
+      accounts.overrides[REMOTE] = "Home";
+      const row = create(REMOTE, null, "claude-code", null, null, null, "Work");
+      expect(await toldAtStart(row.key)).not.toBeNull();
+      expect(byKey(row.key)!.account).toBe("Home");
+      expect(byKey(row.key)!.note).toBe(
+        "Started under the project's account, Home. The account Work has no folder for Claude Code on another machine: ~/.claude-work is not there.",
+      );
+      const other = create(REMOTE, null, "claude-code", null, null, null, "Work");
+      delete accounts.overrides[REMOTE];
+      expect(await toldAtStart(other.key)).not.toBeNull();
+      expect(byKey(other.key)!.account).toBeNull();
+      expect(byKey(other.key)!.note).toMatch(/^Started under Default\. /);
+    });
+
+    it("drops a model the account it gives way to does not offer", async () => {
+      heardOffers("claude-code", null, ["sonnet"]);
+      const row = create(REMOTE, null, "claude-code", null, null, "opus", "Work");
+      expect(await toldAtStart(row.key)).not.toBeNull();
+      expect(byKey(row.key)!.account).toBeNull();
+      expect(byKey(row.key)!.model).toBeNull();
+    });
+
+    it("drops a profile the account it gives way to does not have", async () => {
+      accountsHere = [];
+      const row = create(REMOTE, null, "codex", null, null, null, "Home");
+      row.profile = "fast";
+      expect(await toldAtStart(row.key)).not.toBeNull();
+      expect(byKey(row.key)!.account).toBeNull();
+      expect(byKey(row.key)!.profile).toBeNull();
+    });
+
+    it("fails, naming the accounts the machine has, where the user picked one it lacks, and keeps no pick", async () => {
+      const row = create(REMOTE, null, "claude-code", null, null, null, "Work");
+      pickedForStart(row.key);
+      expect(await toldAtStart(row.key)).toBeNull();
+      expect(byKey(row.key)!.status).toBe("failed");
+      expect(byKey(row.key)!.error).toBe(
+        "The account Work has no folder for Claude Code on another machine: ~/.claude-work is not there. The accounts there are Home, and Default for Claude Code's own login.",
+      );
+      expect(lastPicked(REMOTE)).toBeUndefined();
+    });
+
+    it("keeps the account the user picked as the project's pick once the start goes on", async () => {
+      const row = create(REMOTE, null, "claude-code", null, null, null, "Home");
+      pickedForStart(row.key);
+      expect(await toldAtStart(row.key)).not.toBeNull();
+      expect(lastPicked(REMOTE)).toBe("Home");
+    });
+
+    it("fails where its start named the account, though nothing in this run said so", async () => {
+      // As a row comes back after a restart, with what its record says.
+      const row = create(REMOTE, null, "claude-code", null, null, null, "Work");
+      row.accountNamed = true;
+      expect(await toldAtStart(row.key)).toBeNull();
+      expect(byKey(row.key)!.status).toBe("failed");
+    });
+
+    it("leaves a row on this machine as it is", async () => {
+      const row = create(A, null, "claude-code", null, null, null, "Work");
+      pickedForStart(row.key);
+      expect(await toldAtStart(row.key)).not.toBeNull();
+      expect(byKey(row.key)!.account).toBe("Work");
+      expect(accountsAsked).toBe(0);
     });
   });
 

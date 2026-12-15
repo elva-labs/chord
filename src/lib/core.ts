@@ -4241,6 +4241,10 @@ export interface Core {
   /** Models and profiles read on the project's machine for the harness. */
   harnessModels(agent: HarnessId, project: string, configDir?: string): Promise<HarnessModels>;
   harnessProfiles(agent: HarnessId, project: string, configDir?: string): Promise<NamedProfile[]>;
+  /** The accounts of those given, by name, that a session of the harness
+      can start under on the project's machine: each whose directory for
+      the harness is there, and each that names none for it. */
+  accountsHere(agent: HarnessId, project: string, accounts: Record<string, AccountDirs>): Promise<string[]>;
   /** The usage limits of an account, as its machine holds them or has just
       read them; null where there are none. */
   accountLimits(
@@ -5292,6 +5296,7 @@ const tauriCore: Core = {
     invoke<InstalledAgent[]>("installed_agents", { project, account }),
   harnessModels: (agent, project, configDir) => invoke<HarnessModels>("harness_models", { agent, project, configDir }),
   harnessProfiles: (agent, project, configDir) => invoke<NamedProfile[]>("harness_profiles", { agent, project, configDir }),
+  accountsHere: (agent, project, accounts) => invoke<string[]>("accounts_here", { agent, project, accounts }),
   accountLimits: (options) =>
     invoke<Extract<IntegratedEventBody, { type: "limits" }> | LimitsTold | null>("account_limits", { ...options }),
   refreshLimits: (options) => invoke<LimitsTold | null>("refresh_limits", { ...options }),
@@ -5989,6 +5994,9 @@ const detachedCore: Core = {
   },
   async harnessProfiles() {
     return [];
+  },
+  async accountsHere(_agent, _project, accounts) {
+    return Object.keys(accounts);
   },
   async accountLimits() {
     return null;

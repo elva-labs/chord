@@ -277,6 +277,17 @@ describe("keeping the record", () => {
     expect(record().open[1]).not.toHaveProperty("profile");
   });
 
+  it("keeps that a session's start named its account", () => {
+    stop = reopen();
+    const named = create(A, "one", "claude-code");
+    named.accountNamed = true;
+    started(named.key, "pty-1", "one");
+    started(create(A, "two", "claude-code").key, "pty-2", "two");
+    flushSync();
+    expect(record().open[0]).toMatchObject({ named: true });
+    expect(record().open[1]).not.toHaveProperty("named");
+  });
+
   it("brings a session that follows a workflow back on that workflow after a quit", async () => {
     // Agents and teams are offered in place of workflows while they are on.
     switches.agents = false;
@@ -544,6 +555,12 @@ describe("coming back", () => {
     await launch(said.key, 80, 24, () => {});
     expect(spawned.at(-1)?.session).toBe("one");
     expect(spawned.at(-1)?.model).toBeUndefined();
+  });
+
+  it("brings back that a session's start named its account", () => {
+    onRecord([{ ...entry(A, "one"), named: true }, entry(A, "two")], null);
+    stop = reopen();
+    expect(forProject(A).map((session) => session.accountNamed)).toEqual([true, false]);
   });
 
   it("starts a session again under the Codex profile it ran under, and drops an entry naming no profile's name", async () => {

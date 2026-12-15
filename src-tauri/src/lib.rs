@@ -949,6 +949,28 @@ async fn harness_profiles(
     .await
 }
 
+/// The accounts of those given that a session of the harness can start
+/// under on the machine the project is on.
+#[tauri::command]
+async fn accounts_here(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    agent: String,
+    project: String,
+    accounts: std::collections::BTreeMap<String, chord_core::account::Dirs>,
+) -> Result<Value, String> {
+    let for_remote = json!({ "agent": agent.clone(), "accounts": accounts.clone() });
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "accounts_here",
+        move |_| for_remote,
+        move |core, _| Ok(core.accounts_here(&agent, &accounts)),
+    )
+    .await
+}
+
 /// The agents installed for each harness, read on the machine the project
 /// is on, under the account whose directories are given.
 #[tauri::command]
@@ -4887,6 +4909,7 @@ pub fn run() {
             history_images,
             harness_models,
             harness_profiles,
+            accounts_here,
             account_limits,
             refresh_limits,
             integrated_rewind_points,

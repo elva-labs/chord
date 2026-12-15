@@ -459,6 +459,14 @@ struct HarnessProfilesParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct AccountsHereParams {
+    agent: String,
+    #[serde(default)]
+    accounts: std::collections::BTreeMap<String, Dirs>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct InstalledAgentsParams {
     project: PathBuf,
     #[serde(default)]
@@ -1415,6 +1423,10 @@ fn run(
             let p: HarnessProfilesParams = parse(params)?;
             value(core.harness_profiles(&p.agent, p.config_dir.as_deref()))
         }
+        "accounts_here" => {
+            let p: AccountsHereParams = parse(params)?;
+            value(core.accounts_here(&p.agent, &p.accounts))
+        }
         "installed_agents" => {
             let p: InstalledAgentsParams = parse(params)?;
             value(core.installed_agents(&p.project, &p.account))
@@ -2190,6 +2202,27 @@ mod tests {
         for method in ["codex_models", "antigravity_models", "codex_profiles"] {
             assert!(dispatch(&core, method, json!({}), no_output).is_err());
         }
+    }
+
+    #[test]
+    fn accounts_here_names_the_accounts_whose_directory_is_on_the_machine() {
+        let core = core();
+        let here = Scratch::new("protocol-accounts-here");
+        let answer = dispatch(
+            &core,
+            "accounts_here",
+            json!({
+                "agent": "claude-code",
+                "accounts": {
+                    "Work": { "claude-code": here.to_string_lossy() },
+                    "Away": { "claude-code": here.join("away").to_string_lossy() },
+                    "Codex": { "codex": "~/.codex-away" },
+                },
+            }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(answer, json!(["Codex", "Work"]));
     }
 
     #[test]
