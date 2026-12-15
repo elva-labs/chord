@@ -968,7 +968,7 @@ pub struct Started<'a> {
 pub struct SessionNews {
     /// The agent's id for the session.
     pub id: String,
-    /// What its row reads as, None to leave what was said before.
+    /// What its row reads as, None while nothing names it.
     #[serde(default)]
     pub name: Option<String>,
     /// The agent's id, as it is now, of the session that started this one,
@@ -1824,7 +1824,8 @@ impl Plugins {
     /// started it, by the ids both go by now. A running session whose name
     /// or starter that changes is told to the plugins again as started, and
     /// one that has ended again as ended. `branch` is the one its worktree
-    /// was made on, for an ended one. Answers the ptys the session runs on.
+    /// was made on, for an ended one. Answers the ptys the session runs on,
+    /// none for one that is not known here.
     pub fn session_told(
         &self,
         project: &str,
@@ -1948,7 +1949,8 @@ impl Plugins {
 
 /// The line plugins hear a session by, or None for a pty whose session is
 /// not known yet. The name is null while nothing names the session. The
-/// starter is there only for a session another started, and the branch only for a session in a worktree the app made for it.
+/// starter is there only for a session another started, and the branch only
+/// for a session in a worktree the app made for it.
 fn session_line(event: &str, pty: &Pty) -> Option<serde_json::Value> {
     let session = pty.session.as_deref()?;
     let mut line = serde_json::json!({
@@ -5201,7 +5203,7 @@ impl Inner {
                     continue;
                 }
                 on.push(pty_id.clone());
-                let renamed = name.is_some() && pty.name != name;
+                let renamed = pty.name != name;
                 let moved = starter.is_some() && pty.starter != starter;
                 if renamed {
                     pty.name.clone_from(&name);
@@ -7755,11 +7757,11 @@ run = ["sh", "main.sh"]
         assert_eq!(lines[1]["name"], "Author: jitter");
         assert_eq!(lines[1]["startedBy"], "lead-1");
 
-        // Said again as it is, or with nothing said, it is not told again.
+        // Said again as it is, or with no starter, it is not told again.
         for same in [
             serde_json::json!({ "id": "kid-1", "name": "Author: jitter", "starter": "lead-1" }),
-            serde_json::json!({ "id": "kid-1" }),
-            serde_json::json!({ "id": "kid-1", "name": " ", "starter": "" }),
+            serde_json::json!({ "id": "kid-1", "name": " Author: jitter " }),
+            serde_json::json!({ "id": "kid-1", "name": "Author: jitter", "starter": "" }),
         ] {
             assert_eq!(plugins.session_told("/two", &news(same), None), ["pty-2"]);
         }
@@ -7779,7 +7781,7 @@ run = ["sh", "main.sh"]
         // under it, and so is one that has ended, as ended.
         plugins.session_told(
             "/two",
-            &news(serde_json::json!({ "id": "kid-1", "starter": "lead-2" })),
+            &news(serde_json::json!({ "id": "kid-1", "name": "Jitter", "starter": "lead-2" })),
             None,
         );
         let over = news(serde_json::json!({
@@ -7811,16 +7813,23 @@ run = ["sh", "main.sh"]
         // One said to have ended that still runs is not told as ended, and
         // one not running that is not said to have ended is not told of.
         let running = news(serde_json::json!({
-            "id": "kid-1", "starter": "lead-2", "ended": { "cwd": "/two" },
+            "id": "kid-1", "name": "Jitter", "starter": "lead-2", "ended": { "cwd": "/two" },
         }));
         assert_eq!(plugins.session_told("/two", &running, None), ["pty-2"]);
         let unknown = news(serde_json::json!({ "id": "kid-9", "name": "Gone" }));
         assert!(plugins.session_told("/two", &unknown, None).is_empty());
-        plugins.session_ended("pty-2");
+        // A name that is gone is told as null, and leaves the starter.
+        plugins.session_told("/two", &news(serde_json::json!({ "id": "kid-1" })), None);
         let lines = wait(6);
-        assert_eq!(lines[5]["event"], "ended");
-        assert_eq!(lines[5]["name"], "Jitter");
+        assert_eq!(lines[5]["event"], "started");
+        assert!(lines[5].as_object().unwrap().contains_key("name"));
+        assert!(lines[5]["name"].is_null());
         assert_eq!(lines[5]["startedBy"], "lead-2");
+        plugins.session_ended("pty-2");
+        let lines = wait(7);
+        assert_eq!(lines[6]["event"], "ended");
+        assert!(lines[6]["name"].is_null());
+        assert_eq!(lines[6]["startedBy"], "lead-2");
 
         plugins.enable(&added.id, "ears", false).unwrap();
     }

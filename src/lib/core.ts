@@ -2039,8 +2039,8 @@ export type PluginSentOutcome = "delivered" | "gone" | "refused";
     plugins, each by the agent's id it goes by now. */
 export interface SessionNews {
   id: string;
-  /** What its row reads as. Absent, what was said before stands. */
-  name?: string;
+  /** What its row reads as, null while nothing names it. */
+  name: string | null;
   /** The session that started it. Absent, what was said before stands. */
   starter?: string;
   /** Where it ran, for one that has ended. */
@@ -4425,8 +4425,10 @@ export interface Core {
   /** A plugin that tells sessions heard from one. */
   onPluginHeard(handler: (event: PluginHeardEvent) => void): Promise<() => void>;
   /** Says what sessions of a project are called now and which session
-      started each, for the plugins to be told again where either changed. */
-  pluginSessionsTold(project: string, sessions: SessionNews[]): Promise<void>;
+      started each, for the plugins to be told again where either changed.
+      Answers the ids that were taken: a running session the core there does
+      not know yet is not among them. */
+  pluginSessionsTold(project: string, sessions: SessionNews[]): Promise<string[]>;
   /** Tells the core whether a plugin's start began a session, so it keeps
       the request only for one that did. The plugin hears nothing of it. */
   pluginStartSettled(project: string, request: string, started: boolean): Promise<void>;
@@ -5444,7 +5446,7 @@ const tauriCore: Core = {
     );
   },
   pluginSessionsTold: (project, sessions) =>
-    invoke<void>("plugin_sessions_told", { project, sessions }),
+    invoke<string[]>("plugin_sessions_told", { project, sessions }),
   pluginStartSettled: (project, request, started) =>
     invoke<void>("plugin_start_settled", { project, request, started }),
 
@@ -6135,7 +6137,9 @@ const detachedCore: Core = {
   async onPluginHeard() {
     return () => {};
   },
-  async pluginSessionsTold() {},
+  async pluginSessionsTold() {
+    return [];
+  },
   async pluginStartSettled() {},
   async ptyCwd() {
     return null;

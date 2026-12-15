@@ -2232,9 +2232,10 @@ export async function installFakeCore(
         },
         // What the window says of sessions for the plugins, for a test to
         // read back.
-        pluginSessionsTold: async (project: string, sessions: unknown[]) => {
+        pluginSessionsTold: async (project: string, sessions: { id: string }[]) => {
           const w = window as unknown as { __pluginSessionsTold?: unknown[] };
           (w.__pluginSessionsTold ??= []).push({ project, sessions });
+          return sessions.map((session) => session.id);
         },
         // How each plugin's start came out, for a test to read back.
         pluginStartSettled: async (project: string, request: string, started: boolean) => {

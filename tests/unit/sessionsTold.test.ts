@@ -4,9 +4,11 @@ import type { SessionNews } from "$lib/core";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { going, resetGoingOn } from "$lib/goingOn.svelte";
 import { launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
+import { reconnect } from "$lib/reconnect.svelte";
 import { tellPluginsOfSessions } from "$lib/sessionsTold.svelte";
 import {
   agentNamed,
+  close,
   create,
   ended,
   identified,
@@ -15,6 +17,7 @@ import {
   reset as resetSessions,
   sessions,
   started,
+  titled,
   type Session,
 } from "$lib/sessions.svelte";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
@@ -24,6 +27,7 @@ import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 
 const A = "/home/ada/dev/one";
 const B = "/home/ada/dev/two";
+const HOST = "chord://box";
 
 let fake: FakeIntegrated;
 let stop = () => {};
@@ -31,6 +35,8 @@ let stopListening = () => {};
 const told: { project: string; sessions: SessionNews[] }[] = [];
 const spawned: { name?: string; starter?: string }[] = [];
 let fails = false;
+/** The ids the core does not know. */
+const unknown = new Set<string>();
 
 /** Lets what changed be said, and hands back what was, emptied. */
 async function said() {
@@ -69,6 +75,8 @@ beforeEach(async () => {
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
     integratedStop: async (id: string) => fake.stop(id),
     onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
+    kill: async () => {},
+    goingOn: async () => ({ context: 400_000, idle: 9_000_000, goesOn: true, briefing: "The notes.", missing: false }),
     projectInfo: async (path: string) => ({ path, name: "one", repository: path, isGit: true }),
     spawn: async (options: { name?: string; starter?: string }) => {
       spawned.push(options);
@@ -76,7 +84,8 @@ beforeEach(async () => {
     },
     pluginSessionsTold: async (project: string, news: SessionNews[]) => {
       told.push({ project, sessions: news });
-      if (fails) throw new Error("unknown method");
+      if (fails) throw new Error("not connected");
+      return news.map(({ id }) => id).filter((id) => !unknown.has(id));
     },
   };
   resetSessions();
@@ -86,6 +95,8 @@ beforeEach(async () => {
   told.length = 0;
   spawned.length = 0;
   fails = false;
+  unknown.clear();
+  for (const host of Object.keys(reconnect.hosts)) delete reconnect.hosts[host];
   stopListening = await listenIntegrated();
   stop = tellPluginsOfSessions();
 });
@@ -99,7 +110,7 @@ afterEach(() => {
 describe("what plugins are told of a running session", () => {
   it("is its name once it has one, and again each time it is renamed", async () => {
     const row = live(A, "pty-1", "sid-1");
-    expect(await said()).toEqual([]);
+    expect(await said()).toEqual([{ project: A, sessions: [{ id: "sid-1", name: null }] }]);
     renamed(row.key, "Fix the cache");
     expect(await said()).toEqual([{ project: A, sessions: [{ id: "sid-1", name: "Fix the cache" }] }]);
     // A change that leaves the name as it is says nothing.
@@ -117,14 +128,60 @@ describe("what plugins are told of a running session", () => {
     expect(await said()).toEqual([{ project: A, sessions: [{ id: "sid-1", name: "Cache work" }] }]);
   });
 
-  it("goes on after a machine that does not take it", async () => {
+  it("is that nothing names it, once its name is gone", async () => {
     const row = live(A, "pty-1", "sid-1");
+    titled(row.key, "Cache work");
+    expect((await said())[0].sessions).toEqual([{ id: "sid-1", name: "Cache work" }]);
+    titled(row.key, "Claude Code");
+    expect(await said()).toEqual([{ project: A, sessions: [{ id: "sid-1", name: null }] }]);
+  });
+
+  it("is said again after a machine was away, though nothing changed since", async () => {
+    const there = `${HOST}/srv/one`;
+    const row = live(there, `${HOST}#pty-1`, "sid-1");
+    const here = live(A, "pty-2", "sid-2");
+    await said();
+    // The call is lost as the connection goes, before the window hears so.
     fails = true;
     renamed(row.key, "One");
     expect(await said()).toHaveLength(1);
     fails = false;
+    reconnect.hosts[HOST] = { state: "disconnected" };
+    expect(await said()).toEqual([]);
+    // Nothing is asked of it meanwhile, and the rest is said as ever.
     renamed(row.key, "Two");
-    expect((await said())[0].sessions[0].name).toBe("Two");
+    renamed(here.key, "Here");
+    expect(await said()).toEqual([{ project: A, sessions: [{ id: "sid-2", name: "Here" }] }]);
+    delete reconnect.hosts[HOST];
+    expect(await said()).toEqual([{ project: there, sessions: [{ id: "sid-1", name: "Two" }] }]);
+    row.working = true;
+    expect(await said()).toEqual([]);
+  });
+
+  it("is said again once the core knows the session", async () => {
+    const row = live(A, "pty-1", "sid-1");
+    await said();
+    // The run is being replaced, and the core knows no session by the id.
+    unknown.add("sid-1");
+    renamed(row.key, "One");
+    expect(await said()).toHaveLength(1);
+    unknown.clear();
+    row.ptyId = "pty-2";
+    expect(await said()).toEqual([{ project: A, sessions: [{ id: "sid-1", name: "One" }] }]);
+    renamed(row.key, "One");
+    expect(await said()).toEqual([]);
+  });
+
+  it("is what it went back to, where a name in between was lost", async () => {
+    const row = live(A, "pty-1", "sid-1");
+    renamed(row.key, "One");
+    await said();
+    fails = true;
+    renamed(row.key, "Two");
+    await said();
+    fails = false;
+    renamed(row.key, "One");
+    expect(await said()).toEqual([{ project: A, sessions: [{ id: "sid-1", name: "One" }] }]);
   });
 
   it("is said with the start, in a terminal and as a conversation", async () => {
@@ -151,8 +208,14 @@ describe("a starter that goes on from its notes under a new id", () => {
     await said();
     goesOnAs(lead, "lead-2");
     expect(await said()).toEqual([
-      { project: A, sessions: [{ id: "kid-1", name: "Jitter", starter: "lead-2" }] },
-      { project: B, sessions: [{ id: "kid-2", starter: "lead-2" }] },
+      {
+        project: A,
+        sessions: [
+          { id: "lead-2", name: null },
+          { id: "kid-1", name: "Jitter", starter: "lead-2" },
+        ],
+      },
+      { project: B, sessions: [{ id: "kid-2", name: null, starter: "lead-2" }] },
     ]);
     expect(conductor.startedBy[one.key]).toBe(lead.token);
     expect(conductor.startedBy[two.key]).toBe(lead.token);
@@ -180,6 +243,7 @@ describe("a starter that goes on from its notes under a new id", () => {
       {
         project: A,
         sessions: [
+          { id: "lead-2", name: null },
           { id: "kid-1", name: "Jitter", starter: "lead-2", ended: { cwd: A } },
           {
             id: "kid-0",
@@ -190,5 +254,50 @@ describe("a starter that goes on from its notes under a new id", () => {
         ],
       },
     ]);
+  });
+
+  it("has those that ended on a machine that was away told once it is back", async () => {
+    const there = `${HOST}/srv/one`;
+    const lead = live(A, "pty-lead", "lead-1");
+    const over = kid(lead, `${HOST}#pty-1`, "kid-1", there);
+    ended({ id: `${HOST}#pty-1`, code: 0, clean: true } as never);
+    expect(over.status).toBe("exited");
+    await said();
+    fails = true;
+    goesOnAs(lead, "lead-2");
+    expect((await said()).map(({ project }) => project).sort()).toEqual([A, there].sort());
+    fails = false;
+    reconnect.hosts[HOST] = { state: "disconnected" };
+    await said();
+    delete reconnect.hosts[HOST];
+    const again = [{ project: there, sessions: [{ id: "kid-1", name: null, starter: "lead-2", ended: { cwd: there } }] }];
+    expect(await said()).toEqual(again);
+    lead.working = true;
+    renamed(lead.key, "Lead");
+    expect((await said()).map(({ project }) => project)).toEqual([A]);
+  });
+
+  it("keeps them when it was put away and is resumed under a new id", async () => {
+    const lead = live(A, "pty-lead", "lead-1");
+    const { token } = lead;
+    const running = kid(lead, "pty-1", "kid-1");
+    kid(lead, "pty-2", "kid-2");
+    ended({ id: "pty-2", code: 0, clean: true } as never);
+    close(lead.key);
+    await said();
+    expect(sessions.all.some((row) => row.key === lead.key)).toBe(false);
+    // Opened again, its conversation is cold and large: it goes on fresh
+    // from its notes, as the launch does it.
+    const back = create(A, "lead-1", "claude-code", null, null, null, null, null, "terminal");
+    expect(back.key).not.toBe(lead.key);
+    expect(back.token).toBe(token);
+    await launchTerminal(back.key, 80, 24, () => {});
+    expect(spawned.at(-1)).not.toHaveProperty("session", "lead-1");
+    expect(back.id).toBe("spawned-1");
+    const news = (await said()).flatMap(({ sessions }) => sessions);
+    expect(news).toContainEqual({ id: "kid-1", name: null, starter: "spawned-1" });
+    expect(news).toContainEqual({ id: "kid-2", name: null, starter: "spawned-1", ended: { cwd: A } });
+    expect(conductor.startedBy[running.key]).toBe(back.token);
+    expect(conductor.started[back.token].map(({ id }) => id)).toEqual(["kid-1", "kid-2"]);
   });
 });

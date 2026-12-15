@@ -5,55 +5,68 @@
  * or the agent names it, or its starter goes on from its notes as a fresh
  * conversation, under a new id. The window says what changed, and the core
  * tells the plugins.
+ *
+ * What is said counts only once the core there takes it. What does not land
+ * is said again: once its machine is back, once the session runs anew, so
+ * the core knows it, and with whatever changes next.
  */
 
 import { untrack } from "svelte";
 import { conductor } from "$lib/conductor.svelte";
 import { core, type SessionNews } from "$lib/core";
+import { handleOf } from "$lib/integrated.svelte";
+import { reconnect } from "$lib/reconnect.svelte";
+import { hostOf } from "$lib/remote.svelte";
 import { byToken, isLive, originOf, rowName, sessions, type Session } from "$lib/sessions.svelte";
 
+/** What is to be said of one session. `run` is the run it is said of, the
+    core's id for it: a new one is told afresh. */
+interface Told {
+  project: string;
+  run: string | null;
+  news: SessionNews;
+}
+
 /** What is said of each running session now, by its row's key. */
-function running(): Map<string, { project: string; news: SessionNews }> {
-  const now = new Map<string, { project: string; news: SessionNews }>();
+function running(): Map<string, Told> {
+  const now = new Map<string, Told>();
   for (const session of sessions.all) {
     if (session.status !== "running" || session.id === null) continue;
-    const name = rowName(session);
     const { starter } = originOf(session);
-    if (name === null && starter === undefined) continue;
     now.set(session.key, {
       project: session.project,
-      news: {
-        id: session.id,
-        ...(name === null ? {} : { name }),
-        ...(starter === undefined ? {} : { starter }),
-      },
+      run: session.ptyId ?? handleOf(session.key),
+      news: { id: session.id, name: rowName(session), ...(starter === undefined ? {} : { starter }) },
     });
   }
   return now;
 }
 
+/** Whether the session with this id runs, or is about to. */
+function runs(id: string): boolean {
+  return sessions.all.some((row) => row.id === id && isLive(row));
+}
+
 /** What is said of the sessions `starter` started that are not running,
     each under the starter's id as it is now. */
-function over(starter: Session): { project: string; news: SessionNews }[] {
+function over(starter: Session): Told[] {
   const id = starter.id;
   if (id === null || byToken(starter.token)?.key !== starter.key) return [];
   return (conductor.started[starter.token] ?? [])
-    .filter((entry) => !sessions.all.some((row) => row.id === entry.id && isLive(row)))
-    .map((entry) => {
-      const name = sessions.names[entry.id] ?? entry.name;
-      return {
-        project: entry.project,
-        news: {
-          id: entry.id,
-          ...(name === null ? {} : { name }),
-          starter: id,
-          ended: {
-            cwd: entry.worktree ?? entry.project,
-            ...(entry.worktree === null ? {} : { madeWorktree: true }),
-          },
+    .filter((entry) => !runs(entry.id))
+    .map((entry) => ({
+      project: entry.project,
+      run: null,
+      news: {
+        id: entry.id,
+        name: sessions.names[entry.id] ?? entry.name,
+        starter: id,
+        ended: {
+          cwd: entry.worktree ?? entry.project,
+          ...(entry.worktree === null ? {} : { madeWorktree: true }),
         },
-      };
-    });
+      },
+    }));
 }
 
 /**
@@ -63,31 +76,77 @@ function over(starter: Session): { project: string; news: SessionNews }[] {
  * returns stops the watching.
  */
 export function tellPluginsOfSessions(): () => void {
-  const said = new Map<string, string>();
+  /** What the core took last of each running session, by its row's key. */
+  const landed = new Map<string, string>();
+  /** What is on its way of each, by the same key. */
+  const going = new Map<string, { words: string }>();
+  /** The ended sessions still to be said, by id, until the core takes
+      them. */
+  const owed = new Map<string, Told & { asked: boolean }>();
   const ids = new Map<string, string>();
-  // One call at a time, so a later name never lands before an earlier one.
-  let last: Promise<void> = Promise.resolve();
+  // One call at a time for a project, so a later name never lands before
+  // an earlier one.
+  const last = new Map<string, Promise<void>>();
 
-  function say(all: { project: string; news: SessionNews }[]) {
-    const byProject = new Map<string, SessionNews[]>();
-    for (const { project, news } of all) byProject.set(project, [...(byProject.get(project) ?? []), news]);
-    for (const [project, news] of byProject)
-      // A machine that cannot be reached, or whose Chord does not know the
-      // call, has plugins that go on with what they heard at the start.
-      last = last.then(() => core().pluginSessionsTold(project, news)).catch(() => {});
+  /** One session in a call, and what becomes of it. */
+  interface Saying {
+    told: Told;
+    settle: (took: boolean) => void;
+  }
+
+  function sayRunning(key: string, told: Told): Saying | null {
+    const words = JSON.stringify(told);
+    if ((going.get(key)?.words ?? landed.get(key)) === words) return null;
+    const asked = { words };
+    going.set(key, asked);
+    landed.delete(key);
+    return {
+      told,
+      settle: (took) => {
+        // Said since in other words, or no longer running.
+        if (going.get(key) !== asked) return;
+        going.delete(key);
+        if (took) landed.set(key, words);
+      },
+    };
+  }
+
+  function sayOver(id: string, told: Told & { asked: boolean }): Saying | null {
+    if (told.asked) return null;
+    told.asked = true;
+    return {
+      told,
+      settle: (took) => {
+        told.asked = false;
+        if (took && owed.get(id) === told) owed.delete(id);
+      },
+    };
+  }
+
+  function say(all: Saying[]) {
+    const byProject = new Map<string, Saying[]>();
+    for (const one of all) byProject.set(one.told.project, [...(byProject.get(one.told.project) ?? []), one]);
+    for (const [project, saying] of byProject) {
+      const said = (last.get(project) ?? Promise.resolve())
+        .then(() => core().pluginSessionsTold(project, saying.map(({ told }) => told.news)))
+        // A machine that cannot be reached takes nothing, nor does one
+        // whose Chord does not know the call.
+        .catch((): string[] => [])
+        .then((taken) => {
+          for (const { told, settle } of saying) settle(taken.includes(told.news.id));
+        });
+      last.set(project, said);
+    }
   }
 
   return $effect.root(() => {
     $effect(() => {
       const now = running();
-      const changed: { project: string; news: SessionNews }[] = [];
-      for (const key of [...said.keys()]) if (!now.has(key)) said.delete(key);
-      for (const [key, told] of now) {
-        const words = JSON.stringify(told);
-        if (said.get(key) === words) continue;
-        said.set(key, words);
-        changed.push(told);
-      }
+      const away = new Set(Object.keys(reconnect.hosts));
+      const reached = (told: Told) => {
+        const host = hostOf(told.project);
+        return host === null || !away.has(host);
+      };
       const moved: Session[] = [];
       const keys = new Set<string>();
       for (const session of sessions.all) {
@@ -98,7 +157,31 @@ export function tellPluginsOfSessions(): () => void {
         ids.set(session.key, session.id);
       }
       for (const key of [...ids.keys()]) if (!keys.has(key)) ids.delete(key);
-      untrack(() => say([...changed, ...moved.flatMap(over)]));
+      untrack(() => {
+        for (const told of moved.flatMap(over)) owed.set(told.news.id, { ...told, asked: false });
+        const due: (Saying | null)[] = [];
+        for (const key of new Set([...landed.keys(), ...going.keys()]))
+          if (!now.has(key)) {
+            landed.delete(key);
+            going.delete(key);
+          }
+        for (const [key, told] of now) {
+          if (reached(told)) due.push(sayRunning(key, told));
+          else {
+            // The machine may come back with another core, which knows
+            // only what it is told then.
+            landed.delete(key);
+            going.delete(key);
+          }
+        }
+        for (const [id, told] of owed) {
+          // One that runs again is said with the running ones.
+          if (runs(id)) owed.delete(id);
+          else if (reached(told)) due.push(sayOver(id, told));
+          else if (told.asked) owed.set(id, { ...told, asked: false });
+        }
+        say(due.filter((saying) => saying !== null));
+      });
     });
   });
 }

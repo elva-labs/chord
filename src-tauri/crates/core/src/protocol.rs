@@ -1730,8 +1730,7 @@ fn run(
         }
         "plugin_sessions_told" => {
             let p: PluginSessionsToldParams = parse(params)?;
-            core.plugin_sessions_told(&p.project, &p.sessions)?;
-            Ok(Value::Null)
+            value(core.plugin_sessions_told(&p.project, &p.sessions)?)
         }
         "plugin_start_settled" => {
             let p: PluginStartSettledParams = parse(params)?;

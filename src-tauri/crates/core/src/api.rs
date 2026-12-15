@@ -794,13 +794,16 @@ impl Core {
     /// What the window says of sessions of a project after their start: what
     /// each is called now and which session started it. The plugins hear a
     /// session again where either changed, and a run started again here
-    /// starts with both.
+    /// starts with both. Answers the ids that were taken: one that is not
+    /// known here, and not said to have ended, is for the window to say
+    /// again once it is.
     pub fn plugin_sessions_told(
         &self,
         project: &str,
         sessions: &[crate::plugins::SessionNews],
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let plugins = self.plugins()?;
+        let mut taken = Vec::new();
         for news in sessions {
             let branch = news
                 .ended
@@ -808,6 +811,9 @@ impl Core {
                 .filter(|ended| ended.made_worktree)
                 .and_then(|ended| git::made_branch(Path::new(project), Path::new(&ended.cwd)));
             let on = plugins.session_told(project, news, branch.as_deref());
+            if !on.is_empty() || news.ended.is_some() {
+                taken.push(news.id.clone());
+            }
             let mut runs = self
                 .runs
                 .lock()
@@ -816,15 +822,13 @@ impl Core {
                 let Some(run) = runs.get_mut(&id) else {
                     continue;
                 };
-                if news.name.is_some() {
-                    run.name.clone_from(&news.name);
-                }
+                run.name.clone_from(&news.name);
                 if news.starter.is_some() {
                     run.starter.clone_from(&news.starter);
                 }
             }
         }
-        Ok(())
+        Ok(taken)
     }
 
     pub fn home(&self) -> Option<&Path> {
@@ -13467,19 +13471,30 @@ pub(crate) mod tests {
         let told = |sessions: serde_json::Value| {
             let sessions: Vec<crate::plugins::SessionNews> =
                 serde_json::from_value(sessions).unwrap();
-            core.plugin_sessions_told("/p", &sessions).unwrap();
+            let taken = core.plugin_sessions_told("/p", &sessions).unwrap();
             let runs = core.runs.lock().unwrap();
-            (runs["int-1"].name.clone(), runs["int-1"].starter.clone())
+            let run = &runs["int-1"];
+            (taken, run.name.clone(), run.starter.clone())
         };
-        let both = (Some("Jitter".to_string()), Some("lead-2".to_string()));
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let (jitter, lead) = (Some("Jitter".to_string()), Some("lead-2".to_string()));
         assert_eq!(
             told(json!([{ "id": "kid-1", "name": "Jitter", "starter": "lead-2" }])),
-            both
+            (ids(&["kid-1"]), jitter.clone(), lead.clone())
         );
-        // What is not said stands, and another session's news is not its.
+        // Another session's news is not its, and one that is not known here
+        // is not taken unless it has ended.
         assert_eq!(
-            told(json!([{ "id": "kid-1" }, { "id": "kid-2", "name": "Docs" }])),
-            both
+            told(json!([
+                { "id": "kid-2", "name": "Docs" },
+                { "id": "kid-3", "name": "Over", "ended": { "cwd": "/p" } },
+            ])),
+            (ids(&["kid-3"]), jitter, lead.clone())
+        );
+        // A name that is gone goes, and a starter that is not said stands.
+        assert_eq!(
+            told(json!([{ "id": "kid-1", "name": null }])),
+            (ids(&["kid-1"]), None, lead)
         );
     }
 

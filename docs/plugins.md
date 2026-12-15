@@ -286,7 +286,8 @@ names it by. A session the harness has not yet given an id is told once it
 has one. `cwd` is the folder it runs in.
 
 `name` is what the session's row reads as, up to 200 characters, and null
-while nothing names it. It is on every session line.
+while nothing names it. It is on every session line. A name can go again,
+as when a terminal's title names nothing any more, and is null from then on.
 
 `worktree` is true only when `cwd` is a worktree the app made for this very
 session. A later session started in that folder, a session in the main
@@ -313,8 +314,8 @@ A session that ends is told with the same fields and `"event": "ended"`.
 A line is sent again, with every field as it is now, when what it says
 changes:
 
-- A running session whose `name` changes, by the user or by its agent, is
-  told again as `started`.
+- A running session whose `name` changes, by the user or by its agent, or
+  goes, is told again as `started`.
 - When a starter's id changes, each running session it started is told
   again as `started` with the new `startedBy`. Those that have ended and
   are still on the starter's list of sessions are told again as `ended`,
@@ -323,7 +324,8 @@ changes:
 
 So a `started` line for an id the plugin already has is news of the same
 session and not another start, and an `ended` line may name a session the
-plugin has heard end before, or has never heard of.
+plugin has heard end before, or has never heard of. A change on a machine
+that is away from the window is told once it is back.
 
 ## Hearing commands
 
