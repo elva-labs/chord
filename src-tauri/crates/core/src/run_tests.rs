@@ -5814,13 +5814,38 @@ fn beside(dir: &Path, what: &str) -> PathBuf {
 /// that is gone again and was never a folder of the run, writing `file`.
 /// Says the commit.
 fn made_outside(dir: &Path, from: &str, name: &str, file: &str) -> String {
+    made_outside_at(dir, from, name, file, None)
+}
+
+/// A commit as [`made_outside`] makes it, dated an hour before now, as
+/// the user's own branch made before the run began has it.
+fn made_before_the_run(dir: &Path, from: &str, name: &str, file: &str) -> String {
+    let hour_ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 3600;
+    made_outside_at(dir, from, name, file, Some(hour_ago))
+}
+
+fn made_outside_at(dir: &Path, from: &str, name: &str, file: &str, at: Option<u64>) -> String {
     let path = beside(dir, "outside").join(name);
-    let at = path.to_string_lossy();
-    git(dir, &["worktree", "add", "-q", "-b", name, &at, from]);
+    let at_path = path.to_string_lossy();
+    git(dir, &["worktree", "add", "-q", "-b", name, &at_path, from]);
     write(&path, file, "fn elsewhere() {}\n");
-    commit(&path);
+    let date = at.map(|at| format!("@{at} +0000"));
+    for args in [vec!["add", "-A"], vec!["commit", "-qm", "commit"]] {
+        let mut command = Command::new("git");
+        command.args(&args).current_dir(&path);
+        if let Some(date) = &date {
+            command
+                .env("GIT_COMMITTER_DATE", date)
+                .env("GIT_AUTHOR_DATE", date);
+        }
+        assert!(command.output().unwrap().status.success());
+    }
     let made = git(&path, &["rev-parse", "HEAD"]);
-    git(dir, &["worktree", "remove", "--force", &at]);
+    git(dir, &["worktree", "remove", "--force", &at_path]);
     made
 }
 
@@ -6026,17 +6051,35 @@ fn a_commit_in_a_folder_whose_reflog_was_cleared_counts() {
 }
 
 #[test]
+fn a_plain_runs_held_hand_over_says_nothing_of_commits_it_did_not_make() {
+    let (home, dir, _, tree_dir) = following("plain-run");
+    write(&dir, "src/lead.rs", "fn lead() {}\n");
+    commit(&dir);
+    assert!(holds(home.path()));
+    let refused = test_hand_over(home.path(), "lead", "the pull request").unwrap_err();
+    assert!(!refused.contains("predate the run"), "{refused}");
+    assert!(!test_stop_held(home.path(), "lead")
+        .unwrap()
+        .contains("predate the run"));
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.commits_held(), None);
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+#[test]
 fn the_owners_branch_not_yet_on_main_holds_until_the_gates_agent_reads_it() {
     let (home, dir, base, tree_dir) = following("owners-unmerged");
-    made_outside(&dir, &base, "mine", "src/owners.rs");
+    made_before_the_run(&dir, &base, "mine", "src/owners.rs");
     git(&dir, &["checkout", "-q", "mine"]);
     assert!(
         holds(home.path()),
         "nothing proves the commit is not the run's"
     );
-    let clears = "ask the gate's agent to read the change, as its approval clears the gate with no waiver from the user";
+    let clears = "the gate's agent approving them clears the gate, no waiver needed";
     let refused = test_hand_over(home.path(), "lead", "the pull request").unwrap_err();
     assert!(refused.contains(clears), "{refused}");
+    assert!(!refused.contains(&base), "a short hash: {refused}");
+    assert!(refused.contains(&base[..7]), "{refused}");
     let now = state(home.path(), "lead").unwrap().unwrap();
     let told = crate::mcp::gates_text(&now);
     assert!(told.contains(clears), "{told}");
@@ -6190,6 +6233,7 @@ fn a_run_change_on_main_but_not_fetched_counts() {
     commit(&dir);
     let path = elsewhere(&dir, &bare, "theirs");
     write(&path, "src/same.rs", "fn same() {}\n");
+    write(&path, "src/also.rs", "fn also() {}\n");
     commit(&path);
     git(&path, &["push", "-q", "origin", "main"]);
     let _ = std::fs::remove_dir_all(&path);
@@ -6199,6 +6243,11 @@ fn a_run_change_on_main_but_not_fetched_counts() {
     );
 
     at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
+    assert_ne!(
+        git(&dir, &["rev-parse", "HEAD^{tree}"]),
+        git(&dir, &["rev-parse", "origin/main^{tree}"]),
+        "main holds more than the folder, so only the file's contents place it"
+    );
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert!(place_in(&now, &dir).merged);
     assert_eq!(change_standing(home.path()), Standing::Approved);
