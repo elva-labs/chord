@@ -29,6 +29,7 @@ const head = process.argv[3] ?? "HEAD";
     is a workspace of its own and CI does not test it. */
 const CRATES = [
   ["src-tauri/crates/core/", "chord-core"],
+  ["src-tauri/crates/link/", "chord-link"],
   ["src-tauri/src/", "chord"],
   ["src-tauri/tests/", "chord"],
 ];
