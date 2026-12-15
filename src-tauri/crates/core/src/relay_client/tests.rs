@@ -325,31 +325,8 @@ mod through_the_broker {
         let devices = listed(&[&host, &desktop]);
 
         crate::scratch::isolate();
-        let hub = Hub::new(Limits::default());
-        let core = Arc::new(Core::new(hub.clone()));
-        let served = Served::new(core, hub, Duration::from_secs(60), None);
-        let status = Arc::new(Status::default());
-        served.host_over_relay(MACHINE, Arc::clone(&status));
         let scratch = Scratch::new("relay-client-world");
-        let handle = Runner {
-            account: Arc::new(fake(
-                &host,
-                "host-token",
-                broker.port,
-                RelayState::On,
-                devices.clone(),
-            )),
-            served,
-            status: Arc::clone(&status),
-            removals: crate::relay_host::removals_path(scratch.path()),
-            carriers: vec![Carrier::PlainTcp],
-            restart: None,
-            update: None,
-        }
-        .start();
-        until("the host is connected", || {
-            status.json()["state"] == "connected"
-        });
+        let handle = start_host(&host, broker.port, &devices, &scratch);
 
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut reading = fake(
@@ -384,6 +361,36 @@ mod through_the_broker {
             handle: Some(handle),
             changes,
         }
+    }
+
+    /// A daemon of its own, a new instance, hosting as `host` over the
+    /// broker at `port`, once it is connected.
+    fn start_host(host: &Machine, port: u16, devices: &DeviceList, scratch: &Scratch) -> Handle {
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        let served = Served::new(core, hub, Duration::from_secs(60), None);
+        let status = Arc::new(Status::default());
+        served.host_over_relay(MACHINE, Arc::clone(&status));
+        let handle = Runner {
+            account: Arc::new(fake(
+                host,
+                "host-token",
+                port,
+                RelayState::On,
+                devices.clone(),
+            )),
+            served,
+            status: Arc::clone(&status),
+            removals: crate::relay_host::removals_path(scratch.path()),
+            carriers: vec![Carrier::PlainTcp],
+            restart: None,
+            update: None,
+        }
+        .start();
+        until("the host is connected", || {
+            status.json()["state"] == "connected"
+        });
+        handle
     }
 
     fn until(what: &str, done: impl Fn() -> bool) {
@@ -525,6 +532,76 @@ mod through_the_broker {
             why.as_str().unwrap().contains("the machine's Chord quit"),
             "{why}"
         );
+    }
+
+    #[test]
+    fn a_host_started_again_without_closing_its_sessions_is_opened_again_as_the_new_instance() {
+        let mut world = world(RelayState::On);
+        world.heard_host();
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let connection = Connection::unopened(Box::new({
+            let events = Arc::clone(&events);
+            move |event, payload| events.lock().unwrap().push((event.to_string(), payload))
+        }));
+        let hello = json!({ "protocol": [RANGE.oldest, RANGE.newest] });
+        connection.reopen_carried(world.client.open(world.host.id).unwrap());
+        connection.hello(hello.clone(), PATIENCE).unwrap();
+        let before = connection.instance().expect("an instance");
+
+        // The daemon is killed, as its service does on a restart, and
+        // another starts in its place: no session is closed, and the new
+        // one drops the frames of a session it never held.
+        world.handle.take().unwrap().die();
+        world.handle = Some(start_host(
+            &world.host,
+            world.port,
+            &world.devices,
+            &world._scratch,
+        ));
+
+        let why = closed_why(&events);
+        assert!(why.contains("no longer holds the session"), "{why}");
+
+        // Opened again, it is the new instance, so what ran there ended.
+        connection.reopen_carried(world.client.open(world.host.id).unwrap());
+        let answer = connection.hello(hello, PATIENCE).unwrap();
+        assert_ne!(answer["resumed"], true);
+        let after = connection.instance().expect("an instance");
+        assert_ne!(after, before);
+        connection.close();
+    }
+
+    #[test]
+    fn a_host_whose_connection_drops_and_comes_back_keeps_its_sessions() {
+        let world = world(RelayState::On);
+        world.heard_host();
+        let connection = Connection::unopened(Box::new(|_, _| {}));
+        connection.reopen_carried(world.client.open(world.host.id).unwrap());
+        connection
+            .hello(
+                json!({ "protocol": [RANGE.oldest, RANGE.newest] }),
+                PATIENCE,
+            )
+            .unwrap();
+        let _ = world.client.take_back();
+
+        // The broker drops the host's connection and the host connects
+        // again, as after a network cut: the same daemon, a new connection.
+        world._broker.refuse(world.host.id);
+        until("the host to be back", || {
+            world.client.take_back().contains(&world.host.id)
+        });
+
+        // The host answers the probe its new connection prompted, so the
+        // session outlives the time it had to.
+        let back = Instant::now();
+        while back.elapsed() <= 2 * run::PROBE_WAIT {
+            assert!(connection.is_alive(), "the session ended");
+            std::thread::park_timeout(Duration::from_millis(50));
+        }
+        let ping: Value = connection.call("ping", Value::Null).unwrap();
+        assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
+        connection.close();
     }
 
     #[test]

@@ -618,6 +618,16 @@ lists as there is tried and shown as any other. The moment the relay hears
 an asleep or offline machine again, its connection is tried at once rather
 than after the wait between tries.
 
+A machine heard on a new connection to the relay may be the same daemon
+reconnected or a new one, as after its service restarted it, and a new
+daemon drops the frames of a session it never held without a word. So
+whenever a machine is heard on a new connection, the desktop sends a
+`ping` on each session it holds with it and ends any session no frame
+comes back on within five seconds. Its connection is then lost and
+reconnects as any other: a daemon that kept its sessions takes it up where
+it was, and a new one is another instance, so what ran on the machine
+shows as ended and can be resumed.
+
 Settings › Remote machines says at its head whether the relay is on for
 the account and, when it is not, why. Under it are the account's machines
 with where each stands, asleep apart from offline once a machine said it

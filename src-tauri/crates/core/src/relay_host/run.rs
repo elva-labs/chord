@@ -58,6 +58,10 @@ enum Event {
     Line(Id, String),
     Gone(Id),
     Stop,
+    /// End as a daemon that is killed does: no session is closed, and the
+    /// broker publishes the will.
+    #[cfg(test)]
+    Die,
 }
 
 fn line_event(session: Id, line: String) -> Event {
@@ -80,6 +84,16 @@ impl Handle {
     /// runner to end.
     pub fn stop(mut self) {
         let _ = self.events.send(Event::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    /// Ends the runner as a daemon that is killed ends, with its sessions
+    /// left open, and waits for it to end.
+    #[cfg(test)]
+    pub fn die(mut self) {
+        let _ = self.events.send(Event::Die);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -446,6 +460,13 @@ impl Running {
                         }
                     }
                 }
+                #[cfg(test)]
+                Ok(Event::Die) => {
+                    if let Some(up) = self.up.take() {
+                        up.connection.disconnect();
+                    }
+                    return Ended::Stop;
+                }
                 Ok(other) => {
                     if self.event(other) {
                         self.quit();
@@ -485,6 +506,8 @@ impl Running {
                 }
             }
             Event::Stop => return true,
+            #[cfg(test)]
+            Event::Die => return true,
             Event::Heard(..) => {}
         }
         false

@@ -55,6 +55,17 @@ const REREAD_SOONEST: Duration = Duration::from_secs(1);
 /// How long a connection may take to come up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a session to a device heard on a new connection has to show
+/// the device still holds it, by any frame of it that opens, before it
+/// ends. A device that started again in the meantime drops the frames of a
+/// session it does not hold without a word, and a `here` or a `gone` does
+/// not tell a new start from a connection made again.
+pub(super) const PROBE_WAIT: Duration = Duration::from_secs(5);
+
+/// The request a probe sends: a `ping` under an id the router never uses,
+/// so its answer is dropped as one to nothing asked.
+const PROBE: &str = r#"{"id":18446744073709551615,"method":"ping"}"#;
+
 /// What the runner is told.
 pub enum Event {
     Heard(u64, Got),
@@ -118,6 +129,7 @@ pub(super) fn start(
                 number: 0,
                 carrier: 0,
                 peers_read: Instant::now(),
+                connections: HashMap::new(),
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
                 pacer: Pacer::default(),
@@ -154,6 +166,9 @@ struct Held {
     session: Session,
     lines: mpsc::Sender<String>,
     why: Arc<Mutex<String>>,
+    /// When the session ends unless a frame of it opens first, once the
+    /// peer was heard on a new connection.
+    probed: Option<Instant>,
 }
 
 enum Ended {
@@ -187,6 +202,8 @@ struct Running {
     number: u64,
     carrier: usize,
     peers_read: Instant,
+    /// The connection number of the last `here` taken from each device.
+    connections: HashMap<Id, u64>,
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
     pacer: Pacer,
@@ -512,6 +529,9 @@ impl Running {
             if let Some(due) = held.session.deadline() {
                 deadline = deadline.min(due);
             }
+            if let Some(due) = held.probed {
+                deadline = deadline.min(due);
+            }
         }
         if let Some(paced) = self
             .outbox
@@ -575,7 +595,7 @@ impl Running {
             return;
         }
         match header.kind {
-            FrameKind::Here => self.here(from, header.counter, body),
+            FrameKind::Here => self.here(from, header.counter, body, now),
             FrameKind::Gone => {
                 let went = match lock(&self.shared).heard.get_mut(&from) {
                     Some(heard) if heard.online => {
@@ -612,8 +632,10 @@ impl Running {
         }
     }
 
-    /// A `here` from `from`, verified against its certificate.
-    fn here(&mut self, from: Id, connection: u64, body: &[u8]) {
+    /// A `here` from `from`, verified against its certificate. One on a
+    /// connection other than the last taken from it probes the sessions
+    /// held with it.
+    fn here(&mut self, from: Id, connection: u64, body: &[u8], now: Instant) {
         let Some(me) = &self.me else { return };
         let Ok(certificate) = self.peers.allowed(&from) else {
             return;
@@ -629,6 +651,10 @@ impl Running {
             return;
         };
         let head = here.removals;
+        let before = self.connections.insert(from, connection);
+        if before.is_some_and(|before| before != connection) {
+            self.probe(from, now);
+        }
         let heard = Heard {
             openable: here.flags & here_flags::OPENABLE != 0,
             online: true,
@@ -653,6 +679,24 @@ impl Running {
                 self.reread_due = true;
             } else {
                 self.reread(Some((from, head)));
+            }
+        }
+    }
+
+    /// Sends a `ping` on every session held with `peer` that is not probed
+    /// already, and ends each that no frame of opens within
+    /// [`PROBE_WAIT`].
+    fn probe(&mut self, peer: Id, now: Instant) {
+        let ids: Vec<Id> = self
+            .sessions
+            .iter()
+            .filter(|(_, held)| held.peer == peer && held.probed.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.send(id, PROBE, now);
+            if let Some(held) = self.sessions.get_mut(&id) {
+                held.probed = Some(now + PROBE_WAIT);
             }
         }
     }
@@ -773,6 +817,7 @@ impl Running {
                 session: opened,
                 lines,
                 why,
+                probed: None,
             },
         );
     }
@@ -785,6 +830,9 @@ impl Running {
             return;
         }
         let received = held.session.receive(header, body, now);
+        if !received.incoming.is_empty() || received.end.is_some() {
+            held.probed = None;
+        }
         for incoming in received.incoming {
             let _ = held.lines.send(incoming_line(incoming));
         }
@@ -832,6 +880,14 @@ impl Running {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
+            if held.probed.is_some_and(|due| now >= due) {
+                self.end(
+                    id,
+                    End::Close(CloseReason::Done),
+                    "the machine no longer holds the session through the relay: its Chord may have started again",
+                );
+                continue;
+            }
             let peer = held.peer;
             match held.session.poll(now) {
                 Ok(frames) => self
