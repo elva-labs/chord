@@ -782,6 +782,27 @@ fn a_daemon_killed_outright_is_replaced_by_the_next_login() {
 }
 
 #[test]
+fn a_daemon_told_to_end_by_a_signal_closes_its_relay_sessions_first() {
+    let home = Home::new("daemon-signalled");
+    let mut front = home.front();
+    front.hello(None);
+    assert!(front.close().success());
+    let record = Record::read(&home.place()).unwrap();
+    let signalled = Command::new("kill")
+        .args(["-TERM", &record.pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(signalled.success());
+    let place = home.place();
+    within("the signalled daemon's end", move || wait_gone(&place)).unwrap();
+    let log = std::fs::read_to_string(home.place().log()).unwrap();
+    assert!(
+        log.contains("ending on signal 15: closing the sessions over the relay"),
+        "{log}"
+    );
+}
+
+#[test]
 fn a_login_while_the_daemon_ends_waits_for_it_and_starts_the_next() {
     let home = Home::new("daemon-ending");
     let place = home.place();

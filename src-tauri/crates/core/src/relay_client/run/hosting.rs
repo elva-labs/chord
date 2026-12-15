@@ -82,16 +82,17 @@ impl Running {
             }
         }
         if let Some(number) = self.up.as_ref().map(|up| up.number) {
-            self.say_here(number);
+            self.say_here(number, false);
         }
     }
 
-    /// Says to every device that this one is here, asking each to answer:
-    /// as a host that may be opened while it hosts, else as a client.
-    pub(super) fn say_here(&mut self, number: u64) {
+    /// Says to every device that this one is here: as a host that may be
+    /// opened while it hosts, asking each to answer unless `renewing`, else
+    /// as a client, asking each to answer.
+    pub(super) fn say_here(&mut self, number: u64, renewing: bool) {
         let now = Instant::now();
         let out = match self.hosting.as_mut().and_then(|h| h.host.as_mut()) {
-            Some(host) => host.connected(number, unix_now(), false, now),
+            Some(host) => host.connected(number, unix_now(), renewing, now),
             None => {
                 self.ask(number);
                 return;

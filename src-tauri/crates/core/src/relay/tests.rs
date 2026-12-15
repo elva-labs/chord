@@ -713,11 +713,18 @@ fn a_close_ends_the_session_after_what_came_before_it() {
     frames.push(p.client.close(CloseReason::Done));
     frames.reverse();
     let (header, body) = FrameHeader::parse(&frames[0]).unwrap();
-    assert_eq!(p.host.receive(&header, body, p.t0), Received::default());
+    assert_eq!(
+        p.host.receive(&header, body, p.t0),
+        Received {
+            opened: true,
+            ..Received::default()
+        }
+    );
     let (header, body) = FrameHeader::parse(&frames[1]).unwrap();
     assert_eq!(
         p.host.receive(&header, body, p.t0),
         Received {
+            opened: true,
             incoming: vec![Incoming::Line("last".into())],
             end: Some(End::Closed(CloseReason::Done)),
         }
@@ -828,4 +835,29 @@ fn a_connections_number_always_goes_up() {
     assert_eq!(connection_number(1_000, 0), 1_000);
     assert_eq!(connection_number(1_000, 1_000), 1_001);
     assert_eq!(connection_number(900, 1_000), 1_001);
+}
+
+#[test]
+fn every_part_of_a_record_split_across_frames_opens_though_only_the_last_delivers() {
+    let mut p = pair();
+    let text: String = noise(600_000).iter().map(|b| format!("{b:02x}")).collect();
+    let frames = p.client.send(&line(&text), p.t0).unwrap();
+    assert!(frames.len() > 2, "{} frames", frames.len());
+    let (last, parts) = frames.split_last().unwrap();
+    for frame in parts {
+        let (header, body) = FrameHeader::parse(frame).unwrap();
+        let received = p.host.receive(&header, body, p.t0);
+        assert!(received.opened);
+        assert!(received.incoming.is_empty());
+    }
+    let (header, body) = FrameHeader::parse(last).unwrap();
+    let received = p.host.receive(&header, body, p.t0);
+    assert!(received.opened);
+    assert_eq!(received.incoming, vec![Incoming::Line(text)]);
+
+    // A frame of another session's keys does not open.
+    let mut other = pair();
+    let frames = other.client.send(&line("elsewhere"), other.t0).unwrap();
+    let (header, body) = FrameHeader::parse(&frames[0]).unwrap();
+    assert!(!p.host.receive(&header, body, p.t0).opened);
 }

@@ -506,6 +506,26 @@ lists as there is tried and shown as any other. The moment the relay hears an as
 again, its connection is tried at once rather than after the wait between
 tries.
 
+A machine heard on a new connection to the relay may be the same daemon
+reconnected or a new one, as after its service restarted it, and a new daemon
+drops the frames of a session it never held without a word. So whenever a
+machine is heard on a new connection, the desktop sends a `ping` on each
+session it holds with it and ends any session no frame of comes back within
+ten seconds of that `ping` leaving, which may be well after it is sent when a
+large request is going out ahead of it. Any frame of the session counts,
+including one part of a large answer. Its connection is then lost and
+reconnects as any other: a daemon that kept its sessions takes it up where it
+was, and a new one is another instance, so what ran on the machine shows as
+ended and can be resumed. A machine renewing its connection on time before
+its token runs out says so, and is not probed: it is the same daemon, and its
+connection before was open throughout. A renewal on waking, or one tried again
+after a renewal failed, asks every device to answer instead, as the connection
+before may have dropped and missed who came online meanwhile.
+
+A daemon its service stops or restarts, or that is stopped with Ctrl+C,
+closes its sessions over the relay first, saying it is quitting, so each
+desktop attached shows the machine's Chord quit at once.
+
 A window that opens or loads while a machine is out of reach asks the desktop
 where it stands, so it shows the machine as Reconnecting or Disconnected from
 the start.

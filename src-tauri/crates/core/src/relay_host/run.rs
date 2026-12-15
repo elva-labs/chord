@@ -58,6 +58,10 @@ enum Event {
     Line(Id, String),
     Gone(Id),
     Stop,
+    /// End as a daemon that is killed does: no session is closed, and the
+    /// broker publishes the will.
+    #[cfg(test)]
+    Die,
 }
 
 fn line_event(session: Id, line: String) -> Event {
@@ -80,6 +84,16 @@ impl Handle {
     /// runner to end.
     pub fn stop(mut self) {
         let _ = self.events.send(Event::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    /// Ends the runner as a daemon that is killed ends, with its sessions
+    /// left open, and waits for it to end.
+    #[cfg(test)]
+    pub fn die(mut self) {
+        let _ = self.events.send(Event::Die);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -134,6 +148,9 @@ struct Up {
     connection: Connection,
     number: u64,
     renew_at: Instant,
+    /// A renewal of this connection failed, so the next one cannot count
+    /// on it having stayed open.
+    renewal_failed: bool,
     token: String,
 }
 
@@ -408,6 +425,7 @@ impl Running {
             connection,
             number: self.number,
             renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
+            renewal_failed: false,
             token: token.access.to_string(),
         })
     }
@@ -431,20 +449,28 @@ impl Running {
                 .recv_timeout(deadline.saturating_duration_since(now));
             let now = Instant::now();
             match event {
-                Ok(Event::Heard(seq, heard)) => {
-                    if self.up.as_ref().is_none_or(|up| up.seq != seq) {
-                        continue;
+                // A frame heard on a connection renewed since is taken as
+                // well: it was sent to this device, and the sessions go on
+                // across the change. Only the end of the connection that is
+                // up ends the serving.
+                Ok(Event::Heard(seq, heard)) => match heard {
+                    Heard::Frame { topic, frame } => {
+                        let out = self.host_mut().heard(&topic, &frame, now, unix_now());
+                        self.apply(out);
                     }
-                    match heard {
-                        Heard::Frame { topic, frame } => {
-                            let out = self.host_mut().heard(&topic, &frame, now, unix_now());
-                            self.apply(out);
-                        }
-                        Heard::Ended(ending) => {
+                    Heard::Ended(ending) => {
+                        if self.up.as_ref().is_some_and(|up| up.seq == seq) {
                             self.up = None;
                             return Ended::Dropped(ending);
                         }
                     }
+                },
+                #[cfg(test)]
+                Ok(Event::Die) => {
+                    if let Some(up) = self.up.take() {
+                        up.connection.disconnect();
+                    }
+                    return Ended::Stop;
                 }
                 Ok(other) => {
                     if self.event(other) {
@@ -485,6 +511,8 @@ impl Running {
                 }
             }
             Event::Stop => return true,
+            #[cfg(test)]
+            Event::Die => return true,
             Event::Heard(..) => {}
         }
         false
@@ -521,6 +549,9 @@ impl Running {
             return;
         };
         let (account, device) = (host.identity().account, host.identity().device);
+        // Without a failed renewal before it, the connection is still open
+        // and nothing was missed; after one, every device is asked.
+        let renewing = !old.renewal_failed;
         let token = match self.runner.account.token(Some(&stale)) {
             Ok(token) => token,
             Err(_) => {
@@ -528,6 +559,7 @@ impl Running {
                 // when the token runs out and the backoff takes over.
                 if let Some(up) = &mut self.up {
                     up.renew_at = Instant::now() + Duration::from_secs(15);
+                    up.renewal_failed = true;
                 }
                 return;
             }
@@ -538,12 +570,13 @@ impl Running {
                 // The old connection goes once the new one holds the id.
                 self.up = Some(up);
                 let now = Instant::now();
-                let out = self.host_mut().connected(number, unix_now(), true, now);
+                let out = self.host_mut().connected(number, unix_now(), renewing, now);
                 self.apply(out);
             }
             Err(_) => {
                 if let Some(up) = &mut self.up {
                     up.renew_at = Instant::now() + Duration::from_secs(15);
+                    up.renewal_failed = true;
                 }
             }
         }

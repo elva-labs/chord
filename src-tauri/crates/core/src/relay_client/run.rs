@@ -54,6 +54,30 @@ const REREAD_SOONEST: Duration = Duration::from_secs(1);
 /// How long a connection may take to come up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a session to a device heard on a new connection has to show
+/// the device still holds it, by any frame of it that opens, once its
+/// probe has left the outbox, before it ends. A device that started again
+/// in the meantime drops the frames of a session it does not hold without
+/// a word, and a `here` or a `gone` does not tell a new start from a
+/// connection made again. Five seconds would do for the answer; the rest
+/// is for what went out just before the probe to cross a slow uplink.
+pub(super) const PROBE_WAIT: Duration = Duration::from_secs(10);
+
+/// The request a probe sends: a `ping` under an id the router never uses,
+/// so its answer is dropped as one to nothing asked.
+const PROBE: &str = r#"{"id":18446744073709551615,"method":"ping"}"#;
+
+/// Whether a `here` on `connection`, sent to every device when `to_all`
+/// and carrying `flags`, probes the sessions held with its device, whose
+/// last `here` taken came on `before`. A `here` on the same connection does
+/// not, nor does one renewing a connection: sent to every device without
+/// asking them to answer, it comes from the run of the device that holds
+/// its sessions.
+pub(super) fn probes(before: Option<u64>, connection: u64, to_all: bool, flags: u8) -> bool {
+    let renewing = to_all && flags & here_flags::ANSWER == 0;
+    before.is_some_and(|before| before != connection) && !renewing
+}
+
 /// What the runner is told.
 pub enum Event {
     Heard(u64, Got),
@@ -67,6 +91,10 @@ pub enum Event {
     Look,
     /// The machine woke: the connection may have died while it slept.
     Woke,
+    /// Say `here` under the next connection number without connecting
+    /// again, as a connection made again after a drop says it.
+    #[cfg(test)]
+    Reannounce,
     Stop,
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
@@ -117,10 +145,12 @@ pub(super) fn start(
                 number: 0,
                 carrier: 0,
                 peers_read: Instant::now(),
+                connections: HashMap::new(),
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
                 pacer: Pacer::default(),
                 outbox: VecDeque::new(),
+                published: 0,
                 hosting: None,
                 quitting: None,
             }
@@ -135,6 +165,9 @@ struct Up {
     connection: Connection,
     number: u64,
     renew_at: Instant,
+    /// A renewal of this connection failed, so the next one cannot count
+    /// on it having stayed open.
+    renewal_failed: bool,
     token: String,
     config: RelayConfig,
 }
@@ -153,6 +186,19 @@ struct Held {
     session: Session,
     lines: mpsc::Sender<String>,
     why: Arc<Mutex<String>>,
+    /// Whether a probe waits for a frame of the session to open, once the
+    /// peer was heard on a new connection.
+    probed: Option<Probe>,
+}
+
+/// A probe of a session, waiting for a frame of it to open.
+#[derive(Debug, Clone, Copy)]
+enum Probe {
+    /// The `ping` waits in the outbox, and has left once this many frames
+    /// have been published.
+    Queued(u64),
+    /// The `ping` has left, and the session ends at this time.
+    Due(Instant),
 }
 
 enum Ended {
@@ -186,10 +232,14 @@ struct Running {
     number: u64,
     carrier: usize,
     peers_read: Instant,
+    /// The connection number of the last `here` taken from each device.
+    connections: HashMap<Id, u64>,
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
     pacer: Pacer,
     outbox: VecDeque<(Id, Vec<u8>)>,
+    /// How many frames have left the outbox, published or dropped with it.
+    published: u64,
     /// What this desktop hosts with while it lets itself be opened.
     hosting: Option<hosting::Hosting>,
     /// Who asked the client to quit, told once it has.
@@ -339,7 +389,7 @@ impl Running {
         self.up = Some(up);
         self.me = Some(me);
         self.sync_host();
-        self.say_here(number);
+        self.say_here(number, false);
         self.stand(Standing::Connected);
         Ok(())
     }
@@ -392,6 +442,7 @@ impl Running {
             connection,
             number: self.number,
             renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
+            renewal_failed: false,
             token: token.access.to_string(),
             config,
         })
@@ -433,21 +484,22 @@ impl Running {
                 .recv_timeout(deadline.saturating_duration_since(now));
             let now = Instant::now();
             match event {
-                Ok(Event::Heard(seq, heard)) => {
-                    if self.up.as_ref().is_none_or(|up| up.seq != seq) {
-                        continue;
+                // A frame heard on a connection renewed since is taken as
+                // well: it was sent to this device, and the sessions go on
+                // across the change. Only the end of the connection that is
+                // up ends the serving.
+                Ok(Event::Heard(seq, heard)) => match heard {
+                    Got::Frame { topic, frame } => {
+                        self.host_heard(&topic, &frame, now);
+                        self.heard(&topic, &frame, now);
                     }
-                    match heard {
-                        Got::Frame { topic, frame } => {
-                            self.host_heard(&topic, &frame, now);
-                            self.heard(&topic, &frame, now);
-                        }
-                        Got::Ended(ending) => {
+                    Got::Ended(ending) => {
+                        if self.up.as_ref().is_some_and(|up| up.seq == seq) {
                             self.up = None;
                             return Ended::Dropped(ending);
                         }
                     }
-                }
+                },
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
                 Ok(Event::Quit(done)) => {
                     self.quitting = Some(done);
@@ -456,7 +508,7 @@ impl Running {
                 Ok(Event::Look) => {
                     self.reread(None);
                     if let Some(number) = self.up.as_ref().map(|up| up.number) {
-                        self.say_here(number);
+                        self.say_here(number, false);
                     }
                 }
                 Ok(Event::Host(hosting)) => self.set_hosting(hosting),
@@ -467,19 +519,28 @@ impl Running {
                     self.host_sleeping(now);
                     let _ = done.send(());
                 }
+                #[cfg(test)]
+                Ok(Event::Reannounce) => {
+                    if let Some(up) = &mut self.up {
+                        up.number += 1;
+                        let number = up.number;
+                        self.say_here(number, false);
+                    }
+                }
                 Ok(Event::Woke) => {
                     // A connection made now takes the client id over from
                     // one that may have died in the sleep, and the sessions
                     // go on across it, so nothing waits for keep-alive to
-                    // notice.
-                    self.renew();
+                    // notice. The old one may have died, so every device is
+                    // asked to answer.
+                    self.renew(false);
                 }
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
-                        self.renew();
+                        self.renew(true);
                     }
                     if now >= self.peers_read + PEERS_EVERY
                         || (self.reread_due && now >= self.peers_read + REREAD_SOONEST)
@@ -509,6 +570,9 @@ impl Running {
         }
         for held in self.sessions.values() {
             if let Some(due) = held.session.deadline() {
+                deadline = deadline.min(due);
+            }
+            if let Some(Probe::Due(due)) = held.probed {
                 deadline = deadline.min(due);
             }
         }
@@ -574,7 +638,10 @@ impl Running {
             return;
         }
         match header.kind {
-            FrameKind::Here => self.here(from, header.counter, body),
+            FrameKind::Here => {
+                let to_all = matches!(topic, Topic::All { .. });
+                self.here(from, header.counter, body, to_all, now);
+            }
             FrameKind::Gone => {
                 let went = match lock(&self.shared).heard.get_mut(&from) {
                     Some(heard) if heard.online => {
@@ -611,8 +678,9 @@ impl Running {
         }
     }
 
-    /// A `here` from `from`, verified against its certificate.
-    fn here(&mut self, from: Id, connection: u64, body: &[u8]) {
+    /// A `here` from `from`, verified against its certificate, which may
+    /// probe the sessions held with it, as [`probes`] says.
+    fn here(&mut self, from: Id, connection: u64, body: &[u8], to_all: bool, now: Instant) {
         let Some(me) = &self.me else { return };
         let Ok(certificate) = self.peers.allowed(&from) else {
             return;
@@ -628,6 +696,10 @@ impl Running {
             return;
         };
         let head = here.removals;
+        let before = self.connections.insert(from, connection);
+        if probes(before, connection, to_all, here.flags) {
+            self.probe(from, now);
+        }
         let heard = Heard {
             openable: here.flags & here_flags::OPENABLE != 0,
             online: true,
@@ -652,6 +724,25 @@ impl Running {
                 self.reread_due = true;
             } else {
                 self.reread(Some((from, head)));
+            }
+        }
+    }
+
+    /// Sends a `ping` on every session held with `peer` that is not probed
+    /// already, and ends each that no frame of opens within
+    /// [`PROBE_WAIT`] of its `ping` leaving the outbox.
+    fn probe(&mut self, peer: Id, now: Instant) {
+        let ids: Vec<Id> = self
+            .sessions
+            .iter()
+            .filter(|(_, held)| held.peer == peer && held.probed.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.send(id, PROBE, now);
+            let left = self.published + self.outbox.len() as u64;
+            if let Some(held) = self.sessions.get_mut(&id) {
+                held.probed = Some(Probe::Queued(left));
             }
         }
     }
@@ -772,6 +863,7 @@ impl Running {
                 session: opened,
                 lines,
                 why,
+                probed: None,
             },
         );
     }
@@ -784,6 +876,9 @@ impl Running {
             return;
         }
         let received = held.session.receive(header, body, now);
+        if received.opened {
+            held.probed = None;
+        }
         for incoming in received.incoming {
             let _ = held.lines.send(incoming_line(incoming));
         }
@@ -831,6 +926,14 @@ impl Running {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
+            if matches!(held.probed, Some(Probe::Due(due)) if now >= due) {
+                self.end(
+                    id,
+                    End::Close(CloseReason::Done),
+                    "the machine no longer holds the session through the relay: its Chord may have started again",
+                );
+                continue;
+            }
             let peer = held.peer;
             match held.session.poll(now) {
                 Ok(frames) => self
@@ -862,6 +965,7 @@ impl Running {
         for (_, pending) in self.opening.drain() {
             let _ = pending.reply.send(Err(why.to_string()));
         }
+        self.published += self.outbox.len() as u64;
         self.outbox.clear();
         for heard in lock(&self.shared).heard.values_mut() {
             heard.online = false;
@@ -878,7 +982,15 @@ impl Running {
             }
             let (to, frame) = self.outbox.pop_front().expect("there is a front");
             self.pacer.sent(now, frame.len());
+            self.published += 1;
             let _ = up.connection.publish(Some(to), frame);
+        }
+        for held in self.sessions.values_mut() {
+            if let Some(Probe::Queued(left)) = held.probed {
+                if self.published >= left {
+                    held.probed = Some(Probe::Due(now + PROBE_WAIT));
+                }
+            }
         }
     }
 
@@ -1010,14 +1122,18 @@ impl Running {
 
     /// Connects again with a fresh token before the one the connection was
     /// made with runs out. The new connection takes the client id over;
-    /// the sessions go on across the change.
-    fn renew(&mut self) {
+    /// the sessions go on across the change. Only a `timed` renewal whose
+    /// connection had none fail says `here` without asking for answers, as
+    /// only then is the connection before it known to be open.
+    fn renew(&mut self, timed: bool) {
         let Some(old) = self.up.as_ref() else { return };
         let stale = old.token.clone();
         let config = old.config.clone();
+        let renewing = timed && !old.renewal_failed;
         let retry = |up: &mut Option<Up>| {
             if let Some(up) = up {
                 up.renew_at = Instant::now() + Duration::from_secs(15);
+                up.renewal_failed = true;
             }
         };
         let Ok(token) = self.account.token(Some(&stale)) else {
@@ -1031,7 +1147,7 @@ impl Running {
             Ok(up) => {
                 let number = up.number;
                 self.up = Some(up);
-                self.say_here(number);
+                self.say_here(number, renewing);
             }
             Err(_) => retry(&mut self.up),
         }

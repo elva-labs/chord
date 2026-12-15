@@ -113,6 +113,18 @@ pub(crate) const HOST: &str = "daemon_host";
 /// How often a service's daemon waiting for the daemon's lock asks the
 /// daemon that holds it to host over the relay meanwhile.
 const HOST_ASK_EVERY: Duration = Duration::from_secs(30);
+
+/// How long a daemon told to end by a signal waits for its sessions over
+/// the relay to be closed before it ends anyway.
+const SIGNAL_PATIENCE: Duration = Duration::from_secs(5);
+
+/// The signals a service manager stops the daemon with, or a person at its
+/// terminal: a request to end, and Ctrl+C.
+const ENDING_SIGNALS: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGINT];
+
+/// The write end of the pipe [`on_ending_signal`] writes to, -1 until
+/// there is one.
+static ENDING_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 /// What the daemon says of its connection to the relay, for
 /// `chord-remote status`.
 pub const RELAY_STATUS: &str = "relay_status";
@@ -727,6 +739,7 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
     if let Some(host) = host {
         served.may_host(host);
     }
+    close_relay_sessions_on_signal(&served);
 
     // Written before the socket answers, so a front that reaches the
     // socket reads this daemon's version.
@@ -783,6 +796,92 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
         let _ = std::fs::remove_file(place.record());
     }
     0
+}
+
+/// Has a signal in [`ENDING_SIGNALS`] close the sessions over the relay,
+/// saying this machine's Chord is quitting, before it ends the daemon as it
+/// would have ended it: a service's stop or restart reaches the machines
+/// attached at once rather than leaving them to find the daemon gone.
+fn close_relay_sessions_on_signal(served: &Arc<Served>) {
+    let mut ends = [0 as libc::c_int; 2];
+    // SAFETY: ends has room for the two descriptors pipe writes.
+    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+        eprintln!(
+            "no pipe for the signals that end the daemon: {}",
+            io::Error::last_os_error()
+        );
+        return;
+    }
+    let [read, write] = ends;
+    // The agents the daemon starts do not inherit either end.
+    for end in ends {
+        // SAFETY: end is a descriptor pipe just opened.
+        unsafe {
+            libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
+    ENDING_PIPE.store(write, std::sync::atomic::Ordering::SeqCst);
+    let served = Arc::clone(served);
+    let watching = std::thread::Builder::new()
+        .name("ending-signals".into())
+        .spawn(move || {
+            let mut byte = 0u8;
+            loop {
+                // SAFETY: read is the pipe's read end, kept open for good,
+                // and byte has room for the one byte asked for.
+                let got = unsafe { libc::read(read, (&raw mut byte).cast(), 1) };
+                if got == 1 {
+                    break;
+                }
+                if got < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return;
+            }
+            let signal = libc::c_int::from(byte);
+            eprintln!("ending on signal {signal}: closing the sessions over the relay");
+            let (closed, done) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                served.stop_hosting();
+                let _ = closed.send(());
+            });
+            if done.recv_timeout(SIGNAL_PATIENCE).is_err() {
+                eprintln!("the sessions over the relay did not close in time");
+            }
+            // SAFETY: the default action of each of ENDING_SIGNALS ends the
+            // process.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
+        });
+    if let Err(error) = watching {
+        eprintln!("no thread for the signals that end the daemon: {error}");
+        return;
+    }
+    for signal in ENDING_SIGNALS {
+        // SAFETY: on_ending_signal only loads an atomic and writes to a
+        // pipe, both async-signal-safe.
+        unsafe {
+            libc::signal(
+                signal,
+                on_ending_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+        }
+    }
+}
+
+/// A signal that ends the daemon: hands it to the thread that closes the
+/// sessions over the relay.
+extern "C" fn on_ending_signal(signal: libc::c_int) {
+    let write = ENDING_PIPE.load(std::sync::atomic::Ordering::SeqCst);
+    // Each of ENDING_SIGNALS fits in a byte.
+    let byte = signal as u8;
+    // SAFETY: write is the pipe's write end and byte one readable byte;
+    // write is async-signal-safe.
+    unsafe {
+        libc::write(write, (&raw const byte).cast(), 1);
+    }
 }
 
 /// Takes the daemon's lock, waiting while another daemon holds it, and

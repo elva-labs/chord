@@ -40,10 +40,14 @@ pub enum End {
     Close(CloseReason),
 }
 
-/// What a frame a session read delivered: its records, and the session's
-/// end when the frames delivered end it, after those records.
+/// What a frame a session read delivered: whether it opened with the
+/// session's keys, its records, and the session's end when the frames
+/// delivered end it, after those records. A frame that opens may deliver
+/// nothing, as one ahead of a gap or a part of a record split across
+/// frames.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Received {
+    pub opened: bool,
     pub incoming: Vec<Incoming>,
     pub end: Option<End>,
 }
@@ -152,6 +156,7 @@ impl Session {
         let Ok(plaintext) = self.keys.open(header, body) else {
             return received;
         };
+        received.opened = true;
         let due = match self
             .reorder
             .receive(header.counter, (header.kind, plaintext), now)

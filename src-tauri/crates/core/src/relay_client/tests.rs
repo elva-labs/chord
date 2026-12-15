@@ -164,6 +164,21 @@ fn the_relays_state_reads_as_the_window_shows_it() {
     assert_eq!(Standing::SignedOut.json()["state"], "signed_out");
 }
 
+#[test]
+fn a_here_on_a_new_connection_probes_unless_it_renews_one() {
+    use crate::account_crypto::wire::here_flags::{ANSWER, OPENABLE};
+    // The first heard, and the same connection again.
+    assert!(!run::probes(None, 7, true, OPENABLE | ANSWER));
+    assert!(!run::probes(Some(7), 7, true, OPENABLE | ANSWER));
+    // A new connection asking every device to answer: a new start, or a
+    // connection made again after it dropped.
+    assert!(run::probes(Some(7), 8, true, OPENABLE | ANSWER));
+    // A renewal, to every device without asking: the same run.
+    assert!(!run::probes(Some(7), 8, true, OPENABLE));
+    // An answer to this device alone never asks, and does not say renewal.
+    assert!(run::probes(Some(7), 8, false, OPENABLE));
+}
+
 #[cfg(unix)]
 mod through_the_broker {
     use std::sync::{Arc, Mutex};
@@ -325,31 +340,8 @@ mod through_the_broker {
         let devices = listed(&[&host, &desktop]);
 
         crate::scratch::isolate();
-        let hub = Hub::new(Limits::default());
-        let core = Arc::new(Core::new(hub.clone()));
-        let served = Served::new(core, hub, Duration::from_secs(60), None);
-        let status = Arc::new(Status::default());
-        served.host_over_relay(MACHINE, Arc::clone(&status));
         let scratch = Scratch::new("relay-client-world");
-        let handle = Runner {
-            account: Arc::new(fake(
-                &host,
-                "host-token",
-                broker.port,
-                RelayState::On,
-                devices.clone(),
-            )),
-            served,
-            status: Arc::clone(&status),
-            removals: crate::relay_host::removals_path(scratch.path()),
-            carriers: vec![Carrier::PlainTcp],
-            restart: None,
-            update: None,
-        }
-        .start();
-        until("the host is connected", || {
-            status.json()["state"] == "connected"
-        });
+        let handle = start_host(&host, broker.port, &devices, &scratch);
 
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut reading = fake(
@@ -384,6 +376,36 @@ mod through_the_broker {
             handle: Some(handle),
             changes,
         }
+    }
+
+    /// A daemon of its own, a new instance, hosting as `host` over the
+    /// broker at `port`, once it is connected.
+    fn start_host(host: &Machine, port: u16, devices: &DeviceList, scratch: &Scratch) -> Handle {
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        let served = Served::new(core, hub, Duration::from_secs(60), None);
+        let status = Arc::new(Status::default());
+        served.host_over_relay(MACHINE, Arc::clone(&status));
+        let handle = Runner {
+            account: Arc::new(fake(
+                host,
+                "host-token",
+                port,
+                RelayState::On,
+                devices.clone(),
+            )),
+            served,
+            status: Arc::clone(&status),
+            removals: crate::relay_host::removals_path(scratch.path()),
+            carriers: vec![Carrier::PlainTcp],
+            restart: None,
+            update: None,
+        }
+        .start();
+        until("the host is connected", || {
+            status.json()["state"] == "connected"
+        });
+        handle
     }
 
     fn until(what: &str, done: impl Fn() -> bool) {
@@ -525,6 +547,76 @@ mod through_the_broker {
             why.as_str().unwrap().contains("the machine's Chord quit"),
             "{why}"
         );
+    }
+
+    #[test]
+    fn a_host_started_again_without_closing_its_sessions_is_opened_again_as_the_new_instance() {
+        let mut world = world(RelayState::On);
+        world.heard_host();
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let connection = Connection::unopened(Box::new({
+            let events = Arc::clone(&events);
+            move |event, payload| events.lock().unwrap().push((event.to_string(), payload))
+        }));
+        let hello = json!({ "protocol": [RANGE.oldest, RANGE.newest] });
+        connection.reopen_carried(world.client.open(world.host.id).unwrap());
+        connection.hello(hello.clone(), PATIENCE).unwrap();
+        let before = connection.instance().expect("an instance");
+
+        // The daemon is killed, as its service does on a restart, and
+        // another starts in its place: no session is closed, and the new
+        // one drops the frames of a session it never held.
+        world.handle.take().unwrap().die();
+        world.handle = Some(start_host(
+            &world.host,
+            world.port,
+            &world.devices,
+            &world._scratch,
+        ));
+
+        let why = closed_why(&events);
+        assert!(why.contains("no longer holds the session"), "{why}");
+
+        // Opened again, it is the new instance, so what ran there ended.
+        connection.reopen_carried(world.client.open(world.host.id).unwrap());
+        let answer = connection.hello(hello, PATIENCE).unwrap();
+        assert_ne!(answer["resumed"], true);
+        let after = connection.instance().expect("an instance");
+        assert_ne!(after, before);
+        connection.close();
+    }
+
+    #[test]
+    fn a_host_whose_connection_drops_and_comes_back_keeps_its_sessions() {
+        let world = world(RelayState::On);
+        world.heard_host();
+        let connection = Connection::unopened(Box::new(|_, _| {}));
+        connection.reopen_carried(world.client.open(world.host.id).unwrap());
+        connection
+            .hello(
+                json!({ "protocol": [RANGE.oldest, RANGE.newest] }),
+                PATIENCE,
+            )
+            .unwrap();
+        let _ = world.client.take_back();
+
+        // The broker drops the host's connection and the host connects
+        // again, as after a network cut: the same daemon, a new connection.
+        world._broker.refuse(world.host.id);
+        until("the host to be back", || {
+            world.client.take_back().contains(&world.host.id)
+        });
+
+        // The host answers the probe its new connection prompted, so the
+        // session outlives the time it had to.
+        let back = Instant::now();
+        while back.elapsed() <= 2 * run::PROBE_WAIT {
+            assert!(connection.is_alive(), "the session ended");
+            std::thread::park_timeout(Duration::from_millis(50));
+        }
+        let ping: Value = connection.call("ping", Value::Null).unwrap();
+        assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
+        connection.close();
     }
 
     #[test]
@@ -689,6 +781,12 @@ mod through_the_broker {
             )
         };
         let hosting = start(&here, "here-token", "here");
+        // A desktop that does not host answers no one's asking, so the
+        // hosting desktop hears the other only from the here it says on
+        // connecting, and must be listening by then.
+        until("the hosting desktop is connected", || {
+            hosting.standing() == Standing::Connected
+        });
         let opening = start(&there, "there-token", "there");
         Desktops {
             _broker: broker,
@@ -905,5 +1003,98 @@ mod through_the_broker {
         world.hosting.quit(PATIENCE);
         let why = closed_why(&events);
         assert!(why.contains("the machine's Chord quit"), "{why}");
+    }
+
+    /// `bytes` printable characters no compression shrinks.
+    fn noise(bytes: usize) -> String {
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        (0..bytes)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                char::from(b'0' + (x % 75) as u8)
+            })
+            .map(|c| if c == '\\' { '/' } else { c })
+            .collect()
+    }
+
+    /// Sends a request of `bytes` to the hosting desktop, does `meanwhile`
+    /// once it waits in the outbox, and asserts it is answered.
+    fn a_large_request_outlives(bytes: usize, meanwhile: impl FnOnce(&Desktops)) {
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        let blob = noise(bytes);
+        let sending = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || connection.call("ping", json!({ "blob": blob }))
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+        meanwhile(&world);
+        let answer = sending.join().unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_large_request_outlives_the_host_renewing_its_connection_while_it_goes_out() {
+        // Waking connects again, taking the client id over from the
+        // connection the request's first frames reached.
+        a_large_request_outlives(6_000_000, |world| world.hosting.woke());
+    }
+
+    #[test]
+    fn a_large_request_outlives_a_probe_that_waits_behind_it() {
+        // Heard on a new connection, the host is probed, and the probe
+        // goes out once the request has.
+        a_large_request_outlives(6_000_000, |world| world.hosting.reannounce());
+    }
+
+    #[test]
+    fn a_large_request_goes_through_with_nothing_in_its_way() {
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        let answer = connection.call("ping", json!({ "blob": noise(6_000_000) }));
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+    /// A hosting desktop that slept while the other came online hears it
+    /// once it wakes, as waking asks every device to answer.
+    #[test]
+    fn a_hosting_desktop_hears_after_waking_who_came_while_it_slept() {
+        let world = desktops();
+        world.host();
+        let online = || {
+            world
+                .hosting
+                .heard()
+                .get(&world.there.id)
+                .is_some_and(|h| h.online)
+        };
+        until("the client is connected", || {
+            world.opening.standing() == Standing::Connected
+        });
+        until("there is heard", online);
+        world.opening.stop();
+        until("there is gone", || !online());
+        world._broker.deafen(world.here.id);
+        world._broker.allow(account(), world.there.id, "host-token");
+        let again = start_host(
+            &world.there,
+            world._broker.port,
+            &listed(&[&world.here, &world.there]),
+            &Scratch::new("relay-again"),
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!online(), "heard while asleep");
+        world.hosting.woke();
+        let start = Instant::now();
+        while !online() && start.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let heard = online();
+        again.stop();
+        assert!(heard, "still listed offline after waking");
     }
 }
