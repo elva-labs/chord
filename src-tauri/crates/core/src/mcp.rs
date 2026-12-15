@@ -1289,14 +1289,14 @@ pub fn read_tool() -> Value {
 pub fn take_tool() -> Value {
     json!({
         "name": "take",
-        "description": "Takes the work of a session you started into a new worktree of your project on this machine, so you commit, push and open the pull request yourself and the machine the session ran on needs no credentials for the remote. The session's commits that no remote has come as they are, on a new local branch named after the session with no upstream; its uncommitted changes are left out unless you ask for them. The session keeps running and its checkout is not touched, and nothing is fetched or pushed. Answers with the branch, the worktree's path, the commits and the files changed. Refused when the session's project is another repository than yours, or yours lacks commits the work is built on, which a fetch brings. Take it once the session has finished its turn, then review, commit and push from the worktree.",
+        "description": "Copies the commits of a session you started, which no remote has, onto a new local branch in a new worktree of your project on this machine, for you to review, commit, push and open the pull request from; the machine it ran on needs no credentials. The session and its checkout are left as they are, and nothing is fetched or pushed. Best called once its turn is over.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session": { "type": "string", "description": "The session's id, as sessions or start gives it, or enough of its start to tell it from your other sessions, eight characters at least." },
-                "uncommitted": { "type": "string", "enum": ["leave", "stage", "commit"], "description": "What becomes of the session's uncommitted changes: leave them out, lay them into the worktree staged, or make them one more commit on the branch. leave when left out." },
-                "message": { "type": "string", "description": "The message of the commit uncommitted set to commit makes. One naming the session when left out." },
-                "project": { "type": "string", "description": "The open project to take the work into, by its path as the projects tool gives it. Yours when left out." }
+                "uncommitted": { "type": "string", "enum": ["leave", "stage", "commit"], "description": "What becomes of its uncommitted changes: left out, staged in the worktree, or one more commit. leave by default." },
+                "message": { "type": "string", "description": "The message of that one more commit. One naming the session by default." },
+                "project": { "type": "string", "description": "The open project to take it into, by its path as projects gives it. Yours by default." }
             },
             "required": ["session"]
         }
