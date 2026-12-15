@@ -2188,13 +2188,20 @@ pub fn commit_tree(dir: &Path, commit: &str) -> Result<String, String> {
 /// commit already there, a checkout or switch, a reset, a clone, a
 /// fast-forward, the start or end of a rebase, or a worktree's first,
 /// adds none, and an entry of any other kind adds its commit. None where
-/// the folder keeps no such record or it cannot be read.
-pub fn made_in(dir: &Path) -> Option<HashSet<String>> {
+/// the folder keeps no such record, it cannot be read, or it does not
+/// reach back to `since`, in seconds, by an entry from then or before or
+/// by the folder's own first, since a record cleared since could leave
+/// out commits written there.
+pub fn made_in(dir: &Path, since: i64) -> Option<HashSet<String>> {
     let repo = open(dir).ok()?;
     if !repo.path().join("logs").join("HEAD").is_file() {
         return None;
     }
     let log = repo.reflog("HEAD").ok()?;
+    let first = log.get(log.len().checked_sub(1)?)?;
+    if first.committer().when().seconds() > since && !first.id_old().is_zero() {
+        return None;
+    }
     Some(
         log.iter()
             .filter(|entry| {
@@ -2207,20 +2214,29 @@ pub fn made_in(dir: &Path) -> Option<HashSet<String>> {
 }
 
 /// Whether a reflog entry, by its message, moved `HEAD` to a commit that
-/// was already there rather than writing one.
+/// was already there rather than writing one. Its action, before the first
+/// `: `, says so; a commit's own subject after it never does, so a subject
+/// that reads like a move still counts as a commit written.
 fn moves_only(message: &str) -> bool {
     let message = message.trim();
-    if message.is_empty() || message.to_ascii_lowercase().ends_with("fast-forward") {
+    if message.is_empty() {
         return true;
     }
-    let action = message
-        .split_once(": ")
-        .map_or(message, |(action, _)| action);
+    let Some((action, body)) = message.split_once(": ") else {
+        return false;
+    };
     let word = action.split_whitespace().next().unwrap_or_default();
     matches!(word, "checkout" | "switch" | "reset" | "clone")
-        || ["(start)", "(finish)", "(abort)"]
-            .iter()
-            .any(|end| action.ends_with(end))
+        || (matches!(word, "merge" | "pull") && body.trim() == "Fast-forward")
+        || (matches!(word, "rebase" | "pull")
+            && ["(start)", "(finish)", "(abort)"]
+                .iter()
+                .any(|end| action.ends_with(end)))
+}
+
+#[cfg(test)]
+pub(crate) fn moves_only_for_test(message: &str) -> bool {
+    moves_only(message)
 }
 
 /// The most commits [`own_line`] looks through between a folder's start

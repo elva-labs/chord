@@ -171,8 +171,10 @@ their own, and is no part of the change:
 A folder the run no longer works in, its commits all made outside and
 nothing uncommitted there, so changes nothing and holds no gate. While a
 folder of a member that changes files is gone, or a folder of the run
-keeps no reflog, no commit can be placed outside the run and every one
-counts. A commit the run did not make that still counts, one made in a
+keeps no reflog reaching back to when the run began or to the folder's
+own first entry, no commit can be placed outside the run and every one
+counts. An entry is read by its action alone, never by the commit's
+subject, so a commit whose subject reads like a checkout still counts. A commit the run did not make that still counts, one made in a
 folder of the run among them, is cleared as any other change is: the lead
 asks the gate's agent to read it, and its approval passes the gate, with
 no waiver from the user.

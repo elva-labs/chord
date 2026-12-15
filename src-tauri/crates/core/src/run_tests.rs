@@ -6046,3 +6046,45 @@ fn a_commit_made_in_a_folder_of_the_run_is_cleared_by_the_gates_agent() {
     assert_eq!(change_standing(home.path()), Standing::Approved);
     let _ = std::fs::remove_dir_all(&tree_dir);
 }
+
+#[test]
+fn a_reflog_line_is_read_by_its_action_and_a_cleared_reflog_places_nothing_outside() {
+    assert!(git::moves_only_for_test(
+        "checkout: moving from main to mine"
+    ));
+    assert!(git::moves_only_for_test("merge mine: Fast-forward"));
+    assert!(git::moves_only_for_test(
+        "rebase (start): checkout origin/main"
+    ));
+    assert!(!git::moves_only_for_test("commit: Fast-forward"));
+    assert!(!git::moves_only_for_test(
+        "commit: reset: moving to the new api"
+    ));
+    assert!(!git::moves_only_for_test("rebase (pick): fix (start)"));
+
+    let (home, dir) = started("reflog-cleared", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let base = git(&dir, &["rev-parse", "HEAD"]);
+    let tree_dir = built_in_a_worktree(home.path(), &dir, "built");
+    made_outside(&dir, &base, "mine", "src/owners.rs");
+    git(&dir, &["checkout", "-q", "mine"]);
+    assert_eq!(change_standing(home.path()), Standing::Approved);
+
+    git(&dir, &["reflog", "expire", "--expire=all", "--all"]);
+    write(&dir, "src/pad.rs", "");
+    git(&dir, &["add", "src/pad.rs"]);
+    git(
+        &dir,
+        &["commit", "-q", "-m", "after the record was cleared"],
+    );
+    git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(
+        place_in(&now, &dir)
+            .changed
+            .as_ref()
+            .unwrap()
+            .contains(&"src/owners.rs".to_string()),
+        "a record that no longer reaches the run's start places no commit outside"
+    );
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}

@@ -2959,7 +2959,10 @@ fn state_in(runs: &Runs, lead: &str) -> Result<Option<State>, String> {
     }
     let from = git::prefix(&run.folder).unwrap_or_default();
     let made = std::cell::OnceCell::new();
-    let made_in_run = || made.get_or_init(|| made_in(&folders, &gone)).clone();
+    let made_in_run = || {
+        made.get_or_init(|| made_in(&folders, &gone, run.at))
+            .clone()
+    };
     let places: Vec<Place> = folders
         .iter()
         .map(|(folder, start)| Place::read(folder, &from, *start, made_in_run))
@@ -3019,15 +3022,20 @@ fn state_in(runs: &Runs, lead: &str) -> Result<Option<State>, String> {
 /// The commits written in the run's folders where they change files, the
 /// lead's and each member's that does, as each folder's record of its
 /// `HEAD` has them; see [`git::made_in`]. None while one of those folders
-/// is gone or keeps no record that can be read, since a commit written
-/// there cannot then be told from one made outside the run.
-fn made_in(folders: &[(&Path, Option<&str>)], gone: &[PathBuf]) -> Option<HashSet<String>> {
+/// is gone or keeps no record that can be read back to when the run
+/// began, `since`, since a commit written there cannot then be told from
+/// one made outside the run.
+fn made_in(
+    folders: &[(&Path, Option<&str>)],
+    gone: &[PathBuf],
+    since: i64,
+) -> Option<HashSet<String>> {
     if !gone.is_empty() {
         return None;
     }
     let mut made = HashSet::new();
     for (folder, _) in folders {
-        made.extend(git::made_in(folder)?);
+        made.extend(git::made_in(folder, since)?);
     }
     Some(made)
 }
