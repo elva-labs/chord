@@ -86,6 +86,8 @@ struct Moved {
     c: Engine,
     repo: PathBuf,
     project: String,
+    /// The conversation the session's rows and record name.
+    conversation: Option<String>,
     // Last, so that the folders go once nothing writes to them.
     _home: HomeAfter,
     _b_home: Scratch,
@@ -210,6 +212,7 @@ impl Moved {
             c,
             repo,
             project,
+            conversation: None,
         };
         moved.engine().pull(T0 + 4).unwrap();
         assert!(moved.engine().project_syncs(&moved.project).unwrap());
@@ -226,7 +229,7 @@ impl Moved {
             project: self.repo.to_string_lossy().to_string(),
             title: Some("Storage meter".into()),
             harness: "test-carrier".into(),
-            conversation: None,
+            conversation: self.conversation.clone(),
             harness_account: None,
             started: Some(T0),
             last_turn: Some(last_turn),
@@ -272,7 +275,7 @@ impl Moved {
                 project: self.project.clone(),
                 title: Some("Storage meter".into()),
                 harness: "test-carrier".into(),
-                conversation: None,
+                conversation: self.conversation.clone(),
                 harness_account: None,
                 started: Some(T0),
                 last_turn: Some(T0 + 10),
@@ -539,6 +542,39 @@ fn changes_made_here_after_the_snapshot_are_kept_and_the_work_taken_laid_back() 
     );
     assert_eq!(git(&moved.repo, &["branch", "--show-current"]), "feature");
     assert_eq!(moved.kept_in_record(), vec![kept]);
+}
+
+#[test]
+fn what_the_conversation_waited_on_here_is_let_go_once_it_went_on_there() {
+    let mut moved = Moved::new("asks");
+    moved.conversation = Some("c0ffee".into());
+    let file = crate::kept_asks::path(moved._home._home.path());
+    let asked = |request: &str| crate::integrated::Event::QuestionAsked {
+        request: request.into(),
+        call: Some("toolu_1".into()),
+        parent: None,
+        questions: vec![crate::integrated::Question {
+            header: None,
+            question: "Which database?".into(),
+            options: vec![],
+            multiple: false,
+            secret: false,
+            other: true,
+            optional: false,
+        }],
+        before_restart: false,
+    };
+    crate::kept_asks::keep(&file, "c0ffee", &asked("q1")).unwrap();
+    crate::kept_asks::keep(&file, "another", &asked("q2")).unwrap();
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    moved.see();
+    moved.done();
+    assert!(
+        !crate::kept_asks::holds(&file, "c0ffee"),
+        "answered on the machine it went on on alone"
+    );
+    assert!(crate::kept_asks::holds(&file, "another"));
 }
 
 #[test]

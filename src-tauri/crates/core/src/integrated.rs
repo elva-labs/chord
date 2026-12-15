@@ -2427,6 +2427,18 @@ impl Tracker {
         }
     }
 
+    /// Whether a request put back on resume is still kept for the
+    /// conversation. One let go elsewhere, as when the conversation went on
+    /// on another machine, is answered there alone.
+    fn still_kept(&self, request: &str) -> bool {
+        match (&self.keeping, self.keeps_for()) {
+            (Some(keeping), Some(conversation)) => {
+                crate::kept_asks::holds_request(&keeping.file, conversation, request)
+            }
+            _ => true,
+        }
+    }
+
     /// The request, when it was asked before the restart and still waits.
     fn restored(&self, request: &str) -> Option<&Event> {
         self.asking.iter().find(|asked| {
@@ -5109,6 +5121,19 @@ fn answer_restored(
         };
         if machine.answering.iter().any(|on| on == request) {
             return Some(Err("that request is being answered".into()));
+        }
+        if !machine.tracker.still_kept(request) {
+            let mut out = Vec::new();
+            machine.tracker.observe(
+                Event::Withdrawn {
+                    request: request.to_string(),
+                },
+                &mut out,
+            );
+            live.emit(&out);
+            return Some(Err(
+                "that request is answered on the machine the conversation went on on".into(),
+            ));
         }
         match restored_answer(&asked, &given) {
             Ok(said) => {

@@ -1291,7 +1291,7 @@ impl Inner {
         let undo = |unsure: Unsure| self.undo_waiting(token, unsure).left;
         Ok(match claim {
             Ok(Claim::Claimed) => {
-                self.claimed(&unsure.account_dir, &placed.0, &placed.1);
+                self.claimed(token, &unsure.account_dir, &placed.0, &placed.1);
                 let continued = unsure.continued.clone();
                 // A record that cannot be removed stays listed, done with,
                 // and is read back after a restart as ending, so only
@@ -1694,12 +1694,22 @@ impl Inner {
         .map_err(|error| error.to_string())
     }
 
-    /// Keeps the placing of a run whose home is claimed for good, and lets
-    /// the runner write the home.
-    fn claimed(&self, account_dir: &Path, harness: &str, placed: &Placed) {
+    /// Keeps the placing of a run whose home is claimed for good, takes in
+    /// the requests the conversation waited on the user for as the record
+    /// claimed carries them, and lets the runner write the home.
+    fn claimed(&self, token: &str, account_dir: &Path, harness: &str, placed: &Placed) {
         // A receipt left behind is only ever read to undo a placing, and
         // nothing undoes one whose home is claimed.
         let _ = self.keep_placing(account_dir, harness, placed);
+        // The record as claimed: a request answered on the machine it came
+        // from before the claim is no longer in it.
+        let asks = self
+            .engine_now()
+            .ok()
+            .and_then(|engine| engine.carried_asks(token).ok())
+            .unwrap_or_default();
+        let _ =
+            crate::kept_asks::take_in(&crate::kept_asks::path(&self.home), &placed.session, &asks);
         if let Some(runner) = self.slot().runner.as_ref() {
             runner.wake();
         }
@@ -2249,7 +2259,7 @@ impl Run<'_> {
         }
         self.tell(Step::Home, StepState::Done, None, None);
         self.inner
-            .claimed(&self.account_dir, &continued.harness, &placed);
+            .claimed(&self.token, &self.account_dir, &continued.harness, &placed);
         self.laid = None;
         self.placed = None;
         Ok(continued)

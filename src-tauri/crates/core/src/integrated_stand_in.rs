@@ -3609,6 +3609,65 @@ fn a_question_cut_off_by_the_cores_end_comes_back_and_its_answer_goes_as_a_messa
     heard(&recorder, &waits, &id, |event| event["type"] == "ended");
 }
 
+#[test]
+fn a_question_put_back_takes_no_answer_once_its_conversation_went_on_elsewhere() {
+    let first = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        ASKS_COLOUR,
+        "drain",
+    ]
+    .join("\n");
+    let second = [READY, "drain"].join("\n");
+    let dir = two_runs("kept-moved", &first, &second);
+    let home = Scratch::new("kept-moved-home");
+    let (recorder, waits) = (Arc::new(Recorder::default()), Waits::default());
+    let before = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(&dir, &home, "conv-moved", false, &before, &recorder);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ready");
+    send(
+        &before,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "ask me",
+        &[],
+    )
+    .unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked"
+    });
+    stop_all(&before);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, "conv-moved", true, &after, &recorder);
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked" && event["request"] == "restored:q1"
+    });
+    // The conversation went on on another machine, which let go of it here.
+    let file = crate::kept_asks::path(home.path());
+    crate::kept_asks::forget_all(&file, "conv-moved").unwrap();
+    let said = said_to(&dir).len();
+    assert!(reply(
+        &after,
+        &id,
+        "restored:q1",
+        Some(&[vec!["Blue".into()], vec!["Dim".into()]]),
+    )
+    .is_err());
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "withdrawn" && event["request"] == "restored:q1"
+    });
+    assert_eq!(said_to(&dir).len(), said, "nothing is sent");
+    let late = serde_json::to_value(snapshot(&after, &id).unwrap()).unwrap();
+    assert_eq!(late["requests"], json!([]));
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+}
+
 const ASKS_TO_TEST: &str = r#"say {"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"call-1"}}"#;
 
 #[test]

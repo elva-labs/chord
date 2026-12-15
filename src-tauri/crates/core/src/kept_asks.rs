@@ -15,6 +15,10 @@
 //! numbered where that is taken, in the file as well as in the session: a
 //! new request under the old id is another request, kept beside it.
 //!
+//! What is kept for a conversation goes with it to another machine that
+//! continues it through the account: [`carried`] gives it for the session
+//! record, and [`take_in`] keeps it on the machine that claims the home.
+//!
 //! Kept in `asks.json` under Chord's home, readable by the user alone,
 //! written whole through a file beside it and renamed into place. Writes
 //! within one process are taken one at a time. An entry older than
@@ -291,6 +295,15 @@ pub fn holds(file: &Path, conversation: &str) -> bool {
         .is_some_and(|entries| !entries.is_empty())
 }
 
+/// Whether the request `request` is still kept for `conversation`.
+pub fn holds_request(file: &Path, conversation: &str, request: &str) -> bool {
+    read(file).asks.get(conversation).is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| request_of(&entry.asked) == Some(request))
+    })
+}
+
 /// Lets go of the requests kept for `conversation` that its record,
 /// `history`, shows it has moved on from: the user said something or a
 /// turn began after it was asked. A result for the call asked about is not
@@ -382,6 +395,54 @@ fn as_asked(entries: Vec<Entry>) -> Vec<Event> {
             event
         })
         .collect()
+}
+
+/// The most bytes the requests carried for a conversation take, written
+/// out. The newest that fit are carried.
+pub const CARRY_MOST: usize = 32 * 1024;
+
+/// The requests kept for `conversation` as they ride with its carry to
+/// another machine: each entry as the file holds it, in the order asked,
+/// the oldest left out where they would come to more than [`CARRY_MOST`].
+pub fn carried(file: &Path, conversation: &str) -> Vec<Value> {
+    let entries: Vec<Value> = read(file)
+        .asks
+        .remove(conversation)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| serde_json::to_value(entry).ok())
+        .collect();
+    let mut size = 0;
+    let mut kept = 0;
+    for entry in entries.iter().rev() {
+        size += entry.to_string().len();
+        if size > CARRY_MOST {
+            break;
+        }
+        kept += 1;
+    }
+    entries[entries.len() - kept..].to_vec()
+}
+
+/// Takes in `carried`, the requests another machine kept for
+/// `conversation` as [`carried`] gives them, in place of any kept here
+/// for it. An entry that does not read as a permission request or a
+/// question is left out. They are put back on resume as a request kept
+/// here is.
+pub fn take_in(file: &Path, conversation: &str, carried: &[Value]) -> Result<(), String> {
+    let entries: Vec<Entry> = carried
+        .iter()
+        .filter_map(|value| serde_json::from_value::<Entry>(value.clone()).ok())
+        .filter(|entry| request_of(&entry.asked).is_some())
+        .filter(|entry| serde_json::from_value::<Asked>(entry.asked.clone()).is_ok())
+        .collect();
+    edit(file, |kept| {
+        if entries.is_empty() {
+            return kept.asks.remove(conversation).is_some();
+        }
+        kept.asks.insert(conversation.to_string(), entries);
+        true
+    })
 }
 
 /// The requests kept for `conversation`, as [`restore`] gives them back,
@@ -654,6 +715,37 @@ mod tests {
         .unwrap();
         assert!(kept(&file, "older").is_empty(), "a turn after it lets go");
         assert!(!holds(&file, "older"));
+    }
+
+    #[test]
+    fn carried_requests_are_taken_in_elsewhere_in_place_of_any_there() {
+        let (_there, from) = scratch("kept-carried-from");
+        let (_here, to) = scratch("kept-carried-to");
+        keep(&from, "c1", &question("q1")).unwrap();
+        keep(&from, "c1", &permission("p1", None)).unwrap();
+        keep(&to, "c1", &question("stale")).unwrap();
+        let mut carried = carried(&from, "c1");
+        carried.push(json!({ "asked": { "type": "message", "request": "x" }, "at": 1 }));
+        carried.push(json!("not an entry"));
+        take_in(&to, "c1", &carried).unwrap();
+        assert_eq!(asked_by_all(&kept(&to, "c1")), ["q1", "p1"]);
+        // None carried leaves none.
+        take_in(&to, "c1", &[]).unwrap();
+        assert!(!holds(&to, "c1"));
+    }
+
+    #[test]
+    fn only_the_newest_requests_that_fit_are_carried() {
+        let (_home, file) = scratch("kept-carried-most");
+        let mut big = question("q1");
+        if let Event::QuestionAsked { questions, .. } = &mut big {
+            questions[0].question = "x".repeat(CARRY_MOST);
+        }
+        keep(&file, "c1", &big).unwrap();
+        keep(&file, "c1", &question("q2")).unwrap();
+        let carried = carried(&file, "c1");
+        assert_eq!(carried.len(), 1);
+        assert_eq!(carried[0]["asked"]["request"], "q2");
     }
 
     #[cfg(unix)]

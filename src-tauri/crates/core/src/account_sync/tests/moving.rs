@@ -73,6 +73,10 @@ fn carrying_reads_the_published_conversation_and_stream() {
         home: "/Users/sam".into(),
         platform: Platform::Macos,
     };
+    let asks = vec![json!({
+        "asked": { "type": "questionAsked", "request": "q1", "questions": [] },
+        "at": T0 + 150,
+    })];
     a.engine
         .publish_conversation(
             TOKEN,
@@ -81,22 +85,42 @@ fn carrying_reads_the_published_conversation_and_stream() {
             &Conversation::new(1, json!({"session": "c0ffee"})),
             &Version::new("2.1.0"),
             &origin,
+            &asks,
             T0 + 200,
         )
         .unwrap()
         .unwrap();
     a.engine.flush(T0 + 10_000, false).unwrap();
     b.engine.pull(T0 + 11_000).unwrap();
+    assert_eq!(b.engine.carried_asks(TOKEN).unwrap(), asks);
     let held = b.engine.carrying(TOKEN).unwrap().unwrap();
     assert_eq!(
         held.conversation,
         Some(Conversation::new(1, json!({"session": "c0ffee"})))
     );
     assert_eq!(held.version, Some(Version::new("2.1.0")));
-    assert_eq!(held.origin, Some(origin));
+    assert_eq!(held.origin, Some(origin.clone()));
     let stream = held.stream.unwrap();
     assert_eq!(stream.seq, 1);
     assert_eq!(stream.head.len(), 64);
+
+    // Answered there, the next head carries none.
+    a.engine
+        .publish_conversation(
+            TOKEN,
+            &project,
+            &checkpoint,
+            &Conversation::new(1, json!({"session": "c0ffee"})),
+            &Version::new("2.1.0"),
+            &origin,
+            &[],
+            T0 + 20_000,
+        )
+        .unwrap()
+        .unwrap();
+    a.engine.flush(T0 + 30_000, false).unwrap();
+    b.engine.pull(T0 + 31_000).unwrap();
+    assert!(b.engine.carried_asks(TOKEN).unwrap().is_empty());
 }
 
 #[test]

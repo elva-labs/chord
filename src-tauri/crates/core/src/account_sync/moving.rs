@@ -182,6 +182,28 @@ impl Engine {
         }))
     }
 
+    /// The requests the session `token`'s record carries as waiting on the
+    /// user, as the mirror holds it now: what its home published with the
+    /// conversation. None where the record carries none, or was written by
+    /// a version that carries none.
+    pub fn carried_asks(&self, token: &str) -> Result<Vec<Value>, Error> {
+        if !is_valid_record_id(token) {
+            return Ok(Vec::new());
+        }
+        let ids = self.ids()?;
+        let state = self.folder.peek()?;
+        let id = ids.id(&kinds::SESSION, token);
+        let asks = state
+            .mirror(kinds::SESSION.kind, &id)
+            .filter(|mirror| !mirror.gone && !mirror.deleting && !mirror.held_newer())
+            .and_then(|mirror| items::winning(&kinds::SESSION, &id, &mirror.body, &ids))
+            .and_then(|mut item| item.remove("asks"));
+        Ok(match asks {
+            Some(Value::Array(asks)) => asks,
+            _ => Vec::new(),
+        })
+    }
+
     /// Makes this machine the home of the session `token`, on the version
     /// of its record whose home is still `from`, and writes it to the
     /// account at once.

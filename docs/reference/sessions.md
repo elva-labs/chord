@@ -3130,6 +3130,12 @@ restart of Chord as well. You can
 reopen the session in a terminal afterwards; the line then waits for the
 first message sent to it in Chord.
 
+A question or permission the session waited on there comes back on its
+card when it resumes here, as after a restart of Chord, while its
+conversation still ends at the call that asked. The account carries what
+it waited on with the conversation; [sessions in
+Chord](../integrated.md#across-a-restart) has the rules.
+
 When the account's answer on the home cannot be read, it is not known
 whether the session moved here. The run then waits on its row, with the
 conversation and the work in place, and offers Claim it again or Undo. An
@@ -3199,6 +3205,8 @@ it at its next sync or on waking, and acts once for that move, even across
 a restart:
 
 - a turn still running here finishes; nothing stops it;
+- the questions and permissions it waited on here are let go: they went
+  with it and are answered on the other machine alone;
 - when the checkout holds work newer than what the other machine took, or
   commits it did not get, that work goes to a local branch named
   `chord/kept/<branch>-<machine>-<time>`. No file changes and no branch

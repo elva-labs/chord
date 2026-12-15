@@ -110,6 +110,7 @@ impl Inner {
                     let mut checkpoints =
                         engine.conversation_checkpoints(&tokens).unwrap_or_default();
                     let settings = inner.settings.load().settings;
+                    let kept_asks = crate::kept_asks::path(&inner.home);
                     for row in rows {
                         // A row may have been archived since the record pass started.
                         let active = || {
@@ -131,11 +132,22 @@ impl Inner {
                             continue;
                         };
                         let now = inner.time.now();
+                        let Some(session) = row.conversation.as_deref() else {
+                            continue;
+                        };
+                        let asks = crate::kept_asks::carried(&kept_asks, session);
+                        let asks_text = if asks.is_empty() {
+                            String::new()
+                        } else {
+                            serde_json::to_string(&asks).unwrap_or_default()
+                        };
+                        let asks_changed = checkpoint.asks != asks_text;
                         let ended = checkpoint.was_running && !row.running;
                         let turn_changed = checkpoint.last_turn != row.last_turn;
                         let due = checkpoint.checked_at.is_none()
                             || ended
                             || turn_changed
+                            || asks_changed
                             || ((row.running
                                 || checkpoint
                                     .files
@@ -147,9 +159,6 @@ impl Inner {
                         if now < checkpoint.retry_at || (!due && !checkpoint.interrupted) {
                             continue;
                         }
-                        let Some(session) = row.conversation.as_deref() else {
-                            continue;
-                        };
                         let named = row
                             .harness_account
                             .as_ref()
@@ -195,6 +204,7 @@ impl Inner {
                                 && !checkpoint.interrupted
                                 && !ended
                                 && !turn_changed
+                                && !asks_changed
                                 && checkpoint.checked_at.is_some();
                             if idle_partial_only
                                 && source == checkpoint.source
@@ -224,6 +234,7 @@ impl Inner {
                             candidate.retry_at = 0;
                             candidate.failures = 0;
                             candidate.interrupted = false;
+                            candidate.asks = asks_text.clone();
                             if !active() {
                                 return Err(Failure::Read);
                             }
@@ -235,6 +246,7 @@ impl Inner {
                                     &conversation,
                                     &version,
                                     &origin,
+                                    &asks,
                                     now,
                                 )
                                 .map_err(|_| Failure::Read)?

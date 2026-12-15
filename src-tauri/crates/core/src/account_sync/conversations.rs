@@ -43,6 +43,9 @@ pub struct Checkpoint {
     pub was_running: bool,
     pub retry_at: u64,
     pub failures: u32,
+    /// The requests waiting on the user published with the head, as
+    /// written out.
+    pub asks: String,
 }
 
 fn eligible(state: &State, id: &str, device: Id, project: &str, ids: &items::Ids) -> bool {
@@ -123,7 +126,9 @@ impl Engine {
         Ok(true)
     }
 
-    /// Publishes the complete head and its cursor together. A concurrent
+    /// Publishes the complete head and its cursor together, with `asks`, the
+    /// requests the conversation waits on the user for (see
+    /// [`crate::kept_asks::carried`]); none clears them. A concurrent
     /// archive or project switch cannot resurrect the session. None means the
     /// session is no longer eligible; Some says whether record fields changed
     /// and the sync runner needs waking.
@@ -136,6 +141,7 @@ impl Engine {
         conversation: &Conversation,
         version: &Version,
         origin: &Origin,
+        asks: &[serde_json::Value],
         now: u64,
     ) -> Result<Option<bool>, Error> {
         let ids = self.ids()?;
@@ -156,6 +162,14 @@ impl Engine {
             serde_json::to_value(version).unwrap(),
         );
         fields.insert("origin".into(), serde_json::to_value(origin).unwrap());
+        fields.insert(
+            "asks".into(),
+            if asks.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::Array(asks.to_vec())
+            },
+        );
         if let Some(stream) = checkpoint.stream {
             let head =
                 crate::account_crypto::envelope::transcript_head(&stream, checkpoint.parts.clone());

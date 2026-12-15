@@ -7,7 +7,8 @@
 //! waking. While a turn of it still runs here nothing is done; the turn
 //! finishes untouched, and what it did is kept below once it ends.
 //!
-//! Then, once:
+//! Then, once, the requests the conversation waited on the user for are
+//! let go here, since they went with it (see the integrated module), and:
 //!
 //! 1. *Keep.* When the session's checkout holds work newer than what the
 //!    other machine took (another branch tip, working tree or staged state
@@ -527,6 +528,11 @@ impl Inner {
             .filter(|entry| entry.to == to && entry.at == one.at)
             .cloned()
             .unwrap_or_else(|| fresh(&to, one.at));
+        // What the conversation waited on the user for went with it, so it
+        // is answered there alone.
+        if let Some(conversation) = row.conversation.as_deref() {
+            let _ = crate::kept_asks::forget_all(&crate::kept_asks::path(&self.home), conversation);
+        }
         entry.stage = Stage::Keeping;
         let now = self.time.now();
         let seen = *entry.seen.get_or_insert(now);

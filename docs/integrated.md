@@ -822,6 +822,23 @@ through a restart of the app, so its harness still waits and the original
 call is answered as before. An update of the daemon ends its sessions as a
 quit does here, and keeps their requests the same way.
 
+The requests kept for a conversation go with it when it is continued on
+another machine through the account. Its home publishes them in the
+session record beside the head of the conversation, encrypted as the rest
+of the record is, and publishes again as they are kept and let go; at most
+32 KiB of them go, the newest first. The machine that continues the
+conversation takes in what the record holds once it has claimed the home,
+in place of anything it kept for that conversation, so a request answered
+on the first machine before the claim does not come. On resume they are
+put back as a request kept on that machine is: only while the
+conversation's record still ends at the call that asked, under a restored
+id, and never allowed without the agent's new call. The machine the
+conversation left lets go of its copies once it sees the move, and from
+then on its row takes no answer, so a request is answered in one place. A
+version that carries no requests leaves the record without them and
+ignores them in a record that has them; a record without them brings
+none.
+
 ## Events
 
 Everything the session says arrives as one event, `integrated_event`,

@@ -1341,6 +1341,7 @@ fn publish_conversation_test(
                 home: "/home/user".into(),
                 platform: crate::carry::Platform::current(),
             },
+            &[],
             T0,
         )
         .unwrap()

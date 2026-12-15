@@ -385,6 +385,7 @@ pub const SESSION_FIELDS: &[&str] = &[
     "last_exchanges",
     "stream",
     "moved",
+    "asks",
 ];
 
 /// The fields of a `note` record.
