@@ -19,29 +19,29 @@ use crate::account_crypto::wire::{
     here_flags, CloseReason, FrameHeader, FrameKind, Id, Purpose, RelayConfig, RelayState,
     RemovalHead, SigningPublicKey, Topic, NO_SESSION,
 };
-use crate::client::Carried;
 use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got};
 use crate::relay::pace::Pacer;
 use crate::relay::records::Outgoing;
 use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, Session};
-use crate::relay_host::bridge::{incoming_line, Lines, Writer};
-use crate::relay_host::{
-    carried, load_removals, read_peers, save_removals, HostAccount, Identity, KeptRemovals, Peers,
-    Unready,
-};
 
-use super::{lock, Heard, Hosting, Shared, Standing, RANGE};
+use super::bridge::{incoming_line, Lines, Writer};
+use super::{
+    carried, load_removals, lock, read_peers, save_removals, Carried, Heard, HostAccount, Hosted,
+    Hosts, Identity, KeptRemovals, Peers, Shared, Standing, Token, Unready, RANGE,
+};
 
 #[path = "run/hosting.rs"]
 mod hosting;
-pub use hosting::DESKTOP_UPDATES;
+#[cfg(test)]
+#[path = "run/tests.rs"]
+mod tests;
 
 /// How long the client waits before it reads the account again when the
 /// relay is off for it, unless asked to look sooner.
 const LONG_WAIT: Duration = Duration::from_secs(60 * 60);
 
-/// How long a desktop that is not signed in waits before it looks again.
+/// How long a device that is not signed in waits before it looks again.
 const SIGNED_OUT_WAIT: Duration = Duration::from_secs(60);
 
 /// How often the client reads the device list again while connected.
@@ -61,7 +61,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// a word, and a `here` or a `gone` does not tell a new start from a
 /// connection made again. Five seconds would do for the answer; the rest
 /// is for what went out just before the probe to cross a slow uplink.
-pub(super) const PROBE_WAIT: Duration = Duration::from_secs(10);
+pub const PROBE_WAIT: Duration = Duration::from_secs(10);
 
 /// The request a probe sends: a `ping` under an id the router never uses,
 /// so its answer is dropped as one to nothing asked.
@@ -79,7 +79,7 @@ pub(super) fn probes(before: Option<u64>, connection: u64, to_all: bool, flags: 
 }
 
 /// What the runner is told.
-pub enum Event {
+pub enum Event<H: Hosts> {
     Heard(u64, Got),
     /// Open a session to the device, and answer with its stream.
     Open(Id, mpsc::Sender<Result<Carried, String>>),
@@ -93,13 +93,13 @@ pub enum Event {
     Woke,
     /// Say `here` under the next connection number without connecting
     /// again, as a connection made again after a drop says it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Reannounce,
     Stop,
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
-    /// Let the account's other machines open this desktop, or stop.
-    Host(Option<Hosting>),
+    /// Let the account's other machines open this device, or stop.
+    Host(Option<H::With>),
     /// A line the hub wrote to a hosted session's client.
     HostLine(Id, String),
     /// A hosted session's client left the hub.
@@ -111,18 +111,20 @@ pub enum Event {
     Sleeping(mpsc::Sender<()>),
 }
 
-fn line_event(session: Id, line: String) -> Event {
+fn line_event<H: Hosts>(session: Id, line: String) -> Event<H> {
     Event::Line(session, line)
 }
 
-pub(super) fn start(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn start<H: Hosts>(
     account: Arc<dyn HostAccount>,
+    host: H,
     carriers: Vec<Carrier>,
     removals: PathBuf,
     shared: Arc<Mutex<Shared>>,
     changed: Arc<dyn Fn() + Send + Sync>,
-    events: mpsc::Sender<Event>,
-    receiver: mpsc::Receiver<Event>,
+    events: mpsc::Sender<Event<H>>,
+    receiver: mpsc::Receiver<Event<H>>,
 ) {
     thread::Builder::new()
         .name("relay-client".into())
@@ -152,7 +154,7 @@ pub(super) fn start(
                 pacer: Pacer::default(),
                 outbox: VecDeque::new(),
                 published: 0,
-                hosting: None,
+                host,
                 quitting: None,
             }
             .run()
@@ -207,7 +209,7 @@ enum Ended {
     Dropped(Ending),
 }
 
-struct Running {
+struct Running<H: Hosts> {
     account: Arc<dyn HostAccount>,
     carriers: Vec<Carrier>,
     /// Where the removals this client verified are kept, so that a server
@@ -224,8 +226,8 @@ struct Running {
     reread_due: bool,
     shared: Arc<Mutex<Shared>>,
     changed: Arc<dyn Fn() + Send + Sync>,
-    events: mpsc::Sender<Event>,
-    receiver: mpsc::Receiver<Event>,
+    events: mpsc::Sender<Event<H>>,
+    receiver: mpsc::Receiver<Event<H>>,
     me: Option<Identity>,
     peers: Peers,
     up: Option<Up>,
@@ -246,13 +248,13 @@ struct Running {
     outbox: VecDeque<(Id, Vec<u8>)>,
     /// How many frames have left the outbox, published or dropped with it.
     published: u64,
-    /// What this desktop hosts with while it lets itself be opened.
-    hosting: Option<hosting::Hosting>,
+    /// The device's hosting.
+    host: H,
     /// Who asked the client to quit, told once it has.
     quitting: Option<mpsc::Sender<()>>,
 }
 
-impl Running {
+impl<H: Hosts> Running<H> {
     fn run(mut self) {
         let mut backoff = Backoff::default();
         loop {
@@ -323,7 +325,7 @@ impl Running {
             .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
         let newer = match self.account.follow_keys(&from) {
             Ok(newer) => newer,
-            // The removals held stand while the desktop trusts the key they
+            // The removals held stand while the device trusts the key they
             // stand under; otherwise the chain to the one it trusts is read
             // at the next bring-up.
             Err(Unready::Failed(why)) if before.aspks.first() == Some(&from) => {
@@ -400,12 +402,7 @@ impl Running {
         Ok(())
     }
 
-    fn connect(
-        &mut self,
-        me: &Identity,
-        config: RelayConfig,
-        token: crate::relay_host::Token,
-    ) -> Result<Up, Unready> {
+    fn connect(&mut self, me: &Identity, config: RelayConfig, token: Token) -> Result<Up, Unready> {
         let received = Instant::now();
         self.number = connection_number(unix_millis(), self.number);
         let carrier = self.carriers[self.carrier % self.carriers.len().max(1)];
@@ -455,7 +452,7 @@ impl Running {
     }
 
     /// Says to every device that this one is here, asking each to answer.
-    /// This desktop does not let itself be opened.
+    /// This device does not let itself be opened.
     fn ask(&mut self, connection: u64) {
         let (Some(me), Some(up)) = (&self.me, &self.up) else {
             return;
@@ -526,7 +523,7 @@ impl Running {
                     self.host_sleeping(now);
                     let _ = done.send(());
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::Reannounce) => {
                     if let Some(up) = &mut self.up {
                         up.number += 1;
@@ -685,9 +682,9 @@ impl Running {
                 }
             }
             FrameKind::Accept => self.accepted(from, header.session, body, now),
-            // A desktop that does not let itself be opened says so at once
+            // A device that does not let itself be opened says so at once
             // to a device of the account, rather than leaving it to wait.
-            FrameKind::Open if self.hosting.is_none() && self.peers.allowed(&from).is_ok() => {
+            FrameKind::Open if !self.host.hosting() && self.peers.allowed(&from).is_ok() => {
                 if let Some(up) = &self.up {
                     let refusal = refusal_frame(header.session, CloseReason::NotAllowed);
                     let _ = up.connection.publish(Some(from), refusal);
@@ -1207,7 +1204,7 @@ impl Running {
     }
 }
 
-impl Running {
+impl<H: Hosts> Running<H> {
     /// Says the client has stopped to whoever asked it to quit.
     fn quitted(&mut self) {
         if let Some(done) = self.quitting.take() {

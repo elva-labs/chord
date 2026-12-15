@@ -22,6 +22,21 @@ pub mod pace;
 pub mod records;
 pub mod session;
 
+use std::io::{Read, Write};
+use std::sync::Arc;
+
+/// A stream that carries one opening in place of a process: the lines the
+/// far end sends, where this end's lines go, what ends it, and what it says
+/// of why it ended, for an error.
+pub struct Carried {
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
+    /// Ends the stream; the reader then reaches its end.
+    pub end: Box<dyn FnOnce() + Send>,
+    /// Why the stream ended, or nothing while it has not.
+    pub said: Arc<dyn Fn() -> String + Send + Sync>,
+}
+
 #[cfg(test)]
 #[path = "relay/tests.rs"]
 mod tests;

@@ -1,0 +1,236 @@
+//! This desktop as a host, on the client's own connection: the relay takes
+//! one connection per device, so the desktop's client and its host share
+//! it. Every frame heard goes to the host as well as to the client; the
+//! host answers `open`s and holds the sessions opened to it, each a client
+//! of the hub over the desktop's core through a [`Link`]. The host reads
+//! its peers from what the client reads of the account.
+
+use std::sync::{mpsc, Arc};
+use std::time::Instant;
+
+use chord_link::relay_client::{Event, Hosted, Hosts};
+
+use crate::account_crypto::wire::{CloseReason, Id, Topic};
+use crate::relay_client::{Hosting as With, HOST_SLEEPING, RANGE};
+use crate::relay_host::host::{Host, Out};
+use crate::relay_host::link::{update_answer, Asked, Link};
+use crate::relay_host::{Identity, Peers, Status};
+
+/// The answer to a hello asking a desktop to update. The app that asked
+/// knows a desktop by these words, so they stay as they are.
+pub const DESKTOP_UPDATES: &str =
+    "Chord on that machine is the desktop app, which updates itself; update it there";
+
+/// The desktop's hosting, plugged into the client's runner.
+#[derive(Default)]
+pub struct Desktop {
+    /// What it hosts with while it lets itself be opened.
+    hosting: Option<Hosting>,
+}
+
+/// What the desktop hosts with while it lets itself be opened.
+struct Hosting {
+    /// What a hello is answered with of the account.
+    status: Arc<Status>,
+    /// The host, once the client knows who it is and is connected.
+    host: Option<Host>,
+    link: Link<Event<Desktop>>,
+}
+
+fn line_event(session: Id, line: String) -> Event<Desktop> {
+    Event::HostLine(session, line)
+}
+
+fn gone_event(session: Id) -> Event<Desktop> {
+    Event::HostGone(session)
+}
+
+/// The same identity again: the host holds its own.
+fn copied(me: &Identity) -> Identity {
+    Identity {
+        account: me.account,
+        device: me.device,
+        keys: me.keys.clone(),
+        aspks: me.aspks.clone(),
+    }
+}
+
+impl Desktop {
+    fn host(&mut self) -> Option<&mut Host> {
+        self.hosting.as_mut().and_then(|h| h.host.as_mut())
+    }
+
+    fn with_host(&mut self, decide: impl FnOnce(&mut Host) -> Vec<Out>) -> Vec<Out> {
+        self.host().map(decide).unwrap_or_default()
+    }
+}
+
+impl Hosts for Desktop {
+    type With = With;
+    type Out = Out;
+
+    fn start(&mut self, with: With, events: &mpsc::Sender<Event<Desktop>>) -> bool {
+        if self.hosting.is_some() {
+            return false;
+        }
+        let With { served, machine } = with;
+        let status = Arc::new(Status::default());
+        served.host_over_relay(&machine, Arc::clone(&status));
+        let link = Link::new(served, events.clone(), line_event, gone_event);
+        self.hosting = Some(Hosting {
+            status,
+            host: None,
+            link,
+        });
+        true
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut hosting) = self.hosting.take() {
+            hosting.link.clear();
+        }
+    }
+
+    fn hosting(&self) -> bool {
+        self.hosting.is_some()
+    }
+
+    fn connected(
+        &mut self,
+        number: u64,
+        unix: u64,
+        renewing: bool,
+        now: Instant,
+    ) -> Option<Vec<Out>> {
+        self.host()
+            .map(|host| host.connected(number, unix, renewing, now))
+    }
+
+    /// Makes the host once the client knows who it is, and hands it the
+    /// peers the client read. A host of another device than the one the
+    /// client is now closes its sessions and is made again.
+    fn sync(
+        &mut self,
+        me: &Identity,
+        peers: &Peers,
+        withheld: bool,
+        relay: Option<&str>,
+        now: Instant,
+    ) -> Vec<Out> {
+        let Some(hosting) = &mut self.hosting else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(mut old) = hosting
+            .host
+            .take_if(|host| host.identity().device != me.device)
+        {
+            out.extend(old.close_all(CloseReason::Removed, now));
+        }
+        hosting.status.set_identity(&me.account, &me.device, relay);
+        let host = hosting.host.get_or_insert_with(|| {
+            Host::new(copied(me), peers.clone(), RANGE, env!("CARGO_PKG_VERSION"))
+        });
+        host.set_aspks(me.aspks.clone());
+        out.extend(host.set_peers(peers.clone(), withheld, now));
+        out
+    }
+
+    fn heard(&mut self, topic: &Topic, frame: &[u8], now: Instant, unix: u64) -> Vec<Out> {
+        self.with_host(|host| host.heard(topic, frame, now, unix))
+    }
+
+    fn line(&mut self, session: Id, line: &str, now: Instant) -> Vec<Out> {
+        self.with_host(|host| host.send(session, line, now))
+    }
+
+    fn gone(&mut self, session: Id, now: Instant) -> Vec<Out> {
+        let Some(hosting) = &mut self.hosting else {
+            return Vec::new();
+        };
+        hosting.link.detach(session);
+        match hosting.host.as_mut() {
+            Some(host) => host.client_gone(session, now),
+            None => Vec::new(),
+        }
+    }
+
+    fn close_all(&mut self, reason: CloseReason, now: Instant) -> Vec<Out> {
+        self.with_host(|host| host.close_all(reason, now))
+    }
+
+    fn let_go(&mut self) {
+        if let Some(hosting) = &mut self.hosting {
+            hosting.link.clear();
+        }
+    }
+
+    fn withhold(&mut self, now: Instant) -> Vec<Out> {
+        self.with_host(|host| host.withhold(now))
+    }
+
+    fn disconnect(&mut self, device: &Id, now: Instant) -> Vec<Out> {
+        self.with_host(|host| host.close_device(device, CloseReason::Done, now))
+    }
+
+    fn sleeping(&mut self, now: Instant) -> Vec<Out> {
+        let line = serde_json::json!({ "event": HOST_SLEEPING, "payload": {} }).to_string();
+        self.with_host(|host| host.announce(&line, now))
+    }
+
+    fn poll(&mut self, now: Instant) -> Vec<Out> {
+        self.with_host(|host| host.poll(now))
+    }
+
+    fn deadline(&mut self, now: Instant) -> Option<Instant> {
+        self.host().and_then(|host| host.deadline(now))
+    }
+
+    fn apply(&mut self, out: Out) -> Hosted {
+        match out {
+            Out::Publish { to, frame } => Hosted::Publish { to, frame },
+            Out::Attach { session, .. } => {
+                if let Some(hosting) = &mut self.hosting {
+                    hosting.link.attach(session);
+                }
+                Hosted::Attached
+            }
+            Out::Lines { session, lines } => {
+                // A desktop restarts for nobody, so a hello asking for it
+                // is served as any other, and its app updates itself, so a
+                // hello asking for that is refused.
+                if let Some(hosting) = &mut self.hosting {
+                    if let Some(Asked::Update(id)) = hosting.link.lines(session, lines) {
+                        hosting.link.answer(session)(update_answer(
+                            &id,
+                            Err(DESKTOP_UPDATES.to_string()),
+                        ));
+                    }
+                }
+                Hosted::Done
+            }
+            Out::Detach { session } => {
+                if let Some(hosting) = &mut self.hosting {
+                    hosting.link.detach(session);
+                }
+                Hosted::Attached
+            }
+            Out::ReadRemovals { from, head } => Hosted::ReadRemovals { from, head },
+            Out::ReadDevices => Hosted::ReadDevices,
+        }
+    }
+
+    /// Which devices are attached, said to what a hello is answered with.
+    fn attached(&mut self) -> Vec<(Id, usize)> {
+        let attached = self
+            .hosting
+            .as_ref()
+            .and_then(|h| h.host.as_ref())
+            .map(Host::attached)
+            .unwrap_or_default();
+        if let Some(hosting) = &self.hosting {
+            hosting.status.set_attached(&attached);
+        }
+        attached
+    }
+}

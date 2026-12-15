@@ -1,0 +1,538 @@
+//! A device as a client of the relay: it reads `GET /v1/relay` for the
+//! account it is signed in to, connects when the relay is on for it, asks
+//! who is there with a `here`, and opens a sealed session to one of the
+//! account's machines whenever a project there is opened. A session
+//! carries Chord's protocol as JSON lines, as a [`Carried`] stream, so
+//! nothing above the transport knows the difference.
+//!
+//! A project on one of these machines has a path that starts with
+//! `chord://<machine id>`. A machine id is the machine's own and outlives
+//! the device id, which changes each time the machine signs in again; the
+//! client keeps a map from each machine id to the device it was last heard
+//! as, learned from the `machine` in each `hello` answer.
+//!
+//! A device that lets other machines open it hosts on the same
+//! connection, since the relay takes one connection per device. The
+//! client runs with a [`Hosts`], which is that device's hosting; a device
+//! that never hosts runs with [`NoHost`].
+
+mod account;
+pub mod bridge;
+mod hosts;
+mod peers;
+mod run;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::account_crypto::relay::ProtocolRange;
+use crate::account_crypto::wire::{Id, RelayState};
+use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
+use crate::relay::mqtt::Carrier;
+
+pub use crate::relay::Carried;
+pub use account::{ClientAccount, HostAccount, Token, Unready};
+pub use hosts::{Hosted, Hosts, NoHost};
+pub use peers::{
+    carried, chain_between, load_removals, read_peers, save_removals, Identity, KeptRemovals, Peers,
+};
+pub use run::{Event, PROBE_WAIT};
+
+/// The event a desktop sends each machine attached to it as it goes to
+/// sleep, so the machine can say it is asleep rather than offline:
+/// `{}`, outside the hub's numbered events.
+pub const HOST_SLEEPING: &str = "host_sleeping";
+
+/// How long an `open` may wait for its session, the handshake and the
+/// broker's round trips together.
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long finding which machine a device is may take: a session and the
+/// daemon's answer to a hello.
+pub const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The protocol range this build speaks.
+pub const RANGE: ProtocolRange = ProtocolRange {
+    oldest: PROTOCOL_OLDEST,
+    newest: PROTOCOL,
+};
+
+/// Where the relay stands for this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Not looked at yet.
+    Starting,
+    /// The device is not signed in, or holds no device keys yet.
+    SignedOut,
+    /// `GET /v1/relay` said the relay is not on for the account, or not
+    /// for this build, with the state it said.
+    Off(RelayState, String),
+    Connecting,
+    Connected,
+    /// The last try failed, with why; tried again after a wait.
+    Waiting(String),
+}
+
+impl Standing {
+    /// As the window reads it: `{ state, detail? }`, the state one of
+    /// `starting`, `signed_out`, `off`, `blocked`, `upgrade`, `unavailable`,
+    /// `connecting`, `connected` or `waiting`.
+    pub fn json(&self) -> Value {
+        match self {
+            Standing::Starting => json!({ "state": "starting" }),
+            Standing::SignedOut => json!({ "state": "signed_out" }),
+            Standing::Off(state, detail) => {
+                let state = match state {
+                    RelayState::Off | RelayState::On => "off",
+                    RelayState::Blocked => "blocked",
+                    RelayState::UpgradeRequired => "upgrade",
+                    RelayState::Unknown => "unavailable",
+                };
+                json!({ "state": state, "detail": detail })
+            }
+            Standing::Connecting => json!({ "state": "connecting" }),
+            Standing::Connected => json!({ "state": "connected" }),
+            Standing::Waiting(why) => json!({ "state": "waiting", "detail": why }),
+        }
+    }
+}
+
+/// What the client heard of a device in its `here`s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    /// It lets itself be opened.
+    pub openable: bool,
+    /// It is connected: no `gone` since its last `here`, and this device's
+    /// own connection has not dropped since.
+    pub online: bool,
+    pub protocol: ProtocolRange,
+    pub chord_version: String,
+    /// When it said it was going to sleep, in seconds since the epoch,
+    /// where it has said so since its last `here`.
+    pub asleep: Option<u64>,
+}
+
+/// What the client shares with whoever asks: where it stands and what it
+/// heard, by device.
+#[derive(Default)]
+struct Shared {
+    standing: Option<Standing>,
+    heard: HashMap<Id, Heard>,
+    /// The devices attached to this device while it hosts.
+    attached: Vec<(Id, usize)>,
+    /// The devices heard here that were not online before, until taken.
+    back: Vec<Id>,
+}
+
+/// A device's client of the relay, hosting with `H`. Clones are the same
+/// client.
+pub struct RelayClient<H: Hosts = NoHost> {
+    events: mpsc::Sender<Event<H>>,
+    shared: Arc<Mutex<Shared>>,
+    machines: Arc<MachineMap>,
+}
+
+impl<H: Hosts> Clone for RelayClient<H> {
+    fn clone(&self) -> Self {
+        RelayClient {
+            events: self.events.clone(),
+            shared: Arc::clone(&self.shared),
+            machines: Arc::clone(&self.machines),
+        }
+    }
+}
+
+impl<H: Hosts> RelayClient<H> {
+    /// Starts the client for `account` on a thread of its own, hosting
+    /// with `host`, trying
+    /// `carriers` in turn, keeping the machine map at `map` and the
+    /// removals it verified at `removals`.
+    /// `changed` runs whenever where the relay stands or what was heard of
+    /// a device changes.
+    pub fn start(
+        account: Arc<dyn HostAccount>,
+        host: H,
+        carriers: Vec<Carrier>,
+        map: PathBuf,
+        removals: PathBuf,
+        changed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (events, receiver) = mpsc::channel();
+        run::start(
+            account,
+            host,
+            carriers,
+            removals,
+            Arc::clone(&shared),
+            changed,
+            events.clone(),
+            receiver,
+        );
+        RelayClient {
+            events,
+            shared,
+            machines: Arc::new(MachineMap::load(map)),
+        }
+    }
+
+    /// Where the relay stands.
+    pub fn standing(&self) -> Standing {
+        lock(&self.shared)
+            .standing
+            .clone()
+            .unwrap_or(Standing::Starting)
+    }
+
+    /// What was heard of each device.
+    pub fn heard(&self) -> HashMap<Id, Heard> {
+        lock(&self.shared).heard.clone()
+    }
+
+    /// The devices heard here since the last call that were not online
+    /// before: asleep, gone, or never heard. A connection to one being
+    /// tried again can try it now.
+    pub fn take_back(&self) -> Vec<Id> {
+        std::mem::take(&mut lock(&self.shared).back)
+    }
+
+    pub fn machines(&self) -> &MachineMap {
+        &self.machines
+    }
+
+    /// Reads the account again now and asks who is there, as after signing
+    /// in or when the machines are about to be shown.
+    pub fn look(&self) {
+        let _ = self.events.send(Event::Look);
+    }
+
+    /// Opens a session to `device`, ready for a hello.
+    pub fn open(&self, device: Id) -> Result<Carried, String> {
+        let (reply, answer) = mpsc::channel();
+        self.events
+            .send(Event::Open(device, reply))
+            .map_err(|_| "the relay client has stopped".to_string())?;
+        answer
+            .recv_timeout(OPEN_TIMEOUT)
+            .map_err(|_| "the machine did not answer through the relay".to_string())?
+    }
+
+    /// The machine id `device` names itself by, asked of its daemon in a
+    /// hello over a session of its own, and kept in the map.
+    pub fn identify(&self, device: Id) -> Result<String, String> {
+        let carried = self.open(device)?;
+        let answer = hello_over(carried, IDENTIFY_TIMEOUT)?;
+        let machine = answer["machine"]
+            .as_str()
+            .filter(|machine| !machine.is_empty())
+            .ok_or("the machine's Chord does not say which machine it is")?
+            .to_string();
+        self.machines.learn(&machine, device);
+        Ok(machine)
+    }
+
+    /// The device that is `machine` now: the one the map holds while the
+    /// account still lets it be opened, or else the one of the machines
+    /// online that says it is, asked in turn.
+    pub fn device_of(&self, machine: &str) -> Result<Id, String> {
+        let heard = self.heard();
+        let openable = |device: &Id| heard.get(device).is_some_and(|h| h.openable && h.online);
+        if let Some(device) = self.machines.device(machine) {
+            if openable(&device) {
+                return Ok(device);
+            }
+        }
+        let mut unknown: Vec<Id> = heard
+            .iter()
+            .filter(|(device, h)| h.openable && h.online && self.machines.machine(device).is_none())
+            .map(|(device, _)| *device)
+            .collect();
+        unknown.sort();
+        for device in unknown {
+            if self.identify(device).ok().as_deref() == Some(machine) {
+                return Ok(device);
+            }
+        }
+        match self.machines.device(machine) {
+            Some(device) => Ok(device),
+            None => Err("this machine is not one this app has opened through your account; open it again from Open a project on another machine".into()),
+        }
+    }
+
+    /// `device` said it is going to sleep: it is no longer online, and is
+    /// asleep until its next `here`. Says whether anything changed, as
+    /// nothing does for a device never heard.
+    pub fn slept(&self, device: &Id) -> bool {
+        let mut shared = lock(&self.shared);
+        let Some(heard) = shared.heard.get_mut(device) else {
+            return false;
+        };
+        let was = heard.clone();
+        heard.online = false;
+        heard.asleep.get_or_insert_with(run::unix_now);
+        *heard != was
+    }
+
+    /// Says the machine woke from sleep: the client connects again at once
+    /// rather than waiting for the old connection's keep-alive to fail.
+    pub fn woke(&self) {
+        let _ = self.events.send(Event::Woke);
+    }
+
+    /// Says `here` as on a new connection, asking every device to answer,
+    /// without connecting again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reannounce(&self) {
+        let _ = self.events.send(Event::Reannounce);
+    }
+
+    /// Stops the client: every session ends and the connection closes.
+    pub fn stop(&self) {
+        let _ = self.events.send(Event::Stop);
+    }
+
+    /// Stops the client as the app quits, waiting up to `within` for every
+    /// machine attached to have been told this machine's Chord is quitting.
+    pub fn quit(&self, within: Duration) {
+        let (done, wait) = mpsc::channel();
+        if self.events.send(Event::Quit(done)).is_ok() {
+            let _ = wait.recv_timeout(within);
+        }
+    }
+
+    /// Hands the runner `event`, as the device's hosting calls do.
+    pub fn tell(&self, event: Event<H>) {
+        let _ = self.events.send(event);
+    }
+
+    /// The devices attached to this device while it hosts, each with how
+    /// many sessions.
+    pub fn attached_here(&self) -> Vec<(Id, usize)> {
+        lock(&self.shared).attached.clone()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Sends a hello over a session that just opened and reads its answer,
+/// then ends the session.
+pub fn hello_over(carried: Carried, within: Duration) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let Carried {
+        reader,
+        mut writer,
+        end,
+        said,
+    } = carried;
+    let hello = json!({
+        "id": 1,
+        "method": "hello",
+        "params": { "protocol": [RANGE.oldest, RANGE.newest] },
+    });
+    writeln!(writer, "{hello}").map_err(|error| error.to_string())?;
+    let (answered, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(reader).lines() {
+            let Ok(line) = line else { break };
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if value["id"] == 1 {
+                let _ = answered.send(value);
+                return;
+            }
+        }
+    });
+    let answer = answer.recv_timeout(within);
+    end();
+    let answer = answer.map_err(|_| {
+        let why = said();
+        if why.is_empty() {
+            "the machine's Chord did not answer".to_string()
+        } else {
+            why
+        }
+    })?;
+    if let Some(error) = answer["error"].as_str() {
+        return Err(error.to_string());
+    }
+    Ok(answer["result"].clone())
+}
+
+/// The map from each machine id to the device it was last heard as, kept
+/// on the disk so that a project's `chord://` path opens across runs.
+pub struct MachineMap {
+    path: PathBuf,
+    map: Mutex<BTreeMap<String, Id>>,
+}
+
+impl MachineMap {
+    /// The map kept at `path`, empty where there is none or it does not
+    /// read.
+    pub fn load(path: PathBuf) -> Self {
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|value| serde_json::from_value(value["machines"].clone()).ok())
+            .unwrap_or_default();
+        MachineMap {
+            path,
+            map: Mutex::new(map),
+        }
+    }
+
+    /// The device `machine` was last heard as.
+    pub fn device(&self, machine: &str) -> Option<Id> {
+        lock(&self.map).get(machine).copied()
+    }
+
+    /// The machine `device` said it is.
+    pub fn machine(&self, device: &Id) -> Option<String> {
+        lock(&self.map)
+            .iter()
+            .find(|(_, held)| *held == device)
+            .map(|(machine, _)| machine.clone())
+    }
+
+    /// Every machine and the device it was last heard as.
+    pub fn all(&self) -> BTreeMap<String, Id> {
+        lock(&self.map).clone()
+    }
+
+    /// Takes in that `device` is `machine`, as its hello said, and keeps
+    /// the map. A device is one machine at a time, so another machine that
+    /// held it lets go of it.
+    pub fn learn(&self, machine: &str, device: Id) {
+        let mut map = lock(&self.map);
+        if map.get(machine) == Some(&device) {
+            return;
+        }
+        map.retain(|_, held| *held != device);
+        map.insert(machine.to_string(), device);
+        if let Err(error) = keep(&self.path, &map) {
+            eprintln!("keeping the relay's machines: {error}");
+        }
+    }
+}
+
+fn keep(path: &Path, map: &BTreeMap<String, Id>) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let partial = path.with_extension("json.partial");
+    std::fs::write(
+        &partial,
+        serde_json::to_vec_pretty(&json!({ "machines": map }))?,
+    )?;
+    std::fs::rename(partial, path)
+}
+
+/// Where a device keeps its machine map, under the app's folder.
+pub fn map_path(app: &Path) -> PathBuf {
+    app.join("remote").join("relay-machines.json")
+}
+
+/// Where a device keeps the removals its client of the relay verified,
+/// apart from those a host on this machine keeps.
+pub fn removals_path(app: &Path) -> PathBuf {
+    app.join("remote").join("relay-client-removals.json")
+}
+
+/// One of the account's machines as the picker lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub device: String,
+    /// The machine id it last said it is, where it has said.
+    pub machine: Option<String>,
+    pub name: Option<String>,
+    pub platform: String,
+    /// `online`, `update` (its Chord is too old for this app), `app_update`
+    /// (this app is too old for it), `asleep` (it said it was going to
+    /// sleep), `offline`, or `closed` (it does not let itself be opened).
+    pub state: &'static str,
+    /// Whether choosing it opens it.
+    pub choosable: bool,
+    pub chord_version: String,
+    /// When the account last saw it, or when it said it was going to
+    /// sleep where that is later, in seconds.
+    pub last_seen: u64,
+}
+
+/// A machine of the account as the account lists it.
+pub struct Listed {
+    pub device: Id,
+    pub name: Option<String>,
+    pub platform: String,
+    pub chord_version: String,
+    pub last_seen: u64,
+    pub current: bool,
+}
+
+/// The picker's rows: every machine of the account but this one, those
+/// that can be opened now first, then the rest, each by name. A machine
+/// heard letting itself be opened that said it was going to sleep is
+/// asleep; one that is no longer connected otherwise, or one this app
+/// opened before, is offline; any other that never said it may be opened
+/// does not let itself be.
+pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> Vec<Row> {
+    let mut rows: Vec<Row> = listed
+        .iter()
+        .filter(|machine| !machine.current)
+        .map(|machine| {
+            let known = map.machine(&machine.device);
+            let state = match heard.get(&machine.device) {
+                Some(h) if h.openable && h.online => {
+                    if h.protocol.newest < RANGE.oldest {
+                        "update"
+                    } else if h.protocol.oldest > RANGE.newest {
+                        "app_update"
+                    } else {
+                        "online"
+                    }
+                }
+                Some(h) if h.openable && h.asleep.is_some() => "asleep",
+                Some(h) if h.openable => "offline",
+                _ if known.is_some() => "offline",
+                _ => "closed",
+            };
+            let chord_version = heard
+                .get(&machine.device)
+                .map(|h| h.chord_version.clone())
+                .unwrap_or_else(|| machine.chord_version.clone());
+            let slept = heard.get(&machine.device).and_then(|h| h.asleep);
+            Row {
+                device: machine.device.to_string(),
+                machine: known,
+                name: machine.name.clone(),
+                platform: machine.platform.clone(),
+                state,
+                choosable: state == "online",
+                chord_version,
+                last_seen: slept.map_or(machine.last_seen, |at| at.max(machine.last_seen)),
+            }
+        })
+        .collect();
+    let order = |state: &str| match state {
+        "online" => 0,
+        "update" | "app_update" => 1,
+        "asleep" | "offline" => 2,
+        _ => 3,
+    };
+    rows.sort_by(|a, b| {
+        order(a.state)
+            .cmp(&order(b.state))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.device.cmp(&b.device))
+    });
+    rows
+}

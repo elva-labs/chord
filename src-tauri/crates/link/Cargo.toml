@@ -11,14 +11,13 @@ name = "chord_link"
 # The test fakes of the account's API and the relay's broker, and scratch
 # folders, for the tests of this crate and of the crates built on it.
 [features]
-test-support = ["dep:bytes", "dep:tungstenite"]
+test-support = ["dep:bytes", "dep:tungstenite", "dep:uuid"]
 
 # Nothing here may need the desktop: no git, ptys, file watching or SQLite.
 # The CI job that builds this crate for Android and iOS holds it to that.
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = { version = "1", features = ["v4"] }
 base64 = "0.23"
 url = "2.5.8"
 # The account's cryptography, in the crates the account design names.
@@ -46,6 +45,8 @@ subtle = "2.6.1"
 # The MQTT broker the relay's connection is tested against: MQTT's packets
 # from the client crate's own codec, over TCP and over WebSockets.
 bytes = { version = "1.12.2", optional = true }
+# The names of scratch folders.
+uuid = { version = "1", features = ["v4"], optional = true }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"], optional = true }
 
 [target.'cfg(unix)'.dependencies]

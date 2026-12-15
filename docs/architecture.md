@@ -28,16 +28,20 @@ The **link** is what any device of the user's Chord account needs to be one,
 and nothing of the desktop: the account's cryptography, its keys held in the
 platform's keychain, signing in, the account's devices and the keys they
 are added and replaced with, the relay's frames and its connection to the
-broker, and the messages of the protocol a window speaks to a core over it.
-The core builds on it and gives it to the rest of the code under the same
-names, so the core's hosting, sync and terminals use it as they would their
-own. A phone app builds on the link alone. It has no git, ptys, file
-watching or databases, on any platform, which CI checks along with builds
-for Android and iOS. The account's files, its lock and the log of token
-refreshes, go in a folder its caller names: the app's folder in the user's
-home on the desktop, the app's own data folder on a phone. Nothing in it
-initialises the platform when it loads; on Android the app gives the
-keychain and the trust store its context before the first call.
+broker, the messages of the protocol a window speaks to a core over it, and
+the relay's client, which finds the account's machines and opens sessions
+to them. The client takes the device's hosting as something plugged into
+it: the desktop plugs in its own, which lets the account's other machines
+open it over the same connection, and a phone plugs in one that never
+hosts. The core builds on the link and gives it to the rest of the code
+under the same names, so the core's hosting, sync and terminals use it as
+they would their own. A phone app builds on the link alone. It has no git,
+ptys, file watching or databases, on any platform, which CI checks along
+with builds for Android and iOS. The account's files, its lock and the log
+of token refreshes, go in a folder its caller names: the app's folder in
+the user's home on the desktop, the app's own data folder on a phone.
+Nothing in it initialises the platform when it loads; on Android the app
+gives the keychain and the trust store its context before the first call.
 
 The git the core runs, for projects and for plugins, always works on the
 repository in the folder it is run in. It clears the variables that name a

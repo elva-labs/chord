@@ -3,9 +3,10 @@
 //! What any of the account's devices needs to be one: the account's
 //! cryptography, its keys kept in the platform's keychain, signing in and
 //! the devices it holds, the relay that carries a session between two of
-//! its machines, and the messages of the protocol a window speaks to a core
-//! over it. It holds nothing of the desktop, no terminals, git, file
-//! watching or databases, so that a phone can build on it alone.
+//! its machines and the client that opens one, and the messages of the
+//! protocol a window speaks to a core over it. It holds nothing of the
+//! desktop, no terminals, git, file watching or databases, so that a phone
+//! can build on it alone.
 //!
 //! Nothing here initialises the platform at load. On Android the keychain
 //! and the trust store each need the app to have given them its context
@@ -55,5 +56,13 @@ pub mod account_signin;
 pub mod account_store;
 pub mod protocol;
 pub mod relay;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+))]
+pub mod relay_client;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;

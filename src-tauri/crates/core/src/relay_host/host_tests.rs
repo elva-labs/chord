@@ -5,8 +5,9 @@
 use std::time::{Duration, Instant};
 
 use super::bridge::{incoming_line, outgoing};
-use super::host::{Host, Identity, Out, Peers};
+use super::host::{Host, Out};
 use super::test_support::{account, ask, id, listed, machine, removal, to_host, Machine, UNIX};
+use super::{Identity, Peers};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::relay::{sign_here, Here, ProtocolRange};
 use crate::account_crypto::removals::RemovalLog;

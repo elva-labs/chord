@@ -1,7 +1,5 @@
-//! The account a signed-in `chord-remote` hosts for, read through its
-//! sign-in client, and the machine id it names itself by.
-
-use std::path::{Path, PathBuf};
+//! What the relay's client and a host read from the account they are
+//! signed in to, and the account a sign-in client holds, read through it.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -13,7 +11,51 @@ use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalPage, Sign
 use crate::account_keys::{self, Keys};
 use crate::account_signin::{Client, Error as SignInError};
 
-use super::{HostAccount, Identity, Token, Unready};
+use super::Identity;
+
+/// An access token, with the times it was issued at and expires at.
+pub struct Token {
+    pub access: Zeroizing<String>,
+    pub iat: u64,
+    pub exp: u64,
+}
+
+/// Why the host is not connected, as the account says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unready {
+    /// The machine is not signed in, or has not registered its device.
+    SignedOut,
+    /// Anything else, in words, tried again after a while.
+    Failed(String),
+}
+
+/// What the host reads from the account it is signed in to. Every call may
+/// block on the network.
+pub trait HostAccount: Send + Sync {
+    /// Who this machine is in the account.
+    fn identity(&self) -> Result<Identity, Unready>;
+    /// An access token, a fresh one when `stale` is the one held.
+    fn token(&self, stale: Option<&str>) -> Result<Token, Unready>;
+    /// `GET /v1/relay`.
+    fn relay(&self) -> Result<RelayConfig, Unready>;
+    /// `GET /v1/devices`.
+    fn devices(&self) -> Result<DeviceList, Unready>;
+    /// `GET /v1/devices/removals?after=<after>`.
+    fn removals(&self, after: u32) -> Result<RemovalPage, Unready>;
+    /// The devices this machine removed itself.
+    fn removed_here(&self) -> Vec<Id>;
+    /// Reads the account's keys and takes up a new account key that a chain
+    /// of rotation statements leads to from the ASPK this machine trusts,
+    /// so that [`identity`](Self::identity) trusts the new ASPK. Says which
+    /// ASPKs a chain of statements that verifies leads through from `from`
+    /// to the one trusted now, the latest first and `from` left out, none
+    /// when it trusts `from` still, and `None` when no such chain leads
+    /// there. An account that was reset is [`Unready::SignedOut`].
+    fn follow_keys(
+        &self,
+        from: &SigningPublicKey,
+    ) -> Result<Option<Vec<SigningPublicKey>>, Unready>;
+}
 
 /// How many removals one request reads.
 const REMOVALS_PAGE: u32 = 100;
@@ -170,42 +212,9 @@ fn api_unready(error: ApiError) -> Unready {
     }
 }
 
-/// Where `chord-remote` keeps its machine id.
-pub fn machine_path(home: &Path) -> PathBuf {
-    crate::home::dir(home).join("remote").join("machine")
-}
-
-/// The machine id `chord-remote` names itself by in `hello`, made and
-/// kept the first time it is asked for. It is never sent to the account.
-pub fn machine_id(home: &Path) -> std::io::Result<String> {
-    let path = machine_path(home);
-    if let Ok(kept) = std::fs::read_to_string(&path) {
-        let kept = kept.trim();
-        if !kept.is_empty() {
-            return Ok(kept.to_string());
-        }
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let partial = path.with_extension("partial");
-    std::fs::write(&partial, &id)?;
-    std::fs::rename(partial, &path)?;
-    Ok(id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_machine_id_is_made_once_and_kept() {
-        let home = crate::scratch::Scratch::new("relay-machine-id");
-        let first = machine_id(home.path()).unwrap();
-        assert!(!first.is_empty());
-        assert_eq!(machine_id(home.path()).unwrap(), first);
-    }
 
     #[test]
     fn a_tokens_times_are_read_from_its_claims() {
