@@ -545,9 +545,14 @@ fn changes_made_here_after_the_snapshot_are_kept_and_the_work_taken_laid_back() 
 }
 
 #[test]
-fn what_the_conversation_waited_on_here_is_let_go_once_it_went_on_there() {
+fn what_the_conversation_waited_on_here_is_let_go_at_once_it_went_on_there() {
     let mut moved = Moved::new("asks");
     moved.conversation = Some("c0ffee".into());
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    moved.here.on_went_elsewhere({
+        let told = told.clone();
+        move |conversation| told.lock().unwrap().push(conversation.to_string())
+    });
     let file = crate::kept_asks::path(moved._home._home.path());
     let asked = |request: &str| crate::integrated::Event::QuestionAsked {
         request: request.into(),
@@ -566,15 +571,30 @@ fn what_the_conversation_waited_on_here_is_let_go_once_it_went_on_there() {
     };
     crate::kept_asks::keep(&file, "c0ffee", &asked("q1")).unwrap();
     crate::kept_asks::keep(&file, "another", &asked("q2")).unwrap();
-    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    // A turn still runs here, waiting on the question: the move is put
+    // off, what the conversation waited on is not.
+    moved.hold(vec![moved.row(TOKEN, true, T0 + 10)]);
     moved.continue_there();
     moved.see();
-    moved.done();
+    until("the turn seen", || {
+        moved.tick();
+        moved.view().is_some_and(|view| view.stage == Stage::Turn)
+            && !told.lock().unwrap().is_empty()
+    });
     assert!(
         !crate::kept_asks::holds(&file, "c0ffee"),
         "answered on the machine it went on on alone"
     );
+    assert!(crate::kept_asks::went(&file, "c0ffee"));
     assert!(crate::kept_asks::holds(&file, "another"));
+    assert_eq!(*told.lock().unwrap(), ["c0ffee"]);
+
+    // Once a move: a question the turn asks here after it is its own.
+    crate::kept_asks::keep(&file, "c0ffee", &asked("q3")).unwrap();
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 20)]);
+    moved.done();
+    assert!(crate::kept_asks::holds(&file, "c0ffee"));
+    assert_eq!(*told.lock().unwrap(), ["c0ffee"]);
 }
 
 #[test]

@@ -4,11 +4,14 @@
 //! The move is seen when a session the window holds has a record that
 //! names another machine as its home and whose `moved` says it came from
 //! here, however the record arrived: the change feed, the next sync or
-//! waking. While a turn of it still runs here nothing is done; the turn
-//! finishes untouched, and what it did is kept below once it ends.
+//! waking. At once, the requests the conversation waited on the user for
+//! are let go here and withdrawn from its sessions, since they went with
+//! it (see the integrated module); one a running turn waits on is declined
+//! to the agent, and the turn goes on. While a turn of it still runs here
+//! nothing else is done; the turn finishes untouched, and what it did is
+//! kept below once it ends.
 //!
-//! Then, once, the requests the conversation waited on the user for are
-//! let go here, since they went with it (see the integrated module), and:
+//! Then, once:
 //!
 //! 1. *Keep.* When the session's checkout holds work newer than what the
 //!    other machine took (another branch tip, working tree or staged state
@@ -338,6 +341,7 @@ impl Inner {
             return;
         };
         let home = engine.homed_here().unwrap_or_default();
+        let mut went = Vec::new();
         let (todo, rows, stopped) = {
             let mut slot = self.moves();
             // Deleting superseded streams and acting on moves exclude each
@@ -392,6 +396,18 @@ impl Inner {
                     }
                     _ => {}
                 }
+                // Seen for the first time: what the conversation waited on
+                // the user for went with it, so it is let go here at once,
+                // a turn still running or not.
+                // Kept before the move is, so that a stop in between does
+                // not leave them.
+                if let Some(conversation) = row.conversation.as_ref().filter(|_| held.is_none()) {
+                    let _ = crate::kept_asks::went_elsewhere(
+                        &crate::kept_asks::path(&self.home),
+                        conversation,
+                    );
+                    went.push(conversation.clone());
+                }
                 if row.running {
                     let mut entry = held.unwrap_or_else(|| fresh(&to, one.at));
                     entry.stage = Stage::Turn;
@@ -412,6 +428,11 @@ impl Inner {
             }
             (todo, rows, stopped)
         };
+        if let Some(told) = self.went_elsewhere.get() {
+            for conversation in went {
+                told(&conversation);
+            }
+        }
         if todo.is_empty() && stopped.is_empty() {
             return;
         }
@@ -528,11 +549,6 @@ impl Inner {
             .filter(|entry| entry.to == to && entry.at == one.at)
             .cloned()
             .unwrap_or_else(|| fresh(&to, one.at));
-        // What the conversation waited on the user for went with it, so it
-        // is answered there alone.
-        if let Some(conversation) = row.conversation.as_deref() {
-            let _ = crate::kept_asks::forget_all(&crate::kept_asks::path(&self.home), conversation);
-        }
         entry.stage = Stage::Keeping;
         let now = self.time.now();
         let seen = *entry.seen.get_or_insert(now);

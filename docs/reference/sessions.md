@@ -3205,8 +3205,10 @@ it at its next sync or on waking, and acts once for that move, even across
 a restart:
 
 - a turn still running here finishes; nothing stops it;
-- the questions and permissions it waited on here are let go: they went
-  with it and are answered on the other machine alone;
+- the questions and permissions it waited on here are let go and their
+  cards taken down at once, even while a turn runs: they went with it and
+  are answered on the other machine alone. One the agent still waits on
+  here is declined to it, saying so, and the turn goes on;
 - when the checkout holds work newer than what the other machine took, or
   commits it did not get, that work goes to a local branch named
   `chord/kept/<branch>-<machine>-<time>`. No file changes and no branch

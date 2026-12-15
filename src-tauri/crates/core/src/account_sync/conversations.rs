@@ -162,14 +162,6 @@ impl Engine {
             serde_json::to_value(version).unwrap(),
         );
         fields.insert("origin".into(), serde_json::to_value(origin).unwrap());
-        fields.insert(
-            "asks".into(),
-            if asks.is_empty() {
-                serde_json::Value::Null
-            } else {
-                serde_json::Value::Array(asks.to_vec())
-            },
-        );
         if let Some(stream) = checkpoint.stream {
             let head =
                 crate::account_crypto::envelope::transcript_head(&stream, checkpoint.parts.clone());
@@ -185,11 +177,59 @@ impl Engine {
                 locked.state.pending_delete_streams.insert(old);
             }
         }
+        let asks = fitting(&locked.state, &id, &fields, device, asks);
+        fields.insert(
+            "asks".into(),
+            if asks.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::Array(asks.to_vec())
+            },
+        );
         let changed = stamp(&mut locked.state, &kinds::SESSION, &id, fields, device, now);
         locked.state.conversations.insert(id, checkpoint.clone());
         locked.save()?;
         Ok(Some(changed))
     }
+}
+
+/// The newest of `asks` that the session record `id`, with `fields` set,
+/// holds and still seals under [`MOST_BODY`](super::engine::MOST_BODY); a
+/// record too large is not written at all.
+fn fitting<'a>(
+    state: &State,
+    id: &str,
+    fields: &Map<String, serde_json::Value>,
+    device: Id,
+    asks: &'a [serde_json::Value],
+) -> &'a [serde_json::Value] {
+    use super::body::{Entry, Stamp};
+    let mut body = state
+        .mirror(kinds::SESSION.kind, id)
+        .map(|mirror| mirror.body.clone())
+        .unwrap_or_default();
+    // The widest stamp, so that the one written takes no more.
+    let stamp = Stamp::new(u64::MAX, u16::MAX);
+    for (name, value) in fields {
+        body.set(name, Entry::new(value.clone(), stamp, device));
+    }
+    let mut from = 0;
+    while from < asks.len() {
+        body.set(
+            "asks",
+            Entry::new(
+                serde_json::Value::Array(asks[from..].to_vec()),
+                stamp,
+                device,
+            ),
+        );
+        let sealed = crate::account_crypto::envelope::sealed_record_len(body.to_json().len());
+        if sealed <= super::engine::MOST_BODY {
+            break;
+        }
+        from += 1;
+    }
+    &asks[from..]
 }
 
 mod digest {

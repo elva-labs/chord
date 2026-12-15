@@ -216,3 +216,47 @@ fn a_session_gone_from_the_account_cannot_be_claimed() {
         Claim::Gone
     );
 }
+
+#[test]
+fn the_requests_carried_leave_out_the_oldest_where_the_record_would_be_too_large() {
+    let world = World::new();
+    let (a, b, _) = three(&world);
+    let project = a.engine.project_id(&chord()).unwrap();
+    let origin = Origin {
+        project_root: "/Users/sam/code/chord".into(),
+        folder: "/Users/sam/code/chord".into(),
+        home: "/Users/sam".into(),
+        platform: Platform::Macos,
+    };
+    // Each near 100 KiB: the three together are over the record's limit.
+    let asked = |request: &str| {
+        json!({
+            "asked": {
+                "type": "questionAsked",
+                "request": request,
+                "questions": [{ "question": "x".repeat(100 * 1024) }],
+            },
+            "at": T0 + 150,
+        })
+    };
+    let asks = vec![asked("q1"), asked("q2"), asked("q3")];
+    a.engine
+        .publish_conversation(
+            TOKEN,
+            &project,
+            &Default::default(),
+            &Conversation::new(1, json!({"session": "c0ffee"})),
+            &Version::new("2.1.0"),
+            &origin,
+            &asks,
+            T0 + 200,
+        )
+        .unwrap()
+        .unwrap();
+    a.engine.flush(T0 + 10_000, false).unwrap();
+    b.engine.pull(T0 + 11_000).unwrap();
+    let carried = b.engine.carried_asks(TOKEN).unwrap();
+    assert_eq!(carried, asks[1..], "the newest that fit");
+    let held = b.engine.carrying(TOKEN).unwrap().unwrap();
+    assert_eq!(held.version, Some(Version::new("2.1.0")));
+}

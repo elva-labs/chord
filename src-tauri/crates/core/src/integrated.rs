@@ -2427,15 +2427,17 @@ impl Tracker {
         }
     }
 
-    /// Whether a request put back on resume is still kept for the
-    /// conversation. One let go elsewhere, as when the conversation went on
-    /// on another machine, is answered there alone.
-    fn still_kept(&self, request: &str) -> bool {
+    /// Whether a request put back on resume was let go because the
+    /// conversation went on on another machine, which answers it alone: a
+    /// move is recorded for the conversation and the request is no longer
+    /// kept. One asked here after the move is kept, and answered here.
+    fn went_elsewhere(&self, request: &str) -> bool {
         match (&self.keeping, self.keeps_for()) {
             (Some(keeping), Some(conversation)) => {
-                crate::kept_asks::holds_request(&keeping.file, conversation, request)
+                crate::kept_asks::went(&keeping.file, conversation)
+                    && !crate::kept_asks::holds_request(&keeping.file, conversation, request)
             }
-            _ => true,
+            _ => false,
         }
     }
 
@@ -4999,6 +5001,60 @@ pub fn stop_command(sessions: &Sessions, id: &str, command: &str) -> Result<(), 
     live.halt(&mut machine, command, CommandState::Stopped)
 }
 
+/// What a harness is told of a permission request it waits on once the
+/// conversation went on on another machine.
+const WENT_ELSEWHERE: &str =
+    "The conversation went on on another machine; the user answers this there.";
+
+/// Withdraws what the sessions of `conversation` here wait on the user
+/// for, once it went on on another machine, so that each request is
+/// answered there alone. A request the harness waits on is declined to it
+/// first, saying why, and the turn goes on; one put back after a restart
+/// has no harness waiting.
+pub fn went_elsewhere(sessions: &Sessions, conversation: &str) {
+    let lives: Vec<Arc<Live>> = sessions
+        .inner
+        .lock()
+        .expect("sessions lock")
+        .values()
+        .cloned()
+        .collect();
+    for live in lives {
+        let mut machine = live.machine.lock().expect("machine lock");
+        if machine.tracker.keeps_for() != Some(conversation) {
+            continue;
+        }
+        let mut out = Vec::new();
+        for asked in machine.tracker.asking.clone() {
+            let Some(request) = asked_by(&asked).map(str::to_string) else {
+                continue;
+            };
+            let line = match &asked {
+                Event::PermissionAsked {
+                    before_restart: false,
+                    ..
+                } => Some(
+                    machine
+                        .driver
+                        .answer(&request, Choice::Deny, Some(WENT_ELSEWHERE)),
+                ),
+                Event::QuestionAsked {
+                    before_restart: false,
+                    ..
+                } => Some(machine.driver.reply(&request, None)),
+                _ => None,
+            };
+            if let Some(Ok(line)) = line {
+                let _ = live.enqueue(line);
+            }
+            machine
+                .tracker
+                .observe(Event::Withdrawn { request }, &mut out);
+        }
+        live.emit(&out);
+    }
+}
+
 /// Answers a permission request with one of the choices it offered.
 /// `message` goes with a denial, for the agent to read.
 pub fn answer(
@@ -5122,7 +5178,7 @@ fn answer_restored(
         if machine.answering.iter().any(|on| on == request) {
             return Some(Err("that request is being answered".into()));
         }
-        if !machine.tracker.still_kept(request) {
+        if machine.tracker.went_elsewhere(request) {
             let mut out = Vec::new();
             machine.tracker.observe(
                 Event::Withdrawn {

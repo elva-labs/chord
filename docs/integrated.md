@@ -826,15 +826,22 @@ The requests kept for a conversation go with it when it is continued on
 another machine through the account. Its home publishes them in the
 session record beside the head of the conversation, encrypted as the rest
 of the record is, and publishes again as they are kept and let go; at most
-32 KiB of them go, the newest first. The machine that continues the
+32 KiB of them go, the newest first, and fewer where the record would
+otherwise be over its 256 KiB. The machine that continues the
 conversation takes in what the record holds once it has claimed the home,
 in place of anything it kept for that conversation, so a request answered
 on the first machine before the claim does not come. On resume they are
 put back as a request kept on that machine is: only while the
 conversation's record still ends at the call that asked, under a restored
 id, and never allowed without the agent's new call. The machine the
-conversation left lets go of its copies once it sees the move, and from
-then on its row takes no answer, so a request is answered in one place. A
+conversation left, at its next sync or on waking, lets go of its copies
+and takes their cards down at once, a turn still running there or not:
+a request its harness still waits on is declined to the agent, saying the
+user answers it on the other machine, and the turn goes on. A card of one
+it let go takes no answer there from then on, while a request the turn
+asks there after the move is its own and answered there. Between the
+claim and that sync both machines show the request, so it is answered in
+one place once the first machine has seen the move. A
 version that carries no requests leaves the record without them and
 ignores them in a record that has them; a record without them brings
 none.

@@ -70,6 +70,11 @@ struct Kept {
     /// The requests each conversation waits on, in the order asked.
     #[serde(default)]
     asks: BTreeMap<String, Vec<Entry>>,
+    /// The conversations this machine saw go on on another machine, with
+    /// when it saw that, in milliseconds: their requests are answered
+    /// there alone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    went: BTreeMap<String, u64>,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -200,6 +205,7 @@ fn edit(file: &Path, change: impl FnOnce(&mut Kept) -> bool) -> Result<(), Strin
         entries.retain(|entry| entry.at >= oldest);
     }
     kept.asks.retain(|_, entries| !entries.is_empty());
+    kept.went.retain(|_, at| *at >= oldest);
     let text = serde_json::to_string_pretty(&kept).map_err(|e| e.to_string())?;
     write_own(file, &text)
 }
@@ -295,6 +301,18 @@ pub fn holds(file: &Path, conversation: &str) -> bool {
         .is_some_and(|entries| !entries.is_empty())
 }
 
+/// Lets go of every request `conversation` waits on, since it went on on
+/// another machine, and keeps that it did, so that a card of it still
+/// open here takes no answer.
+pub fn went_elsewhere(file: &Path, conversation: &str) -> Result<(), String> {
+    edit(file, |kept| {
+        kept.asks.remove(conversation);
+        kept.went
+            .insert(conversation.to_string(), crate::integrated::now_millis());
+        true
+    })
+}
+
 /// Whether the request `request` is still kept for `conversation`.
 pub fn holds_request(file: &Path, conversation: &str, request: &str) -> bool {
     read(file).asks.get(conversation).is_some_and(|entries| {
@@ -302,6 +320,12 @@ pub fn holds_request(file: &Path, conversation: &str, request: &str) -> bool {
             .iter()
             .any(|entry| request_of(&entry.asked) == Some(request))
     })
+}
+
+/// Whether this machine saw `conversation` go on on another machine, and
+/// has not taken it back since.
+pub fn went(file: &Path, conversation: &str) -> bool {
+    read(file).went.contains_key(conversation)
 }
 
 /// Lets go of the requests kept for `conversation` that its record,
@@ -426,7 +450,7 @@ pub fn carried(file: &Path, conversation: &str) -> Vec<Value> {
 
 /// Takes in `carried`, the requests another machine kept for
 /// `conversation` as [`carried`] gives them, in place of any kept here
-/// for it. An entry that does not read as a permission request or a
+/// for it, and takes the conversation back where it went from here. An entry that does not read as a permission request or a
 /// question is left out. They are put back on resume as a request kept
 /// here is.
 pub fn take_in(file: &Path, conversation: &str, carried: &[Value]) -> Result<(), String> {
@@ -437,8 +461,9 @@ pub fn take_in(file: &Path, conversation: &str, carried: &[Value]) -> Result<(),
         .filter(|entry| serde_json::from_value::<Asked>(entry.asked.clone()).is_ok())
         .collect();
     edit(file, |kept| {
+        let came_back = kept.went.remove(conversation).is_some();
         if entries.is_empty() {
-            return kept.asks.remove(conversation).is_some();
+            return kept.asks.remove(conversation).is_some() || came_back;
         }
         kept.asks.insert(conversation.to_string(), entries);
         true
@@ -732,6 +757,22 @@ mod tests {
         // None carried leaves none.
         take_in(&to, "c1", &[]).unwrap();
         assert!(!holds(&to, "c1"));
+    }
+
+    #[test]
+    fn a_conversation_that_went_elsewhere_is_marked_until_it_comes_back() {
+        let (_home, file) = scratch("kept-went");
+        keep(&file, "c1", &question("q1")).unwrap();
+        went_elsewhere(&file, "c1").unwrap();
+        assert!(!holds(&file, "c1"));
+        assert!(went(&file, "c1"));
+        assert!(!went(&file, "c2"));
+        // One asked here after the move is kept, and answered here.
+        keep(&file, "c1", &question("q2")).unwrap();
+        assert!(holds_request(&file, "c1", "q2"));
+        // Continued here again, it is this machine's once more.
+        take_in(&file, "c1", &[]).unwrap();
+        assert!(!went(&file, "c1"));
     }
 
     #[test]
