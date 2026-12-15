@@ -1354,19 +1354,19 @@ fn run(
         }
         "integrated_history" => {
             let p: IntegratedHistoryParams = parse(params)?;
-            let mut history = core.integrated_history(
+            let read = if p.images_apart {
+                Core::integrated_history_apart
+            } else {
+                Core::integrated_history
+            };
+            value(read(
+                core,
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
                 &p.session,
                 p.config_dir.as_deref(),
-            )?;
-            if p.images_apart {
-                history
-                    .iter_mut()
-                    .for_each(crate::integrated::History::images_apart);
-            }
-            value(history)
+            )?)
         }
         "history_images" => {
             let p: HistoryImagesParams = parse(params)?;

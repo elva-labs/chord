@@ -66,6 +66,10 @@ pub struct RecordsCtx<'a> {
     pub vars: &'a HashMap<String, String>,
     /// The points conversations went back to, held until they go on.
     pub held: &'a Held,
+    /// A history read is to have its images apart: a harness that can
+    /// leaves their data out as it reads, and the core takes out what is
+    /// left.
+    pub images_apart: bool,
 }
 
 impl<'a> RecordsCtx<'a> {
@@ -89,6 +93,7 @@ impl<'a> RecordsCtx<'a> {
                 .map(|dir| crate::account::expand(home, dir)),
             vars,
             held,
+            images_apart: false,
         }
     }
 }

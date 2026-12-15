@@ -971,19 +971,19 @@ async fn integrated_history(
     });
     blocking(move || match route(&project) {
         Route::Local(project) => {
-            let mut history = core.integrated_history(
+            let read = if apart {
+                Core::integrated_history_apart
+            } else {
+                Core::integrated_history
+            };
+            value(read(
+                &core,
                 &agent,
                 Path::new(&project),
                 cwd.as_deref().map(Path::new),
                 &session,
                 config_dir.as_deref(),
-            )?;
-            if apart {
-                history
-                    .iter_mut()
-                    .for_each(chord_core::integrated::History::images_apart);
-            }
-            value(history)
+            )?)
         }
         Route::Remote { host, rest } => {
             let history = remotes.connection(&host)?.call(

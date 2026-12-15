@@ -69,7 +69,11 @@ impl Records for ClaudeCodeRecords {
         };
         let leaf = crate::claude_history::leaf(&path);
         let at = ctx.held.at(session, leaf.as_deref());
-        Ok(crate::claude_history::read_until(&path, at.as_deref()))
+        Ok(crate::claude_history::read_from(
+            &path,
+            at.as_deref(),
+            ctx.images_apart,
+        ))
     }
 
     /// Whole where the transcript folders could not be read, missing where

@@ -445,6 +445,12 @@ pub fn read(path: &Path) -> History {
 /// `until`, where the transcript holds it, rather than its newest: the
 /// conversation as a start from that entry goes on with it.
 pub fn read_until(path: &Path, until: Option<&str>) -> History {
+    read_from(path, until, false)
+}
+
+/// The history [`read_until`] reads, with each image's data left out as it
+/// is read where `images_apart` says.
+pub fn read_from(path: &Path, until: Option<&str>, images_apart: bool) -> History {
     let found = survey(path);
     let Some(span) = found.span else {
         return History::default();
@@ -452,6 +458,7 @@ pub fn read_until(path: &Path, until: Option<&str>) -> History {
     let partial = span.start > 0;
     let kept = conversation(&found.placed, &found.parents, partial, until);
     let mut reader = Reader::new(Subagents::beside(path));
+    reader.images_apart = images_apart;
     let mut index = 0;
     lines(path, Some(span), |line| {
         let at = index;
@@ -1013,6 +1020,8 @@ struct Reader {
     /// The item of the last command read whose output was not, for the
     /// entry after it to finish.
     ran: Option<usize>,
+    /// Each image's data is left out as it is read.
+    images_apart: bool,
 }
 
 impl Reader {
@@ -1024,14 +1033,23 @@ impl Reader {
             blocks: HashMap::new(),
             subagents,
             ran: None,
+            images_apart: false,
         }
     }
 
     fn push(&mut self, event: Event) {
+        let mut event = History::kept(event);
+        if let Event::Message { images, .. } = &mut event {
+            if self.images_apart {
+                images
+                    .iter_mut()
+                    .for_each(|image| image.data = String::new());
+            }
+        }
         self.items.push(Said {
             at: self.at,
             model: None,
-            event: History::kept(event),
+            event,
         });
     }
 

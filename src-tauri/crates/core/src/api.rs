@@ -3656,6 +3656,26 @@ impl Core {
         records.history(&ctx, project, cwd, session).map(Some)
     }
 
+    /// The history [`Core::integrated_history`] reads, with its images
+    /// apart: none of their data, and a ref for each that
+    /// [`Core::history_images`] reads it by.
+    pub fn integrated_history_apart(
+        &self,
+        agent: &str,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        config_dir: Option<&str>,
+    ) -> Result<Option<crate::integrated::History>, String> {
+        let Some((records, mut ctx)) = self.records(agent, config_dir) else {
+            return Ok(None);
+        };
+        ctx.images_apart = true;
+        let mut history = records.history(&ctx, project, cwd, session)?;
+        history.images_apart();
+        Ok(Some(history))
+    }
+
     /// The images of a conversation's history that the refs of the same
     /// history read with its images apart name, in their order, each with
     /// its data; None for one the history no longer holds. The history is
