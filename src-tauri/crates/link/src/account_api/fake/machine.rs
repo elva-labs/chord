@@ -16,31 +16,36 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::json;
 use std::sync::Arc;
 use zeroize::Zeroizing;
-pub(crate) fn id(n: u8) -> Id {
+pub fn id(n: u8) -> Id {
     Id::from([n; 16])
 }
-pub(crate) fn access(device: u8) -> Zeroizing<String> {
+pub fn access(device: u8) -> Zeroizing<String> {
     Zeroizing::new(format!(
         "e30.{}.sig",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({"sub":id(1),"did":id(device)})).unwrap())
     ))
 }
-pub(crate) fn tokens(device: u8) -> Tokens {
+pub fn tokens(device: u8) -> Tokens {
     Tokens::new(
         access(device),
         crate::account_signin::now() + 3600,
         Zeroizing::new("refresh-secret".into()),
     )
 }
-pub(crate) struct World {
-    pub(crate) home: Scratch,
-    pub(crate) chain: MemoryKeychain,
-    pub(crate) store: AccountStore,
-    pub(crate) fake: Fake,
-    pub(crate) client: Client,
+pub struct World {
+    pub home: Scratch,
+    pub chain: MemoryKeychain,
+    pub store: AccountStore,
+    pub fake: Fake,
+    pub client: Client,
+}
+impl Default for World {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl World {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let home = Scratch::new("account-devices");
         let chain = MemoryKeychain::default();
         let store = AccountStore::new(chain.clone(), home.path());
@@ -66,13 +71,13 @@ impl World {
             client,
         }
     }
-    pub(crate) fn record(&self) -> account_store::Account {
+    pub fn record(&self) -> account_store::Account {
         self.store.load().unwrap().unwrap()
     }
-    pub(crate) fn api(&self) -> Api {
+    pub fn api(&self) -> Api {
         Api::of_sign_in(Arc::new(self.client.clone()), self.fake.clone()).unwrap()
     }
-    pub(crate) fn device(&self, n: u8, name: &str) -> Device {
+    pub fn device(&self, n: u8, name: &str) -> Device {
         let record = self.record();
         let keys = DeviceKeys::generate();
         Device {
@@ -98,7 +103,7 @@ impl World {
             current: false,
         }
     }
-    pub(crate) fn assert_session_dropped(&self) {
+    pub fn assert_session_dropped(&self) {
         let r = self.record();
         assert!(r.tokens().is_none() && r.device_keys().is_none());
         assert!(r.key().is_some() && r.trusted().is_some() && r.epoch_keys().is_some());
@@ -106,6 +111,6 @@ impl World {
         assert_eq!(r.device(), Some(&id(2)));
     }
 }
-pub(crate) fn discovery() -> serde_json::Value {
+pub fn discovery() -> serde_json::Value {
     json!({"issuer":format!("{BASE}/"),"authorization_endpoint":format!("{BASE}/connect/authorize"),"token_endpoint":format!("{BASE}/connect/token"),"pushed_authorization_request_endpoint":format!("{BASE}/connect/par"),"revocation_endpoint":format!("{BASE}/connect/revoke"),"device_authorization_endpoint":format!("{BASE}/connect/device")})
 }

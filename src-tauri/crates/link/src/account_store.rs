@@ -61,7 +61,6 @@ pub use keychain::{Keychain, KeychainError};
 
 use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::Id;
-use crate::home;
 use built::BuiltKeys;
 use record::{Index, Parts, Unreadable};
 
@@ -192,7 +191,7 @@ struct Shared {
     /// The device keys built from the records read and written, used only
     /// with the keychain held.
     built: BuiltKeys,
-    home: PathBuf,
+    folder: PathBuf,
     /// The system is going to sleep, or has woken without a user at it.
     asleep: AtomicBool,
     /// The wait for the store that [`AccountStore::settle`] started last.
@@ -216,52 +215,59 @@ struct Held<'a> {
 }
 
 impl AccountStore {
-    /// The folder the store keeps its files in, which names it.
-    pub(crate) fn home(&self) -> &Path {
-        &self.shared.home
+    /// The app's folder, which the store keeps its files in and which
+    /// names it.
+    pub fn folder(&self) -> &Path {
+        &self.shared.folder
     }
 
-    /// A store over `keychain`, whose calls lock a file in the app's folder
-    /// under `home`.
-    pub fn new(keychain: impl Keychain + 'static, home: &Path) -> Self {
+    /// A store over `keychain`, whose calls lock a file in `folder`, the
+    /// app's folder: `.chord` in the user's home on the desktop, the app's
+    /// own data folder on a phone.
+    pub fn new(keychain: impl Keychain + 'static, folder: &Path) -> Self {
         AccountStore {
             shared: Arc::new(Shared {
                 keychain: Mutex::new(Box::new(keychain)),
                 built: BuiltKeys::default(),
-                home: home.to_path_buf(),
+                folder: folder.to_path_buf(),
                 asleep: AtomicBool::new(false),
                 settling: Mutex::new(None),
             }),
         }
     }
 
-    /// The store in this machine's keychain, one for the whole process. A
-    /// call that fails is tried afresh by the next.
+    /// The store in this machine's keychain, one for the whole process,
+    /// with its files in `folder`, the app's folder. A call that fails is
+    /// tried afresh by the next.
     #[cfg(all(
-        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "android",
+            target_os = "ios"
+        ),
         not(target_env = "musl")
     ))]
-    pub fn system() -> Result<Self, Error> {
+    pub fn system(folder: &Path) -> Result<Self, Error> {
         static SYSTEM: Mutex<Option<AccountStore>> = Mutex::new(None);
         let mut system = SYSTEM.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(store) = &*system {
             return Ok(store.clone());
         }
-        let home = crate::api::home_directory()
-            .ok_or_else(|| Error::Lock("there is no home directory".into()))?;
-        let store = Self::new(keychain::SystemKeychain::new()?, &home);
+        let store = Self::new(keychain::SystemKeychain::new()?, folder);
         *system = Some(store.clone());
         Ok(store)
     }
 
     /// `chord-remote`'s store, apart from the app's, as a signed-in daemon
-    /// reads it: in files in `remote/account` in the app's folder under
-    /// `home` when they hold an account, and otherwise in the system
+    /// reads it: in files in `remote/account` in `folder`, the app's
+    /// folder, when they hold an account, and otherwise in the system
     /// keychain under a service name of its own where this build has one
     /// that answers. See [`remote_place`].
     #[cfg(unix)]
-    pub fn remote(home: &Path) -> Result<Self, Error> {
-        Self::remote_for(home, Use::Read)
+    pub fn remote(folder: &Path) -> Result<Self, Error> {
+        Self::remote_for(folder, Use::Read)
     }
 
     /// `chord-remote`'s store for a sign-in, which writes to it: as
@@ -269,13 +275,13 @@ impl AccountStore {
     /// be written now, as a locked one cannot, gives way to the files, and
     /// a system keychain it uses is the one the machine reads from after.
     #[cfg(unix)]
-    pub fn remote_to_sign_in(home: &Path) -> Result<Self, Error> {
-        Self::remote_for(home, Use::SignIn)
+    pub fn remote_to_sign_in(folder: &Path) -> Result<Self, Error> {
+        Self::remote_for(folder, Use::SignIn)
     }
 
     #[cfg(unix)]
-    fn remote_for(home: &Path, purpose: Use) -> Result<Self, Error> {
-        let files = keychain::FileKeychain::new(&remote_folder(home))?;
+    fn remote_for(folder: &Path, purpose: Use) -> Result<Self, Error> {
+        let files = keychain::FileKeychain::new(&remote_folder(folder))?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !keychain::files_only() {
             let system = keychain::SystemKeychain::for_service(keychain::remote_service_name());
@@ -288,12 +294,12 @@ impl AccountStore {
                 purpose,
             )?;
             if let (Place::System, Ok(system)) = (place, system) {
-                return Ok(Self::new(system, home));
+                return Ok(Self::new(system, folder));
             }
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = purpose;
-        Ok(Self::new(files, home))
+        Ok(Self::new(files, folder))
     }
 
     /// Whether the system is between going to sleep and waking fully.
@@ -375,8 +381,8 @@ impl AccountStore {
             .keychain
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let file = lock_file(&home::dir(&self.shared.home))
-            .map_err(|error| Error::Lock(error.to_string()))?;
+        let file =
+            lock_file(&self.shared.folder).map_err(|error| Error::Lock(error.to_string()))?;
         Ok(Held {
             _file: file,
             keychain,
@@ -610,9 +616,9 @@ impl fmt::Debug for AccountStore {
 }
 
 /// The folder `chord-remote` keeps its account's items in where it keeps
-/// them in files.
-pub fn remote_folder(home: &Path) -> PathBuf {
-    home::dir(home).join("remote").join("account")
+/// them in files, in `folder`, the app's folder.
+pub fn remote_folder(folder: &Path) -> PathBuf {
+    folder.join("remote").join("account")
 }
 
 /// What `chord-remote`'s store is opened for.

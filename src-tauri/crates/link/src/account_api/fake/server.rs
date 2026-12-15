@@ -24,13 +24,13 @@ use crate::account_crypto::wire::{
 use crate::account_signin::http::Method;
 
 /// How long a pairing lives, in seconds.
-pub(crate) const PAIRING_LIFETIME: u64 = 600;
+pub const PAIRING_LIFETIME: u64 = 600;
 
 /// Changes a pairing as the joining machine reads it.
-pub(crate) type Tamper = Box<dyn FnMut(&mut Pairing) + Send>;
+pub type Tamper = Box<dyn FnMut(&mut Pairing) + Send>;
 
 #[derive(Default)]
-pub(crate) struct State {
+pub struct State {
     pub keys: Option<AccountKeys>,
     pub devices: BTreeMap<Id, Device>,
     pub removed: BTreeSet<Id>,
@@ -102,7 +102,7 @@ pub(crate) struct State {
 
 /// One transcript/snapshot stream in the fake server.
 #[derive(Debug, Clone)]
-pub(crate) struct FakeTranscript {
+pub struct FakeTranscript {
     pub session_id: Id,
     pub life: u64,
     pub first: u32,
@@ -158,12 +158,12 @@ impl FakeTranscript {
 }
 
 /// Rotations an account may ask for in an hour, as the API's default.
-pub(crate) const ROTATIONS_PER_HOUR: u64 = 5;
+pub const ROTATIONS_PER_HOUR: u64 = 5;
 
 /// One change in the fake feed: a record, answered in its current form, or
 /// a change answered as written.
 #[derive(Debug, Clone)]
-pub(crate) enum FeedItem {
+pub enum FeedItem {
     Record(String, String),
     Raw(serde_json::Value),
 }
@@ -174,13 +174,13 @@ const MOST_BODY: usize = 256 * 1024;
 impl State {
     /// Adds a change to the feed, answered as written, and answers its
     /// position.
-    pub(crate) fn push_raw(&mut self, change: serde_json::Value) -> u64 {
+    pub fn push_raw(&mut self, change: serde_json::Value) -> u64 {
         self.feed.push(FeedItem::Raw(change));
         self.feed.len() as u64
     }
 
     /// Puts a record in place as it is, with a change on the feed.
-    pub(crate) fn put_raw(&mut self, record: Record) {
+    pub fn put_raw(&mut self, record: Record) {
         let key = (record.kind.clone(), record.id.clone());
         self.records.insert(key.clone(), record);
         self.feed.push(FeedItem::Record(key.0, key.1));
@@ -357,7 +357,7 @@ fn query_value(query: &str, name: &str) -> Option<String> {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Server {
+pub struct Server {
     pub state: Arc<Mutex<State>>,
     fake: Arc<Mutex<Option<Fake>>>,
 }
@@ -381,19 +381,19 @@ fn did(sent: &Sent) -> Option<Id> {
 
 impl Server {
     /// Serves every request `fake` is sent and has no script for.
-    pub(crate) fn serve(&self, fake: &Fake) {
+    pub fn serve(&self, fake: &Fake) {
         let server = self.clone();
         fake.serve(move |sent| server.answer(sent));
         *self.fake.lock().unwrap() = Some(fake.clone());
     }
 
-    pub(crate) fn state(&self) -> std::sync::MutexGuard<'_, State> {
+    pub fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
 
     /// Runs `hook` before each request is answered, with no lock held, so
     /// that it may wait on a gate while other requests go through.
-    pub(crate) fn hook(&self, hook: impl Fn(&Sent) + Send + Sync + 'static) {
+    pub fn hook(&self, hook: impl Fn(&Sent) + Send + Sync + 'static) {
         let fake = self.fake.lock().unwrap();
         fake.as_ref()
             .expect("the server serves a fake")
@@ -1262,16 +1262,13 @@ impl State {
 /// Holds the first request `matches` picks until released or the gate is
 /// dropped, with no lock held, so that another thread can go on meanwhile.
 /// A request held when the gate is dropped, as when a test ends, goes on.
-pub(crate) struct Gate {
+pub struct Gate {
     reached: std::sync::mpsc::Receiver<()>,
     release: std::sync::mpsc::Sender<()>,
 }
 
 impl Gate {
-    pub(crate) fn on(
-        server: &Server,
-        matches: impl Fn(&Sent) -> bool + Send + Sync + 'static,
-    ) -> Gate {
+    pub fn on(server: &Server, matches: impl Fn(&Sent) -> bool + Send + Sync + 'static) -> Gate {
         let (reach, reached) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let held = std::sync::Mutex::new(Some((reach, released)));
@@ -1290,7 +1287,7 @@ impl Gate {
     /// Waits for a request to reach the gate, failing the test when none
     /// has within a minute, so a request that is never sent fails it
     /// rather than hanging the run.
-    pub(crate) fn reached(&self) {
+    pub fn reached(&self) {
         if self
             .reached
             .recv_timeout(std::time::Duration::from_secs(60))
@@ -1300,7 +1297,7 @@ impl Gate {
         }
     }
 
-    pub(crate) fn release(&self) {
+    pub fn release(&self) {
         self.release.send(()).unwrap();
     }
 }

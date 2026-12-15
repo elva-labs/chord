@@ -13,7 +13,7 @@ type OnWait = Box<dyn FnMut(u64) + Send>;
 
 /// A clock whose time moves only by the waits made on it. Clones share it.
 #[derive(Clone)]
-pub(crate) struct FakeClock(Arc<Mutex<State>>);
+pub struct FakeClock(Arc<Mutex<State>>);
 
 struct State {
     now: u64,
@@ -23,7 +23,7 @@ struct State {
 
 impl FakeClock {
     /// A clock that starts at `now`, in seconds since the Unix epoch.
-    pub(crate) fn at(now: u64) -> Self {
+    pub fn at(now: u64) -> Self {
         FakeClock(Arc::new(Mutex::new(State {
             now,
             waits: Vec::new(),
@@ -33,17 +33,17 @@ impl FakeClock {
 
     /// A clock that starts at the system's time, so that tokens it dates
     /// are fresh by the system's clock too.
-    pub(crate) fn from_system() -> Self {
+    pub fn from_system() -> Self {
         Self::at(crate::account_signin::now())
     }
 
     /// Every wait made so far, in order.
-    pub(crate) fn waits(&self) -> Vec<Duration> {
+    pub fn waits(&self) -> Vec<Duration> {
         self.0.lock().unwrap().waits.clone()
     }
 
     /// Runs `action` at each wait, in place of whatever ran before.
-    pub(crate) fn on_wait(&self, action: impl FnMut(u64) + Send + 'static) {
+    pub fn on_wait(&self, action: impl FnMut(u64) + Send + 'static) {
         self.0.lock().unwrap().on_wait = Some(Box::new(action));
     }
 }

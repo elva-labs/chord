@@ -63,7 +63,7 @@ impl AccountSigningKey {
         self.0.public()
     }
 
-    pub(crate) fn sign_with(&self, rng: &mut impl CryptoRng, message: &[u8]) -> HybridSignature {
+    pub fn sign_with(&self, rng: &mut impl CryptoRng, message: &[u8]) -> HybridSignature {
         self.0.sign_with(rng, message)
     }
 }
@@ -138,13 +138,6 @@ impl ProjectIdKey {
         ))
     }
 
-    /// The 16-byte keyed hash of a length-delimited project identity encoding,
-    /// as 32 lowercase hex digits: the first 16 bytes of HMAC-SHA256 under this
-    /// key.
-    pub fn id(&self, identity: &crate::project::ProjectIdentity) -> String {
-        self.id_bytes(&identity.hash_input())
-    }
-
     /// The 16-byte keyed hash of raw encoded identity bytes, as 32 lowercase
     /// hex digits: the first 16 bytes of HMAC-SHA256 under this key.
     pub fn id_bytes(&self, bytes: &[u8]) -> String {
@@ -165,9 +158,11 @@ impl AccountKey {
         ProjectIdKey::derive(self, account)
     }
 
-    /// The `project` record id for `identity` under `account`.
-    pub fn project_id(&self, account: &Id, identity: &crate::project::ProjectIdentity) -> String {
-        self.project_id_key(account).id(identity)
+    /// The `project` record id under `account` for a project identity in
+    /// its length-delimited encoding: `u32_be(remote.len()) || remote ||
+    /// u8(has_subpath) || [u32_be(subpath.len()) || subpath]`.
+    pub fn project_id(&self, account: &Id, encoded: &[u8]) -> String {
+        self.project_id_key(account).id_bytes(encoded)
     }
 }
 

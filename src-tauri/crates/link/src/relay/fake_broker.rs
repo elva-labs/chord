@@ -19,29 +19,29 @@ use rumqttc::{
 use crate::account_crypto::wire::{all_filter, device_filter, Id, TOPIC_PREFIX};
 
 /// Long enough for anything in these tests on a starved machine.
-pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+pub const PATIENCE: Duration = Duration::from_secs(30);
 
-pub(crate) fn id(byte: u8) -> Id {
+pub fn id(byte: u8) -> Id {
     Id::from([byte; 16])
 }
 
 /// What a device sent in its CONNECT.
 #[derive(Debug, Clone)]
-pub(crate) struct Connected {
-    pub(crate) client_id: String,
-    pub(crate) username: String,
-    pub(crate) password: Vec<u8>,
-    pub(crate) clean_start: bool,
-    pub(crate) session_expiry: Option<u32>,
-    pub(crate) keep_alive: u16,
-    pub(crate) will: Option<LastWill>,
+pub struct Connected {
+    pub client_id: String,
+    pub username: String,
+    pub password: Vec<u8>,
+    pub clean_start: bool,
+    pub session_expiry: Option<u32>,
+    pub keep_alive: u16,
+    pub will: Option<LastWill>,
 }
 
 /// A publish the broker took, with the QoS it was sent at.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Published {
-    pub(crate) topic: String,
-    pub(crate) qos: QoS,
+pub struct Published {
+    pub topic: String,
+    pub qos: QoS,
 }
 
 enum Out {
@@ -75,15 +75,15 @@ struct State {
     kept: HashSet<String>,
 }
 
-pub(crate) struct Broker {
-    pub(crate) port: u16,
+pub struct Broker {
+    pub port: u16,
     state: Arc<Mutex<State>>,
-    pub(crate) connected: mpsc::Receiver<Connected>,
+    pub connected: mpsc::Receiver<Connected>,
     published: mpsc::Receiver<Published>,
 }
 
 impl Broker {
-    pub(crate) fn start(websocket: bool) -> Broker {
+    pub fn start(websocket: bool) -> Broker {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
@@ -118,7 +118,7 @@ impl Broker {
     }
 
     /// Lets `device` of `account` connect with `token`.
-    pub(crate) fn allow(&self, account: Id, device: Id, token: &str) {
+    pub fn allow(&self, account: Id, device: Id, token: &str) {
         self.state
             .lock()
             .unwrap()
@@ -127,7 +127,7 @@ impl Broker {
     }
 
     /// Nothing more reaches `device`, as while it sleeps.
-    pub(crate) fn deafen(&self, device: Id) {
+    pub fn deafen(&self, device: Id) {
         self.state
             .lock()
             .unwrap()
@@ -142,7 +142,7 @@ impl Broker {
     /// takes its client id over and is subscribed, then sends it on the
     /// connection it was for, ahead of the takeover: frames a connection
     /// had yet to read when its replacement was ready.
-    pub(crate) fn hold(&self, device: Id) {
+    pub fn hold(&self, device: Id) {
         self.state
             .lock()
             .unwrap()
@@ -154,13 +154,13 @@ impl Broker {
 
     /// As `hold`, and what is held still waits once the new connection is
     /// subscribed, until `release`.
-    pub(crate) fn keep(&self, device: Id) {
+    pub fn keep(&self, device: Id) {
         self.hold(device);
         self.state.lock().unwrap().kept.insert(device.to_string());
     }
 
     /// Sends what `device`'s replaced connection held, and the takeover.
-    pub(crate) fn release(&self, device: Id) {
+    pub fn release(&self, device: Id) {
         let mut state = self.state.lock().unwrap();
         state.kept.remove(&device.to_string());
         let previous = state
@@ -172,7 +172,7 @@ impl Broker {
 
     /// Whether a connection took `device`'s client id over from one kept
     /// holding frames, and is subscribed.
-    pub(crate) fn kept_and_replaced(&self, device: Id) -> bool {
+    pub fn kept_and_replaced(&self, device: Id) -> bool {
         let state = self.state.lock().unwrap();
         let id = device.to_string();
         state.replaced.contains_key(&id)
@@ -180,7 +180,7 @@ impl Broker {
     }
 
     /// The topics of what is held for `device`'s connection.
-    pub(crate) fn held(&self, device: Id) -> Vec<String> {
+    pub fn held(&self, device: Id) -> Vec<String> {
         let state = self.state.lock().unwrap();
         state.clients[&device.to_string()]
             .held
@@ -191,7 +191,7 @@ impl Broker {
     }
 
     /// The will `device`'s connection left.
-    pub(crate) fn will(&self, device: Id) -> Vec<u8> {
+    pub fn will(&self, device: Id) -> Vec<u8> {
         let state = self.state.lock().unwrap();
         let will = state.clients[&device.to_string()].will.clone();
         will.expect("a will").message.to_vec()
@@ -199,14 +199,14 @@ impl Broker {
 
     /// Delivers `payload` on `topic` to the account's devices, as though
     /// the device the topic names published it.
-    pub(crate) fn deliver(&self, account: Id, topic: &str, payload: Vec<u8>) {
+    pub fn deliver(&self, account: Id, topic: &str, payload: Vec<u8>) {
         let publish = Publish::new(topic, QoS::AtLeastOnce, payload, None);
         route(&mut self.state.lock().unwrap(), account, &publish);
     }
 
     /// Closes a device's connection as the broker does when its policy's
     /// refresh is refused.
-    pub(crate) fn refuse(&self, device: Id) {
+    pub fn refuse(&self, device: Id) {
         let state = self.state.lock().unwrap();
         let client = &state.clients[&device.to_string()];
         let _ = client.out.send(Out::Packet(Box::new(disconnect(
@@ -215,11 +215,11 @@ impl Broker {
         let _ = client.out.send(Out::Close);
     }
 
-    pub(crate) fn next_connected(&self) -> Connected {
+    pub fn next_connected(&self) -> Connected {
         self.connected.recv_timeout(PATIENCE).expect("a CONNECT")
     }
 
-    pub(crate) fn next_published(&self) -> Published {
+    pub fn next_published(&self) -> Published {
         self.published.recv_timeout(PATIENCE).expect("a PUBLISH")
     }
 }

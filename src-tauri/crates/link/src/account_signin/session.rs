@@ -66,8 +66,8 @@ impl<'a> Session<'a> {
                 }
                 if let Err(error) = (self.save)(state.record) {
                     if matches!(answer, Refreshed::Token(_)) {
-                        let home = self.client.store.home();
-                        refreshes::note(home, None, refreshes::Outcome::SaveFailed);
+                        let folder = self.client.store.folder();
+                        refreshes::note(folder, None, refreshes::Outcome::SaveFailed);
                     }
                     return Err(error.into());
                 }

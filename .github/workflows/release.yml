@@ -45,7 +45,8 @@ jobs:
 
       # Every place that carries the version, suffix included, before
       # anything is built from them: the app refuses a daemon whose version
-      # is not its own, and the two take theirs from different manifests.
+      # is not its own, the two take theirs from different manifests, and
+      # the account is told the version from the link's.
       - name: The tag must match the version the app says it is
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -61,6 +62,7 @@ jobs:
           package.json $(node -p "require('./package.json').version")
           src-tauri/Cargo.toml $(manifest src-tauri/Cargo.toml)
           src-tauri/crates/core/Cargo.toml $(manifest src-tauri/crates/core/Cargo.toml)
+          src-tauri/crates/link/Cargo.toml $(manifest src-tauri/crates/link/Cargo.toml)
           VERSIONS
           exit $failed
 

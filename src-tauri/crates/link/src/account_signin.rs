@@ -345,7 +345,7 @@ impl Client {
     }
 
     /// The store the sign-in keeps its tokens in.
-    pub(crate) fn store(&self) -> &AccountStore {
+    pub fn store(&self) -> &AccountStore {
         &self.store
     }
 
@@ -543,7 +543,7 @@ impl Client {
             change
         });
         if rotated && changed.is_err() {
-            refreshes::note(self.store.home(), None, refreshes::Outcome::SaveFailed);
+            refreshes::note(self.store.folder(), None, refreshes::Outcome::SaveFailed);
         }
         let (outcome, _) = changed?;
         outcome.into_result()
@@ -566,26 +566,26 @@ impl Client {
         }
         let refresh = copy(tokens.refresh());
         let held_device = oauth::device_of(tokens.access(), account.id()).ok();
-        let home = self.store.home();
+        let folder = self.store.folder();
         if self.store.asleep() {
-            refreshes::note(home, Some(1), refreshes::Outcome::Asleep);
+            refreshes::note(folder, Some(1), refreshes::Outcome::Asleep);
             return Err(Error::Network(ASLEEP.into()));
         }
         let mut attempt = 1;
         let mut answer = oauth::refresh(&*self.http, endpoints, self.client_id, &refresh);
         if let Err(refusal @ Refusal::Network(_)) = &answer {
-            refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
+            refreshes::note(folder, Some(attempt), refreshes::Outcome::Refused(refusal));
             attempt = 2;
             if self.store.asleep() {
-                refreshes::note(home, Some(attempt), refreshes::Outcome::Asleep);
+                refreshes::note(folder, Some(attempt), refreshes::Outcome::Asleep);
             } else {
                 answer = oauth::refresh(&*self.http, endpoints, self.client_id, &refresh);
                 if let Err(refusal) = &answer {
-                    refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
+                    refreshes::note(folder, Some(attempt), refreshes::Outcome::Refused(refusal));
                 }
             }
         } else if let Err(refusal) = &answer {
-            refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
+            refreshes::note(folder, Some(attempt), refreshes::Outcome::Refused(refusal));
         }
         match answer {
             Ok(TokenAnswer {
@@ -604,7 +604,7 @@ impl Client {
                 } else {
                     refreshes::Outcome::NotKept
                 };
-                refreshes::note(home, Some(attempt), outcome);
+                refreshes::note(folder, Some(attempt), outcome);
                 let device = device?;
                 if held_device.is_some_and(|held| held != device) {
                     return Err(Error::Invalid("an access token for another device"));
@@ -677,7 +677,7 @@ impl Client {
 
     /// Reads keys and tokens together for a listing whose network requests
     /// run after the store lock is released.
-    pub(crate) fn account_snapshot(
+    pub fn account_snapshot(
         &self,
     ) -> Result<(account_store::Account, crate::account_api::Api, Id), crate::account_api::Error>
     {
@@ -822,7 +822,7 @@ fn copy(secret: &str) -> Zeroizing<String> {
 }
 
 /// Seconds since the Unix epoch.
-pub(crate) fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_secs())

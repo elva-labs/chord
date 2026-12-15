@@ -74,6 +74,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
+name = "android-native-keyring-store"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e7549eeb03c580838eb31a569a6784b55e81411c04e33de4e2756369c04f8f9"
+dependencies = [
+ "base64 0.22.1",
+ "jni 0.21.1",
+ "keyring-core",
+ "log",
+ "ndk-context",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -311,6 +329,12 @@ name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
+
+[[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "base64"
@@ -700,34 +724,63 @@ dependencies = [
 name = "chord-core"
 version = "1.0.0-beta.26"
 dependencies = [
- "apple-native-keyring-store",
  "base64 0.23.1",
- "bytes",
- "chacha20poly1305",
  "chord-account-wire",
  "chord-core",
- "curve25519-dalek 5.1.0",
+ "chord-link",
  "dunce",
- "ed25519-dalek",
  "getrandom 0.4.3",
  "git2",
  "hex",
  "hkdf 0.13.0",
  "hmac 0.13.0",
- "hpke",
  "if-addrs",
  "jsonschema",
+ "libc",
+ "notify",
+ "portable-pty",
+ "rand_core 0.10.1",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sysinfo",
+ "toml_edit 0.25.19+spec-1.1.0",
+ "ureq",
+ "url",
+ "uuid",
+ "windows-sys 0.101.0",
+ "zeroize",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "chord-link"
+version = "1.0.0-beta.26"
+dependencies = [
+ "android-native-keyring-store",
+ "apple-native-keyring-store",
+ "base64 0.23.1",
+ "bytes",
+ "chacha20poly1305",
+ "chord-account-wire",
+ "chord-link",
+ "curve25519-dalek 5.1.0",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hex",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "hpke",
  "keyring-core",
  "libc",
  "ml-dsa",
  "ml-kem",
- "notify",
- "portable-pty",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
- "regex",
  "rumqttc-v5-next",
- "rusqlite",
  "rustls",
  "rustls-platform-verifier",
  "secret-service",
@@ -737,18 +790,14 @@ dependencies = [
  "sha2 0.11.3",
  "spake2",
  "subtle",
- "sysinfo",
- "toml_edit 0.25.19+spec-1.1.0",
  "tungstenite 0.30.0",
  "ureq",
  "url",
  "uuid",
  "windows-native-keyring-store",
- "windows-sys 0.101.0",
  "x-wing",
  "zbus-secret-service-keyring-store",
  "zeroize",
- "zip",
  "zstd",
 ]
 

@@ -225,7 +225,7 @@ pub(crate) fn certify_with(
 
 /// The placeholder a certificate or statement carries while its signing
 /// bytes are made; the signing bytes do not include the signature.
-pub(crate) fn unsigned() -> HybridSignature {
+pub fn unsigned() -> HybridSignature {
     HybridSignature {
         ed25519: Fixed::from([0; 64]),
         ml_dsa_65: Fixed::from([0; 3309]),

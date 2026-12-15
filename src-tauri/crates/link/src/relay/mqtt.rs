@@ -35,10 +35,10 @@ pub enum Carrier {
     /// MQTT over WebSockets on TLS 1.3, at the relay's WebSocket path.
     WebSocket,
     /// MQTT on plain TCP, for a broker in a test.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     PlainTcp,
     /// MQTT over WebSockets on plain TCP, for a broker in a test.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     PlainWebSocket,
 }
 
@@ -490,9 +490,9 @@ fn mqtt_options(options: &ConnectOptions) -> Result<MqttOptions, ConnectError> {
             TlsConfiguration::Rustls(tls_config(&[])?),
         )
         .map_err(|error| ConnectError::Network(error.to_string()))?,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         Carrier::PlainTcp => MqttOptions::new(id, Broker::tcp(options.host.clone(), options.port)),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         Carrier::PlainWebSocket => MqttOptions::new(
             id,
             Broker::websocket(format!(

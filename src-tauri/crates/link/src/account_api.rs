@@ -1,4 +1,4 @@
-//! The one place the core speaks HTTP to the account's sync API: one typed
+//! The one place a device speaks HTTP to the account's sync API: one typed
 //! method per endpoint the account design lists, each taking and returning
 //! the wire crate's types, and the presigned uploads and downloads of
 //! transcript segments and assets.
@@ -349,8 +349,8 @@ impl<'a> ApiClient<'a> {
     }
 
     /// The same client, pausing for nothing between attempts.
-    #[cfg(test)]
-    pub(crate) fn pausing_for_nothing(mut self) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pausing_for_nothing(mut self) -> Self {
         self.pause = Arc::new(|_| {});
         self
     }
@@ -597,8 +597,8 @@ fn check_record_id(id: &str) -> Result<(), Error> {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod fake;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake;
 #[cfg(test)]
 #[path = "account_api/tests.rs"]
 mod tests;

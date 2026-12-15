@@ -1,6 +1,7 @@
 //! The seam over the operating system's keychain: named items of bytes under
 //! one service name. [`SystemKeychain`] is the Keychain on macOS, the
-//! Credential Manager on Windows and the Secret Service on Linux.
+//! Credential Manager on Windows, the Secret Service on Linux, the data
+//! protection keychain on iOS and the Keystore on Android.
 //! [`FileKeychain`] keeps the items in files, for `chord-remote` on a
 //! machine with no keychain of its own.
 
@@ -102,10 +103,22 @@ mod file;
 #[cfg(unix)]
 pub use file::FileKeychain;
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+))]
 pub use system::SystemKeychain;
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+))]
 mod system {
     use std::sync::Arc;
 
@@ -166,6 +179,20 @@ mod system {
     #[cfg(target_os = "linux")]
     fn platform_store() -> Result<Arc<CredentialStore>, KeychainError> {
         let store = zbus_secret_service_keyring_store::Store::new().map_err(unavailable)?;
+        Ok(store)
+    }
+
+    #[cfg(target_os = "ios")]
+    fn platform_store() -> Result<Arc<CredentialStore>, KeychainError> {
+        let store = apple_native_keyring_store::protected::Store::new().map_err(unavailable)?;
+        Ok(store)
+    }
+
+    /// The Keystore, through the context the app gave the NDK before the
+    /// first call; without it this fails rather than guessing one.
+    #[cfg(target_os = "android")]
+    fn platform_store() -> Result<Arc<CredentialStore>, KeychainError> {
+        let store = android_native_keyring_store::Store::new().map_err(unavailable)?;
         Ok(store)
     }
 

@@ -2358,12 +2358,26 @@ fn hmac_sha256_matches_rfc_4231() {
 #[test]
 fn project_id_is_deterministic_keyed_opaque_and_matches_known_vectors() {
     use super::derive::{hmac_sha256, PROJECT_ID_INFO};
-    use crate::project::ProjectIdentity;
+
+    // The length-delimited encoding of a project identity.
+    fn encoded(remote: &str, subpath: Option<&str>) -> Vec<u8> {
+        let mut out = (remote.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(remote.as_bytes());
+        match subpath {
+            None => out.push(0),
+            Some(sub) => {
+                out.push(1);
+                out.extend_from_slice(&(sub.len() as u32).to_be_bytes());
+                out.extend_from_slice(sub.as_bytes());
+            }
+        }
+        out
+    }
 
     let key = test_key();
     let acct = account();
-    let root = ProjectIdentity::new("github.com/elva-labs/chord", None).unwrap();
-    let sub = ProjectIdentity::new("github.com/elva-labs/chord", Some("apps/web".into())).unwrap();
+    let root = encoded("github.com/elva-labs/chord", None);
+    let sub = encoded("github.com/elva-labs/chord", Some("apps/web"));
 
     // Independently computed full HKDF-SHA256 -> HMAC-SHA256 -> 16-byte hex vectors.
     let pid = key.project_id(&acct, &root);
@@ -2378,15 +2392,15 @@ fn project_id_is_deterministic_keyed_opaque_and_matches_known_vectors() {
 
     // Matches the formula directly: first 16 bytes of HMAC-SHA256(HKDF(key, salt = account, info), hash_input).
     let derived = hkdf32(key.as_bytes(), acct.as_bytes(), PROJECT_ID_INFO);
-    let expected = hex::encode(&hmac_sha256(&*derived, &root.hash_input())[..16]);
+    let expected = hex::encode(&hmac_sha256(&*derived, &root)[..16]);
     assert_eq!(pid, expected);
 
     // Same key and account yield the same id; another account, key or identity yields another.
-    assert_eq!(key.project_id_key(&acct).id(&root), pid);
+    assert_eq!(key.project_id_key(&acct).id_bytes(&root), pid);
     assert_ne!(key.project_id(&id(0xb1), &root), pid);
     let other_key = AccountKey::from_bytes(&mut arr("ff0102030405060708090a0b0c0d0e0f"));
     assert_ne!(other_key.project_id(&acct, &root), pid);
-    let other_repo = ProjectIdentity::new("github.com/elva-labs/other", None).unwrap();
+    let other_repo = encoded("github.com/elva-labs/other", None);
     assert_ne!(key.project_id(&acct, &other_repo), pid);
     assert_eq!(
         format!("{:?}", key.project_id_key(&acct)),

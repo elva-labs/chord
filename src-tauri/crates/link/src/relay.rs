@@ -9,7 +9,13 @@
 
 pub mod batch;
 pub mod connect;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+))]
 pub mod mqtt;
 pub mod order;
 pub mod pace;
@@ -28,8 +34,8 @@ mod tests;
 mod mqtt_tests;
 
 #[cfg(all(
-    test,
+    any(test, feature = "test-support"),
     any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 #[path = "relay/fake_broker.rs"]
-pub(crate) mod fake_broker;
+pub mod fake_broker;

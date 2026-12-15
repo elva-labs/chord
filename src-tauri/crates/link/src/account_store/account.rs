@@ -198,7 +198,7 @@ impl Account {
     }
 
     /// A comparison stamp for an answer read without holding the store lock.
-    /// It is never persisted or exposed outside the core.
+    /// It is never persisted or exposed outside the link.
     pub(crate) fn revision(&self) -> [u8; 32] {
         super::record::Parts::digest_of(&super::record::encode_account(self))
     }
@@ -216,6 +216,12 @@ impl Account {
     /// that the device it names can be removed.
     pub fn device(&self) -> Option<&Id> {
         self.device.as_ref()
+    }
+
+    /// Whether device keys are saved whose registration request has not
+    /// yet been answered.
+    pub fn device_pending(&self) -> bool {
+        self.pending_device.is_some()
     }
 
     pub fn device_keys(&self) -> Option<&DeviceKeys> {

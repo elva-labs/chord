@@ -13,11 +13,11 @@ use super::{signin, Api, TokenSource};
 use crate::account_signin::http::{Failure, Http, Method, Request, Response};
 
 /// The address every fake API is at.
-pub(crate) const BASE: &str = "https://chord.example";
+pub const BASE: &str = "https://chord.example";
 
 /// A client of the fake API, with the fake sign-in, that pauses for nothing
 /// between attempts.
-pub(crate) fn api(fake: &Fake, tokens: &Tokens) -> Api {
+pub fn api(fake: &Fake, tokens: &Tokens) -> Api {
     let mut api = Api::new(&format!("{BASE}/"), fake.clone(), tokens.clone()).unwrap();
     api.pause = Arc::new(|_| {});
     api
@@ -25,13 +25,13 @@ pub(crate) fn api(fake: &Fake, tokens: &Tokens) -> Api {
 
 /// A client of the fake API that sends as device `n` of the fixtures in
 /// [`machine`], and pauses for nothing between attempts.
-pub(crate) fn api_as(fake: &Fake, device: u8) -> Api {
+pub fn api_as(fake: &Fake, device: u8) -> Api {
     api_with(fake, Device(device))
 }
 
 /// A client of the fake API with the token source `tokens`, that pauses
 /// for nothing between attempts.
-pub(crate) fn api_with(fake: &Fake, tokens: impl TokenSource + 'static) -> Api {
+pub fn api_with(fake: &Fake, tokens: impl TokenSource + 'static) -> Api {
     let mut api = Api::new(&format!("{BASE}/"), fake.clone(), tokens).unwrap();
     api.pause = Arc::new(|_| {});
     api
@@ -40,7 +40,7 @@ pub(crate) fn api_with(fake: &Fake, tokens: impl TokenSource + 'static) -> Api {
 /// Hands out a token whose `did` is device `n`, and the same again at each
 /// renewal.
 #[derive(Clone, Copy)]
-pub(crate) struct Device(pub u8);
+pub struct Device(pub u8);
 
 impl TokenSource for Device {
     fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
@@ -54,7 +54,7 @@ impl TokenSource for Device {
 
 /// A request as the fake transport saw it.
 #[derive(Debug, Clone)]
-pub(crate) struct Sent {
+pub struct Sent {
     pub method: Method,
     pub url: String,
     pub headers: BTreeMap<String, String>,
@@ -65,15 +65,15 @@ pub(crate) struct Sent {
 
 impl Sent {
     /// The path and query after the base.
-    pub(crate) fn path(&self) -> &str {
+    pub fn path(&self) -> &str {
         self.url.strip_prefix(BASE).unwrap_or(&self.url)
     }
 
-    pub(crate) fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         serde_json::from_slice(self.body.as_deref().expect("a body")).expect("a JSON body")
     }
 
-    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .get(&name.to_ascii_lowercase())
             .map(String::as_str)
@@ -81,19 +81,19 @@ impl Sent {
 }
 
 /// An answer's status and body, or no answer.
-pub(crate) type Scripted = Result<(u16, Vec<u8>), Failure>;
+pub type Scripted = Result<(u16, Vec<u8>), Failure>;
 
 /// What answers a request once the script is spent.
 type Server = Box<dyn FnMut(&Sent) -> Scripted + Send>;
 /// Runs before each request is answered, with no lock held, so that it may
 /// wait on a gate while other requests are answered.
-pub(crate) type Before = Arc<dyn Fn(&Sent) + Send + Sync>;
+pub type Before = Arc<dyn Fn(&Sent) + Send + Sync>;
 
 /// Answers from a script, in order, and keeps what it was sent. With
 /// nothing left in the script it answers from the server it was given, or,
 /// without one, as an unreachable server.
 #[derive(Clone, Default)]
-pub(crate) struct Fake {
+pub struct Fake {
     sent: Arc<Mutex<Vec<Sent>>>,
     script: Arc<Mutex<VecDeque<Scripted>>>,
     server: Arc<Mutex<Option<Server>>>,
@@ -101,17 +101,17 @@ pub(crate) struct Fake {
 }
 
 impl Fake {
-    pub(crate) fn answer(&self, status: u16, body: &impl Serialize) -> &Self {
+    pub fn answer(&self, status: u16, body: &impl Serialize) -> &Self {
         let body = serde_json::to_vec(body).unwrap();
         self.script.lock().unwrap().push_back(Ok((status, body)));
         self
     }
 
-    pub(crate) fn empty(&self, status: u16) -> &Self {
+    pub fn empty(&self, status: u16) -> &Self {
         self.bytes(status, b"")
     }
 
-    pub(crate) fn bytes(&self, status: u16, body: &[u8]) -> &Self {
+    pub fn bytes(&self, status: u16, body: &[u8]) -> &Self {
         self.script
             .lock()
             .unwrap()
@@ -119,35 +119,35 @@ impl Fake {
         self
     }
 
-    pub(crate) fn fail(&self) -> &Self {
+    pub fn fail(&self) -> &Self {
         let failure = Failure("connection refused".into());
         self.script.lock().unwrap().push_back(Err(failure));
         self
     }
 
     /// Answers every request the script does not with `server`.
-    pub(crate) fn serve(&self, server: impl FnMut(&Sent) -> Scripted + Send + 'static) -> &Self {
+    pub fn serve(&self, server: impl FnMut(&Sent) -> Scripted + Send + 'static) -> &Self {
         *self.server.lock().unwrap() = Some(Box::new(server));
         self
     }
 
     /// Runs `before` ahead of answering each request.
-    pub(crate) fn before(&self, before: impl Fn(&Sent) + Send + Sync + 'static) -> &Self {
+    pub fn before(&self, before: impl Fn(&Sent) + Send + Sync + 'static) -> &Self {
         *self.before.lock().unwrap() = Some(Arc::new(before));
         self
     }
 
-    pub(crate) fn sent(&self) -> Vec<Sent> {
+    pub fn sent(&self) -> Vec<Sent> {
         self.sent.lock().unwrap().clone()
     }
 
-    pub(crate) fn only(&self) -> Sent {
+    pub fn only(&self) -> Sent {
         let sent = self.sent();
         assert_eq!(sent.len(), 1, "{sent:?}");
         sent[0].clone()
     }
 
-    pub(crate) fn last(&self) -> Sent {
+    pub fn last(&self) -> Sent {
         self.sent().pop().expect("a request was sent")
     }
 }
@@ -188,7 +188,7 @@ impl Http for Fake {
 }
 
 #[derive(Default)]
-pub(crate) struct TokenState {
+pub struct TokenState {
     issued: u32,
     /// The tokens renewal was asked to replace.
     renewed: Vec<String>,
@@ -198,10 +198,10 @@ pub(crate) struct TokenState {
 
 /// Hands out `token-1`, and `token-2` and on at each renewal.
 #[derive(Clone, Default)]
-pub(crate) struct Tokens(pub Arc<Mutex<TokenState>>);
+pub struct Tokens(pub Arc<Mutex<TokenState>>);
 
 impl Tokens {
-    pub(crate) fn renewed(&self) -> Vec<String> {
+    pub fn renewed(&self) -> Vec<String> {
         self.0.lock().unwrap().renewed.clone()
     }
 }
@@ -227,7 +227,7 @@ impl TokenSource for Tokens {
     }
 }
 
-pub(crate) mod clock;
-pub(crate) mod issuer;
-pub(crate) mod machine;
-pub(crate) mod server;
+pub mod clock;
+pub mod issuer;
+pub mod machine;
+pub mod server;

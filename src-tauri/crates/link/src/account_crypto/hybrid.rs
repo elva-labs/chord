@@ -76,7 +76,7 @@ impl HybridSigningKey {
 /// context, which refuses a malformed encoding. Either failing refuses it.
 /// Every length is fixed by the wire types, so a key or signature that
 /// parsed has its exact length.
-pub(crate) fn verify_hybrid(
+pub fn verify_hybrid(
     key: &SigningPublicKey,
     message: &[u8],
     signature: &HybridSignature,

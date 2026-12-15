@@ -37,11 +37,9 @@ use super::oauth::Refusal;
 /// The size from which the log is moved aside.
 pub const MOST: u64 = 64 * 1024;
 
-/// The log's file under `home`.
-pub fn path(home: &Path) -> PathBuf {
-    crate::home::dir(home)
-        .join("account")
-        .join("refreshes.jsonl")
+/// The log's file in `folder`, the app's folder.
+pub fn path(folder: &Path) -> PathBuf {
+    folder.join("account").join("refreshes.jsonl")
 }
 
 /// How one attempt ended.
@@ -55,7 +53,7 @@ pub(super) enum Outcome<'a> {
 
 /// Adds a line for one attempt. A log that cannot be written is left; the
 /// refresh goes on without it.
-pub(super) fn note(home: &Path, attempt: Option<u8>, outcome: Outcome<'_>) {
+pub(super) fn note(folder: &Path, attempt: Option<u8>, outcome: Outcome<'_>) {
     let mut line = Map::new();
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -82,7 +80,7 @@ pub(super) fn note(home: &Path, attempt: Option<u8>, outcome: Outcome<'_>) {
     if let Some((key, value)) = detail {
         line.insert(key.into(), value);
     }
-    let _ = append(&path(home), &Value::Object(line));
+    let _ = append(&path(folder), &Value::Object(line));
 }
 
 fn append(path: &Path, line: &Value) -> std::io::Result<()> {

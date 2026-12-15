@@ -21,7 +21,7 @@ use crate::account_signin::{CLIENT_ID, REMOTE_CLIENT_ID};
 
 /// Who signs in at the fake issuer, as a test sets it.
 #[derive(Default)]
-pub(crate) struct Issuer {
+pub struct Issuer {
     /// The GitHub login of the next sign-in; `ada` when not set.
     pub login: Option<String>,
     /// The account the next sign-in is for; account 1 when not set.
@@ -52,7 +52,7 @@ pub(crate) struct Issuer {
 
 /// How the fake issuer answers one poll with a device code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DevicePoll {
+pub enum DevicePoll {
     /// `authorization_pending`.
     Pending,
     /// `slow_down`.
@@ -241,7 +241,7 @@ impl Server {
     /// sends the loopback its code, `access_denied` when `deny`, or
     /// `no_account` for a request that names its account when
     /// [`Issuer::no_account`] is set.
-    pub(crate) fn authorize(&self, link: &str, deny: bool) -> JoinHandle<()> {
+    pub fn authorize(&self, link: &str, deny: bool) -> JoinHandle<()> {
         let link = url::Url::parse(link).unwrap();
         let n: usize = link
             .query_pairs()

@@ -259,7 +259,7 @@ struct Making((PathBuf, Id));
 
 impl Making {
     fn start(store: &AccountStore, account: Id) -> Self {
-        let entry = (store.home().to_path_buf(), account);
+        let entry = (store.folder().to_path_buf(), account);
         MAKING
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -272,7 +272,7 @@ impl Making {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|(home, making)| making == account && home == store.home())
+            .any(|(folder, making)| making == account && folder == store.folder())
     }
 }
 

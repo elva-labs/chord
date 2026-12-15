@@ -1228,7 +1228,11 @@ impl Inner {
         if let Some(wiring) = self.wiring.get() {
             return Ok(wiring);
         }
-        let store = AccountStore::system().map_err(|error| error.to_string())?;
+        let home = crate::api::home_directory().ok_or_else(|| {
+            crate::account_store::Error::Lock("there is no home directory".into()).to_string()
+        })?;
+        let store =
+            AccountStore::system(&crate::home::dir(&home)).map_err(|error| error.to_string())?;
         let http: Arc<dyn Http> = Arc::new(account_api::Ureq::new());
         let client = Client::new(&signin::configured_issuer(), http.clone(), store.clone())
             .map_err(|error| error.to_string())?;
@@ -1289,7 +1293,7 @@ impl Inner {
             return Ok(());
         }
         let registered = self.wiring()?.client.device().ok() == record.device().copied()
-            && record.pending_device.is_none();
+            && !record.device_pending();
         if holds_keys(&record) && registered {
             return self.start();
         }

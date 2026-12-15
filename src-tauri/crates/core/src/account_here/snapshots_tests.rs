@@ -110,7 +110,7 @@ impl SnapWorld {
     fn with_registry(name: &str, registry: crate::adapter::Registry) -> Self {
         let home = Scratch::new(&format!("snap-world-{name}"));
         let keychain = MemoryKeychain::default();
-        let store = AccountStore::new(keychain.clone(), &home);
+        let store = AccountStore::new(keychain.clone(), &crate::home::dir(&home));
         let account = id(1);
         let device = id(2);
         store.enter(&account).unwrap();
@@ -221,7 +221,7 @@ impl SnapWorld {
     /// Launches the fresh `AccountHere` of [`Self::restart`] without waiting
     /// for its first sync pass.
     fn restart_unsettled(&self) -> AccountHere {
-        let store = AccountStore::new(self.keychain.clone(), &self._home);
+        let store = AccountStore::new(self.keychain.clone(), &crate::home::dir(&self._home));
         let sink = Arc::new(Recorder::default());
         let settings = Arc::new(settings::Store::new(&self._home, sink.clone()));
         let here = AccountHere::with_time(&self._home, settings, None, sink, self.clock.clone());
