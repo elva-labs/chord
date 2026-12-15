@@ -43,6 +43,7 @@ pub mod keychain;
 pub mod pairings;
 
 mod account;
+mod built;
 mod record;
 
 use std::fmt;
@@ -61,6 +62,7 @@ pub use keychain::{Keychain, KeychainError};
 use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::Id;
 use crate::home;
+use built::BuiltKeys;
 use record::{Index, Parts, Unreadable};
 
 const INDEX_ITEM: &str = "index";
@@ -187,6 +189,9 @@ pub struct AccountStore {
 
 struct Shared {
     keychain: Mutex<Box<dyn Keychain>>,
+    /// The device keys built from the records read and written, used only
+    /// with the keychain held.
+    built: BuiltKeys,
     home: PathBuf,
     /// The system is going to sleep, or has woken without a user at it.
     asleep: AtomicBool,
@@ -222,6 +227,7 @@ impl AccountStore {
         AccountStore {
             shared: Arc::new(Shared {
                 keychain: Mutex::new(Box::new(keychain)),
+                built: BuiltKeys::default(),
                 home: home.to_path_buf(),
                 asleep: AtomicBool::new(false),
                 settling: Mutex::new(None),
@@ -381,8 +387,9 @@ impl AccountStore {
     pub fn load(&self) -> Result<Option<Account>, Error> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
-        match read_index(keychain)?.current {
-            Some(id) => read_account(keychain, &id).map(Some),
+        let built = &self.shared.built;
+        match listed(keychain, built)?.current {
+            Some(id) => read_account(keychain, built, &id).map(Some),
             None => Ok(None),
         }
     }
@@ -391,16 +398,17 @@ impl AccountStore {
     pub fn account(&self, id: &Id) -> Result<Option<Account>, Error> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
-        if !read_index(keychain)?.accounts.contains(id) {
+        let built = &self.shared.built;
+        if !listed(keychain, built)?.accounts.contains(id) {
             return Ok(None);
         }
-        read_account(keychain, id).map(Some)
+        read_account(keychain, built, id).map(Some)
     }
 
     /// The ids of every account with a record here.
     pub fn accounts(&self) -> Result<Vec<Id>, Error> {
         let held = self.lock()?;
-        Ok(read_index(&**held.keychain)?.accounts)
+        Ok(listed(&**held.keychain, &self.shared.built)?.accounts)
     }
 
     /// Puts the machine in an account, with whatever is already kept for it.
@@ -409,14 +417,15 @@ impl AccountStore {
     pub fn enter(&self, id: &Id) -> Result<Account, Error> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
-        let mut index = read_index(keychain)?;
+        let built = &self.shared.built;
+        let mut index = listed(keychain, built)?;
         let account = if index.accounts.contains(id) {
-            read_account(keychain, id)?
+            read_account(keychain, built, id)?
         } else {
-            delete_account(keychain, id)?;
+            delete_account(keychain, built, id)?;
             let account = Account::empty(*id);
             // The record is there before the list names it.
-            write_account(keychain, &account)?;
+            write_account(keychain, built, &account)?;
             index.accounts.push(*id);
             account
         };
@@ -455,10 +464,11 @@ impl AccountStore {
     ) -> Result<(T, Account), E> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
-        if !read_index(keychain)?.accounts.contains(id) {
+        let built = &self.shared.built;
+        if !listed(keychain, built)?.accounts.contains(id) {
             return Err(Error::UnknownAccount.into());
         }
-        Self::change_locked(keychain, id, change)
+        Self::change_locked(keychain, built, id, change)
     }
 
     /// Changes the current account while holding the cross-process lock,
@@ -472,22 +482,26 @@ impl AccountStore {
     ) -> Result<(T, Account), E> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
-        let id = read_index(keychain)?.current.ok_or(Error::UnknownAccount)?;
-        Self::change_locked(keychain, &id, |record| {
-            change(record, &|record| write_account(keychain, record))
+        let built = &self.shared.built;
+        let id = listed(keychain, built)?
+            .current
+            .ok_or(Error::UnknownAccount)?;
+        Self::change_locked(keychain, built, &id, |record| {
+            change(record, &|record| write_account(keychain, built, record))
         })
     }
 
     fn change_locked<T, E: From<Error>>(
         keychain: &dyn Keychain,
+        built: &BuiltKeys,
         id: &Id,
         change: impl FnOnce(&mut Account) -> Result<Change<T>, E>,
     ) -> Result<(T, Account), E> {
-        let mut account = read_account(keychain, id)?;
+        let mut account = read_account(keychain, built, id)?;
         let seen = account.highest_seen();
         let value = match change(&mut account)? {
             Change::Save(value) => value,
-            Change::Leave(value) => return Ok((value, read_account(keychain, id)?)),
+            Change::Leave(value) => return Ok((value, read_account(keychain, built, id)?)),
         };
         if account.id() != id {
             return Err(Error::UnknownAccount.into());
@@ -499,7 +513,7 @@ impl AccountStore {
             }
             .into());
         }
-        write_account(keychain, &account)?;
+        write_account(keychain, built, &account)?;
         Ok((value, account))
     }
 
@@ -515,10 +529,11 @@ impl AccountStore {
     pub fn retire_keys(&self, id: &Id, confirmed: &ChainEnd) -> Result<(), Error> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
-        if !read_index(keychain)?.accounts.contains(id) {
+        let built = &self.shared.built;
+        if !listed(keychain, built)?.accounts.contains(id) {
             return Err(Error::UnknownAccount);
         }
-        let mut account = read_account(keychain, id)?;
+        let mut account = read_account(keychain, built, id)?;
         match account.trusted() {
             Some(trusted) if trusted == confirmed => {}
             None if account.key().is_none() => return Ok(()),
@@ -529,7 +544,7 @@ impl AccountStore {
             }
         }
         account.retire_keys();
-        write_account(keychain, &account)
+        write_account(keychain, built, &account)
     }
 
     /// Deletes everything kept for every account, for signing the machine
@@ -556,6 +571,8 @@ impl AccountStore {
     ) -> Result<T, E> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
+        let built = &self.shared.built;
+        built.clear();
         let mut index = match read_index(keychain) {
             Ok(index) => index,
             Err(Error::Corrupt(_)) => {
@@ -568,10 +585,10 @@ impl AccountStore {
         let mut records: Vec<_> = index
             .accounts
             .iter()
-            .filter_map(|id| read_account(keychain, id).ok())
+            .filter_map(|id| read_account(keychain, built, id).ok())
             .collect();
         let result = before(index.current, &mut records, &|record| {
-            write_account(keychain, record)
+            write_account(keychain, built, record)
         })?;
         if index.current.take().is_some() {
             keychain
@@ -579,7 +596,7 @@ impl AccountStore {
                 .map_err(Error::from)?;
         }
         for id in &index.accounts {
-            delete_account(keychain, id).map_err(Error::from)?;
+            delete_account(keychain, built, id).map_err(Error::from)?;
         }
         keychain.delete(INDEX_ITEM).map_err(Error::from)?;
         Ok(result)
@@ -721,7 +738,24 @@ fn read_index(keychain: &dyn Keychain) -> Result<Index, Error> {
     }
 }
 
-fn read_account(keychain: &dyn Keychain, id: &Id) -> Result<Account, Error> {
+/// The list of accounts, letting go of the keys kept for accounts it does
+/// not name, or of every account's keys when it cannot be read.
+fn listed(keychain: &dyn Keychain, built: &BuiltKeys) -> Result<Index, Error> {
+    let index = read_index(keychain);
+    match &index {
+        Ok(index) => built.keep_only(&index.accounts),
+        Err(_) => built.clear(),
+    }
+    index
+}
+
+/// An account's record. One that cannot be read lets go of the keys kept
+/// for the account.
+fn read_account(keychain: &dyn Keychain, built: &BuiltKeys, id: &Id) -> Result<Account, Error> {
+    read_record(keychain, built, id).inspect_err(|_| built.forget(id))
+}
+
+fn read_record(keychain: &dyn Keychain, built: &BuiltKeys, id: &Id) -> Result<Account, Error> {
     let item = Item::Account(*id);
     let head = keychain.get(&head_name(id))?.ok_or(Error::Missing(item))?;
     let bytes = if Parts::is_pointer(&head) {
@@ -743,10 +777,16 @@ fn read_account(keychain: &dyn Keychain, id: &Id) -> Result<Account, Error> {
     } else {
         head
     };
-    record::decode_account(id, &bytes).map_err(unreadable(item))
+    built.read(id, |build| {
+        record::decode_account_with(id, &bytes, build).map_err(unreadable(item))
+    })
 }
 
-fn write_account(keychain: &dyn Keychain, account: &Account) -> Result<(), Error> {
+fn write_account(
+    keychain: &dyn Keychain,
+    built: &BuiltKeys,
+    account: &Account,
+) -> Result<(), Error> {
     let id = account.id();
     let head = head_name(id);
     let record = record::encode_account(account);
@@ -784,10 +824,16 @@ fn write_account(keychain: &dyn Keychain, account: &Account) -> Result<(), Error
             let _ = clear_slot(keychain, id, slot);
         }
     }
+    built.keep(account);
     Ok(())
 }
 
-fn delete_account(keychain: &dyn Keychain, id: &Id) -> Result<(), KeychainError> {
+fn delete_account(
+    keychain: &dyn Keychain,
+    built: &BuiltKeys,
+    id: &Id,
+) -> Result<(), KeychainError> {
+    built.forget(id);
     keychain.delete(&head_name(id))?;
     for slot in SLOTS {
         clear_slot(keychain, id, slot)?;

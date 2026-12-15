@@ -8,7 +8,6 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::wire::{CloseReason, Id, Topic};
 use crate::relay_client::{Hosting as With, HOST_SLEEPING, RANGE};
 use crate::relay_host::host::{Host, Identity, Out};
@@ -43,7 +42,7 @@ fn copied(me: &Identity) -> Identity {
     Identity {
         account: me.account,
         device: me.device,
-        keys: DeviceKeys::from_secrets(&me.keys.secrets()),
+        keys: me.keys.clone(),
         aspks: me.aspks.clone(),
     }
 }
