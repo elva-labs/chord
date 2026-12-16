@@ -218,7 +218,7 @@ describe("read marks sent to the machine a session runs on", () => {
     readMark({ token: there.token, turn: 4_000, host: "chord://box" });
     expect(there.unread).toBe(true);
     readMark({ token: there.token, turn: 5_000, host: "chord://other" });
-    expect(there.unread).toBe(true, "another machine's session of that token");
+    expect(there.unread, "another machine's session of that token").toBe(true);
     readMark({ token: there.token, turn: 5_000, host: "chord://box" });
     expect(there.unread).toBe(false);
     stopReads();
