@@ -303,6 +303,8 @@ async fn pty_spawn(
     starter: Option<String>,
     made_worktree: Option<bool>,
     plugin_start: Option<String>,
+    continues: Option<String>,
+    name: Option<String>,
     harness_agent: Option<String>,
     agent_settings: Option<chord_core::integrated::AgentValues>,
     cols: u16,
@@ -342,6 +344,8 @@ async fn pty_spawn(
                 starter.as_deref(),
                 made_worktree.unwrap_or(false),
                 plugin_start.as_deref(),
+                continues.as_deref(),
+                name.as_deref(),
                 harness_agent.as_deref(),
                 &agent_settings.clone().unwrap_or_default(),
                 cols,
@@ -354,7 +358,7 @@ async fn pty_spawn(
             let connection = remotes.connection(&host)?;
             let spawned = connection.call(
                 "pty_spawn",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "harnessAgent": harness_agent, "agentSettings": agent_settings.unwrap_or_default(), "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "harnessAgent": harness_agent, "agentSettings": agent_settings.unwrap_or_default(), "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(
@@ -395,6 +399,8 @@ async fn integrated_start(
     starter: Option<String>,
     made_worktree: Option<bool>,
     plugin_start: Option<String>,
+    continues: Option<String>,
+    name: Option<String>,
     team: Option<String>,
     again: Option<bool>,
     from_here: Option<bool>,
@@ -445,6 +451,8 @@ async fn integrated_start(
             starter.as_deref(),
             made_worktree.unwrap_or(false),
             plugin_start.as_deref(),
+            continues.as_deref(),
+            name.as_deref(),
             team.as_deref(),
             again.unwrap_or(false),
             from_here.unwrap_or(false),
@@ -461,7 +469,7 @@ async fn integrated_start(
         Route::Remote { host, rest } => {
             let started = remotes.connection(&host)?.call(
                 "integrated_start",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -4331,6 +4339,43 @@ async fn plugin_told(
     .await
 }
 
+/// What the window says of a project's sessions after their start, for the
+/// plugins where the project is: a folder one ran in is named there without
+/// the host on it.
+#[tauri::command]
+async fn plugin_sessions_told(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    sessions: Vec<Value>,
+) -> Result<Value, String> {
+    let sessions: Vec<Value> = sessions
+        .into_iter()
+        .map(|mut session| {
+            if let Some(cwd) = session.pointer_mut("/ended/cwd") {
+                if let Some(Route::Remote { rest, .. }) = cwd.as_str().map(route) {
+                    *cwd = Value::String(rest);
+                }
+            }
+            session
+        })
+        .collect();
+    let told = sessions.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "plugin_sessions_told",
+        move |rest| json!({ "project": rest, "sessions": sessions }),
+        move |core, project| {
+            let told: Vec<chord_core::plugins::SessionNews> =
+                serde_json::from_value(Value::Array(told)).map_err(|e| e.to_string())?;
+            core.plugin_sessions_told(project, &told)
+        },
+    )
+    .await
+}
+
 /// How a plugin's start came out, told where the project it asked in is.
 #[tauri::command]
 async fn plugin_start_settled(
@@ -4985,6 +5030,7 @@ pub fn run() {
             plugin_view_message,
             plugin_sent,
             plugin_told,
+            plugin_sessions_told,
             plugin_start_settled,
             conduct_answer,
             conduct_asking,

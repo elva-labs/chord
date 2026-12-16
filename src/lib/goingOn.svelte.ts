@@ -657,6 +657,15 @@ export function lineage(): Readonly<Record<string, string>> {
   return going.lineage;
 }
 
+/** The conversation a row's run under `id` goes on from the notes of, or
+    null where it goes on from none. `id` is null for a fresh run about to
+    start, whose own is not known yet. */
+export function goesOnFrom(key: string, id: string | null): string | null {
+  const from = going.runs[key]?.from;
+  if (from !== undefined && from !== id) return from;
+  return id === null ? null : (lineage()[id] ?? null);
+}
+
 /** The conversations a row's messages are read from, oldest first, ending
     with `id`. */
 export function lineageOf(id: string): string[] {

@@ -85,6 +85,7 @@ plugin_palette_pick
 plugin_projects
 plugin_remove
 plugin_sent
+plugin_sessions_told
 plugin_sources
 plugin_start_settled
 plugin_told

@@ -106,6 +106,7 @@ export const noopCore = (): Core => {
     onPluginStart: listening,
     onPluginSend: listening,
     pluginSent: nothing,
+    pluginSessionsTold: (async () => []) as never,
     pluginStartSettled: nothing,
     onSessionEnded: listening,
     onSessionIdentified: listening,
