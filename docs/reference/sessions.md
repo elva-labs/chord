@@ -3039,18 +3039,23 @@ bound.
 
 ### Continuing a session here
 
-A session that ran on another machine, in a project switched on for sync,
-shows in its project under On other machines. Selecting it shows its card:
-the machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Sessions of Claude Code, Codex and Antigravity CLI
-can be continued. For any other the card says it cannot carry the
-conversation and offers to go on from its notes instead. It stays listed
-while that machine's project is open here through the relay, except in
-that project's own fold, where its row stands for it. It leaves the list
-once it was continued here, and while it runs live in this window, as it
-does once [opened on its machine](#opening-a-session-on-its-machine): a
-live row stands for it, so it is listed once. When its run stops or that
-project is closed here, it is listed again.
+A session that ran on another machine, in a project switched on for
+sync, shows in its project under On other machines. The fold stands
+open by itself while one of those sessions runs on its machine or has
+work not pushed, or while its card shows the run of continuing it
+here. Once you open or close it, that project's fold stays as you left
+it, after a restart too. Selecting a session shows its card: the
+machine, the agent and its account, when it last ran, its notes and
+how its work stands there. Sessions of Claude Code, Codex and
+Antigravity CLI can be continued. For any other the card says it
+cannot carry the conversation and offers to go on from its notes
+instead. It stays listed while that machine's project is open here
+through the relay, except in that project's own fold, where its row
+stands for it. It leaves the list once it was continued here, and
+while it runs live in this window, as it does once [opened on its
+machine](#opening-a-session-on-its-machine): a live row stands for it,
+so it is listed once. When its run stops or that project is closed
+here, it is listed again.
 
 Antigravity CLI keeps a conversation bound to the folder it was started
 in, and runs its commands there wherever it is resumed. So its session is

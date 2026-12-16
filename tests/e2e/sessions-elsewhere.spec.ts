@@ -163,6 +163,23 @@ test("a project that syncs lists other machines' sessions and shows one as a rea
   await expect(rows).toHaveCount(2);
 });
 
+test("a fold closed by hand stays closed after a reload", async ({ page }) => {
+  await setup(page);
+  const fold = page.getByTestId("elsewhere-fold");
+  const rows = page.getByTestId("elsewhere-row");
+  await expect(rows).toHaveCount(2);
+  await fold.click();
+  await expect(rows).toHaveCount(0);
+
+  await setup(page);
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(rows).toHaveCount(0);
+
+  await fold.click();
+  await setup(page);
+  await expect(rows).toHaveCount(2);
+});
+
 test("going on from its notes starts a fresh session named as it was", async ({
   page,
 }) => {
