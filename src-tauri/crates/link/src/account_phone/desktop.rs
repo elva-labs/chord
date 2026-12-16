@@ -215,8 +215,9 @@ impl DesktopPairing {
         if matches!(self.stage, Stage::Added { .. } | Stage::Ended { .. }) {
             return Ok(self.status());
         }
-        let (_, api, _) = holder(client)?;
-        self.send_unsent(&api)?;
+        let (record, api, this) = holder(client)?;
+        let changed = self.changed(&record, &this);
+        self.send_unsent(&api, changed)?;
         let pairing = match api.phone_pairing(self.offer.pairing()) {
             Ok(pairing) => pairing,
             Err(account_api::Error::NotFound) => return self.gone(&api),
@@ -235,7 +236,7 @@ impl DesktopPairing {
                         .as_ref()
                         .ok_or(account_api::Error::Invalid("a join that is not there"))?;
                     self.take(&api, join)?;
-                    self.send_unsent(&api)?;
+                    self.send_unsent(&api, changed)?;
                 }
             }
             PhonePairingState::Cancelled => self.end(true),
@@ -279,10 +280,31 @@ impl DesktopPairing {
         Ok(())
     }
 
+    /// Whether the account, this desktop's device or the ASPK it trusts is
+    /// no longer the one the reveal named.
+    fn changed(&self, record: &Account, this: &Id) -> bool {
+        let ids = self.offer.ids();
+        ids.account != *record.id()
+            || ids.desktop != *this
+            || record
+                .trusted()
+                .is_none_or(|trusted| ids.aspk_hash != aspk_hash(&trusted.aspk))
+    }
+
+    /// Cancels and ends a pairing whose desktop changed since the reveal.
+    fn end_changed<T>(&mut self, api: &Api) -> Result<T, Error> {
+        let _ = api.cancel_phone_pairing(self.offer.pairing());
+        self.end(true);
+        Err(Error::Changed)
+    }
+
     /// Sends the reveal or the answer not yet known to have arrived, the
-    /// same bytes as before.
-    fn send_unsent(&mut self, api: &Api) -> Result<(), Error> {
+    /// same bytes as before. An answer the account refuses while this
+    /// desktop has `changed` since the reveal never arrived and never
+    /// will: the pairing ends.
+    fn send_unsent(&mut self, api: &Api, changed: bool) -> Result<(), Error> {
         let pairing = *self.offer.pairing();
+        let answering = matches!(self.stage, Stage::Answered { .. });
         let sent = match &mut self.stage {
             Stage::Revealed { revealed, sent } if !*sent => api
                 .reveal_phone_pairing(&pairing, &revealed.reveal)
@@ -310,6 +332,7 @@ impl DesktopPairing {
                 }
                 Ok(())
             }
+            Err(account_api::Error::BadRequest) if changed && answering => self.end_changed(api),
             Err(error) => Err(error.into()),
         }
     }
@@ -356,23 +379,16 @@ impl DesktopPairing {
     /// the newest epoch key, seals the account key and the profile to it,
     /// and posts the answer. The answer is made once; calling again only
     /// sends it again. When the account, this desktop's device or the ASPK
-    /// it trusts is no longer the one the reveal named, the pairing is
-    /// cancelled and ended instead.
+    /// it trusts is no longer the one the reveal named, no answer is made:
+    /// the pairing is cancelled and ended instead. Once made, an answer is
+    /// settled by sending it and by the poll.
     pub fn add(&mut self, client: &Client) -> Result<Status, Error> {
         let (record, api, this) = holder(client)?;
-        if matches!(self.stage, Stage::Revealed { .. } | Stage::Answered { .. }) {
-            let trusted = record.trusted().ok_or(Error::KeysNotHeld)?;
-            let ids = self.offer.ids();
-            if ids.account != *record.id()
-                || ids.desktop != this
-                || ids.aspk_hash != aspk_hash(&trusted.aspk)
-            {
-                // The reveal named another account, device or key than
-                // this desktop holds now: the answer would not match it.
-                let _ = api.cancel_phone_pairing(self.offer.pairing());
-                self.end(true);
-                return Err(Error::Changed);
-            }
+        let changed = self.changed(&record, &this);
+        if matches!(self.stage, Stage::Revealed { .. }) && changed {
+            // The reveal named another account, device or key than this
+            // desktop holds now: an answer would not match it.
+            return self.end_changed(&api);
         }
         if let Stage::Revealed { revealed, sent } = &mut self.stage {
             if !*sent {
@@ -428,7 +444,7 @@ impl DesktopPairing {
         if !matches!(self.stage, Stage::Answered { .. }) {
             return Err(Error::NotNow);
         }
-        self.send_unsent(&api)?;
+        self.send_unsent(&api, changed)?;
         Ok(self.status())
     }
 

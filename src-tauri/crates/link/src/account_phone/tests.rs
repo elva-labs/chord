@@ -853,18 +853,18 @@ fn not_me_after_add_suggests_a_new_key_after_a_lost_cancel_or_the_time_ran_out()
     );
 }
 
-#[test]
-fn add_ends_the_pairing_when_the_desktops_key_changed_since_the_reveal() {
+/// The desktop takes a new account key at epoch 2, and so does the account
+/// when `account` is set.
+fn replace_desktop_key(desk: &Desk, account: bool) {
     use crate::account_crypto::key::AccountKey;
     use crate::account_crypto::keyring::{EpochKey, EpochKeys};
     use crate::account_crypto::rotation::ChainEnd;
 
-    let desk = Desk::new();
-    let phone = Phone::new(&desk);
-    let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
     let key = AccountKey::generate();
     let aspk = key.derive(&id(1)).aspk();
+    if account {
+        desk.server.state().keys.as_mut().unwrap().aspk = aspk.clone();
+    }
     desk.world
         .store
         .update(&id(1), |record| {
@@ -879,10 +879,48 @@ fn add_ends_the_pairing_when_the_desktops_key_changed_since_the_reveal() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn add_ends_the_pairing_when_the_desktops_key_changed_since_the_reveal() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    replace_desktop_key(&desk, false);
     assert_eq!(pairing.add(&desk.world.client).unwrap_err(), Error::Changed);
     assert_eq!(pairing.status(), DesktopStatus::Cancelled);
     assert!(bodies(&desk, "/answer").is_empty());
     assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Cancelled);
+}
+
+#[test]
+fn an_answer_made_before_the_key_changed_is_settled_by_sending_it() {
+    // It arrived: Add and the poll go on with it.
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    to_digits(&desk, &phone, &mut pairing);
+    let adding = pairing.add(&desk.world.client).unwrap();
+    replace_desktop_key(&desk, false);
+    assert_eq!(pairing.add(&desk.world.client).unwrap(), adding);
+    assert_eq!(desk.poll(&mut pairing).unwrap(), adding);
+
+    // It never arrived, and the account refuses it now: the pairing ends
+    // on the next poll instead of being refused until it runs out.
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    let answer = format!("phone-pairings/{}/answer", pairing.pairing());
+    desk.server.state().unreachable.insert(answer);
+    assert!(pairing.add(&desk.world.client).is_err());
+    desk.server.state().unreachable.clear();
+    replace_desktop_key(&desk, true);
+    assert_eq!(desk.poll(&mut pairing).unwrap_err(), Error::Changed);
+    assert_eq!(desk.poll(&mut pairing).unwrap(), DesktopStatus::Cancelled);
+    assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Cancelled);
+    assert!(pairing.not_me(&desk.world.client).unwrap().suggest_new_key);
 }
 
 #[test]
