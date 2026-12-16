@@ -407,6 +407,37 @@ pub fn resume(api: &Api, store: &AccountStore) -> Result<Option<Paired>, Error> 
     finish_kept(api, store, record.id(), finish, &handed).map(Some)
 }
 
+/// Settles an [`Error::FinishUnsettled`] of the pairing `pairing` by asking
+/// for an access token with a device ticket through `client`, which must be
+/// a phone's client of the same store. A token means this phone is a device;
+/// the API's answer that the device is removed means it is not, which it
+/// cannot tell from a device never made. Returns whether the phone is a
+/// device. What was kept is settled only while it still holds the finish of
+/// `pairing`: another pairing's, or none, is left as it is. Any other
+/// failure leaves the phone unsettled, with everything it kept, and is
+/// returned as [`Error::Ticket`].
+pub fn settle_by_ticket(
+    store: &AccountStore,
+    client: &crate::account_signin::Client,
+    pairing: &Id,
+) -> Result<bool, Error> {
+    use crate::account_signin::Error as Signin;
+    let is_device = match client.access_token() {
+        Ok(_) => true,
+        Err(Signin::Refused(code)) if code == "device_revoked" => false,
+        Err(error) => return Err(Error::Ticket(error)),
+    };
+    let held = store.load()?;
+    if held
+        .as_ref()
+        .and_then(|record| record.phone_finish())
+        .is_some_and(|finish| finish.pairing == *pairing)
+    {
+        settle(store, is_device)?;
+    }
+    Ok(is_device)
+}
+
 /// Settles an [`Error::FinishUnsettled`] once a device ticket has told
 /// whether this phone is a device of the account: keeps what was saved,
 /// without the pairing, or drops it all.

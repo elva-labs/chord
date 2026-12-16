@@ -604,3 +604,11 @@ fn a_kept_time_within_reach_of_the_api_is_not_lowered() {
     );
     assert_eq!(rig.record().ticket_time(), Some(T + SKEW));
 }
+
+#[test]
+fn a_deleted_account_answers_a_ticket_request_as_a_removed_device() {
+    let rig = Rig::new(T);
+    rig.server.state().deleted = true;
+    assert_eq!(rig.client.access_token().unwrap_err(), Error::SignedOut);
+    assert_eq!(rig.redemptions(), 0);
+}

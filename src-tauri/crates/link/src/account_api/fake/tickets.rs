@@ -55,16 +55,16 @@ impl State {
         else {
             return refuse(ErrorCode::BadRequest);
         };
-        if self.deleted || request.account_id != Id::from([1; 16]) {
+        if request.account_id != Id::from([1; 16]) {
             return refuse(ErrorCode::Unauthorized);
         }
-        // The same answer for a device that is not there, one that was
-        // removed and one that is not a phone.
+        // The same answer for a deleted account, a device that is not
+        // there, one that was removed and one that is not a phone.
         let phone = self
             .devices
             .get(&request.device_id)
             .filter(|device| matches!(device.platform, Platform::Android | Platform::Ios))
-            .filter(|_| !self.removed.contains(&request.device_id));
+            .filter(|_| !self.deleted && !self.removed.contains(&request.device_id));
         let Some(device) = phone else {
             return refuse(ErrorCode::DeviceRevoked);
         };
