@@ -854,6 +854,60 @@ fn a_device_joining_after_a_new_key_reads_past_the_removals_before_it() {
 }
 
 #[test]
+fn a_forged_removal_does_not_silence_the_head_its_device_holds() {
+    use crate::account_crypto::removals::RemovalLog;
+    use std::collections::HashMap;
+
+    let ask = ask(1);
+    let (host, client) = (machine(0x40, &ask), machine(0xc1, &ask));
+    let theirs = removal(&client, &id(0x77));
+    let head = theirs.head(statement_hash(&account(), &theirs));
+    let forged = removal(&machine(0x02, &self::ask(9)), &client.id);
+    let fake = reading(&host, listed(&[&host, &client]), vec![forged]);
+    let me = fake.identity().unwrap();
+
+    let mut wanted = HashMap::from([(client.id, head)]);
+    let (peers, withheld) =
+        super::read_peers(&fake, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(withheld);
+    assert_eq!(wanted.get(&client.id), Some(&head));
+    assert_eq!(peers.allowed(&client.id), Err(CloseReason::Removed));
+    assert!(peers.counted(&client.id).is_some());
+}
+
+#[test]
+fn a_log_of_made_up_removals_without_end_is_read_only_so_far() {
+    use crate::account_crypto::removals::{sign_removal, RemovalLog, MOST_UNVERIFIED};
+
+    let forger = machine(0x02, &ask(9));
+    let hash = chord_account_wire::Fixed::from([7u8; 32]);
+    let near = vec![hash; MOST_UNVERIFIED - 5];
+    let mut log = RemovalLog::from_parts(near, [id(0x77)]).with_unverified([id(0x77)]);
+    let mut head = log.head();
+    let mut pages = 0;
+    let read = chord_link::relay_client::read_log(
+        |_| {
+            pages += 1;
+            assert!(pages < 10, "the log is read without end");
+            let mut statement =
+                sign_removal(&forger.keys, &account(), &head, &id(0x78), &forger.id, UNIX);
+            statement.by_certificate = Some(forger.certificate.clone());
+            head = statement.head(statement_hash(&account(), &statement));
+            let next = Some(head.seq);
+            Ok::<_, ()>(RemovalPage {
+                removals: vec![statement],
+                next,
+            })
+        },
+        &account(),
+        &[ask(1).public()],
+        &mut log,
+    );
+    assert_eq!(read, Ok(()));
+    assert_eq!(log.hashes().len(), MOST_UNVERIFIED);
+}
+
+#[test]
 fn kept_removals_carry_across_rotations_and_not_to_another_device() {
     use crate::account_crypto::removals::RemovalLog;
 

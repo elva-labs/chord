@@ -8,7 +8,10 @@
 //! A device that joined after a new account key knows no key the removals
 //! before it verify under. Such a statement is checked only for continuing
 //! the log: the head moves past it and the device it names is refused. A
-//! server can forge one, and with it only deny a device access.
+//! server can forge one, and with it only deny a device access. A new
+//! account key certifies every device again, so in an honest log these
+//! statements come before every one that verifies, and none is taken after
+//! one that does.
 
 use std::collections::BTreeSet;
 
@@ -19,10 +22,15 @@ use super::hybrid::verify_hybrid;
 use super::wire::{Fixed, Id, RemovalHead, RemovalStatement, Sha256, SigningPublicKey};
 use super::Error;
 
+/// How many statements a log may hold for one that does not verify to be
+/// added to it. No honest account comes near it, and a server that makes up
+/// removals without end grows no machine's log past it.
+pub const MOST_UNVERIFIED: usize = 10_000;
+
 /// The statements of an account's log this machine has taken, as the hash
-/// of each statement's signed bytes in order and the devices they removed. The hashes let another device's head be checked against the
-/// statement this machine holds at that `seq`, which is how a fork of the
-/// log shows.
+/// of each statement's signed bytes in order and the devices they removed.
+/// The hashes let another device's head be checked against the statement
+/// this machine holds at that `seq`, which is how a fork of the log shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemovalLog {
     hashes: Vec<Sha256>,
@@ -95,6 +103,16 @@ impl RemovalLog {
         self.removed.contains(device)
     }
 
+    /// Whether a verified statement removed `device`.
+    pub fn removes_verified(&self, device: &Id) -> bool {
+        self.removed.contains(device) && !self.unverified.contains(device)
+    }
+
+    /// Whether any statement taken was verified.
+    fn holds_verified(&self) -> bool {
+        self.removed.len() > self.unverified.len()
+    }
+
     /// The devices the statements removed, verified or not.
     pub fn removed(&self) -> impl Iterator<Item = &Id> {
         self.removed.iter()
@@ -115,7 +133,11 @@ impl RemovalLog {
     ///
     /// A statement whose certificate verifies against none of `aspks` is
     /// added when it continues the head, and its removal is marked as
-    /// unverified.
+    /// unverified, while no statement taken was verified and the log holds
+    /// fewer than [`MOST_UNVERIFIED`]. After a verified one it is refused:
+    /// it is forged, its certificate was spoiled, or it stands under a newer
+    /// account key, and it is read again once the server gives it whole or
+    /// that key is followed.
     pub fn take(
         &mut self,
         account: &Id,
@@ -165,6 +187,14 @@ impl RemovalLog {
             .iter()
             .any(|aspk| verify_hybrid(aspk, &signed, &certificate.signature).is_ok())
         {
+            if self.holds_verified() {
+                return Err(Error::Chain(
+                    "a removal that does not verify follows one that does",
+                ));
+            }
+            if self.hashes.len() >= MOST_UNVERIFIED {
+                return Err(Error::Chain("too many removals that do not verify"));
+            }
             return Ok(false);
         }
         if certificate.account_id != *account {
@@ -173,7 +203,7 @@ impl RemovalLog {
         if certificate.device_id != statement.by {
             return Err(Error::OtherDevice);
         }
-        if self.removed.contains(&statement.by) && !self.unverified.contains(&statement.by) {
+        if self.removes_verified(&statement.by) {
             return Err(Error::Chain("a removal is by a device already removed"));
         }
         verify_hybrid(

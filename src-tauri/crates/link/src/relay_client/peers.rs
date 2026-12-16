@@ -73,7 +73,18 @@ impl Peers {
         self.certificates.get(device).ok_or(CloseReason::NotAllowed)
     }
 
-    /// The head of the removal log these peers were read with.
+    /// The verified certificate of `device` when the head of the log it says
+    /// it holds counts: for a device that may open this host, and for one
+    /// only an unverified removal names, which a server could have forged to
+    /// silence it.
+    pub fn counted(&self, device: &Id) -> Option<&DeviceCertificate> {
+        if self.removals.removes_verified(device) || self.removed_here.contains(device) {
+            return None;
+        }
+        self.certificates.get(device)
+    }
+
+    /// The removal log these peers were read with.
     pub fn removals(&self) -> &RemovalLog {
         &self.removals
     }
@@ -81,7 +92,11 @@ impl Peers {
 
 /// Reads the account's removals past what `log` holds into it, a page at a
 /// time through `page`, which answers those after a `seq`, up to the first
-/// that is refused.
+/// that is refused. It ends whatever the server answers: the log refuses
+/// removals that do not verify past [`MOST_UNVERIFIED`], and the server
+/// cannot make one that does.
+///
+/// [`MOST_UNVERIFIED`]: crate::account_crypto::removals::MOST_UNVERIFIED
 pub fn read_log<E>(
     mut page: impl FnMut(u32) -> Result<RemovalPage, E>,
     account: &Id,
@@ -100,8 +115,7 @@ pub fn read_log<E>(
 /// Reads the device list, and the removal log past what `log` holds, and
 /// says whether a removal is withheld. `wanted` holds the heads other
 /// devices said they hold, each by the device that said it; a head counts
-/// while its device may open this host and is dropped once the log holds
-/// it. A removal is withheld while any head is left: the log the server
+/// as [`Peers::counted`] says and is dropped once the log holds it. A removal is withheld while any head is left: the log the server
 /// gives does not reach it, or forks from it.
 pub fn read_peers(
     account: &dyn HostAccount,
@@ -121,7 +135,7 @@ pub fn read_peers(
         .first()
         .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
     let peers = Peers::new(&me.account, aspk, &list, log, account.removed_here());
-    wanted.retain(|from, head| peers.allowed(from).is_ok() && !peers.removals().holds(head));
+    wanted.retain(|from, head| peers.counted(from).is_some() && !peers.removals().holds(head));
     let withheld = !wanted.is_empty();
     Ok((peers, withheld))
 }

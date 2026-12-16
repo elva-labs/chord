@@ -7,6 +7,7 @@
 //! not reached. They may run in another process than the one that makes the
 //! key, so what they kept is read from the disk.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::{not_held, Error};
@@ -23,6 +24,13 @@ use crate::relay_client::{
 /// How many removals one request reads.
 const PAGE: u32 = 100;
 
+/// The devices a new account key leaves out, whatever the device list says.
+pub(super) struct Removed {
+    pub devices: RemovedDevices,
+    /// Those of `devices` only a removal this machine cannot verify names.
+    pub unverified: BTreeSet<Id>,
+}
+
 /// Every device a new account key leaves out whatever `list` says: those
 /// this machine removed itself and those a signed removal names, in the
 /// account's log read past what this machine holds of it.
@@ -34,7 +42,7 @@ pub(super) fn removed(
     store: &AccountStore,
     account: &Id,
     list: &DeviceList,
-) -> Result<RemovedDevices, Error> {
+) -> Result<Removed, Error> {
     let record = store
         .account(account)?
         .ok_or(store::Error::UnknownAccount)?;
@@ -67,16 +75,21 @@ pub(super) fn removed(
             || kept
                 .wanted
                 .iter()
-                .any(|(from, head)| peers.allowed(from).is_ok() && !log.holds(head))
+                .any(|(from, head)| peers.counted(from).is_some() && !log.holds(head))
     });
     if withheld {
         return Err(Error::RemovalWithheld);
     }
-    let mut removed = record.removed().clone();
+    let here = record.removed();
+    let mut devices = here.clone();
     for device in log.removed() {
-        removed.insert(*device);
+        devices.insert(*device);
     }
-    Ok(removed)
+    let unverified = log.unverified().copied();
+    Ok(Removed {
+        devices,
+        unverified: unverified.filter(|device| !here.contains(device)).collect(),
+    })
 }
 
 /// What the relay's client and a host kept under `folder` for this machine

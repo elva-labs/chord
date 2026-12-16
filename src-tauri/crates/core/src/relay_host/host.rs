@@ -353,10 +353,10 @@ impl Host {
         .expect("a here fits in a frame")
     }
 
-    /// A `here` from `from`: answered when it asks, and its removals head
-    /// checked against the log this host holds.
+    /// A `here` from `from`: answered when it asks and `from` may open this
+    /// host, and its removals head checked against the log this host holds.
     fn here(&mut self, from: Id, connection: u64, body: &[u8], unix: u64) -> Vec<Out> {
-        let Ok(certificate) = self.peers.allowed(&from) else {
+        let Some(certificate) = self.peers.counted(&from) else {
             return Vec::new();
         };
         let Ok(here) = verify_here(
@@ -376,7 +376,7 @@ impl Host {
                 head: here.removals,
             });
         }
-        if here.flags & here_flags::ANSWER != 0 {
+        if here.flags & here_flags::ANSWER != 0 && self.peers.allowed(&from).is_ok() {
             let frame = self.here_frame(unix, false);
             self.queue(Some(from), frame);
         }

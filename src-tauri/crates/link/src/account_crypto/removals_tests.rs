@@ -198,6 +198,85 @@ fn an_unverified_removal_keeps_no_verified_one_from_being_taken() {
 }
 
 #[test]
+fn a_removal_that_does_not_verify_is_refused_after_one_that_does() {
+    let (first_key, second_key) = (ask(1), ask(2));
+    let one = machine(1, &first_key);
+    let first = removal(&one, &id(3), &RemovalHead::EMPTY);
+    let forged = removal(&machine(9, &ask(8)), &one.id, &next(&first));
+    let aspk = [first_key.public()];
+
+    let mut log = RemovalLog::default();
+    let taken = log.take(&account(), &aspk, &[first.clone(), forged]);
+    assert_eq!(taken.added, 1);
+    assert!(matches!(taken.refused, Some(Error::Chain(_))));
+    assert!(!log.removes(&one.id));
+
+    // The log goes on where the server is honest again.
+    let second = removal(&one, &id(4), &next(&first));
+    let taken = log.take(&account(), &aspk, std::slice::from_ref(&second));
+    assert_eq!((taken.added, taken.refused), (1, None));
+
+    // One under a newer key waits until that key is followed.
+    let newer = removal(&machine(2, &second_key), &id(5), &next(&second));
+    let statements = std::slice::from_ref(&newer);
+    assert_eq!(log.take(&account(), &aspk, statements).added, 0);
+    let followed = [second_key.public(), first_key.public()];
+    assert_eq!(log.take(&account(), &followed, statements).added, 1);
+    assert_eq!(log.head(), next(&newer));
+    assert_eq!(log.unverified().count(), 0);
+}
+
+#[test]
+fn a_removal_whose_certificate_the_server_spoils_keeps_its_hash() {
+    let ask = ask(1);
+    let one = machine(1, &ask);
+    let aspk = [ask.public()];
+    let first = removal(&one, &id(3), &RemovalHead::EMPTY);
+    let second = removal(&one, &id(4), &next(&first));
+    let spoil = |statement: &RemovalStatement| {
+        let mut spoiled = statement.clone();
+        spoiled.by_certificate.as_mut().unwrap().created += 1;
+        spoiled
+    };
+
+    // Taken unverified, it denies the same device and leaves the log where
+    // the whole one does, so no other machine's head differs from it.
+    let mut log = RemovalLog::default();
+    assert_eq!(log.take(&account(), &aspk, &[spoil(&first)]).added, 1);
+    assert_eq!(log.head(), next(&first));
+    assert!(log.removes(&id(3)) && !log.removes_verified(&id(3)));
+    let taken = log.take(&account(), &aspk, std::slice::from_ref(&second));
+    assert_eq!((taken.added, taken.refused), (1, None));
+    assert!(log.removes_verified(&id(4)));
+
+    // After a verified one it is refused, and taken once it is whole.
+    let mut log = RemovalLog::default();
+    let taken = log.take(&account(), &aspk, &[first.clone(), spoil(&second)]);
+    assert_eq!(taken.added, 1);
+    assert!(!log.holds(&next(&second)));
+    assert_eq!(log.take(&account(), &aspk, &[second]).added, 1);
+    assert!(log.removes_verified(&id(4)));
+}
+
+#[test]
+fn a_log_holds_only_so_many_removals_that_do_not_verify() {
+    let (ours, theirs) = (ask(2), ask(1));
+    let hashes = vec![Sha256::from([7; 32]); MOST_UNVERIFIED - 1];
+    let mut log = RemovalLog::from_parts(hashes, [id(3)]).with_unverified([id(3)]);
+    let forger = machine(9, &theirs);
+    let last = removal(&forger, &id(4), &log.head());
+    let over = removal(&forger, &id(5), &next(&last));
+    let taken = log.take(&account(), &[ours.public()], &[last.clone(), over]);
+    assert_eq!(taken.added, 1);
+    assert!(matches!(taken.refused, Some(Error::Chain(_))));
+    assert!(!log.removes(&id(5)));
+
+    // One that verifies still is taken.
+    let real = removal(&machine(1, &ours), &id(6), &next(&last));
+    assert_eq!(log.take(&account(), &[ours.public()], &[real]).added, 1);
+}
+
+#[test]
 fn a_removal_by_a_device_already_removed_is_refused() {
     let ask = ask(1);
     let (one, two) = (machine(1, &ask), machine(2, &ask));

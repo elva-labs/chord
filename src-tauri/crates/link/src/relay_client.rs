@@ -442,7 +442,8 @@ pub fn map_path(app: &Path) -> PathBuf {
     app.join("remote").join("relay-machines.json")
 }
 
-/// Where a device keeps the removals its client of the relay took, apart from those a host on this machine keeps.
+/// Where a device keeps the removals its client of the relay took, apart
+/// from those a host on this machine keeps.
 pub fn removals_path(app: &Path) -> PathBuf {
     app.join("remote").join("relay-client-removals.json")
 }

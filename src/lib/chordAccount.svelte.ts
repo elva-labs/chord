@@ -1595,7 +1595,9 @@ export function leftOutWords(why: AccountLeftOut): string {
     case "certificate":
       return "Its certificate does not verify";
     case "removed":
-      return 'Removed with "Remove"';
+      return "Removed from your account";
+    case "removedUnverified":
+      return "Removed from your account. This machine can't verify the removal.";
     case "byUser":
       return "Taken out, so it is removed";
   }

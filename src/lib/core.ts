@@ -3622,8 +3622,9 @@ export type AccountKeyJoin =
   | { result: "joined"; overview: AccountOverview }
   | { result: "refused"; why: AccountKeyRefused };
 
-/** Why a machine gets no new key. */
-export type AccountLeftOut = "certificate" | "removed" | "byUser";
+/** Why a machine gets no new key. `removedUnverified` is a removal this
+    machine cannot verify. */
+export type AccountLeftOut = "certificate" | "removed" | "removedUnverified" | "byUser";
 
 /** One machine a new account key goes to or leaves out. `added` is the
     time in its certificate, in seconds since the Unix epoch. */

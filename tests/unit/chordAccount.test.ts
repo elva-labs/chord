@@ -1254,7 +1254,10 @@ describe("the words of setting up", () => {
 
   it("says why a machine is left out, and when one was added", () => {
     expect(leftOutWords("certificate")).toBe("Its certificate does not verify");
-    expect(leftOutWords("removed")).toBe('Removed with "Remove"');
+    expect(leftOutWords("removed")).toBe("Removed from your account");
+    expect(leftOutWords("removedUnverified")).toBe(
+      "Removed from your account. This machine can't verify the removal.",
+    );
     expect(addedWords(new Date(2026, 2, 2).getTime() / 1000, NOW)).toMatch(/^Added /);
     expect(addedWords(new Date(2024, 2, 2).getTime() / 1000, NOW)).toContain("2024");
   });

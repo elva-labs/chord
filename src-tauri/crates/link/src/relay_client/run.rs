@@ -708,11 +708,12 @@ impl<H: Hosts> Running<H> {
         }
     }
 
-    /// A `here` from `from`, verified against its certificate, which may
-    /// probe the sessions held with it, as [`probes`] says.
+    /// A `here` from `from`, verified against its certificate: its removals
+    /// head is checked against the log held, and where this device may open
+    /// `from`, it shows as [`Runner::present`] says.
     fn here(&mut self, from: Id, connection: u64, body: &[u8], to_all: bool, now: Instant) {
         let Some(me) = &self.me else { return };
-        let Ok(certificate) = self.peers.allowed(&from) else {
+        let Some(certificate) = self.peers.counted(&from) else {
             return;
         };
         let Ok(here) = verify_here(
@@ -726,6 +727,25 @@ impl<H: Hosts> Running<H> {
             return;
         };
         let head = here.removals;
+        if self.peers.allowed(&from).is_ok() {
+            self.present(from, connection, here, to_all, now);
+        }
+        if !self.peers.removals().holds(&head) && self.wanted.get(&from) != Some(&head) {
+            if self.peers_read.elapsed() < REREAD_SOONEST {
+                self.wanted.insert(from, head);
+                self.reread_due = true;
+                if let Some(me) = &self.me {
+                    self.keep_removals(me, self.peers.removals());
+                }
+            } else {
+                self.reread(Some((from, head)));
+            }
+        }
+    }
+
+    /// Takes `from` as online with what its `here` says, which may probe the
+    /// sessions held with it, as [`probes`] says.
+    fn present(&mut self, from: Id, connection: u64, here: Here, to_all: bool, now: Instant) {
         let before = self.connections.insert(from, connection);
         if probes(before, connection, to_all, here.flags) {
             self.probe(from, now);
@@ -747,17 +767,6 @@ impl<H: Hosts> Running<H> {
         };
         if before.as_ref() != Some(&heard) {
             (self.changed)();
-        }
-        if !self.peers.removals().holds(&head) && self.wanted.get(&from) != Some(&head) {
-            if self.peers_read.elapsed() < REREAD_SOONEST {
-                self.wanted.insert(from, head);
-                self.reread_due = true;
-                if let Some(me) = &self.me {
-                    self.keep_removals(me, self.peers.removals());
-                }
-            } else {
-                self.reread(Some((from, head)));
-            }
         }
     }
 

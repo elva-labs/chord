@@ -179,6 +179,8 @@ pub enum KeyJoin {
 pub enum LeftOutWhy {
     Certificate,
     Removed,
+    /// Removed by a removal this machine cannot verify.
+    RemovedUnverified,
     ByUser,
 }
 
@@ -214,6 +216,7 @@ fn machine_views(plan: &new_key::Plan) -> Vec<PlanMachineView> {
             current: machine.current,
             left_out: machine.left_out.map(|why| match why {
                 LeftOut::Certificate => LeftOutWhy::Certificate,
+                LeftOut::Removed if machine.unverified => LeftOutWhy::RemovedUnverified,
                 LeftOut::Removed => LeftOutWhy::Removed,
                 LeftOut::ByUser => LeftOutWhy::ByUser,
             }),

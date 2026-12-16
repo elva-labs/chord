@@ -162,6 +162,9 @@ pub enum Error {
     /// account holds, so no new key is made: it could go to the device
     /// removed.
     RemovalWithheld,
+    /// A signed removal names this machine, so it makes no new key. Signing
+    /// in again registers it as another device.
+    Removed,
 }
 
 impl fmt::Display for Error {
@@ -174,6 +177,9 @@ impl fmt::Display for Error {
             Error::MadeBefore => {
                 f.write_str("a new key made before left out other machines than the ones confirmed")
             }
+            Error::Removed => f.write_str(
+                "this machine was removed from your account, so sign out and sign in again before making a new key",
+            ),
             Error::RemovalWithheld => f.write_str(
                 "the account's server leaves out a removal one of your machines holds, so no new key is made until it gives it",
             ),
