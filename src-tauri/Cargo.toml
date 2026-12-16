@@ -72,8 +72,8 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 # GTK layer of the app's own, and read their history from WebKitGTK. The
 # system going to sleep is heard from logind over D-Bus.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
-webkit2gtk = "2.0"
+gtk = "0.19"
+webkit2gtk = "3"
 zbus = "6"
 
 # Where polkit cannot ask, the login password is checked through the

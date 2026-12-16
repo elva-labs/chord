@@ -199,7 +199,7 @@ fn tab_webview(id: TabId, start: &Url, app: &AppHandle) -> WebviewBuilder<Wry> {
 fn apply_platform(builder: WebviewBuilder<Wry>) -> WebviewBuilder<Wry> {
     builder
         .user_agent(USER_AGENT)
-        .data_store_identifier(DATA_STORE)
+        .profile_identifier(DATA_STORE)
 }
 
 /// WebKitGTK and WebView2 name themselves as the browsers they are, and

@@ -97,6 +97,6 @@ mod tests {
                     .find_map(|line| line.strip_prefix("version = \""))
                     .map(|version| version.trim_end_matches('"'))
             });
-        assert_eq!(wry, Some("0.57.3"));
+        assert_eq!(wry, Some("0.58.2"));
     }
 }
