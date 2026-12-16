@@ -422,7 +422,10 @@ through the relay the daemon stops what it runs and ends. Either way the
 service starts the build on the disk and the desktop connects to it again.
 
 The conversations that ran there stay on record through a restart, to be
-resumed on the new daemon; the shells there close.
+resumed on the new daemon; the shells there close. A turn the restart cut
+goes on by itself once the machine is back, after Update there as well, where
+the desktop stayed open meanwhile; see
+[after a restart](reference/sessions.md#after-a-restart).
 
 ## Versions
 
