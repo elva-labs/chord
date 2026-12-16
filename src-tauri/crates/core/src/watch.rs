@@ -2130,9 +2130,46 @@ mod tests {
         assert!(registry.polled.is_empty());
     }
 
-    // A folder made in the tree is watched as it appears, deep ones with
-    // it, and one made in an ignored folder is not; a folder removed is
-    // let go.
+    // A folder made in the tree is watched, deep ones with it, and one made
+    // in an ignored folder is not; a folder removed is let go, whichever of
+    // its folders is told of. The events are handed in, so this holds on
+    // every system.
+    #[test]
+    fn following_events_keeps_the_folders_watched_in_step() {
+        let dir = repo_with_ignore("follow-events");
+        let dir = real(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let ignored = Ignored::for_root(&dir, None);
+        let registry = Mutex::new(registry(&dir, Mode::PerFolder, usize::MAX));
+        sync(&registry, &ignored);
+        let watched = |folder: &str| lock(&registry).folders.contains(&dir.join(folder));
+        let tell = |kind: EventKind, folder: &str| {
+            follow(&registry, &kind_event(kind, &[dir.join(folder)]), &ignored)
+        };
+        let made = EventKind::Create(notify::event::CreateKind::Folder);
+        let removed = EventKind::Remove(notify::event::RemoveKind::Folder);
+
+        std::fs::create_dir_all(dir.join("target/release")).unwrap();
+        std::fs::create_dir_all(dir.join("src/new/deep")).unwrap();
+        tell(made, "target");
+        tell(made, "src/new");
+        assert!(watched("src/new") && watched("src/new/deep"));
+        assert!(!watched("target") && !watched("target/release"));
+
+        std::fs::remove_dir_all(dir.join("src/new")).unwrap();
+        tell(removed, "src/new/deep");
+        assert!(!watched("src/new") && !watched("src/new/deep"));
+        assert!(watched("src"));
+
+        std::fs::create_dir_all(dir.join("src/new")).unwrap();
+        tell(made, "src/new");
+        assert!(watched("src/new"));
+    }
+
+    // The system's own events, followed. Only Linux watches per folder, and
+    // inotify keeps every other watch's events when one is added or removed.
+    // FSEvents restarts its stream then and drops what happens meanwhile.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_tree_watched_per_folder_follows_its_folders() {
         let dir = repo_with_ignore("per-folder-follows");
