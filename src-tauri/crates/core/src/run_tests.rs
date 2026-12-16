@@ -854,6 +854,95 @@ fn a_held_lead_goes_on_and_a_hand_over_is_refused_until_the_gates_pass() {
 }
 
 #[test]
+fn a_turn_is_held_only_where_it_did_what_an_open_gate_is_for() {
+    let (home, dir) = started("turn-work", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let home = home.path();
+    write(&dir, "src/main.rs", "fn main() { before() }\n");
+    let held = |work: &TurnWork| test_stop_hold_after(home, "lead", work).is_some();
+    assert!(
+        held(&TurnWork::default()),
+        "a turn whose beginning was not read is held"
+    );
+
+    let mut asked = TurnWork::begin(home, "lead");
+    assert!(asked.begun());
+    assert!(!held(&asked), "the change was there before the turn");
+    assert!(
+        test_command_held(home, "lead", "git push").is_some(),
+        "the gate holds a push all the same"
+    );
+    asked.refused();
+    assert!(held(&asked), "it tried to hand over");
+
+    let edited = TurnWork::begin(home, "lead");
+    write(&dir, "src/new.rs", "fn new() {}\n");
+    assert!(held(&edited));
+    std::fs::remove_file(dir.join("src/new.rs")).unwrap();
+    assert!(!held(&edited), "what it changed is as it was again");
+
+    let committed = TurnWork::begin(home, "lead");
+    commit(&dir);
+    assert!(
+        held(&committed),
+        "the files are the same, the commit is not"
+    );
+
+    let after = TurnWork::begin(home, "lead");
+    assert!(!held(&after));
+    given(home, "rev", When::Change, true, "", None).unwrap();
+    write(&dir, "src/main.rs", "fn main() { after() }\n");
+    assert!(held(&after), "its approval is out of date");
+
+    assert!(!TurnWork::begin(home, "rev").begun(), "a member leads none");
+}
+
+#[test]
+fn a_turn_is_held_for_a_change_in_a_members_folder_the_gate_holds_in() {
+    let (home, dir) = started("turn-member", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let home = home.path();
+    let worktree = |name: &str| {
+        let path = dir.join(".claude/worktrees").join(name);
+        git(
+            &dir,
+            &["worktree", "add", "-q", "-b", name, path.to_str().unwrap()],
+        );
+        path
+    };
+    write(&dir, ".git/info/exclude", ".claude\n");
+    let one = worktree("one");
+    join(home, "lead", "dev-one", "Developer", &one, None, false, "").unwrap();
+    write(&one, "src/one.rs", "fn one() {}\n");
+    let held = |work: &TurnWork| test_stop_hold_after(home, "lead", work).is_some();
+
+    let turn = TurnWork::begin(home, "lead");
+    assert!(!held(&turn));
+    write(&one, "src/one.rs", "fn one() { more() }\n");
+    assert!(held(&turn));
+
+    let turn = TurnWork::begin(home, "lead");
+    let two = worktree("two");
+    join(home, "lead", "dev-two", "Developer", &two, None, false, "").unwrap();
+    assert!(!held(&turn), "nothing is changed in the folder that joined");
+    write(&two, "src/two.rs", "fn two() {}\n");
+    assert!(held(&turn), "the folder joined in the turn");
+}
+
+#[test]
+fn a_turn_that_wrote_a_plan_is_held_by_a_gate_on_the_plan() {
+    let (home, dir) = started("turn-plan", SHIP_WITH_CHECKS, &[]);
+    let home = home.path();
+    let held = |work: &TurnWork| test_stop_hold_after(home, "lead", work).is_some();
+    let turn = TurnWork::begin(home, "lead");
+    assert!(!held(&turn));
+    plan(home, "lead", "Add a login.", &["src/login.rs".into()]).unwrap();
+    assert!(held(&turn));
+    let turn = TurnWork::begin(home, "lead");
+    assert!(!held(&turn), "the plan was there before the turn");
+    write(&dir, "src/login.rs", "fn login() {}\n");
+    assert!(held(&turn), "a gate on the plan holds in every folder");
+}
+
+#[test]
 fn a_hand_over_is_refused_when_the_run_cannot_be_read() {
     let (home, _dir) = started("unread", QUICK_FIX, &[]);
     let dir = folder(home.path());

@@ -677,6 +677,8 @@ struct Stream {
     /// The core's home and the session's token, by which the team's run it
     /// leads or is in is read.
     run: Option<(PathBuf, String)>,
+    /// What the running turn did that a gate of the run it leads is for.
+    work: crate::run::TurnWork,
     /// The core's home, where the running plugins' tools are published.
     home: Option<PathBuf>,
     /// The usage limit the agent said refused the running turn's last
@@ -1384,6 +1386,7 @@ impl Stream {
             wrap_up_told: false,
             attached: false,
             run: None,
+            work: crate::run::TurnWork::default(),
             home: None,
             refused: None,
             stop_said: StopSaid::default(),
@@ -1755,12 +1758,16 @@ impl Stream {
 
     /// The agent began a turn of the main conversation, if one is not
     /// running yet: the messages it took since the last one are what it
-    /// answers.
+    /// answers. The run it leads is read here: Claude Code asks this side's
+    /// hook before every tool, so none runs until this is done.
     fn begin(&mut self, out: &mut Reading) {
         if self.turn {
             return;
         }
         self.turn = true;
+        if let Some((home, token)) = &self.run {
+            self.work = crate::run::TurnWork::begin(home, token);
+        }
         self.interrupting = false;
         out.events.push(Event::TurnStarted {
             messages: std::mem::take(&mut self.starting),
@@ -2575,6 +2582,7 @@ impl Stream {
         self.told = false;
         self.wrap_up_told = false;
         self.turn = false;
+        self.work = crate::run::TurnWork::default();
         self.forget_turn();
         if let Some(models) = line["modelUsage"].as_object() {
             let window = |entry: &Value| entry["contextWindow"].as_u64();
@@ -2733,7 +2741,7 @@ impl Stream {
     /// a send or a stop there to a member of that run; and any other is put
     /// to the user whatever the mode or the allow rules say. Off, every
     /// other tool is left to the mode.
-    fn hooked(&self, id: &str, input: &Value) -> Value {
+    fn hooked(&mut self, id: &str, input: &Value) -> Value {
         let tool = input["tool_name"].as_str().unwrap_or_default();
         let handing_over = (tool == "Bash")
             .then(|| input["tool_input"]["command"].as_str())
@@ -2752,6 +2760,7 @@ impl Stream {
             })
         };
         let decision = if let Some(held) = handing_over {
+            self.work.refused();
             decided("deny", &held)
         } else if self.attached && (crate::show::read_only_tool(tool) || self.plugin_reads(tool)) {
             decided("allow", READ_ONLY_ALLOW)
@@ -2801,13 +2810,14 @@ impl Stream {
 
     /// The answer to the team hold for a turn about to end: a lead whose
     /// run's gates hold the hand-over, where something it does can move
-    /// them on, is sent back to work with why. A turn the hook already sent
+    /// them on and the turn did something they are for, is sent back to work
+    /// with why. A turn the hook already sent
     /// back ends, so a lead that stops twice in a row, to ask the user or
     /// because it is stuck, is not kept going.
     fn stopping(&mut self, id: &str, input: &Value) -> Value {
         let held = match &self.run {
             Some((home, token)) if input["stop_hook_active"] != true => {
-                crate::run::stop_hold(&self.registry, home, token)
+                crate::run::stop_hold(&self.registry, home, token, &self.work)
             }
             _ => None,
         };
@@ -2848,7 +2858,9 @@ impl Stream {
             self.wrap_up_told = false;
         }
         let held = || match &self.run {
-            Some((home, token)) => crate::run::stop_hold(&self.registry, home, token).is_some(),
+            Some((home, token)) => {
+                crate::run::stop_hold(&self.registry, home, token, &self.work).is_some()
+            }
             None => false,
         };
         let tell = reached && !in_subagent && !self.wrap_up_told && !held();
@@ -5453,6 +5465,48 @@ mod tests {
         let mut outside = self::stream();
         let initialize: Value = serde_json::from_str(&outside.opening()[0]).unwrap();
         assert!(initialize["request"]["hooks"].get("Stop").is_none());
+    }
+
+    #[test]
+    fn a_held_lead_is_sent_back_only_from_a_turn_that_did_what_the_gate_is_for() {
+        use crate::run::tests::{commit, write};
+        let (mut stream, _home, folder) = in_a_run("stream-stop-work", "lead");
+        write(&folder, "src/main.rs", "fn main() { before() }\n");
+        let stop = |stream: &mut Stream, active: bool| {
+            let input = json!({ "hook_event_name": "Stop", "stop_hook_active": active });
+            called_back(stream, TEAM_HOLD_HOOK, input)
+        };
+
+        events(&mut stream, &[init()]);
+        assert_eq!(
+            stop(&mut stream, false),
+            json!({}),
+            "a turn that only answered a question ends"
+        );
+        events(&mut stream, &[result(), init()]);
+        write(&folder, "src/main.rs", "fn main() { edited() }\n");
+        assert_eq!(stop(&mut stream, false)["decision"], "block");
+        assert_eq!(stop(&mut stream, true), json!({}), "sent back once");
+
+        events(&mut stream, &[result(), init()]);
+        assert_eq!(stop(&mut stream, false), json!({}));
+        commit(&folder);
+        assert_eq!(
+            stop(&mut stream, false)["decision"],
+            "block",
+            "a turn that only committed is sent back"
+        );
+
+        events(&mut stream, &[result(), init()]);
+        let refused = called_back(&mut stream, READS_ONLY_HOOK, bash("git push origin main"));
+        assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(stop(&mut stream, false)["decision"], "block");
+        events(&mut stream, &[result(), init()]);
+        assert_eq!(
+            stop(&mut stream, false),
+            json!({}),
+            "a push refused in an earlier turn is not this one's"
+        );
     }
 
     fn tool_used(call: &str, agent: Option<&str>) -> Value {

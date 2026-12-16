@@ -533,6 +533,8 @@ struct Turn {
     /// Whether the turn is the agent compacting the conversation, asked
     /// for by the profile's compact command.
     compacting: bool,
+    /// What it did that a gate of the run the session leads is for.
+    work: crate::run::TurnWork,
 }
 
 /// Text or thinking streaming in one block.
@@ -1556,7 +1558,8 @@ impl AcpDriver {
     }
 
     /// Keeps a turn that ended done going, once, while the team's run holds
-    /// the session's stop: the agent is told what holds it in a prompt of
+    /// the session's stop and the turn did something its gates are for: the
+    /// agent is told what holds it in a prompt of
     /// the same turn. Whether it did.
     fn hold(&mut self, out: &mut Reading) -> bool {
         let Some(turn) = self.turn.as_ref() else {
@@ -1569,7 +1572,10 @@ impl AcpDriver {
         let Some(held) = self
             .run
             .as_ref()
-            .and_then(|(home, token)| crate::run::stop_held(&self.registry, home, token))
+            .and_then(|(home, token)| {
+                crate::run::stop_hold(&self.registry, home, token, &turn.work)
+            })
+            .map(|hold| hold.told)
         else {
             return false;
         };
@@ -1712,6 +1718,11 @@ impl AcpDriver {
         compacting: bool,
     ) -> Option<String> {
         let session = self.session.clone()?;
+        // Read before the prompt goes, so before the agent changes anything.
+        let work = match &self.run {
+            Some((home, token)) if !compacting => crate::run::TurnWork::begin(home, token),
+            _ => crate::run::TurnWork::default(),
+        };
         let (line, id) = self.rpc.request(
             "session/prompt",
             json!({ "sessionId": session, "prompt": prompt }),
@@ -1732,6 +1743,7 @@ impl AcpDriver {
             switch_allowed: false,
             failed_in_words: false,
             compacting,
+            work,
         });
         Some(line)
     }
@@ -2185,6 +2197,9 @@ impl AcpDriver {
                 crate::run::command_held(&self.registry, home, token, command)
             });
         if let Some(held) = held {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.work.refused();
+            }
             self.turn_down(acp_rpc::answer(&id, options.refusal()), held, out);
             return;
         }
