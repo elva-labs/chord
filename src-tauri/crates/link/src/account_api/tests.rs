@@ -93,6 +93,7 @@ fn device() -> Device {
         registered: 1_800_000_000,
         last_seen: 1_800_000_100,
         current: true,
+        added_by: None,
     }
 }
 

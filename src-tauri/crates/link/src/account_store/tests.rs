@@ -1398,6 +1398,7 @@ fn a_fresh_sign_in_can_set_up_after_the_user_retires_a_reset_accounts_keys() {
                     registered: 1,
                     last_seen: 1,
                     current: true,
+                    added_by: None,
                 })
                 .unwrap(),
             ))

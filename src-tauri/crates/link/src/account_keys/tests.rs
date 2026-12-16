@@ -95,6 +95,7 @@ impl Account {
                         registered: 0,
                         last_seen: 0,
                         current: true,
+                        added_by: None,
                     },
                 )
             }

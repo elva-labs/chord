@@ -506,6 +506,9 @@ fn refusal(response: &Response) -> Error {
         ErrorCode::RateLimited => Error::RateLimited {
             retry_after: body.retry_after.map(Duration::from_secs),
         },
+        ErrorCode::ClientNotAllowed => Error::Status(status),
+        ErrorCode::TimeReused => Error::Conflict { current: None },
+        ErrorCode::ClockSkew => Error::BadRequest,
         ErrorCode::Internal | ErrorCode::Unknown => Error::Server(status),
     }
 }

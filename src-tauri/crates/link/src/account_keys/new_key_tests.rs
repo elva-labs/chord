@@ -86,6 +86,7 @@ impl Machine {
                 registered: 10,
                 last_seen: 10,
                 current: false,
+                added_by: None,
             },
         );
         let client = Client::new(BASE, fake.clone(), store.clone()).unwrap();

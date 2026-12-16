@@ -101,6 +101,7 @@ impl World {
             registered: 23,
             last_seen: 47,
             current: false,
+            added_by: None,
         }
     }
     pub fn assert_session_dropped(&self) {

@@ -229,6 +229,7 @@ impl World {
                 registered: 10,
                 last_seen: 10,
                 current: false,
+                added_by: None,
             },
         );
     }

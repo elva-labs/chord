@@ -1137,6 +1137,7 @@ impl State {
             registered: self.now,
             last_seen: self.now,
             current: true,
+            added_by: None,
         };
         self.devices.insert(did, device.clone());
         self.devices_version += 1;
