@@ -270,6 +270,10 @@ struct SpawnParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// The agent's id of the session this one goes on from the notes of,
+    /// for the plugins.
+    #[serde(default)]
+    continues: Option<String>,
     /// What the session's row reads as in the window, for the plugins.
     #[serde(default)]
     name: Option<String>,
@@ -334,6 +338,10 @@ struct IntegratedStartParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// The agent's id of the session this one goes on from the notes of,
+    /// for the plugins.
+    #[serde(default)]
+    continues: Option<String>,
     /// What the session's row reads as in the window, for the plugins.
     #[serde(default)]
     name: Option<String>,
@@ -1247,6 +1255,7 @@ fn run(
                 p.starter.as_deref(),
                 p.made_worktree,
                 p.plugin_start.as_deref(),
+                p.continues.as_deref(),
                 p.name.as_deref(),
                 p.harness_agent.as_deref(),
                 &p.agent_settings,
@@ -1283,6 +1292,7 @@ fn run(
                 p.starter.as_deref(),
                 p.made_worktree,
                 p.plugin_start.as_deref(),
+                p.continues.as_deref(),
                 p.name.as_deref(),
                 p.team.as_deref(),
                 p.again,

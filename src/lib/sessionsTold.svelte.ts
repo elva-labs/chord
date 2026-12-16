@@ -1,10 +1,10 @@
 /**
  * Keeps what plugins know of a session in step with the window: what its
- * row reads as, and the id the session that started it goes by. Both are
- * said as a session starts, and either can change while it runs: the user
- * or the agent names it, or its starter goes on from its notes as a fresh
- * conversation, under a new id. The window says what changed, and the core
- * tells the plugins.
+ * row reads as, the id the session that started it goes by, and the one it
+ * goes on from the notes of. All are said as a session starts, and can
+ * change while it runs: the user or the agent names it, or its starter goes
+ * on from its notes as a fresh conversation, under a new id. The window
+ * says what changed, and the core tells the plugins.
  *
  * What is said counts only once the core there takes it. What does not land
  * is said again: once its machine is back, once the session runs anew, so
@@ -14,6 +14,7 @@
 import { untrack } from "svelte";
 import { conductor } from "$lib/conductor.svelte";
 import { core, type SessionNews } from "$lib/core";
+import { goesOnFrom, lineage } from "$lib/goingOn.svelte";
 import { handleOf } from "$lib/integrated.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
 import { hostOf } from "$lib/remote.svelte";
@@ -33,10 +34,16 @@ function running(): Map<string, Told> {
   for (const session of sessions.all) {
     if (session.status !== "running" || session.id === null) continue;
     const { starter } = originOf(session);
+    const continues = goesOnFrom(session.key, session.id);
     now.set(session.key, {
       project: session.project,
       run: session.ptyId ?? handleOf(session.key),
-      news: { id: session.id, name: rowName(session), ...(starter === undefined ? {} : { starter }) },
+      news: {
+        id: session.id,
+        name: rowName(session),
+        ...(starter === undefined ? {} : { starter }),
+        ...(continues === null ? {} : { continues }),
+      },
     });
   }
   return now;
@@ -61,6 +68,7 @@ function over(starter: Session): Told[] {
         id: entry.id,
         name: sessions.names[entry.id] ?? entry.name,
         starter: id,
+        ...(lineage()[entry.id] === undefined ? {} : { continues: lineage()[entry.id] }),
         ended: {
           cwd: entry.worktree ?? entry.project,
           ...(entry.worktree === null ? {} : { madeWorktree: true }),
@@ -70,10 +78,10 @@ function over(starter: Session): Told[] {
 }
 
 /**
- * Says each running session's name and starter as either changes, and,
- * when a session's own id changes, says the sessions it started that have
- * ended under the new one. Called once by the page; the function it
- * returns stops the watching.
+ * Says each running session's name, its starter and the session it goes on
+ * from as any of them changes, and, when a session's own id changes, says
+ * the sessions it started that have ended under the new one. Called once by
+ * the page; the function it returns stops the watching.
  */
 export function tellPluginsOfSessions(): () => void {
   /** What the core took last of each running session, by its row's key. */

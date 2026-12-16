@@ -532,6 +532,9 @@ export interface SpawnOptions {
       the session is that plugin's to send to, this run and every run of it
       after. */
   pluginStart?: string;
+  /** The agent session id of the conversation this one goes on from the
+      notes of, for the plugins to be told. */
+  continues?: string;
   /** What the session's row reads as, for the plugins to be told. Absent
       while nothing names it. */
   name?: string;
@@ -617,6 +620,9 @@ export interface IntegratedStartOptions {
   /** The plugin's request the user allowed this session for, as for
       `spawn`. */
   pluginStart?: string;
+  /** The agent session id of the conversation this one goes on from the
+      notes of, for the plugins to be told. */
+  continues?: string;
   /** What the session's row reads as, for the plugins to be told. Absent
       while nothing names it. */
   name?: string;
@@ -2035,14 +2041,17 @@ export interface PluginSendEvent {
     longer come back to have it, or the window would not give it. */
 export type PluginSentOutcome = "delivered" | "gone" | "refused";
 
-/** What a session is called now and which session started it, for the
-    plugins, each by the agent's id it goes by now. */
+/** What a session is called now, which session started it, by the agent's
+    id it goes by now, and which it goes on from, for the plugins. */
 export interface SessionNews {
   id: string;
   /** What its row reads as, null while nothing names it. */
   name: string | null;
   /** The session that started it. Absent, what was said before stands. */
   starter?: string;
+  /** The session it goes on from the notes of. Absent, what was said
+      before stands. */
+  continues?: string;
   /** Where it ran, for one that has ended. */
   ended?: {
     cwd: string;
@@ -4424,10 +4433,10 @@ export interface Core {
   pluginTold(project: string, request: string, outcome: PluginToldOutcome): Promise<void>;
   /** A plugin that tells sessions heard from one. */
   onPluginHeard(handler: (event: PluginHeardEvent) => void): Promise<() => void>;
-  /** Says what sessions of a project are called now and which session
-      started each, for the plugins to be told again where either changed.
-      Answers the ids that were taken: a running session the core there does
-      not know yet is not among them. */
+  /** Says what sessions of a project are called now, which session started
+      each and which it goes on from, for the plugins to be told again where
+      any of them changed. Answers the ids that were taken: a running
+      session the core there does not know yet is not among them. */
   pluginSessionsTold(project: string, sessions: SessionNews[]): Promise<string[]>;
   /** Tells the core whether a plugin's start began a session, so it keeps
       the request only for one that did. The plugin hears nothing of it. */

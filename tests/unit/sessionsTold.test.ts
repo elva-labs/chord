@@ -33,7 +33,7 @@ let fake: FakeIntegrated;
 let stop = () => {};
 let stopListening = () => {};
 const told: { project: string; sessions: SessionNews[] }[] = [];
-const spawned: { name?: string; starter?: string }[] = [];
+const spawned: { name?: string; starter?: string; continues?: string }[] = [];
 let fails = false;
 /** The ids the core does not know. */
 const unknown = new Set<string>();
@@ -211,7 +211,7 @@ describe("a starter that goes on from its notes under a new id", () => {
       {
         project: A,
         sessions: [
-          { id: "lead-2", name: null },
+          { id: "lead-2", name: null, continues: "lead-1" },
           { id: "kid-1", name: "Jitter", starter: "lead-2" },
         ],
       },
@@ -243,7 +243,7 @@ describe("a starter that goes on from its notes under a new id", () => {
       {
         project: A,
         sessions: [
-          { id: "lead-2", name: null },
+          { id: "lead-2", name: null, continues: "lead-1" },
           { id: "kid-1", name: "Jitter", starter: "lead-2", ended: { cwd: A } },
           {
             id: "kid-0",
@@ -294,10 +294,33 @@ describe("a starter that goes on from its notes under a new id", () => {
     await launchTerminal(back.key, 80, 24, () => {});
     expect(spawned.at(-1)).not.toHaveProperty("session", "lead-1");
     expect(back.id).toBe("spawned-1");
+    expect(spawned.at(-1)).toHaveProperty("continues", "lead-1");
     const news = (await said()).flatMap(({ sessions }) => sessions);
+    expect(news).toContainEqual(expect.objectContaining({ id: "spawned-1", continues: "lead-1" }));
     expect(news).toContainEqual({ id: "kid-1", name: null, starter: "spawned-1" });
     expect(news).toContainEqual({ id: "kid-2", name: null, starter: "spawned-1", ended: { cwd: A } });
     expect(conductor.startedBy[running.key]).toBe(back.token);
     expect(conductor.started[back.token].map(({ id }) => id)).toEqual(["kid-1", "kid-2"]);
+  });
+
+  it("names the conversation it goes on from at the start of a conversation, and once it is resumed", async () => {
+    const chat = create(A, "lead-1", "claude-code", null, null, null, null, null, "integrated");
+    await launch(chat.key);
+    const start = fake.calls.find((call) => call.method === "start");
+    expect(start).toMatchObject({ options: { continues: "lead-1" } });
+    expect((start as { options: { session?: string } }).options.session).toBeUndefined();
+    // After a restart only the lineage tells, and a resume names it still.
+    going.runs = {};
+    going.lineage["lead-2"] = "lead-1";
+    const back = live(A, "pty-2", "lead-2");
+    expect((await said()).flatMap(({ sessions }) => sessions)).toContainEqual({
+      id: "lead-2",
+      name: null,
+      continues: "lead-1",
+    });
+    // Its run is about to be replaced at its figure: until the fresh one is
+    // up, the row goes on from what it did before.
+    going.runs[back.key] = { from: "lead-2", context: 1, briefing: null, spoken: false };
+    expect(await said()).toEqual([]);
   });
 });

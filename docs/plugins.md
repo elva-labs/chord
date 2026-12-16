@@ -277,7 +277,8 @@ greets the app:
   "name": "Author: jitter",
   "worktree": true,
   "branch": "retry-jitter",
-  "startedBy": "41c0…"
+  "startedBy": "41c0…",
+  "continues": "b83d…"
 }
 ```
 
@@ -304,6 +305,15 @@ It is the starter's id as it is now: a starter that goes on from its notes
 as a fresh conversation gets a new id, and the sessions it started name
 that one from then on.
 
+`continues` is on the lines of a session that goes on from another's notes
+as a fresh conversation, as a large one left to rest does. It is the id of
+the session it goes on from, which is the same row in the app under its
+earlier id. A plugin that keeps something by a session's id can move it to
+the new one when it hears this. That covers the sessions it started and then
+stopped, which are not told again under the new id. It names only the
+session right before: one that has gone on twice names the second id, not
+the first. Any other session has none.
+
 `ref` is on the lines of a session the plugin itself asked to start, as
 the plugin gave it with the start, and only on the lines that go to that
 plugin. Every other plugin is told the same line without it. A session
@@ -320,7 +330,8 @@ changes:
   again as `started` with the new `startedBy`. Those that have ended and
   are still on the starter's list of sessions are told again as `ended`,
   where `worktree` is false once the worktree itself is gone. A session
-  its starter stopped is off that list and is not told again.
+  its starter stopped is off that list and is not told again, so a plugin
+  moves it by the `continues` of the starter's own line.
 
 So a `started` line for an id the plugin already has is news of the same
 session and not another start, and an `ended` line may name a session the
