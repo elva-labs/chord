@@ -168,8 +168,9 @@ pub struct Core {
     /// while it held files the workbench did not write, each good for one
     /// start.
     passes: Arc<std::sync::Mutex<Vec<Pass>>>,
-    /// The tokens of the leads whose start is under way, whose runs no end
-    /// asked meanwhile ends.
+    /// The tokens of the integrated sessions whose start is under way: a
+    /// lead's run no end asked meanwhile ends, and no other start of the
+    /// session begins.
     leading: Arc<std::sync::Mutex<Vec<String>>>,
     /// The sessions held, as other devices are told of them.
     sessions_held: Arc<crate::sessions_held::Kept>,
@@ -481,7 +482,8 @@ impl Sink for Overheard {
     }
 }
 
-/// A lead's start under way, by its token, for as long as the guard lives.
+/// An integrated session's start under way, by its token, for as long as
+/// the guard lives.
 struct Leading<'a> {
     leading: &'a std::sync::Mutex<Vec<String>>,
     token: Option<String>,
@@ -2391,7 +2393,7 @@ impl Core {
             Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
             None => {}
         }
-        let _leading = Leading::new(&self.leading, run.team.as_ref().and(run.token.as_deref()));
+        let _leading = Leading::new(&self.leading, run.token.as_deref());
         let led_none = self.lead_again(&mut run)?;
         // A conversation held at the point it went back to goes on from
         // there.
@@ -2406,8 +2408,8 @@ impl Core {
             })
     }
 
-    /// Whether the lead with this token runs here, or is being started: a
-    /// session that is being stopped does not.
+    /// Whether the session with this token, a lead or any other, runs here
+    /// integrated, or is being started: one that is being stopped does not.
     fn lead_live(&self, token: &str) -> bool {
         let starting = self
             .leading
@@ -2446,8 +2448,8 @@ impl Core {
     }
 
     /// Whether a session with this token runs here or is being started, as
-    /// this core knows it: an integrated session, a lead on its way up, or
-    /// a terminal its start named the token of.
+    /// this core knows it: an integrated session, running or on its way up,
+    /// or a terminal its start named the token of.
     fn token_live(&self, token: &str) -> bool {
         self.lead_live(token)
             || self.pty_standings().iter().any(|pty| {
@@ -9973,6 +9975,14 @@ pub(crate) mod tests {
             .unwrap_err()
             .contains("runs already"));
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        {
+            // A window's own start of the session, under way.
+            let _starting = Leading::new(&core.leading, Some("t-held"));
+            assert!(core
+                .sessions_held_resume("t-held")
+                .unwrap_err()
+                .contains("runs already"));
+        }
         let _resuming = core.sessions_held.resuming("t-held").unwrap();
         assert!(core.sessions_held.resuming("t-held").is_none());
         assert!(core
