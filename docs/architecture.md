@@ -30,7 +30,10 @@ platform's keychain, signing in, the account's devices and the keys they
 are added and replaced with, the relay's frames and its connection to the
 broker, the messages of the protocol a window speaks to a core over it, and
 the relay's client, which finds the account's machines and opens sessions
-to them. The client takes the device's hosting as something plugged into
+to them. The connection that speaks the protocol over such a session is the
+link's too: it matches answers to requests, and opened again after a drop it
+goes on from the last event and the last byte of each terminal it had. The
+core adds running a child process as the stream of one. The client takes the device's hosting as something plugged into
 it: the desktop plugs in its own, which lets the account's other machines
 open it over the same connection, and a phone plugs in one that never
 hosts. It also opens the records the account syncs and reads their bodies,

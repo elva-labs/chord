@@ -968,6 +968,7 @@ fn stop_and_status_with_no_daemon_say_so() {
 /// nothing twice.
 #[test]
 fn a_connection_opened_again_resumes_and_its_terminal_carries_on() {
+    use chord_core::client::OverProcess;
     use chord_core::Connection;
     let home = Home::new("daemon-reconnect");
     let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
@@ -1091,6 +1092,7 @@ fn until_seen(seen: &Seen, want: &str) {
 }
 
 fn attached_shell(label: &str) -> (Attached, Seen) {
+    use chord_core::client::OverProcess;
     use chord_core::Connection;
     let home = Home::new(label);
     let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
@@ -1179,7 +1181,7 @@ fn a_terminal_that_ended_unheard_is_taken_up_with_its_end() {
 
     // A connection of its own, as the app opens after a restart.
     let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
-    let connection = chord_core::Connection::open(
+    let connection = <chord_core::Connection as chord_core::client::OverProcess>::open(
         &mut shell.home.command(&["serve"]),
         Box::new({
             let events = Arc::clone(&events);
