@@ -300,6 +300,9 @@ fn keep(
         if held.device().is_some() && held.phone_finish().is_none() {
             return Err(Error::AlreadyPaired);
         }
+        // What an earlier pairing that never finished left, which may be
+        // for keys the account has since reset, gives way to this one.
+        store.wipe()?;
     }
     store.enter(account)?;
     let device = answered.certificate.device_id;

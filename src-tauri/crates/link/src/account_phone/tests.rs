@@ -984,6 +984,43 @@ fn a_new_account_key_before_the_finish_sends_the_phone_back_to_the_start() {
 }
 
 #[test]
+fn an_unfinished_pairing_left_from_before_a_reset_gives_way_to_a_new_one() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let finish = format!("phone-pairings/{}/finish", pairing.pairing());
+    desk.server.state().unreachable.insert(finish);
+    assert!(phone.poll(&mut joining).is_err());
+    let left = phone.restarted().load().unwrap().unwrap();
+    assert!(left.phone_finish().is_some());
+
+    // The account was reset: same id, a new key at epoch 1.
+    let reset = Desk::new();
+    let store = phone.restarted();
+    let api = Api::without_sign_in(BASE, reset.world.fake.clone())
+        .unwrap()
+        .pausing_for_nothing();
+    let mut pairing = reset.open();
+    let entered = phone::read_code(&link_of(&pairing), BASE).unwrap();
+    let mut joining = phone::look_up(&api, &store, entered, &ME).unwrap();
+    joining.join(&api).unwrap();
+    reset.poll(&mut pairing).unwrap();
+    digits_of_phone(&joining.poll(&api, &store).unwrap());
+    pairing.add(&reset.world.client).unwrap();
+    let paired = match joining.poll(&api, &store).unwrap() {
+        PhoneStatus::Paired(paired) => paired,
+        other => panic!("not paired: {other:?}"),
+    };
+    let kept = phone.restarted().load().unwrap().unwrap();
+    assert_eq!(kept.device(), Some(&paired.device));
+    assert_eq!(kept.trusted(), reset.world.record().trusted());
+    assert_ne!(kept.trusted(), left.trusted());
+    assert!(kept.phone_finish().is_none());
+}
+
+#[test]
 fn a_phone_in_an_account_does_not_pair_again() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
