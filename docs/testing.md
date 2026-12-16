@@ -5,7 +5,7 @@ Four tiers, cheapest first. `npm run verify` runs the first three.
 | Tier | Command | Covers |
 | --- | --- | --- |
 | Unit and component | `npm run test:unit` | The frontend's stores and components, in jsdom |
-| Rust | `npm run test:rust` | The core crate and the app: environment capture, PATH lookup, the agent seam, ptys, git against repositories built on the fly, the wire protocol, the daemon over stdio |
+| Rust | `npm run test:rust` | The core and link crates and the app: environment capture, PATH lookup, the agent seam, ptys, git against repositories built on the fly, the wire protocol, the daemon over stdio |
 | Browser | `npm run test:e2e` | The real frontend in a real browser against a fake core: layout, focus, theme, persistence, the dialogs |
 | Real app | `npm run test:driver` | The actual binary, driven over WebDriver, with fake harnesses on PATH |
 

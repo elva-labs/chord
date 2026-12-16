@@ -24,8 +24,7 @@
 //! A build against musl, which is the daemon's, has none of this.
 
 pub mod approval;
-pub mod body;
-pub mod clock;
+pub use chord_link::account_sync::{body, clock};
 pub mod conversations;
 pub mod dialog;
 pub mod engine;

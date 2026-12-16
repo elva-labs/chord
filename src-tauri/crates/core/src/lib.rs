@@ -9,10 +9,10 @@
 
 pub mod account;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_api;
-pub mod account_crypto;
+pub use chord_link::account_api;
+pub use chord_link::account_crypto;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_devices;
+pub use chord_link::account_devices;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
@@ -20,12 +20,12 @@ pub mod account_devices;
 pub mod account_here;
 pub mod account_home;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_join;
+pub use chord_link::account_join;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_keys;
+pub use chord_link::account_keys;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_signin;
-pub mod account_store;
+pub use chord_link::account_signin;
+pub use chord_link::account_store;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
@@ -134,7 +134,7 @@ pub mod project;
 pub mod protocol;
 pub mod pty;
 pub mod records;
-pub mod relay;
+pub use chord_link::relay;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")

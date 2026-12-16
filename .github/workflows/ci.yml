@@ -2,8 +2,9 @@ name: CI
 
 # The merge queue runs the frontend and the real app on Linux, the core on
 # Linux and macOS and on Windows (split over two runners), and builds the
-# remote daemon against musl. A pull request runs a lighter set: the same
-# checks and the core's tests on Linux, and on macOS and Windows only the
+# remote daemon against musl and the phone's crate for Android and iOS. A
+# pull request runs a lighter set: the same checks and builds and the
+# core's tests on Linux, and of the core on macOS and Windows only the
 # lint, so what only those platforms reject still fails on the pull request.
 # The core's tests on macOS and Windows and the real app on Linux run in the
 # queue and the release only. The real app's Windows job takes far longer,
@@ -488,6 +489,57 @@ jobs:
       - run: cargo build -p chord-core --bin chord-remote --target x86_64-unknown-linux-musl
         working-directory: src-tauri
 
+  # chord-link, the crate a phone app builds on, built for the phones:
+  # Android on Linux with the runner's NDK, iOS on macOS with its Xcode.
+  # Built and linked as a library in the debug profile. The Android runner
+  # first checks that the crate depends on nothing of the desktop's on any
+  # platform, and runs the crate's tests on its own, without the features
+  # the rest of the workspace turns on in the dependencies it shares. A
+  # warming run on main builds those tests without running them.
+  link-mobile:
+    name: Link (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    needs: gate
+    if: needs.gate.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: aarch64-linux-android
+          - os: macos-latest
+            target: aarch64-apple-ios
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: link-${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: scripts/link-boundary.sh
+      # The NDK's compiler for Android 7, API 24, the oldest the keychain
+      # store runs on, links the crate and builds its C dependencies.
+      - if: matrix.target == 'aarch64-linux-android'
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          {
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android24-clang"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android24-clang"
+          } >> "$GITHUB_ENV"
+      - run: cargo build -p chord-link --target ${{ matrix.target }}
+        working-directory: src-tauri
+      - if: needs.gate.outputs.warm != 'true' && runner.os == 'Linux'
+        run: cargo test -p chord-link
+        working-directory: src-tauri
+      - if: needs.gate.outputs.warm == 'true' && runner.os == 'Linux'
+        run: cargo test -p chord-link --no-run
+        working-directory: src-tauri
+
   # The real binary under WebKitGTK, driven over WebDriver: the pty, the
   # environment capture, git2 and the watcher, with fake agents on PATH.
   # Linux is where the renderer differs most from the browser tier. A pull
@@ -601,7 +653,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, driver, driver-windows]
     if: always()
     steps:
       - env:
@@ -618,7 +670,7 @@ jobs:
             exit 1
           fi
           if [ "$EVENT" != "pull_request" ] && [ "$WARM" != "true" ]; then
-            required="gate signing frontend words browser core core-windows account-contract daemon driver"
+            required="gate signing frontend words browser core core-windows account-contract daemon link-mobile driver"
             [ "$OTHER" = "true" ] && required="$required driver-windows"
             for job in $required; do
               if ! grep -qx "$job success" <<< "$results"; then

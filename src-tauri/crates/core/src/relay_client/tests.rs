@@ -5,7 +5,11 @@
 
 use std::collections::HashMap;
 
+use serde_json::json;
+
 use super::*;
+use crate::account_crypto::relay::ProtocolRange;
+use crate::account_crypto::wire::RelayState;
 use crate::relay_host::test_support::id;
 
 fn heard(openable: bool, online: bool, oldest: u32, newest: u32) -> Heard {
@@ -164,21 +168,6 @@ fn the_relays_state_reads_as_the_window_shows_it() {
     assert_eq!(Standing::SignedOut.json()["state"], "signed_out");
 }
 
-#[test]
-fn a_here_on_a_new_connection_probes_unless_it_renews_one() {
-    use crate::account_crypto::wire::here_flags::{ANSWER, OPENABLE};
-    // The first heard, and the same connection again.
-    assert!(!run::probes(None, 7, true, OPENABLE | ANSWER));
-    assert!(!run::probes(Some(7), 7, true, OPENABLE | ANSWER));
-    // A new connection asking every device to answer: a new start, or a
-    // connection made again after it dropped.
-    assert!(run::probes(Some(7), 8, true, OPENABLE | ANSWER));
-    // A renewal, to every device without asking: the same run.
-    assert!(!run::probes(Some(7), 8, true, OPENABLE));
-    // An answer to this device alone never asks, and does not say renewal.
-    assert!(run::probes(Some(7), 8, false, OPENABLE));
-}
-
 #[cfg(unix)]
 mod through_the_broker {
     use std::sync::{Arc, Mutex};
@@ -190,8 +179,8 @@ mod through_the_broker {
     use super::super::*;
     use crate::account_crypto::device::DeviceKeys;
     use crate::account_crypto::wire::{
-        DeviceList, RelayConfig, RemovalPage, RemovalStatement, SigningPublicKey, MAX_FRAME_BYTES,
-        TOPIC_PREFIX,
+        DeviceList, RelayConfig, RelayState, RemovalPage, RemovalStatement, SigningPublicKey,
+        MAX_FRAME_BYTES, TOPIC_PREFIX,
     };
     use crate::client::Connection;
     use crate::daemon::Served;
@@ -610,7 +599,7 @@ mod through_the_broker {
         // The host answers the probe its new connection prompted, so the
         // session outlives the time it had to.
         let back = Instant::now();
-        while back.elapsed() <= 2 * run::PROBE_WAIT {
+        while back.elapsed() <= 2 * PROBE_WAIT {
             assert!(connection.is_alive(), "the session ended");
             std::thread::park_timeout(Duration::from_millis(50));
         }
@@ -1075,7 +1064,7 @@ mod through_the_broker {
         BufReader::new(reader).read_line(&mut answer).unwrap();
         let answer: Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(answer["id"], 7, "{answer}");
-        assert_eq!(answer["error"], super::run::DESKTOP_UPDATES, "{answer}");
+        assert_eq!(answer["error"], super::DESKTOP_UPDATES, "{answer}");
         end();
 
         // The desktop still hosts and answers a hello as before.

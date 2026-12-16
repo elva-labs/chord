@@ -53,7 +53,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn store_for(home: &Path, key: &[u8; 16], keys: &EpochKeys, device: u8) -> AccountStore {
-    let store = AccountStore::new(MemoryKeychain::default(), home);
+    let store = AccountStore::new(MemoryKeychain::default(), &crate::home::dir(home));
     store.enter(&id(1)).unwrap();
     let mut bytes = *key;
     let key = AccountKey::from_bytes(&mut bytes);

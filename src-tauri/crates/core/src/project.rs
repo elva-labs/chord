@@ -1495,6 +1495,23 @@ mod tests {
     }
 
     #[test]
+    fn identity_encodes_as_the_account_design_names() {
+        let root = ProjectIdentity::new("github.com/elva-labs/chord", None).unwrap();
+        let mut expected = 26u32.to_be_bytes().to_vec();
+        expected.extend_from_slice(b"github.com/elva-labs/chord");
+        expected.push(0);
+        assert_eq!(root.hash_input(), expected);
+
+        let sub =
+            ProjectIdentity::new("github.com/elva-labs/chord", Some("apps/web".into())).unwrap();
+        expected.pop();
+        expected.push(1);
+        expected.extend_from_slice(&8u32.to_be_bytes());
+        expected.extend_from_slice(b"apps/web");
+        assert_eq!(sub.hash_input(), expected);
+    }
+
+    #[test]
     fn structured_identity_prevents_hash_and_delimiter_collisions() {
         // Subfolder `apps/web` inside `team/repo.git` versus a remote whose
         // path literally continues with `/apps/web.git`.

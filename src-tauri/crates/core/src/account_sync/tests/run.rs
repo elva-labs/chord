@@ -324,7 +324,7 @@ fn the_runner_stops_when_the_machine_is_removed_or_asked_to() {
 fn a_machine_without_the_accounts_keys_does_not_run() {
     let world = World::new();
     let home = Scratch::new("account-sync-keyless");
-    let store = AccountStore::new(MemoryKeychain::default(), &home);
+    let store = AccountStore::new(MemoryKeychain::default(), &crate::home::dir(&home));
     store.enter(&id(1)).unwrap();
     store
         .update(&id(1), |record| {

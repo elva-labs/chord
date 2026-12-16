@@ -19,9 +19,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 # The core, everything that does not need a window, is its own crate so the
-# remote daemon can build on it without linking a webview.
+# remote daemon can build on it without linking a webview. What a phone
+# needs of it, the account and the relay, is a crate of its own under it.
 [workspace]
-members = ["crates/core"]
+members = ["crates/core", "crates/link"]
 
 [dependencies]
 chord-core = { path = "crates/core" }

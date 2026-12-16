@@ -128,6 +128,7 @@ use crate::account_crypto::wire::{
 use crate::account_store::{self, AccountStore};
 use crate::project::ProjectIdentity;
 use crate::settings::{self, Settings};
+use chord_link::account_sync::{open_body, Unopened};
 
 /// How long after the last change to a record it is written.
 pub const DEBOUNCE_MS: u64 = 2_000;
@@ -2235,15 +2236,13 @@ impl Engine {
             version: record.version,
             schema: record.schema,
         };
-        let json = match open_record(&keys, &place, envelope.as_slice()) {
-            Ok(json) => json,
-            Err(account_crypto::Error::UnknownEpoch(epoch)) => {
+        let body = match open_body(&keys, &place, envelope.as_slice()) {
+            Ok(body) => body,
+            Err(Unopened::Sealed(account_crypto::Error::UnknownEpoch(epoch))) => {
                 return Err(self.wants_keys(epoch)?);
             }
-            Err(_) => return skipped(Why::DoesNotOpen),
-        };
-        let Ok(body) = Body::read(&json) else {
-            return skipped(Why::NotABody);
+            Err(Unopened::Sealed(_)) => return skipped(Why::DoesNotOpen),
+            Err(Unopened::NotABody) => return skipped(Why::NotABody),
         };
         if kind.mirrored() {
             let ids = self.ids()?;
@@ -2742,15 +2741,13 @@ impl Engine {
             version: record.version,
             schema: record.schema,
         };
-        let json = match open_record(&keys, &place, envelope.as_slice()) {
-            Ok(json) => json,
-            Err(account_crypto::Error::UnknownEpoch(epoch)) => {
+        let body = match open_body(&keys, &place, envelope.as_slice()) {
+            Ok(body) => body,
+            Err(Unopened::Sealed(account_crypto::Error::UnknownEpoch(epoch))) => {
                 return Err(self.wants_keys(epoch)?);
             }
-            Err(_) => return Ok(Opened::Skip(Why::DoesNotOpen)),
-        };
-        let Ok(body) = Body::read(&json) else {
-            return Ok(Opened::Skip(Why::NotABody));
+            Err(Unopened::Sealed(_)) => return Ok(Opened::Skip(Why::DoesNotOpen)),
+            Err(Unopened::NotABody) => return Ok(Opened::Skip(Why::NotABody)),
         };
         if kind.mirrored() {
             let ids = self.ids()?;

@@ -421,12 +421,12 @@ pub fn status(client: &Client) -> Result<Option<Status>, Error> {
 /// `chord-remote`'s client of the configured issuer, over its own store in
 /// the app's folder under `home`.
 pub fn client(home: &Path) -> Result<Client, Error> {
-    client_over(AccountStore::remote(home)?)
+    client_over(AccountStore::remote(&crate::home::dir(home))?)
 }
 
 /// [`client`] for a sign-in, over a store it can write to now.
 pub fn client_to_sign_in(home: &Path) -> Result<Client, Error> {
-    client_over(AccountStore::remote_to_sign_in(home)?)
+    client_over(AccountStore::remote_to_sign_in(&crate::home::dir(home))?)
 }
 
 fn client_over(store: AccountStore) -> Result<Client, Error> {

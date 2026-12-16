@@ -4,83 +4,23 @@
 //! what it hears goes in, and what to publish and what to hand the hub
 //! come out, so its runner and its tests drive it alike.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
-use crate::account_crypto::device::{verify_certificate, DeviceKeys};
 use crate::account_crypto::relay::{
     accept, sign_here, verify_here, Here, ProtocolRange, SessionEnds,
 };
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
-    here_flags, CloseReason, DeviceCertificate, DeviceList, FrameHeader, FrameKind, Id, Purpose,
-    RemovalHead, SigningPublicKey, Topic, NO_SESSION,
+    here_flags, CloseReason, FrameHeader, FrameKind, Id, Purpose, RemovalHead, SigningPublicKey,
+    Topic, NO_SESSION,
 };
 use crate::relay::pace::Pacer;
 use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::session::{handshake_frame, refusal_frame, End, Received, SeenOpens, Session};
 
 use super::bridge::{incoming_line, outgoing};
-
-/// Who this host is: its account, its device and the device's keys.
-pub struct Identity {
-    pub account: Id,
-    pub device: Id,
-    pub keys: DeviceKeys,
-    /// The ASPK this machine trusts, first, then those before it in the
-    /// chain it verified.
-    pub aspks: Vec<SigningPublicKey>,
-}
-
-/// The devices that may open this host: those the device list shows whose
-/// certificate verifies against the ASPK this machine trusts, less every
-/// device a verified removal names and every device this machine removed.
-#[derive(Debug, Clone, Default)]
-pub struct Peers {
-    certificates: HashMap<Id, DeviceCertificate>,
-    removals: RemovalLog,
-    removed_here: BTreeSet<Id>,
-}
-
-impl Peers {
-    /// The peers of `list`, read under `account` against `aspk`.
-    pub fn new(
-        account: &Id,
-        aspk: &SigningPublicKey,
-        list: &DeviceList,
-        removals: RemovalLog,
-        removed_here: impl IntoIterator<Item = Id>,
-    ) -> Self {
-        let certificates = list
-            .devices
-            .iter()
-            .filter(|device| {
-                verify_certificate(aspk, account, &device.id, &device.certificate).is_ok()
-            })
-            .map(|device| (device.id, device.certificate.clone()))
-            .collect();
-        Peers {
-            certificates,
-            removals,
-            removed_here: removed_here.into_iter().collect(),
-        }
-    }
-
-    /// The verified certificate of `device` when it may open this host, or
-    /// why not: [`CloseReason::Removed`] for a device with a removal this
-    /// machine holds, [`CloseReason::NotAllowed`] for any other.
-    pub fn allowed(&self, device: &Id) -> Result<&DeviceCertificate, CloseReason> {
-        if self.removals.removes(device) || self.removed_here.contains(device) {
-            return Err(CloseReason::Removed);
-        }
-        self.certificates.get(device).ok_or(CloseReason::NotAllowed)
-    }
-
-    /// The head of the removal log these peers were read with.
-    pub fn removals(&self) -> &RemovalLog {
-        &self.removals
-    }
-}
+use super::{Identity, Peers};
 
 /// What the host asks its runner to do.
 #[derive(Debug, Clone, PartialEq, Eq)]

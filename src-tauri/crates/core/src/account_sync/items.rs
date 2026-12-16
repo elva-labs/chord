@@ -160,7 +160,7 @@ impl Ids {
         self.project
             .as_ref()
             .expect("project ids require the account key")
-            .id(identity)
+            .id_bytes(&identity.hash_input())
     }
 
     /// The record id of the thing of `kind` called `name`.

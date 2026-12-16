@@ -111,7 +111,7 @@ impl World {
     fn new(keys: bool) -> Self {
         let home = Scratch::new("account-here");
         let keychain = MemoryKeychain::default();
-        let store = AccountStore::new(keychain.clone(), &home);
+        let store = AccountStore::new(keychain.clone(), &crate::home::dir(&home));
         store.enter(&id(1)).unwrap();
         let key = AccountKey::generate();
         let aspk = key.derive(&id(1)).aspk();
@@ -238,7 +238,7 @@ impl World {
     fn beside(other: &World, n: u8) -> World {
         let home = Scratch::new("account-here");
         let keychain = MemoryKeychain::default();
-        let store = AccountStore::new(keychain.clone(), &home);
+        let store = AccountStore::new(keychain.clone(), &crate::home::dir(&home));
         store.enter(&id(1)).unwrap();
         store
             .update(&id(1), |record| {
@@ -454,7 +454,7 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
     let settings = Arc::new(settings::Store::new(&home, Arc::new(Recorder::default())));
     let here = AccountHere::new(&home, settings, None, Arc::new(Recorder::default()));
     here.connect(
-        AccountStore::new(MemoryKeychain::default(), &home),
+        AccountStore::new(MemoryKeychain::default(), &crate::home::dir(&home)),
         Arc::new(Fake::default()),
         BASE,
     )
