@@ -83,6 +83,15 @@ test.describe("adding a phone", () => {
     expect(await calls(page)).toEqual([["phoneStart"], ["phoneCancel", "pair-1"]]);
   });
 
+  test("brings the new code into view", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 560 });
+    await open(page);
+    // The row at the bottom edge leaves no room for the code under it.
+    await page.getByTestId("phone-row").evaluate((row) => row.scrollIntoView({ block: "end" }));
+    await page.getByTestId("phone-start").click();
+    await expect(page.getByTestId("phone-code")).toBeInViewport({ ratio: 0.99 });
+  });
+
   test("adds the phone that asks, then lists and counts it", async ({ page }) => {
     await open(page);
     await page.getByTestId("phone-start").click();

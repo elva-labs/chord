@@ -178,6 +178,9 @@ export const chordAccount = $state({
   phoneBusy: null as "start" | "cancel" | "add" | "notMe" | null,
   /** Why the last of those did not go through. */
   phoneError: null as string | null,
+  /** The call `phoneError` is of. A code that was not made is said by its
+      button, and the rest by the phone. */
+  phoneErrorOf: null as "start" | "cancel" | "add" | "notMe" | null,
   /** When the window first saw each answer given here in its state, in
       milliseconds, by pairing and state. An answer already joined when
       the window first saw it has no time. */
@@ -1960,6 +1963,7 @@ async function phoneCall(
     if (overview !== null) adoptOverview(overview);
   } catch (error) {
     chordAccount.phoneError = failedWords(at, error);
+    chordAccount.phoneErrorOf = busy;
   } finally {
     chordAccount.phoneBusy = null;
   }
@@ -2207,5 +2211,6 @@ export function reset() {
   chordAccount.requestError = null;
   chordAccount.phoneBusy = null;
   chordAccount.phoneError = null;
+  chordAccount.phoneErrorOf = null;
   chordAccount.newKey = null;
 }

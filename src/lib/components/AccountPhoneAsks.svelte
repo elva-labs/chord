@@ -31,7 +31,8 @@
   let told = $derived(phone === null ? null : phoneSaid(phone));
   let ask = $derived(chordAccount.keyAsk?.action === "add" ? chordAccount.keyAsk : null);
   let busy = $derived(chordAccount.phoneBusy !== null);
-  let error = $derived(ask?.wrong ? (ask.alert ?? wrongPasswordWords("add")) : chordAccount.phoneError);
+  let failed = $derived(chordAccount.phoneErrorOf === "start" ? null : chordAccount.phoneError);
+  let error = $derived(ask?.wrong ? (ask.alert ?? wrongPasswordWords("add")) : failed);
   let offerOpen = $derived(phone?.status === "added" && !hosting.open);
 
   const BUTTONS: Record<PhoneButton, string> = {

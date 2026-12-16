@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { chordAccount, hidePhone, leftWords, startPhone } from "$lib/chordAccount.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
 
@@ -26,6 +27,15 @@
     return () => clearInterval(timer);
   });
 
+  let shown = $state<HTMLElement>();
+
+  /** Shows a code and brings it into view, since it opens below the row. */
+  async function show() {
+    await startPhone();
+    await tick();
+    shown?.scrollIntoView?.({ block: "nearest" });
+  }
+
   /** The light edge a scanner needs around the code, in its modules. */
   const QUIET = 4;
 </script>
@@ -48,7 +58,7 @@
       {/if}
       <button
         class="s-btn"
-        onclick={() => void (open !== null ? hidePhone() : startPhone())}
+        onclick={() => void (open !== null ? hidePhone() : show())}
         disabled={busy}
         data-testid={open !== null ? "phone-hide" : "phone-start"}
         >{open !== null ? "Hide" : expired ? "New code" : unsupported ? "Try again" : "Show code"}</button
@@ -56,7 +66,7 @@
     </div>
   </div>
   {#if open !== null}
-    <div class="pair" data-testid="phone-code">
+    <div class="pair" bind:this={shown} data-testid="phone-code">
       <div class="code">
         {#if open.qr !== null}
           <svg
@@ -79,7 +89,7 @@
       </ol>
     </div>
   {/if}
-  {#if chordAccount.phoneError !== null && (phone === null || open !== null || expired || unsupported)}
+  {#if chordAccount.phoneError !== null && (chordAccount.phoneErrorOf === "start" || open !== null || expired)}
     <p class="bad" role="alert" data-testid="phone-error">{chordAccount.phoneError}</p>
   {/if}
 {/if}

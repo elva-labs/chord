@@ -31,6 +31,7 @@ const fake = {
     streams: [] as AccountStorage["streams"],
   } as AccountStorage,
   signOut: { outcome: "signedOut", removed: true, revoked: true } as unknown,
+  phoneStartFails: false,
 };
 
 vi.mock("$lib/core", async (original) => ({
@@ -78,6 +79,7 @@ vi.mock("$lib/core", async (original) => ({
     },
     accountPhoneStart: async () => {
       fake.calls.push(["phoneStart"]);
+      if (fake.phoneStartFails) throw new Error("too many codes were made in an hour; try again later");
       return signedIn({ phone: phone({ status: "open", code: "HX4F 9KQ2", qr: { size: 21, path: "M0 0h1v1h-1z" } }) });
     },
     accountPhoneCancel: async (pairing: string) => {
@@ -191,6 +193,7 @@ beforeEach(() => {
   closeSettings();
   settings.chordAccount = false;
   fake.calls = [];
+  fake.phoneStartFails = false;
   fake.machines = MACHINES.map((machine) => ({ ...machine }));
   fake.storage = {
     usedBytes: 312 * 1024 * 1024,
@@ -609,6 +612,16 @@ describe("phones", () => {
     await fireEvent.click(screen.getByTestId("phone-add"));
     await waitFor(() => expect(screen.getByTestId("phone-said")).toHaveAttribute("data-status", "adding"));
     expect(fake.calls).toEqual([["phoneStart"], ["phoneAdd", "pair-1"]]);
+  });
+
+  it("say by the button why no code was made, also under how the last one ended", async () => {
+    adoptOverview(signedIn({ phone: phone({ status: "notMe" }) }));
+    render(ChordAccountTab);
+    fake.phoneStartFails = true;
+    await fireEvent.click(screen.getByTestId("phone-start"));
+    const error = await screen.findByTestId("phone-error");
+    expect(error).toHaveTextContent("No code was made.");
+    expect(screen.getByTestId("phone-row").nextElementSibling).toBe(error);
   });
 
   it("ask whether to open this machine once added, while it is closed", async () => {
