@@ -23,7 +23,10 @@ impl<'a> Session<'a> {
         record: &'a mut Account,
         save: &'a (dyn Fn(&Account) -> Result<(), account_store::Error> + Sync),
     ) -> Self {
-        let refresh = record.tokens().map(|t| copy(t.refresh()));
+        let refresh = record
+            .tokens()
+            .map(|t| copy(t.refresh()))
+            .filter(|refresh| !refresh.is_empty());
         Self {
             client,
             state: Mutex::new(State { record, refresh }),
@@ -51,9 +54,10 @@ impl<'a> Session<'a> {
 
     fn token(&self, stale: Option<&str>) -> Result<Zeroizing<String>, Error> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let tokens = state.record.tokens().ok_or(Error::NotSignedIn)?;
-        if is_fresh(tokens, now()) && stale.is_none_or(|s| s != tokens.access()) {
-            return Ok(copy(tokens.access()));
+        match state.record.tokens() {
+            None if !self.client.is_phone() => return Err(Error::NotSignedIn),
+            Some(tokens) if self.client.usable(tokens, stale) => return Ok(copy(tokens.access())),
+            _ => {}
         }
         let endpoints = self.client.endpoints()?;
         let outcome = self
@@ -62,7 +66,7 @@ impl<'a> Session<'a> {
         match outcome {
             Change::Save(answer) => {
                 if let Some(tokens) = state.record.tokens() {
-                    state.refresh = Some(copy(tokens.refresh()));
+                    state.refresh = Some(copy(tokens.refresh())).filter(|r| !r.is_empty());
                 }
                 if let Err(error) = (self.save)(state.record) {
                     if matches!(answer, Refreshed::Token(_)) {

@@ -116,6 +116,14 @@ pub enum Error {
     SchemaNewer,
     /// `pairing_closed`: the pairing cannot move from its state, or expired.
     PairingClosed,
+    /// `clock_skew`: a device ticket was asked for with a time more than two
+    /// minutes from the API's own, which it names when it says.
+    ClockSkew {
+        time: Option<u64>,
+    },
+    /// `time_reused`: a device ticket was asked for with a time not later
+    /// than the last one the API took from the device.
+    TimeReused,
     /// `devices_changed`: the devices or keys changed since the devices
     /// version the request named.
     DevicesChanged,
@@ -181,6 +189,12 @@ impl fmt::Display for Error {
             Error::KeysExist => f.write_str("the account's keys were set up on another machine"),
             Error::SchemaNewer => f.write_str("the account holds a newer form of it"),
             Error::PairingClosed => f.write_str("the pairing is over or has expired"),
+            Error::ClockSkew { .. } => {
+                f.write_str("this device's clock is off by over two minutes")
+            }
+            Error::TimeReused => {
+                f.write_str("the account already took a later time from this device")
+            }
             Error::DevicesChanged => f.write_str("the account's machines changed meanwhile"),
             Error::CursorExpired => f.write_str("the change feed no longer reaches that far back"),
             Error::TooLarge => f.write_str("it is over the account's size limit"),
@@ -383,7 +397,11 @@ impl<'a> ApiClient<'a> {
             return Err(Error::TooLarge);
         }
         let url = self.url(call);
-        let mut token = self.tokens.access_token()?;
+        let mut token = if call.anonymous {
+            Zeroizing::new(String::new())
+        } else {
+            self.tokens.access_token()?
+        };
         let mut renewed = false;
         let mut attempt = 1;
         loop {
@@ -402,12 +420,13 @@ impl<'a> ApiClient<'a> {
                 return Ok(response);
             }
             let refusal = refusal(&response);
-            if refusal == Error::Unauthorized && !renewed {
+            if refusal == Error::Unauthorized && !renewed && !call.anonymous {
                 token = self.tokens.renew_access_token(&token)?;
                 renewed = true;
                 continue;
             }
-            if matches!(refusal, Error::DeviceRemoved | Error::SignedOutEverywhere)
+            if !call.anonymous
+                && matches!(refusal, Error::DeviceRemoved | Error::SignedOutEverywhere)
                 && !self.tokens.refused_session(&token, &refusal)?
             {
                 return Err(Error::SessionChanged);
@@ -433,10 +452,12 @@ impl<'a> ApiClient<'a> {
         let header =
             |name: &str, value: &str| (name.to_string(), Zeroizing::new(value.to_string()));
         let mut headers = vec![
-            header("Authorization", &format!("Bearer {token}")),
             header(CHORD_VERSION_HEADER, &self.version),
             header("Accept", "application/json"),
         ];
+        if !call.anonymous {
+            headers.insert(0, header("Authorization", &format!("Bearer {token}")));
+        }
         if call.body.is_some() {
             headers.push(header("Content-Type", "application/json"));
         }
@@ -507,8 +528,8 @@ fn refusal(response: &Response) -> Error {
             retry_after: body.retry_after.map(Duration::from_secs),
         },
         ErrorCode::ClientNotAllowed => Error::Status(status),
-        ErrorCode::TimeReused => Error::Conflict { current: None },
-        ErrorCode::ClockSkew => Error::BadRequest,
+        ErrorCode::TimeReused => Error::TimeReused,
+        ErrorCode::ClockSkew => Error::ClockSkew { time: body.time },
         ErrorCode::Internal | ErrorCode::Unknown => Error::Server(status),
     }
 }
@@ -523,6 +544,8 @@ struct Call {
     limit: u64,
     /// Whether the design says the call may be made again.
     repeatable: bool,
+    /// Whether the call carries no token.
+    anonymous: bool,
 }
 
 impl Call {
@@ -535,6 +558,7 @@ impl Call {
             body: None,
             limit: ANSWER_LIMIT,
             repeatable: true,
+            anonymous: false,
         }
     }
 
@@ -545,6 +569,12 @@ impl Call {
             repeatable: false,
             ..Call::get(path)
         }
+    }
+
+    /// A call that goes without a token, for a device that has none.
+    fn anonymous(mut self) -> Self {
+        self.anonymous = true;
+        self
     }
 
     fn json(mut self, body: &impl Serialize) -> Result<Self, Error> {

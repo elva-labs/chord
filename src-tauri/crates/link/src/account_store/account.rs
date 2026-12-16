@@ -161,6 +161,9 @@ pub struct Account {
     pub(crate) pending_device: Option<PendingDevice>,
     pub(super) started_pairings: StartedPairings,
     pub(super) approvals: Approvals,
+    /// For a phone, the last time, in seconds, it signed a device ticket
+    /// request with, whether or not an answer came.
+    pub(super) ticket_time: Option<u64>,
     /// Keys set aside for resets the user confirmed, oldest first.
     pub(super) retired: Vec<RetiredKeys>,
     /// Device ids of pending registrations a later one replaced. Each may
@@ -192,6 +195,7 @@ impl Account {
             pending_device: None,
             started_pairings: StartedPairings::default(),
             approvals: Approvals::default(),
+            ticket_time: None,
             retired: Vec::new(),
             superseded: Vec::new(),
         }
@@ -328,7 +332,20 @@ impl Account {
         self.key = Some(key);
     }
 
+    /// The last time this device signed a device ticket request with. The
+    /// API takes each device's times in order, so the next one is later.
+    pub fn ticket_time(&self) -> Option<u64> {
+        self.ticket_time
+    }
+
+    pub fn set_ticket_time(&mut self, time: Option<u64>) {
+        self.ticket_time = time;
+    }
+
     pub fn set_device(&mut self, device: Id, keys: DeviceKeys) {
+        if self.device != Some(device) {
+            self.ticket_time = None;
+        }
         self.device = Some(device);
         self.device_keys = Some(keys);
     }

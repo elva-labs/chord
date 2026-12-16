@@ -98,6 +98,8 @@ pub struct State {
     pub relay: Option<RelayConfig>,
     /// The log of signed removals, from `seq` 1, as a test appends to it.
     pub removals: Vec<RemovalStatement>,
+    /// The device tickets, and how a test shapes them.
+    pub tickets: super::tickets::Tickets,
 }
 
 /// One transcript/snapshot stream in the fake server.
@@ -362,11 +364,11 @@ pub struct Server {
     fake: Arc<Mutex<Option<Fake>>>,
 }
 
-fn json(status: u16, body: &impl Serialize) -> Scripted {
+pub(super) fn json(status: u16, body: &impl Serialize) -> Scripted {
     Ok((status, serde_json::to_vec(body).unwrap()))
 }
 
-fn refuse(code: ErrorCode) -> Scripted {
+pub(super) fn refuse(code: ErrorCode) -> Scripted {
     json(code.status(), &ErrorBody::new(code, ""))
 }
 
@@ -421,6 +423,9 @@ impl State {
         let parts: Vec<&str> = path.split('/').collect();
         if let Some(answer) = self.storage_object(sent, &parts) {
             return answer;
+        }
+        if (sent.method, path) == (Method::Post, "device-tickets") {
+            return self.device_ticket(sent);
         }
         let Some(did) = did(sent) else {
             return refuse(ErrorCode::Unauthorized);

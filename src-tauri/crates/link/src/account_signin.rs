@@ -1,16 +1,17 @@
 //! Signing this machine in to a Chord account, and keeping its tokens fresh.
 //!
-//! The account's issuer is an OpenID Connect provider with two public
-//! native clients and no secret: the app, `chord-desktop`, and the daemon,
-//! `chord-remote`. A [`Client`] carries the one it signs in as, and makes
-//! every request as it. The app's sign-in is the
+//! The account's issuer is an OpenID Connect provider with three public
+//! native clients and no secret: the app, `chord-desktop`, the daemon,
+//! `chord-remote`, and the phone app, `chord-phone`. A [`Client`] carries
+//! the one it signs in as, and makes every request as it. The app's sign-in is the
 //! authorization code flow with PKCE (S256) and a pushed authorization
 //! request: the request is pushed to the issuer, the caller opens the
 //! browser at the link that names it, and the browser comes back to a
 //! listener on 127.0.0.1, on a port the operating system picks, with the
 //! code. The code is redeemed for an ID token, an access token and a
 //! refresh token. The daemon's is the device authorization grant; see
-//! [`device`].
+//! [`device`]. A phone holds no refresh token and gets each access token
+//! by device ticket; see [`phone`].
 //!
 //! What a sign-in gets is kept in the [`AccountStore`]: the account the ID
 //! token's `sub` names is entered, and the tokens and the profile are saved
@@ -44,6 +45,7 @@
 
 pub mod device;
 pub mod http;
+pub mod phone;
 
 mod discovery;
 mod loopback;
@@ -65,6 +67,7 @@ use discovery::Endpoints;
 use http::Http;
 use loopback::{Answer, Loopback};
 use oauth::{Refusal, TokenAnswer};
+pub use phone::{PHONE_CLIENT_ID, PHONE_SCOPE, TICKET_GRANT};
 
 /// The issuer Chord signs in to unless configured otherwise. It is the
 /// issuer's identifier as the issuer writes it, so it ends with a slash.
@@ -290,6 +293,9 @@ pub struct Client {
     /// tokens have been kept since. It is set and cleared under the
     /// store's lock, with the change to the tokens.
     refused: Arc<Mutex<Option<crate::account_api::Error>>>,
+    /// How a phone gets its tokens, which it does by device ticket in place
+    /// of a refresh token.
+    phone: Option<Arc<phone::Phone>>,
 }
 
 impl Client {
@@ -332,6 +338,7 @@ impl Client {
             store,
             endpoints: Arc::new(Mutex::new(None)),
             refused: Arc::new(Mutex::new(None)),
+            phone: None,
         })
     }
 
@@ -521,15 +528,12 @@ impl Client {
     /// A fresh access token that is not `stale`, refreshed when the kept one
     /// will not do.
     fn token_other_than(&self, stale: Option<&str>) -> Result<Zeroizing<String>, Error> {
-        let usable = |tokens: &Tokens, now: u64| {
-            is_fresh(tokens, now) && stale.is_none_or(|stale| tokens.access() != stale)
-        };
         let account = self.store.load()?.ok_or(Error::NotSignedIn)?;
         let id = *account.id();
         match account.tokens() {
-            None => return Err(Error::NotSignedIn),
-            Some(tokens) if usable(tokens, now()) => return Ok(copy(tokens.access())),
-            Some(_) => {}
+            None if !self.is_phone() => return Err(Error::NotSignedIn),
+            Some(tokens) if self.usable(tokens, stale) => return Ok(copy(tokens.access())),
+            _ => {}
         }
         drop(account);
 
@@ -557,11 +561,14 @@ impl Client {
         endpoints: &Endpoints,
         stale: Option<&str>,
     ) -> Result<Change<Refreshed>, Error> {
+        if self.is_phone() {
+            return self.renew_by_ticket(account, endpoints, stale);
+        }
         let issued = now();
         let Some(tokens) = account.tokens() else {
             return Ok(Change::Leave(Refreshed::Gone));
         };
-        if is_fresh(tokens, issued) && stale.is_none_or(|s| s != tokens.access()) {
+        if self.usable(tokens, stale) {
             return Ok(Change::Leave(Refreshed::Token(copy(tokens.access()))));
         }
         let refresh = copy(tokens.refresh());
@@ -632,8 +639,19 @@ impl Client {
     /// it from a sign-in until the device is registered again.
     pub fn device(&self) -> Result<Id, Error> {
         let account = self.store.load()?.ok_or(Error::NotSignedIn)?;
-        let tokens = account.tokens().ok_or(Error::NotSignedIn)?;
-        oauth::device_of(tokens.access(), account.id())
+        self.device_of(&account)
+    }
+
+    /// The device id of `account`: the kept tokens', or for a phone, which
+    /// may hold none, the one it is registered under.
+    fn device_of(&self, account: &account_store::Account) -> Result<Id, Error> {
+        match account.tokens() {
+            Some(tokens) => oauth::device_of(tokens.access(), account.id()),
+            None if self.is_phone() && account.device_keys().is_some() => {
+                account.device().copied().ok_or(Error::NotSignedIn)
+            }
+            None => Err(Error::NotSignedIn),
+        }
     }
 
     /// Runs an operation with the current record locked across its bounded
@@ -686,8 +704,7 @@ impl Client {
             .load()
             .map_err(Error::from)?
             .ok_or(Error::NotSignedIn)?;
-        let token = record.tokens().ok_or(Error::NotSignedIn)?;
-        let device = oauth::device_of(token.access(), record.id())?;
+        let device = self.device_of(&record)?;
         let source = session::Snapshot::new(self.clone(), *record.id(), device);
         let api = crate::account_api::Api::new(&self.issuer, self.http.clone(), source)?;
         Ok((record, api, device))
@@ -801,6 +818,9 @@ enum Refreshed {
     SignedOut,
     /// The session was dropped while this call waited for the lock.
     Gone,
+    /// No token was got, and the record changed all the same: a phone keeps
+    /// the time of a request whose answer may have been lost.
+    Failed(Error),
 }
 
 impl Refreshed {
@@ -809,12 +829,9 @@ impl Refreshed {
             Self::Token(token) => Ok(token),
             Self::SignedOut => Err(Error::SignedOut),
             Self::Gone => Err(Error::NotSignedIn),
+            Self::Failed(error) => Err(error),
         }
     }
-}
-
-fn is_fresh(tokens: &Tokens, now: u64) -> bool {
-    tokens.access_expires() >= now + FRESH_FOR.as_secs()
 }
 
 fn copy(secret: &str) -> Zeroizing<String> {

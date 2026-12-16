@@ -1577,6 +1577,39 @@ fn superseded_registrations_read_in_the_build_before_and_survive_its_write() {
 }
 
 #[test]
+fn a_ticket_time_reads_in_the_build_before_and_survives_its_write() {
+    let mut account = Account::empty(id(1));
+    account.set_device(id(3), DeviceKeys::generate());
+    account.set_ticket_time(Some(0x1122_3344_5566));
+    let bytes = record::encode_account(&account).to_vec();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    assert_eq!(record.ticket_time(), Some(0x1122_3344_5566));
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 20);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert_eq!(previous.ticket_time(), None);
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (21, &[0; 7])]);
+    assert!(record::decode_account(&id(1), &bad).is_err());
+}
+
+#[test]
+fn a_device_has_its_own_ticket_time() {
+    let mut account = Account::empty(id(1));
+    account.set_device(id(3), DeviceKeys::generate());
+    account.set_ticket_time(Some(90));
+    account.set_device(id(3), DeviceKeys::generate());
+    assert_eq!(account.ticket_time(), Some(90));
+    account.set_device(id(4), DeviceKeys::generate());
+    assert_eq!(account.ticket_time(), None);
+}
+
+#[test]
 fn retiring_keys_keeps_a_pending_registration_to_remove() {
     let mut account = Account::empty(id(1));
     set_epoch(&mut account, 1).unwrap();
