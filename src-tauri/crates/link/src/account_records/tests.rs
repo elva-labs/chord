@@ -285,6 +285,35 @@ fn a_changed_device_is_told() {
 }
 
 #[test]
+fn a_position_that_moved_alone_is_gone_on_from_after_a_restart() {
+    let bench = Bench::new();
+    bench.put_look(1, "dusk");
+    bench.reader.refresh().unwrap();
+    let position = || -> Value {
+        let kept: Value = serde_json::from_slice(&fs::read(bench.file()).unwrap()).unwrap();
+        kept["feed"].clone()
+    };
+    let listed = position();
+    bench.desk.server.state().push_raw(json!({
+        "type": "device", "feed": 1, "device_id": id(2), "removed": false
+    }));
+    let refreshed = bench.reader.refresh().unwrap();
+    assert!(refreshed.devices && !refreshed.records);
+    assert!(position().as_u64() > listed.as_u64());
+
+    let reader = bench.restarted();
+    assert_eq!(palette(&reader), "dusk");
+    // The change is not read a second time, and nothing is listed again.
+    assert_eq!(reader.refresh().unwrap(), Refreshed::default());
+    assert_eq!(bench.asked().0, KINDS.len());
+
+    // With nothing new the file is left as it is.
+    fs::remove_file(bench.file()).unwrap();
+    reader.refresh().unwrap();
+    assert!(!bench.file().exists());
+}
+
+#[test]
 fn an_expired_position_lists_again_and_drops_what_is_gone() {
     let bench = Bench::new();
     bench.put_look(3, "dusk");

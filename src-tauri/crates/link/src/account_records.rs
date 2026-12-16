@@ -367,14 +367,16 @@ impl Reader {
         kept.clone()
     }
 
-    /// Keeps `next`, in the file only when its records `changed`: a feed
-    /// position read again brings nothing held already.
-    fn keep(&self, next: Kept, changed: bool) -> Result<(), Error> {
+    /// Keeps `next`, and writes the file when it is `new`: when its records
+    /// or its feed position are not the ones the file has. A position left
+    /// out of the file would have a restart read the same changes again,
+    /// and list everything again once the account no longer has it.
+    fn keep(&self, next: Kept, new: bool) -> Result<(), Error> {
         // The phone may have left the account while the network was asked.
         if *keys::held(&self.client)?.id() != next.account {
             return Err(keys::Error::NotPaired.into());
         }
-        if changed {
+        if new {
             next.save(&self.path)?;
         }
         *lock(&self.kept) = Some(Arc::new(next));
@@ -434,7 +436,8 @@ impl Reader {
                 latest = self.take_up_to(epoch, refreshed)?;
             }
             next.feed = next.feed.max(page.next_since);
-            self.keep(next, changed)?;
+            let moved = next.feed > held.feed;
+            self.keep(next, changed || moved)?;
             refreshed.records |= changed;
             refreshed.devices |= devices;
             if !more {
