@@ -3580,10 +3580,12 @@ export interface SessionHereRow extends SessionSyncRow {
   waits: "question" | "permission" | null;
 }
 
-/** Another device marked the session `token` read; `host` names the
-    machine whose core said so, absent for this one. */
+/** Another device marked the session `token` read as of its turn at
+    `turn`, in milliseconds, or whatever its turn where null; `host` names
+    the machine whose core said so, absent for this one. */
 export interface SessionsHeldRead {
   token: string;
+  turn?: number | null;
   host?: string;
 }
 
@@ -4885,6 +4887,9 @@ export interface Core {
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
+  /** Marks the session `token` of `project` read as of its turn at
+      `turn` on the machine that holds it. */
+  sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;
   /** Hears another device mark a session this window holds read. */
   onSessionsHeldRead(handler: (event: SessionsHeldRead) => void): Promise<() => void>;
   /** The briefing a fresh session goes on from for another machine's
@@ -5776,6 +5781,7 @@ const tauriCore: Core = {
   accountMachineRemove: (id) => invoke<AccountMachineRemoved>("account_machine_remove", { id }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
+  sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),
   async onSessionsHeldRead(handler) {
     return listen<SessionsHeldRead>("sessions_held_read", (event) => handler(event.payload));
   },
@@ -6519,6 +6525,7 @@ const detachedCore: Core = {
   },
   async accountSessionsHere() {},
   async accountSessionsGone() {},
+  async sessionsHeldRead() {},
   async onSessionsHeldRead() {
     return () => {};
   },

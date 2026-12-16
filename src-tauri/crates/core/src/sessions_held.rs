@@ -12,10 +12,12 @@
 //! as its daemon looks every [`CHECK_EVERY_MS`].
 //!
 //! Read marks are shared. Another device marks a held session read with
-//! `sessions_held_read`: the core sends [`SESSIONS_HELD_READ`] with the
-//! session's token, every window that holds the session marks it read, and
-//! the rows say so at once. A session read in a window is told as read in
-//! the window's next report.
+//! `sessions_held_read`, naming the last turn it saw by when it was: the
+//! core sends [`SESSIONS_HELD_READ`] with the session's token and that
+//! time, every window that holds the session marks it read unless it had a
+//! turn since, and the rows say so at once. A session read in a window is
+//! told as read in the window's next report, and a window that reads a
+//! session of a project on another machine sends that machine the mark.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -27,7 +29,8 @@ use crate::session_store::SessionData;
 /// Sent with [`Changes`] each time the sessions held change.
 pub const SESSIONS_HELD: &str = "sessions_held";
 
-/// Sent with `{ token }` when another device marked the session read.
+/// Sent with `{ token, turn }` when another device marked the session
+/// read as of its turn at `turn`.
 pub const SESSIONS_HELD_READ: &str = "sessions_held_read";
 
 /// How often a machine with no window looks whether what it holds
@@ -262,11 +265,15 @@ impl Kept {
         self.window.lock().expect("held lock").as_deref().map(here)
     }
 
-    /// Marks the session `token` read among the rows the window told.
-    pub fn mark_read(&self, token: &str) {
+    /// Marks the session `token` read among the rows the window told, as
+    /// of its turn at `turn`: a row whose last turn came after stays
+    /// unread. With no `turn`, whatever its last turn.
+    pub fn mark_read(&self, token: &str, turn: Option<u64>) {
         if let Some(rows) = self.window.lock().expect("held lock").as_mut() {
             for row in rows.iter_mut().filter(|row| row.token == token) {
-                row.unread = false;
+                if covers(turn, row.last_turn) {
+                    row.unread = false;
+                }
             }
         }
     }
@@ -282,6 +289,15 @@ impl Kept {
             send(&changes);
         }
         *told = Some(rows);
+    }
+}
+
+/// Whether a read mark as of the turn at `turn` covers a session whose
+/// last turn was at `last`.
+pub fn covers(turn: Option<u64>, last: Option<u64>) -> bool {
+    match (turn, last) {
+        (Some(turn), Some(last)) => last <= turn,
+        _ => true,
     }
 }
 
@@ -462,12 +478,25 @@ mod tests {
         kept.window(vec![unread, row("b", "/p")]);
         assert_eq!(told(&kept).unwrap().rows.len(), 2);
         assert_eq!(told(&kept), None);
-        kept.mark_read("a");
+        kept.mark_read("a", None);
         let changes = told(&kept).unwrap();
         assert_eq!(changes.rows.len(), 1, "only the row read");
         assert_eq!(changes.rows[0].token, "a");
         assert!(!changes.rows[0].unread);
         assert!(changes.gone.is_empty());
+    }
+
+    #[test]
+    fn a_turn_after_the_one_a_mark_names_stays_unread() {
+        let kept = Kept::default();
+        let mut unread = row("a", "/p");
+        unread.unread = true;
+        unread.last_turn = Some(2_000);
+        kept.window(vec![unread]);
+        kept.mark_read("a", Some(1_000));
+        assert!(kept.told_by_window().unwrap()[0].unread);
+        kept.mark_read("a", Some(2_000));
+        assert!(!kept.told_by_window().unwrap()[0].unread);
     }
 
     #[test]

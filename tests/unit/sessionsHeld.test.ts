@@ -1,17 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
 import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
-import { byKey, create, reset as resetSessions, started, type Session } from "$lib/sessions.svelte";
+import { byKey, create, lastActive, reset as resetSessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
-import { followReadMarks, heldRowOf } from "$lib/sessionsHeld.svelte";
+import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 
 const A = "/home/ada/dev/one";
+const B = "chord://box/srv/api";
 
 let fake: FakeIntegrated;
 let stop = () => {};
-let readMark: (event: { token: string }) => void = () => {};
+let readMark: (event: { token: string; turn?: number | null }) => void = () => {};
+let sent: { project: string; token: string; turn: number | null }[] = [];
 
 async function integrated(): Promise<Session> {
   const row = create(A, null, "claude-code", null, null, null, null, undefined, "integrated");
@@ -36,11 +38,16 @@ beforeEach(async () => {
     true,
   );
   workspace.open.push({ path: A, name: "one", repository: A, isGit: true });
+  workspace.open.push({ path: B, name: "api", repository: B, isGit: true });
+  sent = [];
   fake = fakeIntegrated();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
     integratedStop: async (id: string) => fake.stop(id),
     onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
+    sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
+      sent.push({ project, token, turn });
+    },
     onSessionsHeldRead: async (handler: typeof readMark) => {
       readMark = handler;
       return () => {};
@@ -109,5 +116,42 @@ describe("what the window tells its core of a session it holds", () => {
     expect(byKey(read.key)!.unread).toBe(false);
     expect(byKey(other.key)!.unread).toBe(true);
     stopReads();
+  });
+
+  it("leaves unread a session that had a turn after the one the mark names", async () => {
+    const session = terminal();
+    session.unread = true;
+    const stopReads = await followReadMarks();
+    readMark({ token: session.token, turn: lastActive(session) - 1 });
+    expect(byKey(session.key)!.unread).toBe(true);
+    readMark({ token: session.token, turn: lastActive(session) });
+    expect(byKey(session.key)!.unread).toBe(false);
+    stopReads();
+  });
+});
+
+describe("read marks sent to the machine a session runs on", () => {
+  it("sends the mark when a session of another machine is read here, and not one it sent", async () => {
+    const here = terminal();
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopShare = shareReadMarks();
+    const stopReads = await followReadMarks();
+    here.unread = true;
+    there.unread = true;
+    flushSync();
+    here.unread = false;
+    there.unread = false;
+    flushSync();
+    await Promise.resolve();
+    expect(sent).toEqual([{ project: B, token: there.token, turn: lastActive(there) }]);
+
+    there.unread = true;
+    flushSync();
+    readMark({ token: there.token, turn: null });
+    flushSync();
+    expect(there.unread).toBe(false);
+    expect(sent).toHaveLength(1);
+    stopReads();
+    stopShare();
   });
 });

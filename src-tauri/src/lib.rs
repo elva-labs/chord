@@ -3684,6 +3684,28 @@ async fn account_storage_evict(
     blocking(move || value(core.account()?.evict_storage(older_than)?)).await
 }
 
+/// Marks the session `token` of `project` read as of its turn at `turn`
+/// on the machine that holds it, this one or another.
+#[tauri::command]
+async fn sessions_held_read(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    turn: Option<u64>,
+) -> Result<Value, String> {
+    let said = token.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_read",
+        move |_| json!({ "token": said, "turn": turn }),
+        move |core, _| core.sessions_held_read(&token, turn),
+    )
+    .await
+}
+
 #[tauri::command]
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
@@ -5091,6 +5113,7 @@ pub fn run() {
             account_storage_retention,
             account_storage_evict,
             account_sessions_here,
+            sessions_held_read,
             account_sessions_gone,
             account_elsewhere_briefing,
             account_continue_checks,

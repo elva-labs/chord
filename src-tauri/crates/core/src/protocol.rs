@@ -768,6 +768,14 @@ struct TokenParams {
 }
 
 #[derive(Deserialize)]
+struct ReadParams {
+    token: String,
+    /// When the last turn the reader saw was, in milliseconds.
+    #[serde(default)]
+    turn: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct ProcessParams {
     id: String,
     pid: u32,
@@ -1382,8 +1390,8 @@ fn run(
             value(core.sessions_held_resume(&p.token)?)
         }
         "sessions_held_read" => {
-            let p: TokenParams = parse(params)?;
-            core.sessions_held_read(&p.token)?;
+            let p: ReadParams = parse(params)?;
+            core.sessions_held_read(&p.token, p.turn)?;
             Ok(Value::Null)
         }
         "sessions_stop_all" => {
@@ -3576,7 +3584,7 @@ mod tests {
 
         // The same rows again tell nothing more.
         core.sessions_held_here(vec![row("t-1", "/work/chord")]);
-        core.sessions_held_read("t-1").unwrap();
+        core.sessions_held_read("t-1", None).unwrap();
         let told_again = heard
             .events
             .lock()

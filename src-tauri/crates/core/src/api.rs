@@ -4423,16 +4423,17 @@ impl Core {
         }
     }
 
-    /// Another device read the session `token`: every window that holds it
-    /// is told to mark it read, and the rows say so at once.
-    pub fn sessions_held_read(&self, token: &str) -> Result<(), String> {
+    /// Another device read the session `token` as far as its turn at
+    /// `turn`, in milliseconds: every window that holds it is told to mark
+    /// it read unless it had a turn since, and the rows say so at once.
+    pub fn sessions_held_read(&self, token: &str, turn: Option<u64>) -> Result<(), String> {
         if !self.sessions_held().iter().any(|row| row.token == token) {
             return Err(format!("no session held here has the token {token}"));
         }
-        self.sessions_held.mark_read(token);
+        self.sessions_held.mark_read(token, turn);
         self.sink.emit(
             crate::sessions_held::SESSIONS_HELD_READ,
-            serde_json::json!({ "token": token }),
+            serde_json::json!({ "token": token, "turn": turn }),
         );
         self.tell_sessions_held();
         Ok(())
@@ -9727,7 +9728,7 @@ pub(crate) mod tests {
         let rows = core.sessions_held();
         assert_eq!(rows[0].waits, Some(crate::sessions_held::Waits::Question));
         assert!(rows[0].running, "a session asking is mid-turn");
-        core.sessions_held_read("t-held").unwrap();
+        core.sessions_held_read("t-held", None).unwrap();
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }
 

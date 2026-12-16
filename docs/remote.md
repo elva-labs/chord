@@ -199,10 +199,13 @@ A session that no longer runs is started again from its conversation with
 account, folder, model and mode. It starts only a session the machine holds
 that has a conversation and no run, never a new one.
 
-Read marks are shared. A device that read a session marks it read with
-`sessions_held_read` and its token, and every window that holds the session
-marks it read, as if it had been looked at. A session read in a window is
-told as read with the window's next report. A machine that does not know
+Read marks are shared, between desktops as well as with a phone. A device
+that read a session marks it read with `sessions_held_read`, its token, and
+when the last turn it saw was. Every window that holds the session marks it
+read, as if it had been looked at, unless the session had a turn after that
+one, which stays unread. A session read in a window is told as read with the
+window's next report, and a window that reads a session of a project on
+another machine sends that machine the mark the same way. A machine that does not know
 `sessions_held` runs a build from before it, and a phone shows it as needing
 an update.
 

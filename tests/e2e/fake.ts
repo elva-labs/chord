@@ -4051,6 +4051,12 @@ export async function installFakeCore(
           const w = window as unknown as { __sessionsHere?: unknown[][] };
           (w.__sessionsHere ??= []).push(rows);
         },
+        // The read marks sent to the machine a session runs on are kept in
+        // `__readMarksSent`.
+        sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
+          const w = window as unknown as { __readMarksSent?: unknown[] };
+          (w.__readMarksSent ??= []).push({ project, token, turn });
+        },
         // Another device's read mark is heard through `__sessionsHeldRead`.
         onSessionsHeldRead: async (handler: (event: { token: string; host?: string }) => void) => {
           (window as unknown as Record<string, unknown>).__sessionsHeldRead = handler;

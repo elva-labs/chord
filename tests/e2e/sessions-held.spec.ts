@@ -59,3 +59,34 @@ test("a session another device read is marked read here, and the window says so"
   await expect(first).toBeVisible();
   await expect.poll(async () => (await lastTold(page)).some((row) => row.unread)).toBe(false);
 });
+
+test("a session of another machine read here is marked read on that machine", async ({ page }) => {
+  const project = "chord://lab/home/ada/dev/demo";
+  await installFakeCore(page, { open: [project], settings: { integrated: ["claude-code"] } });
+  await page.goto("/");
+  await page.waitForFunction(() => (window as unknown as { __started?: unknown }).__started !== undefined);
+  // Another computer starts a session in the project, and the window shows it unread.
+  await page.evaluate((project) => {
+    const fake = window as unknown as {
+      __integrated: { start(options: Record<string, unknown>): { id: string; sessionId: string | null } };
+      __started: (entry: unknown) => void;
+    };
+    const started = fake.__integrated.start({ agent: "claude-code", project, token: "tok-lab" });
+    fake.__started({
+      id: started.id,
+      kind: "integrated",
+      startedBy: { client: "c-studio", label: "studio" },
+      sessionId: started.sessionId,
+      about: { kind: "integrated", project, agent: "claude-code", token: "tok-lab", id: started.sessionId },
+    });
+  }, project);
+  const row = page.getByTestId("session-row");
+  await expect(row.locator(".dot")).toHaveClass(/unread/);
+  const sent = () =>
+    page.evaluate(() => (window as unknown as { __readMarksSent?: { project: string; token: string }[] }).__readMarksSent ?? []);
+  expect(await sent()).toEqual([]);
+
+  await row.click();
+  await expect(row.locator(".dot")).not.toHaveClass(/unread/);
+  await expect.poll(async () => (await sent()).map(({ project, token }) => [project, token])).toEqual([[project, "tok-lab"]]);
+});

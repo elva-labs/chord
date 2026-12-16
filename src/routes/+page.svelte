@@ -156,7 +156,7 @@
   import { attention, badge, followFocus, tabFocused, windowFocused } from "$lib/attention.svelte";
   import { askForSession, followLimits, lookAtWork } from "$lib/limitsPoll";
   import { followSessionsHere } from "$lib/elsewhere.svelte";
-  import { followReadMarks, heldRowOf } from "$lib/sessionsHeld.svelte";
+  import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
   import { followContinuing } from "$lib/continuing.svelte";
   import { primeChime } from "$lib/chime";
   import { announce, clicked, seen } from "$lib/notify.svelte";
@@ -456,9 +456,11 @@
     offs.push(followFocus());
     offs.push(followLimits());
     offs.push(followSessionsHere(heldRowOf));
-    // Another device that read a session here marks it read here too.
+    // Another device that read a session here marks it read here too, and
+    // a session of another machine read here is marked read there.
     const reads = followReadMarks();
     offs.push(() => void reads.then((stop) => stop()));
+    offs.push(shareReadMarks());
     offs.push(followContinuing());
     offs.push(primeChime());
     onWaiting(announce);
