@@ -2181,14 +2181,13 @@ impl Core {
         // can reach it.
         // Where the agent's own configuration already points at the server,
         // an agent that passes its servers only the variables it is told to
-        // is told the server again, with the session's token to pass on.
-        // Nothing else needs to know where the server is.
-        let found = match self.home.as_deref() {
-            Some(home) if instructions.is_some() || adapter.names_server_vars() => Some(
-                hook::tool_server(&self.registry, home, project, agent, config_dir, vars),
-            ),
-            _ => None,
-        };
+        // is told the server again, with the session's token to pass on, and
+        // an agent given its own tools of the server by name gives them only
+        // where the server of that name is the workbench's.
+        let found = self
+            .home
+            .as_deref()
+            .map(|home| hook::tool_server(&self.registry, home, project, agent, config_dir, vars));
         let server = match (instructions, &found) {
             (None, _) => None,
             (Some(_), Some(hook::ToolServer::Configured)) => None,

@@ -255,7 +255,7 @@ impl Protocol for ClaudeStream {
         } else {
             command.args(["--session-id", session]);
         }
-        command.args(crate::adapter::claude_unasked());
+        command.args(crate::adapter::claude_unasked(launch.tool_server.is_some()));
         let mut files = Vec::new();
         // A session that follows a workflow is started as a terminal one
         // is: its own ways to hand work out taken away, a list another flag
