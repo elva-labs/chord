@@ -149,7 +149,8 @@ pub fn here(rows: &[HeldRow]) -> Vec<HeldRow> {
 /// neither is left out, as no device could follow it, and so is a kept
 /// conversation whose harness is not in `found`, as none could start it
 /// again. A token kept with more than one conversation is listed with its
-/// newest.
+/// newest. A kept conversation starts again reading only as the store says
+/// it ran, and reading only where the store does not say.
 pub fn headless(
     runs: Vec<RunHere>,
     store: &SessionData,
@@ -227,7 +228,7 @@ pub fn headless(
                 waits: None,
                 effort: None,
                 profile: None,
-                reads_only: None,
+                reads_only: Some(store.reads_only.get(id).copied().unwrap_or(true)),
             });
         }
     }
@@ -237,6 +238,16 @@ pub fn headless(
             .then_with(|| a.token.cmp(&b.token))
     });
     rows
+}
+
+/// Whether each integrated run reads only, by its conversation, where the
+/// store does not keep it so already.
+pub fn reads_only_unkept(runs: &[RunHere], store: &SessionData) -> Vec<(String, bool)> {
+    runs.iter()
+        .filter(|run| !run.terminal)
+        .filter_map(|run| Some((run.conversation.clone()?, run.reads_only?)))
+        .filter(|(id, on)| store.reads_only.get(id) != Some(on))
+        .collect()
 }
 
 /// What changed among the sessions held since other devices were last
@@ -579,6 +590,11 @@ mod tests {
         assert_eq!(ended.harness, "claude");
         assert_eq!(ended.harness_account.as_deref(), Some("Work"));
         assert_eq!(ended.last_turn, Some(9_000));
+        assert_eq!(ended.reads_only, Some(true), "not kept, so reading only");
+        data.reads_only.insert("conv-2".into(), false);
+        let again = headless(Vec::new(), &data, &found);
+        let ended = again.iter().find(|row| row.token == "tok-2").unwrap();
+        assert_eq!(ended.reads_only, Some(false));
         let running = rows.iter().find(|row| row.token == "tok-1").unwrap();
         assert_eq!(running.run.as_deref(), Some("int-1"));
 
@@ -613,6 +629,29 @@ mod tests {
         let rows = headless(Vec::new(), &data, &found);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].conversation.as_deref(), Some("conv-2"));
+    }
+
+    #[test]
+    fn a_run_whose_reading_only_the_store_does_not_keep_is_kept() {
+        let run = |id: &str, conversation: &str, reads_only, terminal| RunHere {
+            id: id.into(),
+            conversation: Some(conversation.into()),
+            reads_only,
+            terminal,
+            ..Default::default()
+        };
+        let mut data = store();
+        data.reads_only.insert("conv-1".into(), true);
+        let runs = vec![
+            run("int-1", "conv-1", Some(true), false),
+            run("int-2", "conv-2", Some(false), false),
+            run("int-3", "conv-3", None, false),
+            run("pty-1", "conv-4", Some(true), true),
+        ];
+        assert_eq!(
+            reads_only_unkept(&runs, &data),
+            vec![("conv-2".to_string(), false)]
+        );
     }
 
     /// What `kept` sends of the rows the window told, if anything.

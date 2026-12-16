@@ -202,7 +202,9 @@ since.
 A session that no longer runs is started again from its conversation with
 `sessions_held_resume` and its token, as its row says it: the same harness,
 account, folder, model, mode, effort and Codex profile, reading only if it
-did. It starts only a session the machine holds that has a conversation and
+did. A session that ended on a machine with no window keeps no effort or
+profile, so it starts at its harness's own, and it reads only unless the
+machine kept that it ran writing. It starts only a session the machine holds that has a conversation and
 no run, never a new one, and never one that runs or is being started there
 whatever its row last said, or one that went on on another machine.
 

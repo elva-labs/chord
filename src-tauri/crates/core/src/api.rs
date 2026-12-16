@@ -4680,6 +4680,10 @@ impl Core {
             let found = self.stored_conversations(&store);
             (store, found)
         });
+        for (id, on) in crate::sessions_held::reads_only_unkept(&runs, &store) {
+            let _ = self
+                .session_store_update(&crate::session_store::Change::ReadsOnly { id, on }, None);
+        }
         crate::sessions_held::headless(runs, &store, &found)
     }
 
@@ -9872,6 +9876,28 @@ pub(crate) mod tests {
         assert_eq!(rows[0].harness, "reforking");
         assert_eq!(rows[0].harness_account.as_deref(), Some("Work"));
         assert_eq!(rows[0].run, None);
+        assert_eq!(rows[0].reads_only, Some(true), "not kept, so reading only");
+
+        std::fs::create_dir_all(&project).unwrap();
+        let started = core.sessions_held_resume("t-work").unwrap();
+        assert!(core.run(&started.id).unwrap().reads_only);
+        core.sessions_held();
+        let kept = || core.session_store_get().unwrap().data.reads_only;
+        assert_eq!(kept().get("c-work"), Some(&true), "kept as it ran");
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+
+        core.session_store_update(
+            &crate::session_store::Change::ReadsOnly {
+                id: "c-work".into(),
+                on: false,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(core.sessions_held()[0].reads_only, Some(false));
+        let started = core.sessions_held_resume("t-work").unwrap();
+        assert!(!core.run(&started.id).unwrap().reads_only);
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }
 
     /// A held session that no longer runs starts again from its
