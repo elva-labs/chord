@@ -115,6 +115,31 @@ impl Phone {
     fn poll(&self, joining: &mut Joining) -> Result<PhoneStatus, Error> {
         joining.poll(&self.api, &self.store)
     }
+
+    /// A client signed in as the paired phone's device, as chunk 5's
+    /// ticket will make one.
+    fn signed_in(&self, desk: &Desk, paired: &Paired) -> Api {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let claims = serde_json::json!({"sub": id(1), "did": paired.device});
+        let access = format!(
+            "e30.{}.sig",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+        );
+        self.store
+            .update(&id(1), |record| {
+                record.set_tokens(crate::account_store::Tokens::new(
+                    zeroize::Zeroizing::new(access),
+                    crate::account_signin::now() + 3600,
+                    zeroize::Zeroizing::new("refresh".into()),
+                ));
+                Ok(())
+            })
+            .unwrap();
+        let client =
+            crate::account_signin::Client::new(BASE, desk.world.fake.clone(), self.store.clone())
+                .unwrap();
+        Api::of_sign_in(std::sync::Arc::new(client), desk.world.fake.clone()).unwrap()
+    }
 }
 
 fn link_of(pairing: &DesktopPairing) -> String {
@@ -861,11 +886,47 @@ fn add_ends_the_pairing_when_the_desktops_key_changed_since_the_reveal() {
 }
 
 #[test]
+fn a_paired_phone_opens_the_epoch_keys_at_its_first_read_of_the_keys() {
+    use crate::account_keys::{self, Keys};
+
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let paired = paired(phone.poll(&mut joining).unwrap());
+    assert!(phone.store.load().unwrap().unwrap().epoch_keys().is_none());
+
+    let api = phone.signed_in(&desk, &paired);
+    assert_eq!(
+        account_keys::ask(&api, &phone.store, &id(1)).unwrap(),
+        Keys::Held
+    );
+    let kept = phone.restarted().load().unwrap().unwrap();
+    let desktop = desk.world.record();
+    assert_eq!(kept.trusted(), desktop.trusted());
+    let epochs = kept.epoch_keys().unwrap();
+    assert_eq!(epochs.latest().epoch(), 1);
+    let device = desk.server.state().devices[&paired.device].clone();
+    assert_eq!(
+        open_label(epochs, &id(1), &paired.device, &device.label.0).unwrap(),
+        "Pixel 9"
+    );
+    // A second read changes nothing.
+    let revision = kept.revision();
+    assert_eq!(
+        account_keys::ask(&api, &phone.store, &id(1)).unwrap(),
+        Keys::Held
+    );
+    assert_eq!(
+        phone.restarted().load().unwrap().unwrap().revision(),
+        revision
+    );
+}
+
+#[test]
 fn a_phone_paired_before_a_new_account_key_follows_to_it() {
     use crate::account_keys::{self, new_key, Keys};
-    use crate::account_signin::Client;
-    use crate::account_store::Tokens;
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
     let desk = Desk::new();
     let phone = Phone::new(&desk);
@@ -880,25 +941,7 @@ fn a_phone_paired_before_a_new_account_key_follows_to_it() {
     let desktop = desk.world.record();
     assert_eq!(desktop.trusted().unwrap().epoch, 2);
 
-    // The phone signs in as its own device, as chunk 5's ticket will.
-    let claims = serde_json::json!({"sub": id(1), "did": paired.device});
-    let access = format!(
-        "e30.{}.sig",
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
-    );
-    phone
-        .store
-        .update(&id(1), |record| {
-            record.set_tokens(Tokens::new(
-                zeroize::Zeroizing::new(access),
-                crate::account_signin::now() + 3600,
-                zeroize::Zeroizing::new("refresh".into()),
-            ));
-            Ok(())
-        })
-        .unwrap();
-    let client = Client::new(BASE, desk.world.fake.clone(), phone.store.clone()).unwrap();
-    let api = Api::of_sign_in(std::sync::Arc::new(client), desk.world.fake.clone()).unwrap();
+    let api = phone.signed_in(&desk, &paired);
     assert_eq!(
         account_keys::ask(&api, &phone.store, &id(1)).unwrap(),
         Keys::Held
