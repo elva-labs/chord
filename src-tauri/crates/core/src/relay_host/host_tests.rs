@@ -533,3 +533,49 @@ fn news_of_the_machine_goes_to_every_session_at_once() {
         vec![Incoming::Line(line.to_string())]
     );
 }
+
+#[test]
+fn the_head_of_a_device_only_an_unverified_removal_names_is_read_and_no_more() {
+    let mut world = world();
+    let list = listed(&[&world.host_machine, &world.client]);
+    let here = Here {
+        flags: here_flags::ANSWER,
+        frames_oldest: 1,
+        frames_newest: 1,
+        protocol: RANGE,
+        chord_version: "1.0.0".into(),
+        time: UNIX,
+        removals: RemovalHead {
+            seq: 3,
+            hash: chord_account_wire::Fixed::from([0u8; 32]),
+        },
+    };
+    let body = sign_here(&world.client.keys, &account(), &world.client.id, 9, &here);
+    let frame = FrameHeader {
+        kind: FrameKind::Here,
+        session: NO_SESSION,
+        counter: 9,
+    }
+    .frame(&body)
+    .unwrap();
+    let topic = Topic::All {
+        account: account(),
+        from: world.client.id,
+    };
+    // One forged under a key the host does not know, then one that verifies.
+    for (key, read) in [(ask(9), true), (ask(1), false)] {
+        let mut log = RemovalLog::default();
+        let statement = removal(&machine(0x02, &key), &world.client.id);
+        let taken = log.take(&account(), &[world.ask.public()], &[statement]);
+        assert_eq!(taken.added, 1);
+        let peers = peers(&world.ask, &list, log);
+        world.host.set_peers(peers, false, world.t0);
+        let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+        let expected = Out::ReadRemovals {
+            from: world.client.id,
+            head: here.removals,
+        };
+        assert_eq!(out.contains(&expected), read);
+        assert!(published(&out).is_empty(), "it is not answered");
+    }
+}

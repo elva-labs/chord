@@ -4,7 +4,9 @@
 //!
 //! [`plan`] reads the device list and works out which machines keep the
 //! key: every one whose certificate verifies against the ASPK this machine
-//! trusts and that this machine has not removed. It names each machine by
+//! trusts and that neither this machine nor a signed removal it holds
+//! removed. No new key is made while the server withholds a removal (see
+//! [`held_removals`]). It names each machine by
 //! its label and the time in its certificate, which the server cannot
 //! change, for the user to confirm. [`make`] takes out the machines the
 //! user took out, generates the key, the epoch key one higher and the
@@ -26,6 +28,11 @@
 //!   is sent again. Refused, as on `409 devices_changed`, and with the keys
 //!   still the old ones when read after, it never applies, and the pending
 //!   rotation is dropped; [`make`] then goes on with the plan confirmed.
+//! - A removal names a machine the request seals the key to or certifies:
+//!   the request is not sent again. The account's keys are read, and while
+//!   they are still the ones it replaces the pending rotation is dropped.
+//!   The removal moved the devices version, so a copy of the request still
+//!   on its way is refused.
 //! - The account holds other keys at the new epoch or past it: another
 //!   machine made a new key first, and the pending rotation is dropped.
 //!
@@ -55,7 +62,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use super::Error;
+use super::{held_removals, not_held, Error};
 use crate::account_api::{self as api, Api};
 use crate::account_crypto::envelope::{open_label, seal_label};
 use crate::account_crypto::keyring::{self, EpochKeys};
@@ -91,6 +98,8 @@ pub struct PlanMachine {
     pub current: bool,
     /// Why it gets no key, none when it keeps it.
     pub left_out: Option<LeftOut>,
+    /// Whether it is left out for a removal this machine cannot verify.
+    pub unverified: bool,
 }
 
 impl std::fmt::Debug for PlanMachine {
@@ -100,21 +109,15 @@ impl std::fmt::Debug for PlanMachine {
             .field("added", &self.added)
             .field("current", &self.current)
             .field("left_out", &self.left_out)
+            .field("unverified", &self.unverified)
             .finish_non_exhaustive()
     }
 }
 
-/// The machine is not registered with the keys it holds, so it cannot
-/// make a new key.
-fn not_held() -> Error {
-    Error::Api(api::Error::Invalid(
-        "this machine does not hold the account's keys",
-    ))
-}
-
 /// Steps 1 to 4 of a new key: the device list read, each certificate
-/// verified, the machines this one removed left out. This machine must be
-/// among those kept.
+/// verified, the machines this one removed and those a signed removal names
+/// left out. This machine must be among those kept, and is told
+/// [`Error::Removed`] when a removal names it.
 pub fn plan(client: &Client) -> Result<Plan, Error> {
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
@@ -124,25 +127,34 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
         return Err(not_held());
     }
     let list = api.devices()?;
-    let plan = rotation::plan(&trusted.aspk, &account, &list, record.removed());
+    let removed = held_removals::removed(&api, client.store(), &account, &list)?;
+    if removed.devices.contains(&this) {
+        return Err(Error::Removed);
+    }
+    let plan = rotation::plan(&trusted.aspk, &account, &list, &removed.devices);
     if !plan.keep().iter().any(|cert| cert.device_id == this) {
         return Err(not_held());
     }
     let machines = list
         .devices
         .iter()
-        .map(|device| PlanMachine {
-            id: device.id,
-            label: open_label(keys, &account, &device.id, device.label.as_slice())
-                .ok()
-                .map(Zeroizing::new),
-            added: device.certificate.created,
-            current: device.id == this,
-            left_out: plan
+        .map(|device| {
+            let left_out = plan
                 .left_out()
                 .iter()
                 .find(|(id, _)| *id == device.id)
-                .map(|(_, why)| *why),
+                .map(|(_, why)| *why);
+            PlanMachine {
+                id: device.id,
+                label: open_label(keys, &account, &device.id, device.label.as_slice())
+                    .ok()
+                    .map(Zeroizing::new),
+                added: device.certificate.created,
+                current: device.id == this,
+                left_out,
+                unverified: left_out == Some(LeftOut::Removed)
+                    && removed.unverified.contains(&device.id),
+            }
         })
         .collect();
     Ok(Plan {
@@ -162,6 +174,9 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
 /// answer, and if not, the answer is [`Error::MadeBefore`], for the plan
 /// to be made again. When the account never took it, it is dropped and
 /// the plan is used.
+///
+/// The removals are read again before the key is made, and a machine of the
+/// plan that one names by now is [`api::Error::DevicesChanged`].
 pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(), Error> {
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
@@ -201,6 +216,17 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
         || record.device() != Some(&this)
     {
         return Err(not_held());
+    }
+    let removed = held_removals::removed(&api, client.store(), &account, &api.devices()?)?.devices;
+    if removed.contains(&this) {
+        return Err(Error::Removed);
+    }
+    if confirmed
+        .keep()
+        .iter()
+        .any(|cert| removed.contains(&cert.device_id))
+    {
+        return Err(api::Error::DevicesChanged.into());
     }
     let key = record.key().ok_or_else(not_held)?;
     let trusted = record.trusted().ok_or_else(not_held)?.clone();
@@ -421,29 +447,77 @@ fn kept_pending(error: &api::Error) -> bool {
     )
 }
 
-/// Sends the pending rotation again, as kept, and settles it.
+/// Sends the pending rotation again, as kept, and settles it. It stays
+/// pending, unsent, while the server withholds a removal and once a removal
+/// names this machine. When one names another machine the request seals the
+/// key to or certifies, it is not sent but settled, as [`settle_unsent`]
+/// says.
 pub(super) fn send_pending(
     api: &Api,
     store: &AccountStore,
     account: &Id,
 ) -> Result<Settled, Error> {
-    let request = {
+    let (body, this) = {
         let record = store
             .account(account)?
             .ok_or(store::Error::UnknownAccount)?;
         let Some(pending) = record.pending_rotation() else {
             return Ok(Settled::None);
         };
-        serde_json::from_slice::<RotateKeys>(&pending.request)
+        (pending.request.clone(), record.device().copied())
     };
-    let Ok(request) = request else {
+    let Ok(request) = serde_json::from_slice::<RotateKeys>(&body) else {
         store.update_waiting(account, |record| {
             record.take_pending_rotation();
             Ok::<_, Error>(Change::Save(()))
         })?;
         return Ok(Settled::Dropped);
     };
+    let removed = held_removals::removed(api, store, account, &api.devices()?)?.devices;
+    if this.is_some_and(|this| removed.contains(&this)) {
+        return Err(Error::Removed);
+    }
+    let certified = request.certificates.iter().map(|cert| &cert.device_id);
+    let sealed = request.sealed.iter().map(|sealed| &sealed.device_id);
+    if certified
+        .chain(sealed)
+        .any(|device| removed.contains(device))
+    {
+        return settle_unsent(api, store, account, &request, &body);
+    }
     send(api, store, account, &request)
+}
+
+/// Settles the pending rotation of `request`, kept as `body`, which is not
+/// to be sent again since a removal names a machine it gives the key to. The
+/// account may have taken it when it was sent before, and then it is the
+/// account's key; while the account still holds the keys it replaces, it is
+/// dropped.
+fn settle_unsent(
+    api: &Api,
+    store: &AccountStore,
+    account: &Id,
+    request: &RotateKeys,
+    body: &[u8],
+) -> Result<Settled, Error> {
+    match settle(store, account, &api.account_keys(None)?)? {
+        Settled::Waiting => {
+            let (settled, _) = store.update_waiting(account, |record| {
+                let same = record
+                    .pending_rotation()
+                    .is_some_and(|pending| pending.request == body);
+                if !same {
+                    return Ok::<_, Error>(Change::Leave(Settled::Waiting));
+                }
+                record.take_pending_rotation();
+                Ok(Change::Save(Settled::Dropped))
+            })?;
+            Ok(settled)
+        }
+        Settled::None if holds(store, account, request)? => Ok(Settled::Made),
+        Settled::None => Ok(Settled::Dropped),
+        settled => Ok(settled),
+    }
 }
 
 /// [`send_pending`] for [`make`]: a refusal that dropped the pending

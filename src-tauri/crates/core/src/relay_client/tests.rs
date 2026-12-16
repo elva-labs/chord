@@ -677,6 +677,47 @@ mod through_the_broker {
     }
 
     #[test]
+    fn the_head_of_a_host_only_a_forged_removal_names_is_waited_for() {
+        use crate::account_crypto::removals::RemovalLog;
+        use crate::relay_host::{load_removals, save_removals, KeptRemovals};
+
+        let mut world = world_with(RelayState::On, |host, _| {
+            vec![removal(&machine(0x02, &ask(9)), &host.id)]
+        });
+        until("the client is connected", || {
+            world.client.standing() == Standing::Connected
+        });
+        // The host holds a removal the server leaves out, and says so when
+        // it connects again.
+        if let Some(handle) = world.handle.take() {
+            handle.stop();
+        }
+        let aspk = ask(1).public();
+        let mut log = RemovalLog::default();
+        let statement = removal(&world.host, &id(0x77));
+        log.take(&account(), std::slice::from_ref(&aspk), &[statement]);
+        let head = log.head();
+        let kept = KeptRemovals {
+            log,
+            device: world.host.id,
+            aspks: vec![aspk],
+            wanted: Default::default(),
+        };
+        let scratch = &world._scratch;
+        let path = crate::relay_host::removals_path(scratch.path());
+        save_removals(&path, &account(), &kept).unwrap();
+        let handle = start_host(&world.host, world.port, &world.devices, scratch);
+
+        let path = super::removals_path(scratch.path());
+        until("the client waits for the host's head", || {
+            load_removals(&path, &account())
+                .is_some_and(|kept| kept.wanted.get(&world.host.id) == Some(&head))
+        });
+        assert!(!world.client.heard().contains_key(&world.host.id));
+        world.handle = Some(handle);
+    }
+
+    #[test]
     fn waking_connects_again_at_once_and_the_session_goes_on() {
         let world = world(RelayState::On);
         world.heard_host();

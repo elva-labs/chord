@@ -685,6 +685,7 @@ test.describe("the account key on the Chord account page", () => {
     { id: "air", label: "MacBook Air", added: 1762905600, current: false, leftOut: null },
     { id: "old", label: "Old MacBook Pro", added: 1700000000, current: false, leftOut: "removed" },
     { id: "odd", label: null, added: 1700000000, current: false, leftOut: "certificate" },
+    { id: "past", label: "Work laptop", added: 1700000000, current: false, leftOut: "removedUnverified" },
   ];
 
   async function onPage(page: Page) {
@@ -862,10 +863,11 @@ test.describe("the account key on the Chord account page", () => {
     await expect(going.nth(0)).toHaveAttribute("data-current", "true");
     await expect(going.nth(0).getByTestId("new-key-take-out")).toHaveCount(0);
     const left = page.getByTestId("new-key-left-out");
-    await expect(left).toHaveCount(2);
-    await expect(left.nth(0)).toContainText('Removed with "Remove"');
+    await expect(left).toHaveCount(3);
+    await expect(left.nth(0)).toContainText("Removed from your account");
     await expect(left.nth(1)).toContainText("Unnamed machine");
     await expect(left.nth(1)).toContainText("Its certificate does not verify");
+    await expect(left.nth(2)).toContainText("This machine can't verify the removal");
     await expect(page.getByTestId("new-key-confirm")).toHaveText("Make the key for 3 machines");
     await plan.scrollIntoViewIfNeeded();
     await shoot(page, plan, "new-key-plan");

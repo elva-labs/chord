@@ -4,9 +4,13 @@ use crate::account_api::fake::server::Server;
 use crate::account_api::fake::{Fake, BASE};
 use crate::account_crypto::device::{certify, verify_certificate, DeviceKeys};
 use crate::account_crypto::key::AccountKey;
-use crate::account_crypto::wire::{Device, Platform};
+use crate::account_crypto::removals::{sign_removal, statement_hash, RemovalLog};
+use crate::account_crypto::wire::{
+    Device, DeviceCertificate, Platform, RemovalHead, RemovalStatement,
+};
 use crate::account_keys::{ask, Keys};
 use crate::account_store::keychain::MemoryKeychain;
+use crate::relay_client::{host_removals_path, removals_path, save_removals, KeptRemovals};
 use crate::scratch::Scratch;
 
 fn account() -> Id {
@@ -105,6 +109,14 @@ impl Machine {
     fn api(&self, fake: &Fake) -> Api {
         Api::of_sign_in(std::sync::Arc::new(self.client.clone()), fake.clone()).unwrap()
     }
+}
+
+/// Runs `during` while no rotation reaches the server.
+fn lost(server: &Server, during: impl FnOnce()) {
+    let path = "account/keys/rotate".to_string();
+    server.state().unreachable.insert(path.clone());
+    during();
+    server.state().unreachable.remove(&path);
 }
 
 fn names(plan: &Plan) -> Vec<(String, Option<LeftOut>)> {
@@ -353,9 +365,10 @@ fn a_new_key_never_sent_is_sent_again_on_the_next_read() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
     let plan = plan(&here.client).unwrap();
-    // The rotation is the next request, and it never arrives.
-    fake.fail();
-    assert!(make(&here.client, &plan, &[], 2_000).is_err());
+    // The rotation never arrives.
+    lost(&server, || {
+        assert!(make(&here.client, &plan, &[], 2_000).is_err());
+    });
     assert_eq!(server.state().keys.as_ref().unwrap().keyring.latest, 1);
     assert!(here.record().pending_rotation().is_some());
 
@@ -373,8 +386,9 @@ fn a_pending_new_key_another_machine_beat_is_dropped() {
     let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
     let ours = plan(&here.client).unwrap();
     let theirs = plan(&mini.client).unwrap();
-    fake.fail();
-    assert!(make(&here.client, &ours, &[], 2_000).is_err());
+    lost(&server, || {
+        assert!(make(&here.client, &ours, &[], 2_000).is_err());
+    });
     make(&mini.client, &theirs, &[], 2_100).unwrap();
 
     // The pending key is sent again, refused, and dropped; the key the
@@ -446,8 +460,9 @@ fn a_pending_new_key_the_account_never_took_is_dropped_for_the_plan_confirmed() 
     let _air = Machine::holder(4, "Air", &fake, &server, &keyed);
     let plan = plan(&here.client).unwrap();
     // The rotation leaving Air out never arrives, and a machine joins.
-    fake.fail();
-    assert!(make(&here.client, &plan, &[id(4)], 2_000).is_err());
+    lost(&server, || {
+        assert!(make(&here.client, &plan, &[id(4)], 2_000).is_err());
+    });
     assert!(here.record().pending_rotation().is_some());
     let _book = Machine::holder(5, "Book", &fake, &server, &keyed);
     server.state().devices_version += 1;
@@ -652,4 +667,295 @@ fn a_new_key_from_an_epoch_the_account_left_is_refused_as_changed() {
         Err(Error::Api(api::Error::DevicesChanged))
     );
     assert_eq!(here.record().trusted().unwrap().epoch, 1);
+}
+
+/// `by` removes `removed` after `head`, as the API answers it.
+fn removal(
+    by: &Machine,
+    certificate: &DeviceCertificate,
+    removed: Id,
+    head: &RemovalHead,
+) -> RemovalStatement {
+    let record = by.record();
+    let keys = record.device_keys().unwrap();
+    let by = certificate.device_id;
+    let mut statement = sign_removal(keys, &account(), head, &removed, &by, 1_000);
+    statement.by_certificate = Some(certificate.clone());
+    statement
+}
+
+fn head_of(statement: &RemovalStatement) -> RemovalHead {
+    statement.head(statement_hash(&account(), statement))
+}
+
+fn certificate(server: &Server, n: u8) -> DeviceCertificate {
+    server.state().devices[&id(n)].certificate.clone()
+}
+
+/// Keeps `log` and `wanted` at `path`, as the relay's client or a host does
+/// for the machine registered as device `n`.
+fn keep(
+    path: &std::path::Path,
+    machine: &Machine,
+    n: u8,
+    log: &[RemovalStatement],
+    wanted: &[(Id, RemovalHead)],
+) {
+    let aspk = machine.record().trusted().unwrap().aspk.clone();
+    let mut held = RemovalLog::default();
+    let taken = held.take(&account(), std::slice::from_ref(&aspk), log);
+    assert_eq!(taken.added, log.len());
+    let kept = KeptRemovals {
+        log: held,
+        device: id(n),
+        aspks: vec![aspk],
+        wanted: wanted.iter().copied().collect(),
+    };
+    save_removals(path, &account(), &kept).unwrap();
+}
+
+#[test]
+fn a_device_with_a_signed_removal_made_elsewhere_is_left_out() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    Machine::holder(4, "Air", &fake, &server, &keyed);
+    Machine::holder(5, "Old", &fake, &server, &keyed);
+    // A device certified under a key this machine never knew made the first.
+    let other = AccountKey::generate().derive(&account());
+    let record = mini.record();
+    let keys = record.device_keys().unwrap();
+    let unknown = certify(
+        &other.ask,
+        &account(),
+        &id(3),
+        &keys.dsk_public(),
+        &keys.dxk_public(),
+        1,
+    );
+    let first = removal(&mini, &unknown, id(5), &RemovalHead::EMPTY);
+    let second = removal(&mini, &certificate(&server, 3), id(4), &head_of(&first));
+    server.state().removals = vec![first, second];
+
+    // The server goes on listing both.
+    let plan = plan(&here.client).unwrap();
+    assert_eq!(
+        names(&plan),
+        vec![
+            ("Studio".into(), None),
+            ("Mini".into(), None),
+            ("Air".into(), Some(LeftOut::Removed)),
+            ("Old".into(), Some(LeftOut::Removed)),
+        ]
+    );
+    let unverified: Vec<bool> = plan.machines.iter().map(|m| m.unverified).collect();
+    assert_eq!(unverified, [false, false, false, true]);
+    make(&here.client, &plan, &[], 2_000).unwrap();
+    let state = server.state();
+    assert!(state.sealed.contains_key(&id(3)));
+    assert!(!state.sealed.contains_key(&id(4)) && !state.sealed.contains_key(&id(5)));
+    drop(state);
+    assert!(here.record().removed().contains(&id(4)));
+}
+
+#[test]
+fn a_removal_kept_on_this_machine_is_held_though_the_server_leaves_it_out() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    Machine::holder(4, "Air", &fake, &server, &keyed);
+    let statement = removal(&mini, &certificate(&server, 3), id(4), &RemovalHead::EMPTY);
+    for path in [
+        removals_path(here.store.folder()),
+        host_removals_path(here.store.folder()),
+    ] {
+        keep(&path, &here, 2, std::slice::from_ref(&statement), &[]);
+        let plan = plan_again(&here);
+        assert_eq!(plan.machines[2].left_out, Some(LeftOut::Removed));
+        // Kept for the device this machine was before it signed in again.
+        keep(&path, &here, 9, std::slice::from_ref(&statement), &[]);
+        assert_eq!(plan_again(&here).machines[2].left_out, None);
+    }
+}
+
+#[test]
+fn a_removal_kept_before_a_new_key_stands_after_it() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    Machine::holder(4, "Air", &fake, &server, &keyed);
+    let statement = removal(&mini, &certificate(&server, 3), id(4), &RemovalHead::EMPTY);
+    let path = removals_path(here.store.folder());
+    keep(&path, &here, 2, std::slice::from_ref(&statement), &[]);
+    // Another machine, which the removal never reached, makes a new key.
+    let theirs = plan_again(&mini);
+    make(&mini.client, &theirs, &[], 2_000).unwrap();
+    assert_eq!(
+        ask(&here.api(&fake), &here.store, &account()),
+        Ok(Keys::Held)
+    );
+    assert_eq!(here.record().trusted().unwrap().epoch, 2);
+    let plan = plan_again(&here);
+    assert_eq!(plan.machines[2].left_out, Some(LeftOut::Removed));
+}
+
+#[test]
+fn no_new_key_is_made_while_a_removal_is_withheld() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    Machine::holder(4, "Air", &fake, &server, &keyed);
+    let statement = removal(&mini, &certificate(&server, 3), id(4), &RemovalHead::EMPTY);
+    let before = plan(&here.client).unwrap();
+
+    // Mini said it holds a removal the server does not give.
+    let path = host_removals_path(here.store.folder());
+    keep(&path, &here, 2, &[], &[(id(3), head_of(&statement))]);
+    assert_eq!(plan(&here.client).map(|_| ()), Err(Error::RemovalWithheld));
+    assert_eq!(
+        make(&here.client, &before, &[], 2_000),
+        Err(Error::RemovalWithheld)
+    );
+    assert!(here.record().pending_rotation().is_none());
+    assert_eq!(server.state().keys.as_ref().unwrap().keyring.latest, 1);
+
+    // Given, it names a machine of the plan, which is made again.
+    server.state().removals = vec![statement.clone()];
+    assert_eq!(
+        make(&here.client, &before, &[], 2_000),
+        Err(Error::Api(api::Error::DevicesChanged))
+    );
+    let after = plan_again(&here);
+    assert_eq!(after.machines[2].left_out, Some(LeftOut::Removed));
+    make(&here.client, &after, &[], 2_000).unwrap();
+
+    // A head counts only from a device that may still be opened.
+    keep(&path, &here, 2, &[], &[(id(4), head_of(&statement))]);
+    server.state().removals.clear();
+    plan(&here.client).unwrap();
+}
+
+#[test]
+fn a_pending_new_key_is_not_sent_again_while_a_removal_is_withheld() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    lost(&server, || {
+        assert!(make(&here.client, &plan, &[], 2_000).is_err());
+    });
+    let statement = removal(&mini, &certificate(&server, 3), id(4), &RemovalHead::EMPTY);
+    let path = removals_path(here.store.folder());
+    keep(&path, &here, 2, &[], &[(id(3), head_of(&statement))]);
+    let api = here.api(&fake);
+    assert_eq!(ask(&api, &here.store, &account()), Ok(Keys::Held));
+    assert_eq!(server.state().keys.as_ref().unwrap().keyring.latest, 1);
+    assert!(here.record().pending_rotation().is_some());
+
+    server.state().removals = vec![statement];
+    assert_eq!(ask(&api, &here.store, &account()), Ok(Keys::Held));
+    assert_new_key_taken(&here, &server, &keyed);
+}
+
+/// A removal of `removed` the server made up, by a device certified under a
+/// key the account never had.
+fn forged(removed: Id) -> RemovalStatement {
+    let keys = DeviceKeys::generate();
+    let other = AccountKey::generate().derive(&account());
+    let (dsk, dxk) = (keys.dsk_public(), keys.dxk_public());
+    let certificate = certify(&other.ask, &account(), &id(9), &dsk, &dxk, 1);
+    let head = RemovalHead::EMPTY;
+    let mut statement = sign_removal(&keys, &account(), &head, &removed, &id(9), 1_000);
+    statement.by_certificate = Some(certificate);
+    statement
+}
+
+#[test]
+fn a_pending_new_key_for_a_machine_removed_since_is_never_sent_again() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    Machine::holder(4, "Air", &fake, &server, &keyed);
+    let before = plan(&here.client).unwrap();
+    let pend = || {
+        lost(&server, || {
+            assert!(make(&here.client, &before, &[], 2_000).is_err());
+        });
+        assert!(here.record().pending_rotation().is_some());
+    };
+    let latest = || server.state().keys.as_ref().unwrap().keyring.latest;
+    let statement = removal(&mini, &certificate(&server, 3), id(4), &RemovalHead::EMPTY);
+
+    // The server goes on listing Air, at the devices version the request
+    // names, so that nothing but this machine keeps the key from Air.
+    pend();
+    server.state().removals = vec![statement.clone()];
+    let api = here.api(&fake);
+    assert_eq!(ask(&api, &here.store, &account()), Ok(Keys::Held));
+    assert!(here.record().pending_rotation().is_none());
+    assert_eq!(latest(), 1);
+
+    // Made again, the plan confirmed before the removal is asked for anew,
+    // and the one confirmed after it is made.
+    server.state().removals.clear();
+    pend();
+    server.state().removals = vec![statement];
+    let after = plan_again(&here);
+    assert_eq!(after.machines[2].left_out, Some(LeftOut::Removed));
+    make(&here.client, &after, &[], 3_000).unwrap();
+    assert_new_key_taken(&here, &server, &keyed);
+    let state = server.state();
+    assert!(state.sealed.contains_key(&id(3)) && !state.sealed.contains_key(&id(4)));
+    assert!(!state.devices.contains_key(&id(4)));
+}
+
+#[test]
+fn a_pending_new_key_the_account_took_before_a_removal_is_kept() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    Machine::holder(4, "Air", &fake, &server, &keyed);
+    let before = plan(&here.client).unwrap();
+    let statement = removal(&mini, &certificate(&server, 3), id(4), &RemovalHead::EMPTY);
+    server.state().lose.insert("account/keys/rotate".into());
+    assert!(make(&here.client, &before, &[], 2_000).is_err());
+    server.state().removals = vec![statement];
+
+    // It is the account's key now, and a next one leaves Air out.
+    assert_eq!(
+        make(&here.client, &before, &[id(4)], 3_000),
+        Err(Error::MadeBefore)
+    );
+    assert_new_key_taken(&here, &server, &keyed);
+    let after = plan_again(&here);
+    assert_eq!(after.machines[2].left_out, Some(LeftOut::Removed));
+    make(&here.client, &after, &[], 4_000).unwrap();
+    assert!(!server.state().devices.contains_key(&id(4)));
+}
+
+#[test]
+fn a_machine_a_removal_names_is_told_it_was_removed() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let before = plan(&here.client).unwrap();
+    let statement = removal(&mini, &certificate(&server, 3), id(2), &RemovalHead::EMPTY);
+    server.state().removals = vec![statement];
+    assert_eq!(plan(&here.client).map(|_| ()), Err(Error::Removed));
+    assert_eq!(make(&here.client, &before, &[], 2_000), Err(Error::Removed));
+    assert!(here.record().pending_rotation().is_none());
+}
+
+#[test]
+fn a_forged_removal_does_not_silence_the_head_its_device_holds() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    Machine::holder(4, "Air", &fake, &server, &keyed);
+    // Mini removed Air. The server withholds it and makes up one of Mini.
+    let statement = removal(&mini, &certificate(&server, 3), id(4), &RemovalHead::EMPTY);
+    let path = removals_path(here.store.folder());
+    keep(&path, &here, 2, &[], &[(id(3), head_of(&statement))]);
+    server.state().removals = vec![forged(id(3))];
+    assert_eq!(plan(&here.client).map(|_| ()), Err(Error::RemovalWithheld));
 }

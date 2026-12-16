@@ -216,13 +216,25 @@ by, a session's title, the end of watching, is asked of every open connection.
 
 A device of the account may open a machine when the device list shows it with
 a certificate under the account signing key the machine trusts and no removal
-the machine verified names it. The machine reads the account's signed removals
+the machine holds names it. The machine reads the account's signed removals
 itself, verifying each statement's chain and signatures, keeps what it
-verified in `~/.chord/remote/removals.json`, and refuses a removed device
+read in `~/.chord/remote/removals.json`, and refuses a removed device
 whatever the device list says, closing its sessions at once. When another
 device says it holds a removal the server does not give this machine, or a
 different one at the same place in the log, the machine accepts no session
-until the log it reads holds what that device holds.
+until the log it reads holds what that device holds, also after a restart.
+
+A machine that joined after the account rotated its signing key cannot verify
+the removals signed under the keys before it. Until it has read one it can
+verify, it checks only that such a statement continues the log, reads on past
+it, and refuses the device it names. After one it can verify it takes no
+statement it cannot, since a rotation certifies every device again. What a
+device named only by such a statement says it holds still counts.
+
+A server could make such a statement up. With it, it can keep a device from
+opening the machine, or leave the machine with a log that differs from the
+other devices', so that it accepts no session. It gains no access. Signing the
+machine out and in again reads the log from the start.
 
 When the account rotates its signing key, the machine follows the chain of
 rotation statements from the key it trusts to the new one, takes devices

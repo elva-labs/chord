@@ -39,7 +39,8 @@ pub use crate::relay::Carried;
 pub use account::{ClientAccount, HostAccount, Token, Unready};
 pub use hosts::{Hosted, Hosts, NoHost};
 pub use peers::{
-    carried, chain_between, load_removals, read_peers, save_removals, Identity, KeptRemovals, Peers,
+    carried, chain_between, load_removals, read_log, read_peers, save_removals, Identity,
+    KeptRemovals, Peers,
 };
 pub use run::{Event, PROBE_WAIT};
 
@@ -441,10 +442,16 @@ pub fn map_path(app: &Path) -> PathBuf {
     app.join("remote").join("relay-machines.json")
 }
 
-/// Where a device keeps the removals its client of the relay verified,
-/// apart from those a host on this machine keeps.
+/// Where a device keeps the removals its client of the relay took, apart
+/// from those a host on this machine keeps.
 pub fn removals_path(app: &Path) -> PathBuf {
     app.join("remote").join("relay-client-removals.json")
+}
+
+/// Where a machine's daemon, hosting over the relay, keeps the removals it
+/// took.
+pub fn host_removals_path(app: &Path) -> PathBuf {
+    app.join("remote").join("removals.json")
 }
 
 /// One of the account's machines as the picker lists it.
