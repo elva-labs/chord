@@ -77,9 +77,14 @@ impl World {
     pub fn api(&self) -> Api {
         Api::of_sign_in(Arc::new(self.client.clone()), self.fake.clone()).unwrap()
     }
+    /// Device `n` as the account lists it, with the keys the record holds
+    /// when it is this machine's.
     pub fn device(&self, n: u8, name: &str) -> Device {
         let record = self.record();
-        let keys = DeviceKeys::generate();
+        let keys = record
+            .device_keys()
+            .filter(|_| record.device() == Some(&id(n)))
+            .map_or_else(DeviceKeys::generate, Clone::clone);
         Device {
             id: id(n),
             certificate: certify(

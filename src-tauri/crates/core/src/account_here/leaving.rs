@@ -30,9 +30,10 @@
 
 use serde::Serialize;
 
-use super::{stop_apart, AccountHere, Inner, Slot};
+use super::{stop_apart, AccountHere, Inner, Slot, Wiring};
 use crate::account_api::{self, Api};
 use crate::account_crypto::wire::Id;
+use crate::account_removals::{self, Signer};
 use crate::account_signin::{self as signin, Cancel, SignInOptions, UnkeptKey};
 use crate::account_sync as sync;
 
@@ -189,7 +190,7 @@ impl Inner {
         let settled = match wiring.client.access_token() {
             Ok(_) => settle(
                 &api,
-                api.sign_out_everywhere(),
+                self.ask_everywhere(&wiring, &api),
                 signed_out_everywhere,
                 unsettled_everywhere,
             ),
@@ -228,6 +229,19 @@ impl Inner {
         };
         self.poke();
         answer
+    }
+
+    /// Asks the account to sign every machine out, with a removal of each
+    /// signed by this one when it holds the keys it is registered with.
+    fn ask_everywhere(&self, wiring: &Wiring, api: &Api) -> Result<(), account_api::Error> {
+        let this = wiring.client.device()?;
+        let record = wiring
+            .store
+            .load()?
+            .ok_or(account_api::Error::NotSignedIn)?;
+        let signer = Signer::of(&record, &this, wiring.store.folder());
+        let ledger = (&wiring.store, *record.id());
+        account_removals::sign_out_everywhere(api, signer.as_ref(), &ledger)
     }
 
     fn delete_account(&self, login: &str, open: impl FnOnce(&str)) -> Result<Deleted, String> {

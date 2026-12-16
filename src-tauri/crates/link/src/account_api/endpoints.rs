@@ -3,12 +3,13 @@
 use super::{check_kind, check_record_id, record_path, ApiClient, Call, Error};
 use crate::account_crypto::wire::{
     Account, AccountKeys, AccountSettings, AnswerPairing, AnswerPhonePairing, Asset, AssetList,
-    BeginAsset, BeginSegment, Changes, CommitResult, CreateKeys, Device, DeviceList, DeviceTicket,
-    Download, EvictResult, EvictTranscripts, FinishPairing, HistoryList, Id, JoinPhonePairing,
-    OpenPhonePairing, Pairing, PairingList, PhonePairing, PhonePairingOffer, PhonePairingSecret,
-    PhonePairingStatus, PutRecord, Record, RecordPage, RegisterDevice, RelayConfig, RemovalPage,
-    RequestDeviceTicket, RevealPhonePairing, RotateKeys, SealedAccountKey, StartPairing,
-    Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
+    BeginAsset, BeginSegment, Changes, CommitResult, CreateKeys, DeclinePairing, Device,
+    DeviceList, DeviceTicket, Download, EvictResult, EvictTranscripts, FinishPairing, HistoryList,
+    Id, JoinPhonePairing, OpenPhonePairing, Pairing, PairingList, PhonePairing, PhonePairingOffer,
+    PhonePairingSecret, PhonePairingStatus, PutRecord, Record, RecordPage, RegisterDevice,
+    RelayConfig, RemovalPage, RemoveDevice, RequestDeviceTicket, RevealPhonePairing, RotateKeys,
+    SealedAccountKey, SignOutEverywhere, StartPairing, Transcript, TranscriptPage, UpdateDevice,
+    Upload, WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -40,12 +41,12 @@ impl ApiClient<'_> {
         self.call(Call::change(Method::Put, "account/settings".into()).json(settings)?)
     }
 
-    /// `POST /v1/account/sign-out-everywhere`.
-    pub fn sign_out_everywhere(&self) -> Result<(), Error> {
-        self.call_empty(Call::change(
-            Method::Post,
-            "account/sign-out-everywhere".into(),
-        ))
+    /// `POST /v1/account/sign-out-everywhere`, with a signed removal of
+    /// each registered device, or of none.
+    pub fn sign_out_everywhere(&self, everywhere: &SignOutEverywhere) -> Result<(), Error> {
+        self.call_empty(
+            Call::change(Method::Post, "account/sign-out-everywhere".into()).json(everywhere)?,
+        )
     }
 
     /// `POST /v1/account/reset`.
@@ -102,14 +103,16 @@ impl ApiClient<'_> {
         self.call(Call::change(Method::Patch, "devices/me".into()).json(update)?)
     }
 
-    /// `DELETE /v1/devices/me`.
-    pub fn remove_this_device(&self) -> Result<(), Error> {
-        self.call_empty(Call::change(Method::Delete, "devices/me".into()))
+    /// `DELETE /v1/devices/me`. [`crate::account_removals`] signs the
+    /// removal it carries.
+    pub fn remove_this_device(&self, removal: &RemoveDevice) -> Result<(), Error> {
+        self.call_empty(Call::change(Method::Delete, "devices/me".into()).json(removal)?)
     }
 
-    /// `DELETE /v1/devices/<id>`.
-    pub fn remove_device(&self, device: &Id) -> Result<(), Error> {
-        self.call_empty(Call::change(Method::Delete, format!("devices/{device}")))
+    /// `DELETE /v1/devices/<id>`. [`crate::account_removals`] signs the
+    /// removal it carries.
+    pub fn remove_device(&self, device: &Id, removal: &RemoveDevice) -> Result<(), Error> {
+        self.call_empty(Call::change(Method::Delete, format!("devices/{device}")).json(removal)?)
     }
 
     /// `GET /v1/devices/removals?after=<seq>`: the signed removal
@@ -318,12 +321,15 @@ impl ApiClient<'_> {
         self.call(Call::change(Method::Post, path).json(answer)?)
     }
 
-    /// `POST /v1/pairings/<id>/decline`.
-    pub fn decline_pairing(&self, pairing: &Id) -> Result<Pairing, Error> {
-        self.call(Call::change(
-            Method::Post,
-            format!("pairings/{pairing}/decline"),
-        ))
+    /// `POST /v1/pairings/<id>/decline`, with a signed removal of the
+    /// joining device.
+    pub fn decline_pairing(
+        &self,
+        pairing: &Id,
+        decline: &DeclinePairing,
+    ) -> Result<Pairing, Error> {
+        let path = format!("pairings/{pairing}/decline");
+        self.call(Call::change(Method::Post, path).json(decline)?)
     }
 
     /// `POST /v1/pairings/<id>/finish`, made by the joining machine.

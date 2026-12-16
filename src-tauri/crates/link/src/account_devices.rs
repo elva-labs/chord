@@ -2,6 +2,9 @@
 //! hold the keychain lock across each bounded call and its interpretation. Nothing here starts pairing,
 //! syncing, or account key rotation; those remain caller-owned steps.
 //!
+//! Every removal goes with a statement signed by this machine, where one may
+//! be signed, which the account's other devices verify (see [`crate::account_removals`]).
+//!
 //! Removal intent is saved even if the request fails or its answer is lost.
 //! Rotation must exclude every id in that set, whatever the server lists.
 //! Removing this machine is sign-out, which also deletes its account key.
@@ -18,6 +21,7 @@ use crate::account_crypto::{
     rotation::RemovedDevices,
     wire::{Bytes, Id, Platform, RegisterDevice, UpdateDevice},
 };
+use crate::account_removals::{self, Signer};
 use crate::account_signin::Client;
 use crate::account_store;
 
@@ -142,9 +146,11 @@ pub fn announce_version(client: &Client) -> Result<bool, Error> {
 /// Removes another machine and remembers the intent, even on an uncertain
 /// network outcome. A missing target is already removed. The caller may
 /// offer a new account key for a lost machine; no rotation starts here.
-pub fn remove(client: &Client, device: &Id) -> Result<(), Error> {
+/// Says whether the removal is signed: one that is not reaches the other
+/// machines through the device list alone.
+pub fn remove(client: &Client, device: &Id) -> Result<bool, Error> {
     client.with_account_api(|api, session, this| {
-        session.with_record(|record, save| {
+        let signer = session.with_record(|record, save| {
             if *device == this || record.device() == Some(device) {
                 return Err(Error::ThisMachine);
             }
@@ -152,12 +158,9 @@ pub fn remove(client: &Client, device: &Id) -> Result<(), Error> {
             removed.insert(*device);
             record.remember_removed(&removed);
             save(record)?;
-            Ok(())
+            Signer::of(record, &this, client.store().folder()).ok_or(Error::KeysNotHeld)
         })?;
-        match api.remove_device(device) {
-            Ok(()) | Err(account_api::Error::NotFound) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(account_removals::remove(api, &signer, session, device)?)
     })
 }
 
@@ -240,14 +243,18 @@ pub fn register_again(
             Ok::<_, Error>(Some(registration))
         })?;
         // Deletes the preceding id and every replaced registration, a
-        // missing one counting as deleted.
+        // missing one counting as deleted. This id is registered by then,
+        // so it signs the removals.
         let remove = |old: Option<Id>| -> Result<(), Error> {
-            let superseded = session.with_record(|record, _| record.superseded.clone());
+            let (superseded, signer) = session.with_record(|record, _| {
+                (
+                    record.superseded.clone(),
+                    Signer::of(record, &this, client.store().folder()),
+                )
+            });
+            let signer = signer.ok_or(Error::Overtaken)?;
             for gone in old.iter().chain(&superseded).filter(|gone| **gone != this) {
-                match api.remove_device(gone) {
-                    Ok(()) | Err(account_api::Error::NotFound) => {}
-                    Err(e) => return Err(e.into()),
-                }
+                account_removals::remove(api, &signer, session, gone)?;
             }
             Ok(())
         };

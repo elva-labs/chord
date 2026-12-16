@@ -540,6 +540,33 @@ impl Http for Intercept {
     }
 }
 
+#[test]
+fn a_delete_carries_its_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let served = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&mut stream).unwrap();
+        respond(&mut stream, 200, "", "");
+        request
+    });
+    let request = Request {
+        method: super::http::Method::Delete,
+        url,
+        headers: Vec::new(),
+        body: Some(zeroize::Zeroizing::new(b"removal=signed".to_vec())),
+        limit: 1024,
+        timeout: Duration::from_secs(30),
+    };
+    assert_eq!(Ureq::new().send(&request).unwrap().status, 200);
+    let request = served.join().unwrap();
+    assert_eq!(request.method, "DELETE");
+    assert_eq!(
+        request.form.get("removal").map(String::as_str),
+        Some("signed")
+    );
+}
+
 /// A keychain that hands every read's name to `hook` first, with the
 /// items in hand.
 struct Hooked {

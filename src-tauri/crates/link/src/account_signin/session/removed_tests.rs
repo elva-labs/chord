@@ -209,7 +209,7 @@ fn locked_operations_persist_api_and_refresh_refusals() {
         }
         let answer = w
             .client
-            .with_account_api(|api, _, _| api.remove_this_device());
+            .with_account_api(|api, _, _| api.remove_this_device(&Default::default()));
         let expected = if refresh_refused {
             account_api::Error::SignedOut
         } else {

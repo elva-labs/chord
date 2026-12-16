@@ -80,7 +80,7 @@
 //! Signing out refuses, unless told to go ahead, while the account key may
 //! exist nowhere but this machine's record.
 
-mod held_removals;
+pub(crate) mod held_removals;
 pub mod new_key;
 pub mod show;
 

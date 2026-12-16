@@ -564,6 +564,17 @@ pub struct MachineView {
     pub added_by: Option<String>,
 }
 
+/// What removing a machine came to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineRemoved {
+    /// The machines still on the account.
+    pub machines: Vec<MachineView>,
+    /// Whether the removal is signed, so that the other machines can check
+    /// it themselves.
+    pub signed: bool,
+}
+
 /// How a sign-out went.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "outcome", rename_all = "camelCase")]
@@ -988,7 +999,7 @@ impl AccountHere {
 
     /// Removes another machine from the account, and lists them again.
     /// This machine is refused: it leaves by signing out.
-    pub fn remove_machine(&self, id: &str) -> Result<Vec<MachineView>, String> {
+    pub fn remove_machine(&self, id: &str) -> Result<MachineRemoved, String> {
         let device: Id = id
             .parse()
             .map_err(|_| format!("{id} is not a machine's id"))?;
@@ -996,8 +1007,12 @@ impl AccountHere {
         if wiring.client.device().ok() == Some(device) {
             return Err(account_devices::Error::ThisMachine.to_string());
         }
-        account_devices::remove(&wiring.client, &device).map_err(|error| error.to_string())?;
-        self.inner.machines()
+        let signed =
+            account_devices::remove(&wiring.client, &device).map_err(|error| error.to_string())?;
+        Ok(MachineRemoved {
+            machines: self.inner.machines()?,
+            signed,
+        })
     }
 
     /// Turns a part of what syncs on or off.

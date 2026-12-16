@@ -391,7 +391,8 @@ fn a_decline_and_an_expiry_are_ends_of_their_own() {
     let joiner = Machine::joiner(5, &fake);
     let mut declined = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
     let (_, api, _) = holder.client.account_snapshot().unwrap();
-    api.decline_pairing(declined.pairing()).unwrap();
+    api.decline_pairing(declined.pairing(), &Default::default())
+        .unwrap();
     assert_eq!(
         poll_pairing(&joiner.client, &mut declined, NAME, Platform::Macos, NOW),
         Ok(Status::Declined)
@@ -568,7 +569,8 @@ fn three_failed_pairings_in_an_hour_leave_only_typing_until_it_passes() {
     let mut joining =
         start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW + 100).unwrap();
     let (_, api, _) = holder.client.account_snapshot().unwrap();
-    api.decline_pairing(joining.pairing()).unwrap();
+    api.decline_pairing(joining.pairing(), &Default::default())
+        .unwrap();
     assert_eq!(
         poll_pairing(
             &joiner.client,
@@ -834,6 +836,12 @@ fn not_me_before_the_answer_removes_the_joiner_and_suggests_no_new_key() {
     let declined = not_me(&holder.client, &seen).unwrap();
     assert!(!declined.suggest_new_key);
     assert!(holder.record().removed().contains(&id(5)));
+    // The decline carries a removal of it that the other devices verify.
+    let mut log = crate::account_crypto::removals::RemovalLog::default();
+    let aspk = holder.record().trusted().unwrap().aspk.clone();
+    let taken = log.take(&account(), &[aspk], &server.state().removals);
+    assert_eq!((taken.added, taken.refused), (1, None));
+    assert!(log.removes(&id(5)));
     assert_eq!(
         poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
         Ok(Status::Declined)

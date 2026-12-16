@@ -665,11 +665,15 @@ impl Client {
     /// network calls. The callback must not re-enter the store or call the
     /// API while borrowing the session's record.
     ///
-    /// Registration holds the lock for at most 300 seconds on the network:
-    /// discovery, the initial refresh, and up to four calls per mutation
-    /// (freshness refresh, request, forced refresh, repeated request), each
-    /// bounded by 30 seconds. Removal takes at most 180 seconds. Callbacks
-    /// here do not make repeatable reads with backoff.
+    /// The lock is held for the discovery, the initial refresh, and up to
+    /// four calls per request (freshness refresh, request, forced refresh,
+    /// repeated request), each bounded by 30 seconds. A removal is the
+    /// device list, the log past what this machine holds, the rotation
+    /// statements where the account key changed since, and the removal, made
+    /// again at most twice when another device's removal comes in between or
+    /// an earlier one of this machine's is still to be made. The first call
+    /// that gets no answer ends it. Callbacks here do not make repeatable
+    /// reads with backoff.
     pub(crate) fn with_account_api<T, E>(
         &self,
         action: impl FnOnce(
@@ -776,9 +780,10 @@ impl Client {
         }
     }
 
-    /// Removes this device, revokes its refresh token, then wipes every
-    /// account record. Network failures never prevent the wipe. A device
-    /// already removed counts as removed; an unreachable API does not.
+    /// Removes this device, with a signed removal where one may be signed,
+    /// revokes its refresh token, then wipes every account record. Network failures never
+    /// prevent the wipe. A device already removed counts as removed; an
+    /// unreachable API does not.
     /// A failed revocation leaves the issuer's token to expire there.
     ///
     /// `Refuse` leaves everything unchanged while any readable record holds
@@ -800,7 +805,12 @@ impl Client {
                     session.clone(),
                 )
                 .expect("the sign-in issuer is checked");
-                let removed = api.remove_this_device();
+                let signer = session.with_record(|record, _| {
+                    let this = self.device_of(record).ok()?;
+                    crate::account_removals::Signer::of(record, &this, self.store.folder())
+                });
+                let removed =
+                    crate::account_removals::remove_this(&api, signer.as_ref(), &*session);
                 answer.removed = matches!(
                     removed,
                     Ok(())

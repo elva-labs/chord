@@ -40,13 +40,14 @@ use chord_core::account_api::{Api, Error, HistoryQuery, TokenSource};
 use chord_core::account_crypto::wire::{
     AccountSettings, AnswerPairing, BeginAsset, BeginSegment, Bytes, Change, CreateKeys,
     DeviceCertificate, FinishPairing, Fixed, Id, Keyring, PairingOutcome, PairingState, Platform,
-    PutRecord, RegisterDevice, StartPairing, Upload,
+    PutRecord, RegisterDevice, RemoveDevice, StartPairing, Upload,
 };
 use chord_core::account_crypto::{
     device::{certify, DeviceKeys},
     envelope::{open_tombstone, seal_tombstone, RecordPlace},
     key::AccountKey,
     keyring::{EpochKey, EpochKeys},
+    removals::{sign_removal, RemovalLog},
     AccountSecrets,
 };
 use chord_core::account_signin::http::{Failure, Http, Request, Response};
@@ -111,7 +112,8 @@ impl Server {
         env.insert("CHORD_ACCOUNT_TABLE".into(), table.clone());
         env.insert("CHORD_ORIGIN_SECRET".into(), SECRET.into());
         env.entry("CHORD_MIN_VERSION".into())
-            .or_insert_with(|| "1.0.0".into());
+            // Below every Chord, pre-releases of 1.0.0 included.
+            .or_insert_with(|| "0.1.0".into());
         let config = Config::from_lookup(|name| env.get(name).cloned()).unwrap();
         let bucket = Memory::default();
         Arc::new(Server {
@@ -506,7 +508,7 @@ fn keys_devices_records_and_the_feed() {
     assert_eq!(first.account().unwrap().settings, settings);
 
     // Removing a machine shuts it out at once.
-    first.remove_device(&b).unwrap();
+    first.remove_device(&b, &Default::default()).unwrap();
     assert_eq!(second.devices().unwrap_err(), Error::DeviceRemoved);
 
     // Deleting the account needs a recent sign-in.
@@ -516,8 +518,53 @@ fn keys_devices_records_and_the_feed() {
         Error::SignInRequired
     );
 
-    first.sign_out_everywhere().unwrap();
+    first.sign_out_everywhere(&Default::default()).unwrap();
     assert_eq!(first.account().unwrap_err(), Error::SignedOutEverywhere);
+}
+
+#[test]
+#[ignore = "needs DynamoDB Local and the account's repository"]
+fn a_signed_removal_is_taken_and_read_back_as_one_that_verifies() {
+    let server = Server::start(&[]);
+    let [a, b, c] = [1, 2, 3].map(|n| Id::from([n; 16]));
+    let keys = DeviceKeys::generate();
+    let (first, _) = server.machine(a, NOW - 60);
+    let mut create = server.create_keys(a);
+    create.device.certificate = certify(
+        &server.secrets.ask,
+        &server.account,
+        &a,
+        &keys.dsk_public(),
+        &keys.dxk_public(),
+        NOW,
+    );
+    first.create_account_keys(&create).unwrap();
+    for device in [b, c] {
+        let (other, _) = server.machine(device, NOW - 60);
+        other.register_device(&server.registration(device)).unwrap();
+    }
+
+    let empty = first.devices().unwrap().removals;
+    let signed = |head, device| RemoveDevice {
+        removal: Some(sign_removal(&keys, &server.account, head, device, &a, NOW)),
+    };
+    first.remove_device(&b, &signed(&empty, &b)).unwrap();
+
+    // One that does not continue the log removes nothing, and one signed
+    // after the new head does.
+    assert_eq!(
+        first.remove_device(&c, &signed(&empty, &c)).unwrap_err(),
+        Error::DevicesChanged
+    );
+    let head = first.devices().unwrap().removals;
+    first.remove_device(&c, &signed(&head, &c)).unwrap();
+
+    let page = first.removals(0, None).unwrap();
+    let mut log = RemovalLog::default();
+    let taken = log.take(&server.account, &[server.secrets.aspk()], &page.removals);
+    assert_eq!((taken.added, taken.refused), (2, None));
+    assert!(log.removes(&b) && log.removes(&c));
+    assert_eq!(log.head(), first.devices().unwrap().removals);
 }
 
 #[test]
@@ -567,7 +614,9 @@ fn a_pairing_from_start_to_mismatch() {
         Error::PairingClosed
     );
     assert_eq!(
-        approver.decline_pairing(&id).unwrap_err(),
+        approver
+            .decline_pairing(&id, &Default::default())
+            .unwrap_err(),
         Error::PairingClosed
     );
 }

@@ -217,7 +217,8 @@ impl RemovalLog {
 
 /// A statement that `by`, whose keys these are, removes `removed`,
 /// continuing the log at `head`. `created` is the time in the units the
-/// API uses for times.
+/// API uses for times. No statement continues a head at the last `seq`
+/// there is, so one signed after it is refused.
 pub fn sign_removal(
     keys: &DeviceKeys,
     account: &Id,
@@ -227,7 +228,7 @@ pub fn sign_removal(
     created: u64,
 ) -> RemovalStatement {
     let mut statement = RemovalStatement {
-        seq: head.seq + 1,
+        seq: head.seq.saturating_add(1),
         previous: head.hash,
         removed: *removed,
         by: *by,

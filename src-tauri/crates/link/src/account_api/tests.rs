@@ -245,7 +245,7 @@ fn the_account_s_calls_send_their_requests() {
     assert_eq!(sent.json(), json_of(&settings));
 
     s.fake.empty(204);
-    s.api.sign_out_everywhere().unwrap();
+    s.api.sign_out_everywhere(&Default::default()).unwrap();
     let sent = s.fake.last();
     assert_eq!(
         (sent.method, sent.path()),
@@ -347,13 +347,13 @@ fn the_device_calls_send_their_requests() {
     assert_eq!(sent.json(), json!({"chord_version": "1.5.0"}));
 
     s.fake.empty(204).empty(204);
-    s.api.remove_this_device().unwrap();
+    s.api.remove_this_device(&Default::default()).unwrap();
     let sent = s.fake.last();
     assert_eq!(
         (sent.method, sent.path()),
         (Method::Delete, "/v1/devices/me")
     );
-    s.api.remove_device(&id(3)).unwrap();
+    s.api.remove_device(&id(3), &Default::default()).unwrap();
     assert_eq!(
         s.fake.last().path(),
         format!("/v1/devices/{}", id(3)).as_str()
@@ -533,13 +533,13 @@ fn the_pairing_calls_send_their_requests() {
     assert_eq!(sent.json(), json_of(&answer));
 
     s.fake.answer(200, &pairing());
-    s.api.decline_pairing(&id(12)).unwrap();
+    s.api.decline_pairing(&id(12), &Default::default()).unwrap();
     let sent = s.fake.last();
     assert_eq!(
         (sent.method, sent.path()),
         (Method::Post, format!("{at}/decline").as_str())
     );
-    assert_eq!(sent.body, None);
+    assert_eq!(sent.json(), json!({}));
 
     let finish = FinishPairing {
         outcome: PairingOutcome::Mismatch,
@@ -754,7 +754,10 @@ fn each_refusal_maps_to_a_variant() {
         let s = setup();
         s.fake.answer(status, &answer);
         // A change, which is made once whatever the answer.
-        let error = s.api.decline_pairing(&id(12)).unwrap_err();
+        let error = s
+            .api
+            .decline_pairing(&id(12), &Default::default())
+            .unwrap_err();
         assert_eq!(error, expected, "{status} {answer}");
         assert_eq!(s.fake.sent().len(), 1);
     }
@@ -938,7 +941,12 @@ fn a_change_is_made_once() {
     let s = setup();
     s.fake
         .answer(503, &json!({"message": "Service Unavailable"}));
-    assert_eq!(s.api.remove_device(&id(3)).unwrap_err(), Error::Server(503));
+    assert_eq!(
+        s.api
+            .remove_device(&id(3), &Default::default())
+            .unwrap_err(),
+        Error::Server(503)
+    );
     assert_eq!(s.fake.sent().len(), 1);
     assert!(s.pauses.lock().unwrap().is_empty());
 }

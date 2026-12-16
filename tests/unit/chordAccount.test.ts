@@ -99,6 +99,9 @@ const fake = {
   handler: null as ((overview: AccountOverview) => void) | null,
   signOut: { outcome: "signedOut", removed: true, revoked: true } as unknown,
   machines: [] as AccountMachine[],
+  /** The ids whose removal goes unsigned, and those whose removal fails. */
+  unsigned: [] as string[],
+  removalFails: [] as string[],
   failing: false,
   calls: [] as unknown[][],
   /** The key the system's check gives, or null when it is cancelled. */
@@ -175,8 +178,9 @@ vi.mock("$lib/core", async (original) => ({
     },
     accountMachineRemove: async (id: string) => {
       fake.calls.push(["remove", id]);
+      if (fake.removalFails.includes(id)) throw new Error("offline");
       fake.machines = fake.machines.filter((machine) => machine.id !== id);
-      return fake.machines;
+      return { machines: fake.machines, signed: !fake.unsigned.includes(id) };
     },
     accountPhoneStart: async () => {
       fake.calls.push(["phoneStart"]);
@@ -372,6 +376,8 @@ beforeEach(() => {
   fake.handler = null;
   fake.signOut = { outcome: "signedOut", removed: true, revoked: true };
   fake.machines = [];
+  fake.unsigned = [];
+  fake.removalFails = [];
   fake.failing = false;
   fake.calls = [];
   fake.key = "CHORD-TEST";
@@ -662,6 +668,7 @@ describe("the calls", () => {
     await removeMachine("b");
     expect(fake.calls).toEqual([["remove", "b"]]);
     expect(chordAccount.machines?.map((machine) => machine.id)).toEqual(["a"]);
+    expect(chordAccount.removedUnsigned).toEqual([]);
     fake.failing = true;
     await loadMachines();
     expect(chordAccount.machinesError).toBe("offline");
@@ -1377,6 +1384,28 @@ describe("phones among the machines", () => {
       ["remove", "p"],
     ]);
     expect(chordAccount.machines).toEqual([here]);
+  });
+
+  it("are each named when removed unsigned, whatever comes of the next", async () => {
+    const [p, q] = [device("p", "ios"), device("q", "ios")];
+    fake.machines = [here, mini, p, q];
+    await loadMachines();
+    fake.unsigned = ["mini"];
+    await removeMachine("mini", ["p"]);
+    expect(chordAccount.removedUnsigned).toEqual([mini]);
+
+    // Neither one that fails nor a later removal takes them away.
+    fake.machines = [here, mini, p, q];
+    await loadMachines();
+    fake.unsigned = ["p"];
+    fake.removalFails = ["q"];
+    await removeMachine("p", ["q"]);
+    expect(chordAccount.machinesError).toBe("offline");
+    expect(chordAccount.removedUnsigned).toEqual([mini, p]);
+
+    // Removed again, with a signed statement.
+    await removeMachine("mini");
+    expect(chordAccount.removedUnsigned).toEqual([p]);
   });
 });
 

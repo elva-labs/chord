@@ -45,6 +45,7 @@ pub mod pairings;
 mod account;
 mod built;
 mod record;
+pub mod signed;
 
 use std::fmt;
 use std::fs::File;

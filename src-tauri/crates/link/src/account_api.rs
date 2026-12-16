@@ -332,6 +332,8 @@ pub struct ApiClient<'a> {
     tokens: Arc<dyn TokenSource + 'a>,
     version: String,
     pause: Arc<dyn Fn(Duration) + Send + Sync>,
+    /// Whether a call that may be made again is made once all the same.
+    once: bool,
 }
 
 impl<'a> ApiClient<'a> {
@@ -352,6 +354,7 @@ impl<'a> ApiClient<'a> {
             tokens: Arc::new(tokens),
             version: CHORD_VERSION.to_string(),
             pause: Arc::new(std::thread::sleep),
+            once: false,
         })
     }
 
@@ -370,6 +373,19 @@ impl<'a> ApiClient<'a> {
     /// calls that take no token; any other is [`Error::NotSignedIn`].
     pub fn without_sign_in(address: &str, http: impl Http + 'static) -> Result<Self, Error> {
         ApiClient::new(address, http, NoToken)
+    }
+
+    /// The same client, making each call once whatever comes of it, for a
+    /// caller something waits on.
+    pub(crate) fn asking_once(&self) -> Self {
+        ApiClient {
+            base: self.base.clone(),
+            http: self.http.clone(),
+            tokens: self.tokens.clone(),
+            version: self.version.clone(),
+            pause: self.pause.clone(),
+            once: true,
+        }
     }
 
     /// The same client, pausing for nothing between attempts.
@@ -421,7 +437,7 @@ impl<'a> ApiClient<'a> {
                 Err(_) => true,
                 Ok(response) => matches!(response.status, 500 | 502 | 503 | 504),
             };
-            if failed && call.repeatable && attempt < ATTEMPTS {
+            if failed && call.repeatable && !self.once && attempt < ATTEMPTS {
                 (self.pause)(BACKOFF * 2u32.pow(attempt - 1));
                 attempt += 1;
                 continue;

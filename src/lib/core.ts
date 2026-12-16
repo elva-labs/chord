@@ -3832,6 +3832,14 @@ export interface AccountMachine {
   addedBy?: string | null;
 }
 
+/** What removing a machine came to. */
+export interface AccountMachineRemoved {
+  machines: AccountMachine[];
+  /** Whether the removal is signed, so that the other machines can check it
+      themselves; one that is not reaches them through the account alone. */
+  signed: boolean;
+}
+
 /** How a sign-out went. `keyNotKept` refused it with nothing changed: the
     account key may exist only on this machine. */
 export type AccountSignOut =
@@ -4831,9 +4839,9 @@ export interface Core {
   accountExportCancel(): Promise<void>;
   onAccountExportProgress(handler: (progress: AccountExportProgress) => void): Promise<() => void>;
   accountMachines(): Promise<AccountMachine[]>;
-  /** Removes another machine, and answers the machines left. Refuses this
-      machine. */
-  accountMachineRemove(id: string): Promise<AccountMachine[]>;
+  /** Removes another machine, and answers the machines left and whether the
+      removal is signed. Refuses this machine. */
+  accountMachineRemove(id: string): Promise<AccountMachineRemoved>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
   accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
   accountProjectNever?(identity: ProjectIdentity, never: string[]): Promise<AccountOverview>;
@@ -5736,7 +5744,7 @@ const tauriCore: Core = {
     return listen<AccountExportProgress>("account_export_progress", (event) => handler(event.payload));
   },
   accountMachines: () => invoke<AccountMachine[]>("account_machines"),
-  accountMachineRemove: (id) => invoke<AccountMachine[]>("account_machine_remove", { id }),
+  accountMachineRemove: (id) => invoke<AccountMachineRemoved>("account_machine_remove", { id }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
