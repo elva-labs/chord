@@ -436,12 +436,13 @@ on the chip or the status bar is.
 
 The chips keep to one line at every width, with Send at its end. What
 the line has no room for goes behind the `+` chip, which then says how
-many settings it holds, and comes back when there is room again. A chip
-is never cut: it is whole in the row or behind the `+`. They go in this
-order: first a chip there only while the row is in use, then going on,
+many settings it holds, and comes back when there is room again. They go
+in this order: first a chip there only while the row is in use, then going on,
 what the context takes, the effort, the workflow and the agent. After
 those the model's name is cut short, and only then does the mode go, so
-the model and the mode stay longest. A switch that is a harness's own
+the model and the mode stay longest. While the session reads only, the
+mode's chip drops its words Reads only before any of these go, and is then
+cut short rather than put behind the `+`. A switch that is a harness's own
 goes before all that are set. What the context takes is a share, such as
 42%, with the tokens in its title; it is not counted, and behind the `+`
 it is the last line of the menu. It comes back into the row as soon as a
@@ -481,10 +482,13 @@ plain words, Codex's untrusted policy with a workspace-write sandbox as Ask
 first, and once another is chosen it comes back only in a new
 session.
 
-Apart from its mode, a session can read only, as the agent it works as
-sets it. The agent is told it reads only and is to change no files, by
-editing them or by a command it runs, and Claude Code is refused its own
-tools that change files, Edit, Write, MultiEdit and NotebookEdit, whatever
+Beside its mode, whichever it is, a session can read only: as the agent it
+works as sets it, as its team's run holds it, or as the user turns it on
+with the switch at the foot of the [mode
+menu](reference/sessions.md#sessions-in-chord). Neither changes the other.
+The agent is told it reads only and is to change no files, by editing them
+or by a command it runs, and Claude Code is refused its own tools that
+change files, Edit, Write, MultiEdit and NotebookEdit, whatever
 the mode allows. A command it runs is left to the mode, as are the tools
 that watch, read or stop a command running in the background, its tools
 that only read, a subagent, whose own calls are held to the same, and Chord's own tools that change no file of the project and reach nothing
@@ -509,8 +513,22 @@ widen the sandbox, and a server's tool other than Chord's own that
 change no file and reach nothing outside it, reach the user saying the
 session reads only. A Codex lead of a team's run is not asked before the
 start, send and stop its run leaves to it, on the conditions [what a run
-holds](teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and the
-window hears which.
+holds](teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and
+the window hears which. Turned by hand, it stays so when the session goes
+on with no agent, and an agent picked then decides it again. In the lead of a team's run that holds it to
+reading only, Chord refuses to turn it off until the run ends.
+
+What reading only comes to depends on the mode beside it. In Claude
+Code's Bypass permissions the edit tools are still refused, but every
+command runs, so only what the agent is told keeps one from changing
+files. In Codex's Full access the sandbox is read-only and nothing is
+asked, so a command that needs more fails. In its Auto review the questions
+come to the user rather than to Codex's reviewer. Antigravity CLI reads
+only by its Plan mode: it works in Plan meanwhile, and goes back to the
+mode chosen once reading only ends. A harness added by a
+[manifest](manifests.md) is held by the mode its manifest names for it,
+else by turning down each edit it asks about, which holds only in a mode
+that asks before one.
 
 In a Claude Code or Codex session in Chord, Chord's own tools that only
 change what the viewer shows, show, diff and present, and a plugin's tool

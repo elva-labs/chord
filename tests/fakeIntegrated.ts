@@ -757,6 +757,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       agentAlias: true,
       goalCheck: "{product} checks at each stop",
       goalMetChecked: true,
+      readsOnly: { by: "edits" },
       caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true, description: "Asks before edits and commands" }),
@@ -803,6 +804,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       agentAlias: true,
       goalCheck: "{product} checks its own work",
       goalMetChecked: false,
+      readsOnly: { by: "sandbox" },
       caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
@@ -854,6 +856,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       agentAlias: false,
       goalCheck: "",
       goalMetChecked: false,
+      readsOnly: { by: "mode", mode: "plan" },
       caps: ANTIGRAVITY_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true, description: "Asks before edits and commands" }),

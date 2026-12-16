@@ -196,7 +196,17 @@ export interface HarnessDescriptor {
       which the thread draws as a check. False where it says only that the
       goal is met, and for a harness that runs no goals of its own. */
   goalMetChecked: boolean;
+  /** How a session of it is held to reading only. Absent from a core that
+      does not say. */
+  readsOnly?: ReadsOnlyHold;
 }
+
+/** How a harness holds a session to reading only: by refusing its tools
+    that edit files whatever the mode; by a read-only sandbox, where what
+    goes beyond it comes to the user if the mode asks at all; by a mode of
+    its own that never edits the project; or by refusing each edit it asks
+    about, which holds only in a mode that asks before one. */
+export type ReadsOnlyHold = { by: "edits" } | { by: "sandbox" } | { by: "mode"; mode: string } | { by: "asks" };
 
 /** A permission mode of a harness, as the core describes it. */
 export interface HarnessMode {
@@ -2899,6 +2909,10 @@ export interface RunState {
   waitsForTheUser: boolean;
   /** How long the user's reason for a waiver may be, in characters. */
   reasonMost: number;
+  /** The run holds its lead to reading only, which cannot be turned off in
+      the lead's session until the run ends. Absent from a core that does
+      not say, and holds nothing then. */
+  leadReadsOnly?: boolean;
 }
 
 /** A problem the core finds with a team being edited. A quiet one is a

@@ -3053,6 +3053,9 @@ pub struct View {
     pub waits_for_the_user: bool,
     /// How long the user's reason for a waiver may be, in characters.
     pub reason_most: usize,
+    /// The run holds its lead to reading only, so that cannot be turned
+    /// off in the lead's session until the run ends.
+    pub lead_reads_only: bool,
 }
 
 impl From<State> for View {
@@ -3064,6 +3067,7 @@ impl From<State> for View {
             uncommitted_held: state.uncommitted_held(),
             waits_for_the_user: state.waits_for_the_user(),
             reason_most: REASON_MOST,
+            lead_reads_only: false,
             state,
         }
     }

@@ -137,6 +137,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
     agent_alias: true,
     goal_check: Cow::Borrowed("{product} checks at each stop"),
     goal_met_checked: true,
+    reads_only: crate::adapter::ReadsOnlyHold::Edits,
     caps: Caps {
         resumable: true,
         titles: true,

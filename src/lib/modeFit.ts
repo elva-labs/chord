@@ -97,6 +97,30 @@ export function firstMode(agent: HarnessId): string | null {
   return modesOf(agent).find((each) => each.asksFirst)?.id ?? null;
 }
 
+/** Whether a reviewer of the agent's own, rather than the user, answers
+    what a mode asks. */
+export function reviewed(agent: HarnessId, mode: string): boolean {
+  return entry(agent, mode)?.storedAs != null;
+}
+
+/** Where a mode that asks for nothing stands. */
+const UNGUARDED = 5;
+
+/** Whether a mode runs anything unasked. One the harness does not describe,
+    such as a Codex approval policy and sandbox, goes by its sandbox. */
+export function unguarded(agent: HarnessId, mode: string): boolean {
+  const at = standing(agent, mode);
+  return at === UNGUARDED || (at === null && /\bdanger-full-access$/.test(mode));
+}
+
+/** Whether a session that reads only in `mode` puts what its sandbox does
+    not let a command do to the user, a reviewer of the agent's own set
+    aside: in a harness that holds it by a read-only sandbox, in any mode
+    that asks. */
+export function asksUserInSandbox(agent: HarnessId, mode: string): boolean {
+  return harnessDescriptor(agent)?.readsOnly?.by === "sandbox" && !unguarded(agent, mode);
+}
+
 /** How the settings file holds a kept mode: as itself, or as another mode
     with a reviewer beside it. */
 export function storedMode(agent: HarnessId, mode: string): { mode: string; reviewer?: string } {

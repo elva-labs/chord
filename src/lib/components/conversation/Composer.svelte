@@ -22,6 +22,7 @@
     send,
     teamTakesNow,
     workAs,
+    turnReadsOnly,
   } from "$lib/integrated.svelte";
   import { pickNotes, switchAsks, uncommittedIn, endAskWords } from "$lib/teamSwitch.svelte";
   import { agentByKey, agents, allAgents, loadInstalled } from "$lib/agents.svelte";
@@ -29,6 +30,7 @@
   import TeamFlow from "../TeamFlow.svelte";
   import { switches } from "$lib/switches.svelte";
   import { agentOfRow } from "$lib/sessionAgents.svelte";
+  import { readsOnlyByHand } from "$lib/readsOnly.svelte";
   import { openNewAgent } from "$lib/settings.svelte";
   import { bangLine } from "$lib/bang";
   import { offeredLast } from "$lib/media.svelte";
@@ -43,6 +45,9 @@
     modeIcon,
     modeName,
     modeWord,
+    readsOnlyMode,
+    readsOnlySwitch,
+    readsOnlyWord,
     modelChoices,
     modelInUse,
     chooseOwn,
@@ -1645,12 +1650,14 @@
   let modes = $derived(conversation.ready?.modes ?? []);
   let mode = $derived(conversation.settings.mode);
   let modeLabel = $derived(mode === null ? "Mode" : modeName(conversation, mode));
-  /** Whether the session only reads, as its agent set or a start asked. */
+  /** Whether the session only reads, as the user, its agent or its team's
+      run set it. It stands beside the mode: neither changes the other. */
   let readsOnly = $derived(conversation.readsOnly);
+  /** The mode named beside Reads only, where it is not the one that asks. */
+  let besideWord = $derived(readsOnly && mode !== null ? readsOnlyWord(conversation, harness, mode) : null);
 
   function pick(setting: "model" | "effort" | "mode", value: string) {
     menu = null;
-    if (setting === "mode" && readsOnly) void configure(sessionKey, { readsOnly: false }, false);
     choose(sessionKey, conversation, setting, value);
     field?.focus();
   }
@@ -1750,6 +1757,48 @@
   const TEAM = "team:";
   /** The run of the team the session leads, while it is read to be on. */
   let leadRun = $derived(leads && leading !== null ? (runs.of[sessionKey] ?? null) : null);
+  /** The run of the team the session leads holds it to reading only. */
+  let leadHeld = $derived(readsOnly && leads && runs.of[sessionKey]?.leadReadsOnly === true);
+  /** Who set reading only, where the user did not turn it on by hand. */
+  let readsOnlyBy = $derived.by(() => {
+    if (!readsOnly || row === null) return null;
+    if (leadHeld) return { icon: "team", text: `Set by the team ${runs.of[sessionKey]?.run.team.name ?? leading}, while its run holds` };
+    if (readsOnlyByHand(sessionKey, row.id) !== null) return null;
+    if (leading !== null) return { icon: "team", text: `Set by the team ${leading}` };
+    return switches.agents && working?.readsOnly ? { icon: "agent", text: `Set by ${working.title}` } : null;
+  });
+  /** The switch was turned in the open menu, which keeps the keyboard on
+      it where its chip comes into the row and the menu moves to it. */
+  let turned = $state(false);
+  $effect(() => {
+    if (menu !== "mode") turned = false;
+  });
+  /** The switch at the foot of the mode menu. */
+  let readsOnlyFoot = $derived.by(() => {
+    if (mode === null) return null;
+    const face = readsOnlySwitch(conversation, harness, mode, readsOnly);
+    return {
+      name: "Reads only",
+      about: face.about,
+      on: readsOnly,
+      off: leadHeld || face.off,
+      warns: face.warns,
+      by: readsOnlyBy,
+      first: turned,
+      onturn: (on: boolean) => {
+        turned = true;
+        void turnReadsOnly(sessionKey, on);
+      },
+    };
+  });
+  /** The mode menu's choices: where the harness reads only by a mode of
+      its own, that one says it is what runs now. */
+  let modeMenu = $derived.by(() => {
+    const runsNow = readsOnly ? readsOnlyMode(harness) : null;
+    return modeChoices(conversation, harness).map((choice) =>
+      choice.value === runsNow && choice.value !== mode ? { ...choice, end: "runs now" } : choice,
+    );
+  });
   /** How many files are not committed where the session works, read as
       the list opens partway through a session. */
   let uncommitted = $state<number | null>(null);
@@ -1907,6 +1956,9 @@
     value: string;
     /** The chip's own words, and the icon ahead of them. */
     text: string;
+    /** For a chip that never leaves the row, its words where there is less
+        room. */
+    brief?: string;
     icon?: string;
     tone?: "accent" | "warn";
     label?: string;
@@ -1992,16 +2044,18 @@
     if (mode !== null) {
       const word = modeWord(conversation, mode);
       const icon = readsOnly ? "lock" : modeIcon(harness, mode);
+      const both = besideWord === null ? "Reads only" : `Reads only · ${besideWord}`;
       list.push({
         key: "mode",
         name: "Mode",
-        value: readsOnly ? "Reads only" : modeLabel,
-        text: readsOnly ? "Reads only" : word,
+        value: readsOnly ? both : modeLabel,
+        text: readsOnly ? both : word,
+        brief: readsOnly ? (besideWord ?? both) : undefined,
         icon,
         tone: icon === "warn" ? "warn" : "accent",
         label: `Mode: ${readsOnly ? `Reads only, ${modeLabel}` : word === modeLabel ? word : `${word}, ${modeLabel}`}`,
         title: readsOnly
-          ? `${leading !== null ? `Set by ${leading}. ` : switches.agents && working?.readsOnly ? `Set by ${working.title}. ` : ""}Reads only: file edits are refused and the agent is told to change nothing. A command it runs is left to ${modeLabel}.`
+          ? `${readsOnlyBy === null ? "" : `${readsOnlyBy.text}. `}Reads only, in ${modeLabel}. ${readsOnlySwitch(conversation, harness, mode, true).about}`
           : `${modeLabel}. ${modeAbout(harness, mode) ?? "What the session may do without asking"}`,
         shows: away.mode || kept.mode,
         set: away.mode,
@@ -2122,7 +2176,12 @@
       always: [wide("attach"), ...(stops ? [wide("round")] : []), ...(sends ? [wide("round")] : [])],
       chips: chips
         .filter((chip) => chip.shows)
-        .map((chip) => ({ key: chip.key, width: wide(chip.key), set: chip.set })),
+        .map((chip) => ({
+          key: chip.key,
+          width: wide(chip.key),
+          set: chip.set,
+          ...(chip.brief === undefined ? {} : { stays: { brief: wide("brief") } }),
+        })),
       model: { width: wide("model"), least: wide("least") },
       plus: { bare: wide("plus"), counting: wide("counting") },
       offers: actions || (palette && shell === null) || chips.some((chip) => !chip.shows && chip.offered),
@@ -2218,9 +2277,9 @@
   });
 </script>
 
-{#snippet face(chip: Chip)}
+{#snippet face(chip: Chip, brief = false)}
   {#if chip.icon !== undefined}<span class="ic {chip.tone ?? ''}"><Icon name={chip.icon} size={13} /></span>{/if}<span
-    class="text"><Plain text={chip.text} /></span
+    class="text"><Plain text={brief && chip.brief !== undefined ? chip.brief : chip.text} /></span
   >{#if chip.held === undefined && (chip.key !== "agent" || leading === null || fresh)}<Icon name="down" size={12} />{/if}
 {/snippet}
 
@@ -2231,7 +2290,8 @@
 {#snippet whereFace()}<Icon name="folder" size={12} />{whereName}{/snippet}
 
 {#snippet picker(chip: Chip)}
-  <div class="picker" class:short={chip.key === "model" && fitted.short}>
+  <div class="picker" class:short={(chip.key === "model" && fitted.short) || (chip.brief !== undefined && fitted.cut)}
+    style:min-width={chip.key === "model" && fitted.cut ? `${wide("least")}px` : undefined}>
     {#if chip.held !== undefined}
       <button
         class="chip"
@@ -2242,7 +2302,7 @@
         title={chip.title}
         data-testid="{chip.key}-chip"
         data-held=""
-        {...chip.data}>{@render face(chip)}</button
+        {...chip.data}>{@render face(chip, fitted.brief)}</button
       >
     {:else}
       <button
@@ -2257,7 +2317,7 @@
         aria-label={chip.label}
         title={chip.title}
         data-testid="{chip.key}-chip"
-        {...chip.data}>{@render face(chip)}</button
+        {...chip.data}>{@render face(chip, fitted.brief)}</button
       >
       {#if menu === chip.key}{@render menuOf(chip.key, false)}{/if}
     {/if}
@@ -2335,10 +2395,8 @@
     <ChoiceMenu
       label="Mode"
       heading={`Mode · ${harnessLabel(harness)}`}
-      choices={readsOnly
-        ? modeChoices(conversation, harness).map((choice) => ({ ...choice, on: false }))
-        : modeChoices(conversation, harness)}
-      note={readsOnly ? "Picking a mode ends reads only." : null}
+      choices={modeMenu}
+      foot={readsOnlyFoot}
       onpick={(value) => pick("mode", value)}
       onclose={closeMenu}
       pointer={byPointer}
@@ -2865,6 +2923,7 @@
   <div class="widths" aria-hidden="true" inert>
     {#each [modelChip, ...chips] as chip (chip.key)}
       <span class="chip" data-width={chip.key} use:measured>{@render face(chip)}</span>
+      {#if chip.brief !== undefined}<span class="chip" data-width="brief" use:measured>{@render face(chip, true)}</span>{/if}
     {/each}
     <span class="chip" data-width="least" use:measured><span>A…</span><Icon name="down" size={12} /></span>
     <span class="chip bare" data-width="plus" use:measured>{@render plusFace(0)}</span>
@@ -3497,7 +3556,8 @@
     flex: none;
   }
 
-  /* The model's name, the one thing in the row that is ever cut short. */
+  /* The model's name, which is cut short before the mode goes, and the
+     mode's beside it while the session reads only, whose lock stays. */
   .picker.short {
     flex: 0 1 auto;
     min-width: 0;

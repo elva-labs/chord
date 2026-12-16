@@ -82,6 +82,7 @@ export function madeUp(
     agentAlias: false,
     goalCheck: "",
     goalMetChecked: false,
+    readsOnly: { by: "edits" },
     modes: [],
     ...more,
   };

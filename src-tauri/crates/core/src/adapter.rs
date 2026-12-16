@@ -291,8 +291,29 @@ pub struct Description {
     /// which the thread draws as a check. False where it says only that the
     /// goal is met, and for a harness that runs no goals of its own.
     pub goal_met_checked: bool,
+    /// How a session of it is held to reading only.
+    pub reads_only: ReadsOnlyHold,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
+}
+
+/// How a harness holds a session to reading only, which the window words the
+/// switch by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "by", rename_all = "camelCase")]
+pub enum ReadsOnlyHold {
+    /// Its tools that edit files are refused whatever the mode, and the
+    /// mode decides on a command.
+    Edits,
+    /// Its turns run in a read-only sandbox, and what it asks to do beyond
+    /// that comes to the user, where the mode asks at all.
+    Sandbox,
+    /// It is switched to a mode of its own that never edits the project,
+    /// and back to the one chosen once reading only ends.
+    Mode { mode: Cow<'static, str> },
+    /// Every edit it asks about is refused, so it holds only in a mode that
+    /// asks before each edit.
+    Asks,
 }
 
 /// What the window calls a harness's profiles and their files. Empty for a
@@ -2128,6 +2149,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
     goal_met_checked: false,
+    reads_only: ReadsOnlyHold::Edits,
     caps: Caps {
         resumable: true,
         acp: true,

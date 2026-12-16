@@ -3198,6 +3198,39 @@ impl Core {
         Some(runs.run(token).ok()??.team)
     }
 
+    /// The name of the team whose run holds the lead with this token to
+    /// reading only, or None where no run does: the team names a builder,
+    /// or the agent its lead works as only reads, while the run has not
+    /// ended and agents are switched on.
+    fn lead_held(&self, token: &str) -> Option<String> {
+        if !self.switched_on(|settings| settings.agents_on) {
+            return None;
+        }
+        let token = Some(token.trim()).filter(|token| !token.is_empty())?;
+        let runs = crate::run::Runs::existing(self.home.as_deref()?).ok()??;
+        let team = runs.run(token).ok()??.team;
+        if team.lead_only_reads() {
+            return Some(team.name);
+        }
+        let title = team.lead.as_ref()?.agent.as_deref()?;
+        let own = self.settings().ok()?.load().settings.agents;
+        let agent = match crate::agents::find(&self.registry, &own, title) {
+            Some(agent) => agent,
+            // An installed agent is looked for where the lead runs.
+            None => {
+                let run = self
+                    .runs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .values()
+                    .find(|run| run.token.as_deref().map(str::trim) == Some(token))
+                    .cloned()?;
+                self.lead_agent(title, &own, &run)?
+            }
+        };
+        agent.reads_only.then_some(team.name)
+    }
+
     /// One of the teams in use, by name, beside the user's own agents.
     fn team_and_agents(
         &self,
@@ -3610,7 +3643,8 @@ impl Core {
 
     /// Switches the session's model, mode or effort, whether it reads only,
     /// or the agent's own settings, each that is given. Answers with what
-    /// the session now runs on.
+    /// the session now runs on. Reading only is not turned off in the lead
+    /// of a run that holds it to reading only; nothing is switched then.
     pub fn integrated_configure(
         &self,
         id: &str,
@@ -3620,6 +3654,14 @@ impl Core {
         reads_only: Option<bool>,
         agent: &crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Settings, String> {
+        if reads_only == Some(false) {
+            let token = self.run(id).ok().and_then(|run| run.token);
+            if let Some(team) = token.and_then(|token| self.lead_held(&token)) {
+                return Err(format!(
+                    "the team {team} keeps its lead reading only until its run ends"
+                ));
+            }
+        }
         crate::integrated::configure(&self.integrated, id, model, mode, effort, reads_only, agent)
     }
 
@@ -4655,7 +4697,13 @@ impl Core {
     /// as the window reads it, or none.
     pub fn run_state(&self, token: &str) -> Result<Option<crate::run::View>, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
-        Ok(crate::run::state_of(home, token)?.map(crate::run::View::from))
+        Ok(crate::run::state_of(home, token)?.map(|state| {
+            let lead_reads_only = self.lead_held(&state.run.lead).is_some();
+            crate::run::View {
+                lead_reads_only,
+                ..crate::run::View::from(state)
+            }
+        }))
     }
 
     /// The user's waiver of a gate of the run the session with this token
@@ -8462,6 +8510,54 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_run_holds_its_lead_to_reading_only_until_it_ends() {
+        let (home, _dir) = crate::run::tests::started("api-lead-held", crate::team::QUICK_FIX, &[]);
+        let core = Core::at_home(Arc::new(Recorder::default()), Some(home.to_path_buf()));
+        core.runs.lock().unwrap().insert(
+            "int-1".into(),
+            Run {
+                token: Some("lead".into()),
+                ..run_of("claude-code")
+            },
+        );
+        let off = || {
+            core.integrated_configure(
+                "int-1",
+                None,
+                None,
+                None,
+                Some(false),
+                &crate::integrated::AgentValues::default(),
+            )
+            .unwrap_err()
+        };
+        let held = |error: &str| error.contains("keeps its lead reading only until its run ends");
+        assert!(core.run_state("lead").unwrap().unwrap().lead_reads_only);
+        assert!(held(&off()), "{}", off());
+        // With agents off a run holds nothing.
+        core.switches_set(true, false).unwrap();
+        assert!(!core.run_state("lead").unwrap().unwrap().lead_reads_only);
+        assert!(!held(&off()));
+        core.switches_set(true, true).unwrap();
+        assert!(held(&off()));
+        assert!(crate::run::end(&home, "lead").unwrap());
+        assert!(!held(&off()), "{}", off());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lead_that_builds_itself_is_not_held_to_reading_only() {
+        let team = crate::team::Team {
+            build: None,
+            ..crate::run::tests::team(crate::team::QUICK_FIX)
+        };
+        let (home, _dir) = crate::run::tests::started_with("api-lead-free", &team, &[]);
+        let core = core_at(&home);
+        assert!(!core.run_state("lead").unwrap().unwrap().lead_reads_only);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn what_a_session_holds_goes_once_its_process_has_ended() {
         let home = Scratch::new("api-held");
         let mut files = SessionFiles::default();
@@ -8789,6 +8885,7 @@ pub(crate) mod tests {
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
         goal_met_checked: false,
+        reads_only: crate::adapter::ReadsOnlyHold::Edits,
     };
     static FIXED: Fixed = Fixed;
 

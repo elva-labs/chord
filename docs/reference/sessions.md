@@ -1324,16 +1324,36 @@ it at once; after, the run starts again on the same conversation before
 the next message goes, and the thread says so. A session started as such
 an agent elsewhere, by the palette, another session or a plugin, terminals
 included, starts as it, and so does every later run of the session.
-While the session reads only, the mode chip says Reads only with a lock
-ahead of it, and its title names the mode behind it and says that file
-edits are refused, the agent is told to change nothing, and a command it
-runs is left to the mode; picking a mode there ends it. See
-[sessions in Chord](../integrated.md#the-mode-a-session-starts-in) for what
-reading only refuses and what it asks. The agent each session
-works as is kept for the 500 sessions last given one; a session past that
-works as none, and reads only no more, once the app starts again. An agent and a workflow are not both
+The agent each session works as is kept for the 500 sessions last given
+one; a session past that works as none, and reads only no more unless the
+user turned it on, once the app starts again. An agent and a workflow are not both
 chosen: either one takes the other off the plus. The chip waits while the
 session is not ready.
+
+The mode menu ends in a Reads only switch, under a rule. It stands beside
+the mode: turning it leaves the mode ticked and the menu open, and picking
+a mode leaves it as it is. Its line says what it does in the mode the
+session is in, and under that which agent or team set it, where the user
+did not. It warns in a mode that runs anything unasked, and cannot be
+turned while the run of the team the session leads holds it on, nor turned
+on in a mode where the harness would not hold it. See
+[sessions in Chord](../integrated.md#the-mode-a-session-starts-in) for what
+reading only refuses and what it asks.
+
+While the session reads only, the mode chip has a lock and says Reads only
+with the mode after it, such as Reads only · Auto, or Reads only alone in
+the mode that asks first. On Antigravity CLI it names Plan, which the
+session works in meanwhile, and the menu says at Plan's end that it runs
+now, with the mode chosen still ticked. Where the row runs out of room the
+chip drops Reads only first, then its mode is cut short, and its lock never
+goes behind the plus.
+
+Reading only turned on or off by hand takes effect at once, and is kept
+with the conversation for when it is resumed or reopened, for the 500
+sessions last turned, until another agent is picked. The agent is told
+ahead of the user's next message, which then says under it Reads only from
+here, with the mode its commands go by, or Changes files from here. Turned
+back before a message is sent, nothing is told.
 
 A Codex session's plus also offers Speed, Summary and Web search, the
 settings of Codex's own that [sessions in

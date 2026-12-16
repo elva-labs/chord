@@ -231,6 +231,24 @@ fn error(text: &str, stem: &str) -> String {
 }
 
 #[test]
+fn reading_only_is_held_by_the_mode_a_manifest_names_for_it_else_by_its_asks() {
+    use crate::adapter::ReadsOnlyHold;
+    let hold = |text: &str, stem: &str| parse(text, stem).unwrap().describe().reads_only;
+    assert_eq!(
+        hold(FULL, "kestrel"),
+        ReadsOnlyHold::Mode {
+            mode: "plan".into()
+        }
+    );
+    let unnamed: String = FULL
+        .lines()
+        .filter(|line| !line.starts_with("reads_only_mode"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(hold(&unnamed, "kestrel"), ReadsOnlyHold::Asks);
+}
+
+#[test]
 fn a_full_manifest_describes_every_part_it_fills_in() {
     let manifest = parse(FULL, "kestrel").unwrap();
     let described = manifest.describe();

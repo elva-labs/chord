@@ -574,7 +574,23 @@ impl Manifest {
             agent_alias: false,
             goal_check: Cow::Borrowed(""),
             goal_met_checked: false,
+            reads_only: self.reads_only_hold(),
             modes: Cow::Owned(self.modes.iter().map(Mode::described).collect()),
+        }
+    }
+
+    /// How a conversation of it is held to reading only: by the mode the
+    /// manifest names for it, else by refusing the edits it asks about.
+    fn reads_only_hold(&self) -> crate::adapter::ReadsOnlyHold {
+        let mode = self
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.reads_only_mode.as_deref());
+        match mode {
+            Some(mode) => crate::adapter::ReadsOnlyHold::Mode {
+                mode: Cow::Owned(mode.to_string()),
+            },
+            None => crate::adapter::ReadsOnlyHold::Asks,
         }
     }
 
