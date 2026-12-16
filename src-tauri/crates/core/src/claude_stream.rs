@@ -2840,8 +2840,9 @@ impl Stream {
     /// told to bring its notes up to date and end its turn, once until the
     /// context is seen below the figure again or the turn ends. A
     /// subagent's tool use is told nothing, as the subagent is not the one
-    /// to stop, and neither is a lead while its team holds its stop, as it
-    /// would be sent back to work.
+    /// to stop, and neither is a lead while a gate it can move holds the
+    /// hand-over, whatever the turn did so far: it has the gate's verdict to
+    /// ask for before it stops.
     fn wrapping_up(&mut self, id: &str, input: &Value) -> Value {
         let in_subagent = input["agent_id"]
             .as_str()
@@ -2858,9 +2859,7 @@ impl Stream {
             self.wrap_up_told = false;
         }
         let held = || match &self.run {
-            Some((home, token)) => {
-                crate::run::stop_hold(&self.registry, home, token, &self.work).is_some()
-            }
+            Some((home, token)) => crate::run::stop_held(&self.registry, home, token).is_some(),
             None => false,
         };
         let tell = reached && !in_subagent && !self.wrap_up_told && !held();
@@ -5579,6 +5578,26 @@ mod tests {
             "its stop would be refused"
         );
         assert!(!stream.wrap_up_told, "told once the hold lets it stop");
+    }
+
+    #[test]
+    fn a_lead_woken_with_a_gate_open_is_not_told_to_wrap_up_at_its_first_tool() {
+        let (mut stream, home, folder) = in_a_run("stream-wrap-up-woken", "lead");
+        crate::run::tests::write(&folder, "src/main.rs", "fn main() { before() }\n");
+        stream.wrap_up_at = Some(300_000);
+        events(&mut stream, &[init()]);
+        stream.context.0 = Some(305_000);
+        assert_eq!(
+            called_back(&mut stream, WRAP_UP_HOOK, tool_used("c1", None)),
+            json!({}),
+            "it has the verdict to ask for, though the turn changed nothing"
+        );
+        crate::run::tests::waived(&home, 1, "Checked it myself.").unwrap();
+        assert!(
+            called_back(&mut stream, WRAP_UP_HOOK, tool_used("c2", None))["hookSpecificOutput"]
+                .is_object(),
+            "no gate holds it any more"
+        );
     }
 
     #[test]
