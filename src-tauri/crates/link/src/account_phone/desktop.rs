@@ -115,6 +115,8 @@ pub struct DesktopPairing {
     /// This desktop's name, which the reveal carries.
     name: String,
     link: String,
+    /// When it was opened, by the API's clock.
+    created: u64,
     expires: u64,
     stage: Stage,
 }
@@ -167,6 +169,7 @@ pub fn open(client: &Client, name: &str) -> Result<DesktopPairing, Error> {
                     link: offer.link(api.base()),
                     offer,
                     name: name.to_string(),
+                    created: pairing.created,
                     expires: pairing.expires,
                     stage: Stage::Open,
                 });
@@ -180,6 +183,12 @@ pub fn open(client: &Client, name: &str) -> Result<DesktopPairing, Error> {
 impl DesktopPairing {
     pub fn pairing(&self) -> &Id {
         self.offer.pairing()
+    }
+
+    /// When it was opened, by the API's clock, which a caller compares with
+    /// its own to count down the times in [`Status`].
+    pub fn created(&self) -> u64 {
+        self.created
     }
 
     /// What to show, without a call.

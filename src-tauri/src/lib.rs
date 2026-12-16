@@ -4088,6 +4088,55 @@ async fn account_answer_dismiss(
     blocking(move || value(core.account()?.dismiss_answer(&pairing))).await
 }
 
+/// Shows a code for a phone to join the account with.
+#[tauri::command]
+async fn account_phone_start(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.phone_start()?)).await
+}
+
+/// Hides the code, or forgets how adding a phone ended.
+#[tauri::command]
+async fn account_phone_cancel(
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.phone_cancel(&pairing)?)).await
+}
+
+/// Adds the phone that asks, once the operating system's check of who is
+/// at the machine passed; null when it did not. `password` is as for
+/// [`account_key_show`].
+#[tauri::command]
+async fn account_phone_add(
+    window: tauri::Window,
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+    password: Option<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let password = password.map(zeroize::Zeroizing::new);
+    blocking(move || {
+        value(account_key::add_phone(
+            &window,
+            core.account()?,
+            &pairing,
+            password,
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_phone_not_me(
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.phone_not_me(&pairing)?)).await
+}
+
 #[tauri::command]
 async fn account_new_key_plan(core: State<'_, Arc<Core>>) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -5015,6 +5064,10 @@ pub fn run() {
             account_request_approve,
             account_request_not_me,
             account_answer_dismiss,
+            account_phone_start,
+            account_phone_cancel,
+            account_phone_add,
+            account_phone_not_me,
             account_new_key_plan,
             account_new_key_make,
             plugin_sources,

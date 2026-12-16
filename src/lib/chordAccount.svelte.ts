@@ -8,6 +8,7 @@ import {
   type AccountRequest,
   type AccountMachine,
   type AccountOverview,
+  type AccountPhone,
   type AccountSignOut,
   type AccountKept,
   type AccountKeptCopy,
@@ -69,6 +70,7 @@ function signedOut(): AccountOverview {
     pairingBlockedUntil: null,
     requests: [],
     answers: [],
+    phone: null,
     waiting: [],
     met: [],
     kept: [],
@@ -171,6 +173,14 @@ export const chordAccount = $state({
   answeringRequest: null as string | null,
   /** Why the last answer to a machine asking to join did not go through. */
   requestError: null as { pairing: string; text: string } | null,
+  /** What was asked of the core for the phone being added, while it is on
+      its way. */
+  phoneBusy: null as "start" | "cancel" | "add" | "notMe" | null,
+  /** Why the last of those did not go through. */
+  phoneError: null as string | null,
+  /** The call `phoneError` is of. A code that was not made is said by its
+      button, and the rest by the phone. */
+  phoneErrorOf: null as "start" | "cancel" | "add" | "notMe" | null,
   /** When the window first saw each answer given here in its state, in
       milliseconds, by pairing and state. An answer already joined when
       the window first saw it has no time. */
@@ -237,6 +247,9 @@ export type AccountErrorAt =
   | "copyKey"
   | "saveKey"
   | "request"
+  | "phoneStart"
+  | "phoneAdd"
+  | "phone"
   | "newKey"
   | "join"
   | "delete"
@@ -426,6 +439,9 @@ const FAILED: Record<AccountErrorAt, string> = {
   copyKey: "The key could not be copied.",
   saveKey: "The key could not be saved.",
   request: "The answer did not go through.",
+  phoneStart: "No code was made.",
+  phoneAdd: "The phone was not added.",
+  phone: "It did not go through.",
   newKey: "No new key was made.",
   join: "This machine could not finish joining your account.",
   delete: "The account was not deleted.",
@@ -464,6 +480,7 @@ export function adoptOverview(overview: AccountOverview): boolean {
   if (overview.joining?.status === "declined") chordAccount.declined = true;
   chordAccount.overview = overview;
   seeAnswers(overview, Date.now());
+  seePhone(held.phone ?? null, overview.phone ?? null);
   const accountContext = overview.signedIn ? (overview.login ?? "") : null;
   if (accountContext !== projectSyncContext) {
     projectSyncContext = accountContext;
@@ -577,9 +594,11 @@ export async function loadMachines() {
   }
 }
 
-export async function removeMachine(id: string) {
+/** Removes a machine or a phone from the account, and after it each of
+    `phones`. One that fails stops there, with those before it removed. */
+export async function removeMachine(id: string, phones: string[] = []) {
   try {
-    chordAccount.machines = await core().accountMachineRemove(id);
+    for (const each of [id, ...phones]) chordAccount.machines = await core().accountMachineRemove(each);
     chordAccount.machinesError = null;
   } catch (error) {
     chordAccount.machinesError = message(error);
@@ -731,8 +750,37 @@ export const PLATFORM_NAMES: Record<AccountMachine["platform"], string | null> =
   macos: "macOS",
   linux: "Linux",
   windows: "Windows",
+  android: "Android",
+  ios: "iOS",
   unknown: null,
 };
+
+/** Whether devices of `platform` are phones, which are listed and counted
+    apart from machines and run no sessions. */
+export function isPhone(platform: string): boolean {
+  return platform === "android" || platform === "ios";
+}
+
+/** The account's machines and its phones, in words: "4 machines, 1 phone",
+    the phones left out when there are none. */
+export function countMachines(devices: { platform: string }[], joint = ", "): string {
+  const phones = devices.filter((one) => isPhone(one.platform)).length;
+  const machines = devices.length - phones;
+  const words = machines === 1 ? "1 machine" : `${machines} machines`;
+  return phones === 0 ? words : `${words}${joint}${phones === 1 ? "1 phone" : `${phones} phones`}`;
+}
+
+/** The phones to offer removing with `machine`: those it added, and those
+    added by no device of the account, since a machine that signed in again
+    has another id than it added them under. */
+export function phonesToRemoveWith(machine: AccountMachine, devices: AccountMachine[]): AccountMachine[] {
+  if (isPhone(machine.platform)) return [];
+  const ids = new Set(devices.map((one) => one.id));
+  return devices.filter((one) => {
+    const by = one.addedBy ?? null;
+    return isPhone(one.platform) && (by === null || by === machine.id || !ids.has(by));
+  });
+}
 
 /** A machine's line under its name: platform, Chord version, last seen. */
 export function machineLine(machine: AccountMachine, now: number): string {
@@ -756,6 +804,7 @@ export type AccountState =
   | "removed"
   | "update"
   | "request"
+  | "phone"
   | "newKeys"
   | "notSetUp"
   | "settingUp"
@@ -859,6 +908,17 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       words: "A machine asks to join",
       line: "A machine asks to join your account",
       icon: "info",
+    };
+  if (overview.phone?.status === "request")
+    return {
+      ...base,
+      state: "phone",
+      tone: "accent",
+      words: "A phone asks to join",
+      line: "A phone asks to join your account",
+      icon: "info",
+      body: "Compare the digits it shows with the ones in the settings, and add it there.",
+      action: "review",
     };
   if (overview.signedOutEverywhere !== null)
     return {
@@ -1253,7 +1313,7 @@ export function thisMachineName(): string {
 /** Where the account's settings are in use: the one other machine by its
     name, or the other machines. */
 export function otherMachinesName(): string {
-  const others = (chordAccount.machines ?? []).filter((machine) => !machine.current);
+  const others = (chordAccount.machines ?? []).filter((machine) => !machine.current && !isPhone(machine.platform));
   return others.length === 1 && others[0].label !== null ? others[0].label : "your other machines";
 }
 
@@ -1299,12 +1359,13 @@ export const MASKED_KEY = `CHORD-${Array.from({ length: 7 }, () => "····").j
 let keyTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** What the password asked for is for, and where it is asked: in the
-    setting-up dialog (`first`) or on the Chord account page. `busy`
+    setting-up dialog (`first`) or on the Chord account page, under the
+    key or, for `add`, under the phone that asks. `busy`
     while the system checks it, `wrong` once it was not the user's,
     `said` what the system said while it checked, and `alert` what it
     said as an error, which stands for the wrong-password line. */
 export type KeyAsk = {
-  action: "show" | "copy" | "save";
+  action: "show" | "copy" | "save" | "add";
   first: boolean;
   busy: boolean;
   wrong: boolean;
@@ -1531,7 +1592,7 @@ export function answerSaid(answer: AccountAnswer, now: number = Date.now()): Ans
         icon: "warn",
         title: "The machine could not be checked",
         sub: "Its certificate does not verify",
-        body: "Your account says it joined, but Chord could not check that it is the machine you approved. If you do not know it, remove it under Machines and make a new key.",
+        body: "Your account says it joined, but Chord could not check that it is the machine you approved. If you do not know it, remove it under Your machines and make a new key.",
         buttons: ["close"],
       };
     case "mismatch":
@@ -1879,6 +1940,164 @@ async function requestCall(pairing: string, call: () => Promise<void>) {
   }
 }
 
+// ---- Adding a phone ----
+
+/** Takes up what changed of the phone being added: one that no longer asks
+    closes the password asked for it, and one added is in the list. */
+function seePhone(before: AccountPhone | null, phone: AccountPhone | null) {
+  if (phone?.status !== "request" && chordAccount.keyAsk?.action === "add" && !chordAccount.keyAsk.busy) cancelKeyAsk();
+  if (phone?.status !== before?.status || phone?.pairing !== before?.pairing) chordAccount.phoneError = null;
+  if (phone?.status === "added" && before?.status !== "added") void loadMachines();
+}
+
+async function phoneCall(
+  busy: NonNullable<typeof chordAccount.phoneBusy>,
+  at: AccountErrorAt,
+  call: () => Promise<AccountOverview | null>,
+) {
+  if (chordAccount.phoneBusy !== null) return;
+  chordAccount.phoneBusy = busy;
+  chordAccount.phoneError = null;
+  try {
+    const overview = await call();
+    if (overview !== null) adoptOverview(overview);
+  } catch (error) {
+    chordAccount.phoneError = failedWords(at, error);
+    chordAccount.phoneErrorOf = busy;
+  } finally {
+    chordAccount.phoneBusy = null;
+  }
+}
+
+/** Shows a code for a phone to join with. */
+export async function startPhone() {
+  await phoneCall("start", "phoneStart", () => core().accountPhoneStart());
+}
+
+/** Hides the code, or puts away how adding a phone ended. */
+export async function hidePhone() {
+  const phone = chordAccount.overview.phone ?? null;
+  if (phone === null) return;
+  await phoneCall("cancel", "phone", () => core().accountPhoneCancel(phone.pairing));
+}
+
+/** Adds the phone that asks, once the operating system's check passed. */
+export async function addPhone() {
+  const phone = chordAccount.overview.phone ?? null;
+  if (phone === null) return;
+  await phoneCall("add", "phoneAdd", () =>
+    withPassword<AccountOverview | null>("add", false, (password) => core().accountPhoneAdd(phone.pairing, password), null),
+  );
+}
+
+/** Not me: turns the phone away. */
+export async function phoneNotMe() {
+  const phone = chordAccount.overview.phone ?? null;
+  if (phone === null) return;
+  await phoneCall("notMe", "phone", () => core().accountPhoneNotMe(phone.pairing));
+}
+
+/** "Make a new key" after a phone that may hold the key: how it ended is
+    put away and the list of machines the new key goes to opens. */
+export async function newKeyAfterPhone() {
+  await hidePhone();
+  await planNewKey();
+}
+
+/** The time a code has left, `4:32`. `now` is in milliseconds. */
+export function leftWords(expires: number, now: number): string {
+  const left = Math.max(0, Math.ceil(expires - now / 1000));
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+
+/** The line under a phone that asks: its name, platform and when its key
+    came. */
+export function phoneLine(phone: AccountPhone, now: number): string {
+  return [
+    phone.name,
+    PLATFORM_NAMES[phone.platform as AccountMachine["platform"]] ?? null,
+    phone.asked === null ? null : `sent its key ${agoWords(phone.asked * 1000, now)}`,
+  ]
+    .filter((part) => part !== null && part !== "")
+    .join(" · ");
+}
+
+export type PhoneButton = "close" | "later" | "makeNewKey" | "notMe";
+
+export interface PhoneSaid {
+  icon: "turning" | "check" | "warn" | "info";
+  title: string;
+  body: string;
+  buttons: PhoneButton[];
+}
+
+/** How adding a phone goes after Add or ended, in words; none while the
+    code or the request is shown, and for what its own row says. */
+export function phoneSaid(phone: AccountPhone): PhoneSaid | null {
+  const name = phone.name === null || phone.name === "" ? "The phone" : phone.name;
+  const ended: PhoneButton[] = phone.suggestNewKey ? ["later", "makeNewKey"] : ["close"];
+  switch (phone.status) {
+    case "adding":
+      return {
+        icon: "turning",
+        title: `Adding ${name === "The phone" ? "the phone" : name}`,
+        body: "Waiting for it to finish. Keep Chord open on the phone.",
+        buttons: ["notMe"],
+      };
+    case "added":
+      return {
+        icon: "check",
+        title: `${name} is in your account`,
+        body: "It is listed with your machines, where you can remove it.",
+        buttons: ["close"],
+      };
+    case "gone":
+      return {
+        icon: "info",
+        title: `${name} was not added`,
+        body: "Its request ended before it was added here. Nothing was shared with it. Show a new code to try again.",
+        buttons: ended,
+      };
+    case "unfinished":
+      return {
+        icon: "warn",
+        title: `${name} did not finish joining`,
+        body: "It was added here, so it may have your account key. If it is yours, add it again with a new code. If not, make a new key to keep it out.",
+        buttons: ended,
+      };
+    case "notMe":
+      return phone.suggestNewKey
+        ? {
+            icon: "warn",
+            title: "The phone was turned away",
+            body: "It had been added here first, so it may have your account key. Make a new key to keep it out.",
+            buttons: ended,
+          }
+        : {
+            icon: "info",
+            title: "The phone was turned away",
+            body: "Nothing was shared with it, and its code works no more.",
+            buttons: ended,
+          };
+    case "failed": {
+      const why = phone.error?.trim().replace(/\.$/, "") ?? "";
+      return {
+        icon: "warn",
+        title: `${name} was not added`,
+        body: [
+          why === "" ? "Something went wrong." : `${capital(why)}.`,
+          phone.suggestNewKey ? "It may have your account key. If it is not yours, make a new key to keep it out." : null,
+        ]
+          .filter((part) => part !== null)
+          .join(" "),
+        buttons: ended,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
 /** Opens the ask before making a new key, in its row. */
 export function askNewKey() {
   chordAccount.newKey = { stage: "ask", machines: [], takeOut: [], changed: false, busy: false, error: null };
@@ -1990,5 +2209,8 @@ export function reset() {
   chordAccount.keyError = null;
   chordAccount.answeringRequest = null;
   chordAccount.requestError = null;
+  chordAccount.phoneBusy = null;
+  chordAccount.phoneError = null;
+  chordAccount.phoneErrorOf = null;
   chordAccount.newKey = null;
 }

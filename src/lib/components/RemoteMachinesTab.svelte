@@ -46,6 +46,7 @@
   import { closeSettings, openChordAccount } from "$lib/settings.svelte";
   import { workspace, projectLabel } from "$lib/workspace.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
+  import HostOpenAsk from "./HostOpenAsk.svelte";
   import Switch from "$lib/components/Switch.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
 
@@ -271,11 +272,6 @@
     }
     asking = false;
     void setOpen(false);
-  }
-
-  async function turnOn() {
-    await setOpen(true);
-    if (hosting.open) asking = false;
   }
 
   function addMachine() {
@@ -513,23 +509,7 @@
           </div>
         </div>
         {#if asking && !hosting.open}
-          <div class="s-inset" data-testid="host-open-ask">
-            <p>
-              <b>Let your other machines open this {kind}?</b> Any machine signed in to your Chord account can then start
-              sessions here, run commands and read and change files, as you can at this keyboard. It is reached only while
-              Chord runs here and the {kind} is awake. You can close a machine's connection here at any time.
-            </p>
-            {#if hosting.error !== null}<p class="bad" role="alert" data-testid="host-open-error">{hosting.error}</p>{/if}
-            <div class="s-line">
-              <span class="grow"></span>
-              <button class="s-btn" onclick={() => ((asking = false), (hosting.error = null))} data-testid="host-open-cancel"
-                >Cancel</button
-              >
-              <button class="s-btn pri" onclick={() => void turnOn()} disabled={hosting.changing} data-testid="host-open-confirm"
-                >Turn on</button
-              >
-            </div>
-          </div>
+          <HostOpenAsk cancel={() => (asking = false)} done={() => (asking = false)} />
         {/if}
         {#if hosting.open}
           <div class="s-row">

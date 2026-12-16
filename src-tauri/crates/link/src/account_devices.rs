@@ -76,6 +76,8 @@ pub struct Machine {
     pub last_seen: u64,
     /// Compared with the token's `did`, rather than the server's claim.
     pub current: bool,
+    /// The device that added it, for a phone, as the server says.
+    pub added_by: Option<Id>,
 }
 impl fmt::Debug for Machine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -112,6 +114,7 @@ pub fn list(client: &Client) -> Result<Machines, Error> {
                 chord_version: d.chord_version,
                 registered: d.registered,
                 last_seen: d.last_seen,
+                added_by: d.added_by,
             })
             .collect(),
     })

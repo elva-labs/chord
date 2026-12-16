@@ -6,14 +6,17 @@
  *
  * The list is read when the window starts and again each time the app says
  * it changed. Nothing is listed while the relay is not on for the account.
+ * The account's phones run no sessions, so they are kept apart from the
+ * machines, for the name of one that is attached here.
  */
 
 import { core, type RelayMachine, type RelayStanding } from "$lib/core";
-import { PLATFORM_NAMES, seenWords } from "$lib/chordAccount.svelte";
+import { PLATFORM_NAMES, isPhone, seenWords } from "$lib/chordAccount.svelte";
 
 export const relay = $state({
   standing: { state: "starting" } as RelayStanding,
   machines: [] as RelayMachine[],
+  phones: [] as RelayMachine[],
   /** Each machine id's name, kept across the list emptying, so a project
       on a machine keeps its name while the relay is away. */
   names: {} as Record<string, string>,
@@ -47,8 +50,9 @@ export async function readRelay() {
   try {
     const read = await core().relayMachines();
     relay.standing = read.relay;
-    relay.machines = read.machines;
-    for (const machine of read.machines) {
+    relay.machines = read.machines.filter((machine) => !isPhone(machine.platform));
+    relay.phones = read.machines.filter((machine) => isPhone(machine.platform));
+    for (const machine of relay.machines) {
       if (machine.machine !== null && machine.name !== null) relay.names[machine.machine] = machine.name;
     }
   } catch {
@@ -155,6 +159,7 @@ export function stateWords(machine: RelayMachine, now: number): string {
 export function resetRelay() {
   relay.standing = { state: "starting" };
   relay.machines = [];
+  relay.phones = [];
   relay.names = {};
   following = null;
   signedIn = null;

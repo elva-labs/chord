@@ -63,10 +63,10 @@ pub(super) struct Pairs {
     plan: Option<new_key::Plan>,
 }
 
-/// A pairing code as the overview carries it. Its `Debug` leaves it out.
+/// A code as the overview carries it. Its `Debug` leaves it out.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct Code(String);
+pub struct Code(pub(super) String);
 
 impl fmt::Debug for Code {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -381,6 +381,7 @@ impl AccountHere {
             slot.pairs.joining_generation += 1;
             slot.pairs.joining = None;
             slot.pairs.joining_view = None;
+            slot.phone = super::phones::Adding::default();
         }
         inner.read()?;
         inner.settle_keys()?;

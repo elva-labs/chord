@@ -79,6 +79,10 @@ one shows its folders, and Open this folder opens the one shown as a project.
 Where there is no machine to list, the dialog says why, with a way to the
 Chord account when this app is signed out.
 
+The account's phones are in neither this list nor the one in Settings, since a
+phone runs no sessions. They are listed in Settings › Chord account, where one
+is [added](reference/settings.md#adding-a-phone).
+
 Settings › Remote machines says at its head whether the relay is on for the
 account and, when it is not, why. Under it are the account's machines with
 where each stands, its Chord version, what runs there and what to do, as
@@ -118,10 +122,10 @@ run commands here. That is off until turned on, and kept for the machine alone
 in `~/.chord/remote/hosting.json`, outside the settings, so settings sync
 never carries it to another machine. While it is on and the app runs, the
 desktop's connection to the relay says it may be opened, and any device of the
-account may open it on the same terms as a machine with no window. The relay
-takes one connection per device, so the desktop hosts on the connection it
-opens other machines with. Turning it off closes every session other machines
-have open to it.
+account, a phone included, may open it on the same terms as a machine with no
+window. The relay takes one connection per device, so the desktop hosts on the
+connection it opens other machines with. Turning it off closes every session
+other machines have open to it.
 
 The desktop's core then has a hub in front of it, as a daemon's does. The
 core's events go to the window and to the hub, and a terminal the window
@@ -139,20 +143,20 @@ machine](#several-computers-on-one-machine).
 
 The desktop knows which machines are attached, since when and how many
 sessions each has open. While any is, the status bar names it, or says how
-many, and its popover and the Attached now list in Settings each can
-disconnect one, which closes its sessions now; it may open them again, and
-shutting a machine out for good is removing it from the account. When the app
-quits, each attached machine is told before the connection closes. When the
-system is going to sleep, each attached machine is told so it can show the
-desktop asleep rather than offline, until it is heard again; nothing is said
-when none is attached. macOS says so before it sleeps, Windows through a
-suspend notification, and Linux through logind, which the app holds back with
-a delay lock until the machines are told. A second setting, also off until
-turned on and kept in the same file, keeps the machine from sleeping on its
-own while a machine is attached: a power assertion on macOS, the thread's
-execution state on Windows, and an idle inhibitor lock through
-`systemd-inhibit` on Linux where there is one. It is let go when the last
-machine leaves, and never stops a sleep the person asks for.
+many, counting phones apart, and its popover and the Attached now list in
+Settings each can disconnect one, which closes its sessions now; it may open
+them again, and shutting a machine out for good is removing it from the
+account. When the app quits, each attached machine is told before the
+connection closes. When the system is going to sleep, each attached machine is
+told so it can show the desktop asleep rather than offline, until it is heard
+again; nothing is said when none is attached. macOS says so before it sleeps,
+Windows through a suspend notification, and Linux through logind, which the
+app holds back with a delay lock until the machines are told. A second
+setting, also off until turned on and kept in the same file, keeps the machine
+from sleeping on its own while a machine is attached: a power assertion on
+macOS, the thread's execution state on Windows, and an idle inhibitor lock
+through `systemd-inhibit` on Linux where there is one. It is let go when the
+last machine leaves, and never stops a sleep the person asks for.
 
 A session of such a desktop that another machine lists under On other
 machines opens live from its card there, with Open on the desktop's name,

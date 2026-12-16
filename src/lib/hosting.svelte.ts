@@ -9,7 +9,7 @@
  * list, as the relay lists it, or as the Chord account tab read it.
  */
 
-import { chordAccount } from "$lib/chordAccount.svelte";
+import { chordAccount, countMachines, isPhone } from "$lib/chordAccount.svelte";
 import { core, type HostingState } from "$lib/core";
 import { isMac, isWindows } from "$lib/platform";
 import { platformWord, relay } from "$lib/relay.svelte";
@@ -98,19 +98,30 @@ export async function disconnect(device: string) {
   await readHosting();
 }
 
-/** The name of a machine attached, from the account's device list. */
+/** The machine or phone the relay lists under this device id. */
+function listed(device: string) {
+  return [...relay.machines, ...relay.phones].find((machine) => machine.device === device) ?? null;
+}
+
+/** The platform of a machine or phone attached, from the account's device
+    list. */
+function platformOf(device: string): string | null {
+  return listed(device)?.platform ?? chordAccount.machines?.find((machine) => machine.id === device)?.platform ?? null;
+}
+
+/** The name of a machine or phone attached, from the account's device
+    list. */
 export function attachedName(device: string): string {
-  const listed = relay.machines.find((machine) => machine.device === device)?.name ?? null;
-  if (listed !== null) return listed;
-  return chordAccount.machines?.find((machine) => machine.id === device)?.label ?? "A machine of your account";
+  return (
+    listed(device)?.name ??
+    chordAccount.machines?.find((machine) => machine.id === device)?.label ??
+    (isPhone(platformOf(device) ?? "") ? "A phone of your account" : "A machine of your account")
+  );
 }
 
 /** What the line under a machine attached says of its platform. */
 export function attachedPlatform(device: string): string | null {
-  const platform =
-    relay.machines.find((machine) => machine.device === device)?.platform ??
-    chordAccount.machines?.find((machine) => machine.id === device)?.platform ??
-    null;
+  const platform = platformOf(device);
   return platform === null ? null : platformWord(platform);
 }
 
@@ -146,7 +157,10 @@ export function attachedWords(): string | null {
   const count = hosting.attached.length;
   if (count === 0) return null;
   if (count === 1) return `${attachedName(hosting.attached[0].device)} is attached`;
-  return `${count} machines attached`;
+  return `${countMachines(
+    hosting.attached.map((one) => ({ platform: platformOf(one.device) ?? "unknown" })),
+    " and ",
+  )} attached`;
 }
 
 /** Test seam. */

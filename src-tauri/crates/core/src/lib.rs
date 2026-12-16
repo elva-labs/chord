@@ -24,6 +24,8 @@ pub use chord_link::account_join;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use chord_link::account_keys;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use chord_link::account_phone;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use chord_link::account_signin;
 pub use chord_link::account_store;
 #[cfg(all(

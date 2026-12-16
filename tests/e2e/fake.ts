@@ -1283,6 +1283,7 @@ export async function installFakeCore(
         pairingBlockedUntil: null,
         requests: [],
         answers: [],
+        phone: null,
         waiting: [],
         met: [],
         kept: [],
@@ -1395,6 +1396,17 @@ export async function installFakeCore(
       ) => (heldAccount.machines = machines);
       (window as unknown as Record<string, unknown>).__setAccountKey = (fields: Partial<AccountKey>) =>
         (heldAccount.key = { ...heldAccount.key, ...fields });
+      // Adding a phone: `__phone` changes what is shown of it, as the core
+      // does when a phone uses the code, finishes or goes. With
+      // `noPhones` set the account's service takes none.
+      const heldPhone = (fields: Record<string, unknown> | null) => {
+        const before = heldAccount.overview.phone as Record<string, unknown> | null;
+        heldAccount.set({ ...heldAccount.overview, phone: fields === null ? null : { ...before, ...fields } });
+        return heldAccount.overview;
+      };
+      let noPhones = false;
+      (window as unknown as Record<string, unknown>).__phone = heldPhone;
+      (window as unknown as Record<string, unknown>).__noPhones = (none: boolean) => (noPhones = none);
       (window as unknown as Record<string, unknown>).__setAccountSignOut = (
         answer: Record<string, unknown>,
       ) => (heldAccount.signOut = answer);
@@ -4516,6 +4528,38 @@ export async function installFakeCore(
           const answers = heldAccount.overview.answers as { pairing: string }[];
           heldAccount.set({ ...heldAccount.overview, answers: answers.filter((answer) => answer.pairing !== pairing) });
           return heldAccount.overview;
+        },
+        accountPhoneStart: async () => {
+          accountCalls.push(["phoneStart"]);
+          return heldPhone({
+            status: noPhones ? "unsupported" : "open",
+            pairing: noPhones ? "" : "pair-1",
+            code: noPhones ? null : "HX4F 9KQ2",
+            qr: noPhones ? null : { size: 25, path: "M0 0h7v7h-7zM18 0h7v7h-7zM0 18h7v7h-7zM9 9h7v7h-7z" },
+            expires: Math.floor(Date.now() / 1000) + 300,
+            name: null,
+            platform: null,
+            version: null,
+            digits: null,
+            asked: null,
+            device: null,
+            suggestNewKey: false,
+            error: null,
+          });
+        },
+        accountPhoneCancel: async (pairing: string) => {
+          accountCalls.push(["phoneCancel", pairing]);
+          return heldPhone(null);
+        },
+        accountPhoneAdd: async (pairing: string, password?: string) => {
+          accountCalls.push(withPassword(["phoneAdd", pairing], password));
+          checkPassword(password, true);
+          if (!heldAccount.key.passes) return null;
+          return heldPhone({ status: "adding" });
+        },
+        accountPhoneNotMe: async (pairing: string) => {
+          accountCalls.push(["phoneNotMe", pairing]);
+          return heldPhone({ status: "notMe" });
         },
         accountNewKeyPlan: async () => {
           accountCalls.push(["newKeyPlan"]);

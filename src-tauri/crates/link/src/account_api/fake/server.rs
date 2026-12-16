@@ -46,6 +46,8 @@ pub struct State {
     /// Phone pairings opened, by the hour of [`State::now`] they were
     /// opened in.
     pub phone_opens: BTreeMap<u64, u64>,
+    /// The service has no routes for phone pairings.
+    pub no_phones: bool,
     /// Seconds since the Unix epoch, as the server's clock reads.
     pub now: u64,
     pub resets: u32,
@@ -458,6 +460,9 @@ impl State {
         }
         if self.removed.contains(&did) {
             return refuse(ErrorCode::DeviceRevoked);
+        }
+        if self.no_phones && parts.first() == Some(&"phone-pairings") {
+            return refuse(ErrorCode::NotFound);
         }
         if let Some(answer) = self.desktop_side(sent, did, &parts) {
             return answer;

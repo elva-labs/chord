@@ -1,8 +1,9 @@
-//! Asking who is at a Linux machine before the account key is shown.
+//! Asking who is at a Linux machine before the account key is shown or a
+//! phone is added to the account.
 //!
-//! A package install ships a polkit action whose every default is
+//! A package install ships a polkit action for each, whose every default is
 //! `auth_self`, so polkit asks the user's own password each time through
-//! the desktop's authentication agent. Where that action is not installed,
+//! the desktop's authentication agent. Where the action is not installed,
 //! as in the AppImage, or polkit cannot ask, because `pkcheck` is missing,
 //! polkit errs or no authentication agent runs, the check answers
 //! [`NEEDS_PASSWORD`] and Chord asks for the login password in its own
@@ -34,11 +35,23 @@
 
 use std::time::{Duration, Instant};
 
+use super::Purpose;
+
 #[cfg(target_os = "linux")]
 use zeroize::Zeroizing;
 
 /// The polkit action that guards the account key.
-pub(super) const ACTION_ID: &str = "com.elva-labs.agent-workbench.show-account-key";
+const KEY_ACTION_ID: &str = "com.elva-labs.agent-workbench.show-account-key";
+
+/// The polkit action that guards adding a phone to the account.
+const PHONE_ACTION_ID: &str = "com.elva-labs.agent-workbench.add-phone";
+
+fn action_id(purpose: Purpose) -> &'static str {
+    match purpose {
+        Purpose::ShowKey | Purpose::SaveKey | Purpose::CopyKey => KEY_ACTION_ID,
+        Purpose::AddPhone => PHONE_ACTION_ID,
+    }
+}
 
 /// Where a package install puts the action.
 #[cfg(target_os = "linux")]
@@ -272,6 +285,7 @@ static ASKS: std::sync::Mutex<Asks> = std::sync::Mutex::new(Asks {
 #[cfg(target_os = "linux")]
 pub(super) fn ask(
     password: Option<Zeroizing<String>>,
+    purpose: Purpose,
     say: &dyn Fn(&str, bool),
 ) -> Result<bool, String> {
     let installed = std::path::Path::new(ACTION_FILE).is_file();
@@ -284,7 +298,7 @@ pub(super) fn ask(
         }
         (Step::Polkit, _) => {
             drop(asks);
-            match after_polkit(ask_polkit()) {
+            match after_polkit(ask_polkit(purpose)) {
                 Some(passed) => Ok(passed),
                 None => Err(ASKS
                     .lock()
@@ -296,16 +310,16 @@ pub(super) fn ask(
     }
 }
 
-/// Asks polkit whether this process may show the key, letting the
+/// Asks polkit whether this process may do what `purpose` says, letting the
 /// authentication agent ask the user.
 #[cfg(target_os = "linux")]
-fn ask_polkit() -> PolkitAnswer {
+fn ask_polkit(purpose: Purpose) -> PolkitAnswer {
     use std::process::{Command, Stdio};
     let Some(subject) = process_subject() else {
         return PolkitAnswer::Unavailable;
     };
     let status = Command::new(PKCHECK)
-        .args(["--action-id", ACTION_ID, "--process", &subject])
+        .args(["--action-id", action_id(purpose), "--process", &subject])
         .arg("--allow-user-interaction")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -956,14 +970,20 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_action_asks_every_time() {
+    fn the_shipped_actions_ask_every_time() {
         let policy = include_str!("../../linux/com.elva-labs.agent-workbench.policy");
-        assert!(policy.contains(&format!("<action id=\"{ACTION_ID}\">")));
-        for default in ["allow_any", "allow_inactive", "allow_active"] {
-            assert!(
-                policy.contains(&format!("<{default}>auth_self</{default}>")),
-                "{default} should be auth_self"
-            );
+        for purpose in [Purpose::ShowKey, Purpose::AddPhone] {
+            let id = action_id(purpose);
+            let (_, action) = policy
+                .split_once(&format!("<action id=\"{id}\">"))
+                .unwrap_or_else(|| panic!("{id} is not shipped"));
+            let (action, _) = action.split_once("</action>").unwrap();
+            for default in ["allow_any", "allow_inactive", "allow_active"] {
+                assert!(
+                    action.contains(&format!("<{default}>auth_self</{default}>")),
+                    "{default} of {id} should be auth_self"
+                );
+            }
         }
         assert!(!policy.contains("auth_self_keep"));
     }

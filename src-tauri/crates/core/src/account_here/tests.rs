@@ -23,13 +23,13 @@ use crate::events::testing::Recorder;
 use crate::plugins::{Declared, PluginInfo, State as PluginState};
 use crate::scratch::Scratch;
 
-const T0: u64 = 1_764_316_800_000;
+pub(super) const T0: u64 = 1_764_316_800_000;
 
 /// A clock the test moves.
-struct Clock(AtomicU64);
+pub(super) struct Clock(AtomicU64);
 
 impl Clock {
-    fn advance(&self, ms: u64) {
+    pub(super) fn advance(&self, ms: u64) {
         self.0.fetch_add(ms, Ordering::SeqCst);
     }
 }
@@ -41,7 +41,7 @@ impl Time for Clock {
 }
 
 /// Waits for `holds`, failing the test after half a minute.
-fn until(what: &str, holds: impl Fn() -> bool) {
+pub(super) fn until(what: &str, mut holds: impl FnMut() -> bool) {
     for _ in 0..3_000 {
         if holds() {
             return;
@@ -90,25 +90,25 @@ fn signed_out() -> Overview {
 
 /// A machine signed in as device 2 over a fake account, with the service
 /// connected to it.
-struct World {
+pub(super) struct World {
     home: Scratch,
     keychain: MemoryKeychain,
     store: AccountStore,
-    server: Server,
-    fake: Fake,
+    pub(super) server: Server,
+    pub(super) fake: Fake,
     keys: EpochKeys,
     aspk: crate::account_crypto::wire::SigningPublicKey,
     settings: Arc<settings::Store>,
     sink: Arc<Recorder>,
-    clock: Arc<Clock>,
-    here: AccountHere,
+    pub(super) clock: Arc<Clock>,
+    pub(super) here: AccountHere,
     down: Arc<AtomicBool>,
     trap: Arc<Mutex<Option<MemoryKeychain>>>,
 }
 
 impl World {
     /// With the account's keys held when `keys` says so.
-    fn new(keys: bool) -> Self {
+    pub(super) fn new(keys: bool) -> Self {
         let home = Scratch::new("account-here");
         let keychain = MemoryKeychain::default();
         let store = AccountStore::new(keychain.clone(), &crate::home::dir(&home));
@@ -172,12 +172,12 @@ impl World {
         }
     }
 
-    fn offline(&self, down: bool) {
+    pub(super) fn offline(&self, down: bool) {
         self.down.store(down, Ordering::SeqCst);
     }
 
     /// Has the account answer the keys this machine holds.
-    fn serve_keys(&self) {
+    pub(super) fn serve_keys(&self) {
         let record = self.store.load().unwrap().unwrap();
         let secrets = record.key().unwrap().derive(&id(1));
         self.server.state().keys = Some(AccountKeys {
@@ -200,7 +200,7 @@ impl World {
 
     /// Lists this machine, device `n`, on the account with a certificate of
     /// the key it holds.
-    fn register(&self, n: u8) {
+    pub(super) fn register(&self, n: u8) {
         let record = self.store.load().unwrap().unwrap();
         let secrets = record.key().unwrap().derive(&id(1));
         let device_keys = record.device_keys().unwrap();
@@ -277,7 +277,7 @@ impl World {
         }
     }
 
-    fn running(&self) {
+    pub(super) fn running(&self) {
         self.here.inner().resume().unwrap();
         until("running", || self.here.overview().sync == SyncView::Running);
     }
@@ -474,6 +474,7 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
             "lastSynced": null, "newerKinds": [], "styleTooLarge": false,
             "newKeysWanted": null, "keyUnshown": false, "joining": null,
             "pairingBlockedUntil": null, "requests": [], "answers": [],
+            "phone": null,
             "waiting": [], "met": [], "kept": [], "offeredPlugins": [], "projects": [], "elsewhere": [], "movedAway": [],
             "storage": null,
             "switches": {"look": true, "agentsAndPreferences": true, "sessions": true},
