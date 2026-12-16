@@ -510,6 +510,7 @@ mod tests {
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
         goal_met_checked: false,
+        reads_only: crate::adapter::ReadsOnlyHold::Edits,
     };
 
     /// The same, with no sign-in command.
@@ -927,6 +928,7 @@ mod windows_tests {
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
         goal_met_checked: false,
+        reads_only: crate::adapter::ReadsOnlyHold::Edits,
     };
 
     /// `fake-cli.cmd`, whose sign-in waits half a minute and whose status

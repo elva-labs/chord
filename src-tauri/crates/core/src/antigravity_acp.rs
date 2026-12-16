@@ -62,7 +62,7 @@ pub static ANTIGRAVITY: Profile = Profile {
     modes: crate::antigravity::ANTIGRAVITY_MODES,
     modeless: false,
     settings_mode: Some(crate::antigravity::user_mode),
-    reads_only: ReadsOnly::Mode("plan"),
+    reads_only: ReadsOnly::Mode(crate::antigravity::READS_ONLY_MODE),
     asks_commands: &["default", "accept-edits"],
     path_keys: &["Path"],
     failed_text: Some("\u{26a0}"),
