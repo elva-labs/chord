@@ -25,7 +25,7 @@ use super::discovery::Endpoints;
 use super::http::Http;
 use super::oauth::{self, Refusal};
 use super::{copy, device::Clock, Change, Client, Error, Refreshed};
-use crate::account_api::{self as api, ApiClient, TokenSource};
+use crate::account_api as api;
 use crate::account_crypto::wire::{DeviceTicket, RequestDeviceTicket};
 use crate::account_store::{Account, Tokens};
 
@@ -79,19 +79,6 @@ impl Phone {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) =
             difference.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
-    }
-}
-
-/// Stands in for the token source of calls that carry no token.
-struct NoToken;
-
-impl TokenSource for NoToken {
-    fn access_token(&self) -> Result<Zeroizing<String>, Error> {
-        Err(Error::NotSignedIn)
-    }
-
-    fn renew_access_token(&self, _stale: &str) -> Result<Zeroizing<String>, Error> {
-        Err(Error::NotSignedIn)
     }
 }
 
@@ -153,7 +140,7 @@ impl Client {
         else {
             return Ok(Change::Leave(Refreshed::Gone));
         };
-        let api = ApiClient::new(&self.issuer, self.http.clone(), NoToken)
+        let api = api::Api::without_sign_in(&self.issuer, self.http.clone())
             .expect("the sign-in issuer is checked");
 
         let mut skewed = false;

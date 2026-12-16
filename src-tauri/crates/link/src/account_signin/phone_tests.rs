@@ -403,7 +403,7 @@ fn a_ticket_the_issuer_refuses_is_asked_for_again_once() {
 #[test]
 fn a_ticket_that_ran_out_is_refused_by_the_issuer() {
     let rig = Rig::new(T);
-    let api = ApiClient::new(BASE, rig.fake.clone(), NoToken).unwrap();
+    let api = api::Api::without_sign_in(BASE, rig.fake.clone()).unwrap();
     let keys_time = T;
     let request = {
         let record = rig.record();

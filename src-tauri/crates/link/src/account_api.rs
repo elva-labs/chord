@@ -4,13 +4,13 @@
 //! transcript segments and assets.
 //!
 //! Every call carries the `Chord-Version` of this build and, but for the
-//! phone's side of a phone pairing, the access token the sign-in hands
-//! out. A token the API refuses with `401 unauthorized` (or a 401 it does
-//! not explain) is renewed through the sign-in once and the call made
-//! again; a second refusal is [`Error::Unauthorized`]. Each refusal the
-//! API can give is a variant of [`Error`] the caller can act on, read from
-//! the error's code, or from its status when the code is one this Chord
-//! does not know.
+//! phone's side of a phone pairing and a phone's device ticket request,
+//! the access token the sign-in hands out. A token the API refuses with
+//! `401 unauthorized` (or a 401 it does not explain) is renewed through the
+//! sign-in once and the call made again; a second refusal is
+//! [`Error::Unauthorized`]. Each refusal the API can give is a variant of
+//! [`Error`] the caller can act on, read from the error's code, or from its
+//! status when the code is one this Chord does not know.
 //!
 //! A call is made again only where the design says repeating it is safe:
 //! reads, and beginning and committing a segment or an asset, which the API
