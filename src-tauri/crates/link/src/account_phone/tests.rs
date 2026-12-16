@@ -709,6 +709,80 @@ fn not_me_after_add_suggests_a_new_key_and_removes_a_finished_phone() {
 }
 
 #[test]
+fn not_me_after_add_that_failed_is_made_again_and_still_removes_the_phone() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let paired = paired(phone.poll(&mut joining).unwrap());
+    let remove = format!("devices/{}", paired.device);
+    desk.server.state().unreachable.insert(remove);
+    assert!(pairing.not_me(&desk.world.client).is_err());
+    assert!(desk.server.state().devices.contains_key(&paired.device));
+    desk.server.state().unreachable.clear();
+    assert_eq!(
+        pairing.not_me(&desk.world.client).unwrap(),
+        NotMe {
+            suggest_new_key: true,
+            removed: Some(paired.device)
+        }
+    );
+    assert!(!desk.server.state().devices.contains_key(&paired.device));
+    assert_eq!(pairing.status(), DesktopStatus::Cancelled);
+    // Asked again, the new key is still suggested.
+    assert_eq!(
+        pairing.not_me(&desk.world.client).unwrap(),
+        NotMe {
+            suggest_new_key: true,
+            removed: None
+        }
+    );
+}
+
+#[test]
+fn not_me_after_add_suggests_a_new_key_after_a_lost_cancel_or_the_time_ran_out() {
+    // The cancel's reply was lost, and a poll read the pairing cancelled.
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let cancel = format!("phone-pairings/{}/cancel", pairing.pairing());
+    desk.server.state().lose.insert(cancel);
+    assert!(pairing.not_me(&desk.world.client).is_err());
+    assert_eq!(desk.poll(&mut pairing).unwrap(), DesktopStatus::Cancelled);
+    assert_eq!(
+        pairing.cancel(&desk.world.client).unwrap_err(),
+        Error::NotNow
+    );
+    assert_eq!(
+        pairing.not_me(&desk.world.client).unwrap(),
+        NotMe {
+            suggest_new_key: true,
+            removed: None
+        }
+    );
+    assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Cancelled);
+
+    // The phone never finished and the pairing ran out.
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    desk.pass(ANSWER_LIFETIME);
+    assert_eq!(desk.poll(&mut pairing).unwrap(), DesktopStatus::Expired);
+    assert_eq!(
+        pairing.not_me(&desk.world.client).unwrap(),
+        NotMe {
+            suggest_new_key: true,
+            removed: None
+        }
+    );
+}
+
+#[test]
 fn an_account_with_all_its_devices_cannot_add_a_phone() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);

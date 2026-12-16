@@ -100,8 +100,12 @@ enum Stage {
     Added {
         phone: Id,
     },
+    /// Over. `phone` is the device id drawn for the phone once an answer
+    /// was made: the phone may hold the account key, and Not me still
+    /// removes it.
     Ended {
         cancelled: bool,
+        phone: Option<Id>,
     },
 }
 
@@ -195,8 +199,12 @@ impl DesktopPairing {
             },
             Stage::Answered { phone, .. } => Status::Adding { phone: *phone },
             Stage::Added { phone } => Status::Added { phone: *phone },
-            Stage::Ended { cancelled: true } => Status::Cancelled,
-            Stage::Ended { cancelled: false } => Status::Expired,
+            Stage::Ended {
+                cancelled: true, ..
+            } => Status::Cancelled,
+            Stage::Ended {
+                cancelled: false, ..
+            } => Status::Expired,
         }
     }
 
@@ -323,8 +331,23 @@ impl DesktopPairing {
         Ok(self.status())
     }
 
+    /// The device id drawn for the phone, once an answer was made.
+    fn answered(&self) -> Option<Id> {
+        match &self.stage {
+            Stage::Answered { phone, .. }
+            | Stage::Added { phone }
+            | Stage::Ended {
+                phone: Some(phone), ..
+            } => Some(*phone),
+            _ => None,
+        }
+    }
+
     fn end(&mut self, cancelled: bool) {
-        self.stage = Stage::Ended { cancelled };
+        self.stage = Stage::Ended {
+            cancelled,
+            phone: self.answered(),
+        };
     }
 
     /// Add, once the person compared the digits and the window asked for
@@ -369,9 +392,13 @@ impl DesktopPairing {
                     label: Bytes::from(seal_label(epochs, account, &phone, &join.name)),
                 },
             };
-            let Stage::Revealed { revealed, .. } =
-                std::mem::replace(&mut self.stage, Stage::Ended { cancelled: false })
-            else {
+            let Stage::Revealed { revealed, .. } = std::mem::replace(
+                &mut self.stage,
+                Stage::Ended {
+                    cancelled: false,
+                    phone: None,
+                },
+            ) else {
                 unreachable!("matched above");
             };
             self.stage = Stage::Answered {
@@ -391,29 +418,29 @@ impl DesktopPairing {
     /// Hide: cancels a pairing nobody has pressed Add on. After Add it is
     /// [`Error::NotNow`], and Not me is what ends it.
     pub fn cancel(&mut self, client: &Client) -> Result<(), Error> {
-        if matches!(self.stage, Stage::Answered { .. } | Stage::Added { .. }) {
+        if self.answered().is_some() {
             return Err(Error::NotNow);
         }
         self.not_me(client).map(drop)
     }
 
     /// Not me: cancels the pairing. Before Add nothing was handed over.
-    /// After Add the phone may hold the account key, so a new one is
-    /// suggested, and a phone that finished is removed as Remove does.
+    /// Once an answer was made the phone may hold the account key, even
+    /// when the pairing was cancelled or ran out since, so a new one is
+    /// suggested, and a phone that finished is removed as Remove does. The
+    /// pairing ends only once all of it went through, so a call that
+    /// failed can be made again.
     pub fn not_me(&mut self, client: &Client) -> Result<NotMe, Error> {
         let (_, api, _) = holder(client)?;
-        let phone = match &self.stage {
-            Stage::Answered { phone, .. } | Stage::Added { phone } => Some(*phone),
-            _ => None,
-        };
+        let phone = self.answered();
         let cancelled = match api.cancel_phone_pairing(self.offer.pairing()) {
             Ok(_) => true,
             Err(account_api::Error::NotFound) => false,
             Err(account_api::Error::PairingClosed) => true,
             Err(error) => return Err(error.into()),
         };
-        self.end(true);
         let Some(phone) = phone else {
+            self.end(true);
             return Ok(NotMe {
                 suggest_new_key: false,
                 removed: None,
@@ -424,6 +451,7 @@ impl DesktopPairing {
             account_devices::remove(client, &phone)?;
             removed = Some(phone);
         }
+        self.end(true);
         Ok(NotMe {
             suggest_new_key: true,
             removed,
