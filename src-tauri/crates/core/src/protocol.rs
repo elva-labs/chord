@@ -1793,6 +1793,10 @@ fn run(
             let p: WorkPieceParams = parse(params)?;
             value(crate::take_work::read_piece(&p.pack, p.from)?)
         }
+        "work_pack_part" => {
+            let p: WorkPieceParams = parse(params)?;
+            value(crate::take_work::read_part(&p.pack, p.from)?)
+        }
         "work_pack_write" => {
             let p: WorkWriteParams = parse(params)?;
             value(crate::take_work::write_piece(p.pack.as_deref(), &p.data)?)
@@ -3368,7 +3372,7 @@ mod tests {
         )
         .expect_err("there is no repository there");
         assert!(refused.contains("not a git repository"), "{refused}");
-        for method in ["work_pack_read", "work_pack_drop"] {
+        for method in ["work_pack_read", "work_pack_part", "work_pack_drop"] {
             let refused = dispatch(&core(), method, json!({ "pack": "../x" }), no_output)
                 .expect_err("not a pack");
             assert!(refused.contains("not a pack"), "{method}: {refused}");
@@ -3389,6 +3393,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read, "aGk=");
+        let part = dispatch(
+            &core(),
+            "work_pack_part",
+            json!({ "pack": pack, "from": 1 }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(part, "aQ==");
         dispatch(
             &core(),
             "work_pack_drop",

@@ -316,7 +316,7 @@ impl Host {
         let paced = self
             .outbox
             .front()
-            .and_then(|(_, frame)| self.pacer.ready_at(now, frame.len()));
+            .map(|(_, frame)| self.pacer.due(now, frame.len()));
         match (sessions, paced) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

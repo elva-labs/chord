@@ -2991,6 +2991,29 @@ async fn worktree_remove(
 /// How long packing a session's work, or taking it, may take on a host.
 const TAKING_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// How long carrying a pack waits for a connection that broke off to be
+/// back before it gives up.
+const CARRY_BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether the connection to `host` is up, waiting for it while it is
+/// being reconnected, at most [`CARRY_BACK_WAIT`]. A host the user let go
+/// of is not waited for.
+fn back(remotes: &Remotes, host: &str) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if remotes
+            .connection(host)
+            .is_ok_and(|connection| connection.is_alive())
+        {
+            return true;
+        }
+        if remotes.let_go(host) || start.elapsed() >= CARRY_BACK_WAIT {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 /// Takes the work of the session whose checkout is at `from` into a new
 /// worktree of the project at `into`. The work is packed where the session
 /// runs and taken where the project is; between two machines the app
@@ -3009,22 +3032,30 @@ async fn take_work(
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     blocking(move || {
-        let call = |at: &Route, method: &str, params: Value| -> Result<Value, String> {
+        // The opening of the connection the last call went out on, so a
+        // failed read tells a broken connection from the machine's refusal.
+        let opening: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
+        let raw_call = |at: &Route, method: &str, params: Value| -> Result<Value, String> {
             match at {
                 Route::Local(_) => {
                     chord_core::protocol::dispatch(&core, method, params, |_| Box::new(|_| true))
                 }
-                Route::Remote { host, .. } => remotes
-                    .connection(host)?
-                    .call_within(method, params, TAKING_WAIT)
-                    .map_err(|error| {
-                        if error.contains(chord_core::protocol::NO_SUCH_METHOD) {
-                            "The Chord on the other machine is too old to hand over work; update it there".to_string()
-                        } else {
-                            error
-                        }
-                    }),
+                Route::Remote { host, .. } => {
+                    let connection = remotes.connection(host)?;
+                    opening.set(Some(connection.opening()));
+                    connection.call_within(method, params, TAKING_WAIT)
+                }
             }
+        };
+        let call = |at: &Route, method: &str, params: Value| -> Result<Value, String> {
+            raw_call(at, method, params).map_err(|error| {
+                if error.contains(chord_core::protocol::NO_SUCH_METHOD) {
+                    "The Chord on the other machine is too old to hand over work; update it there"
+                        .to_string()
+                } else {
+                    error
+                }
+            })
         };
         let rest = |at: &Route| match at {
             Route::Local(path) | Route::Remote { rest: path, .. } => path.clone(),
@@ -3040,30 +3071,41 @@ async fn take_work(
         // a failed carry or a take lost in transport left is dropped here.
         let mut copy: Option<String> = None;
         if host(&source) != host(&target) {
-            let carried = (|| {
-                let mut at = 0u64;
-                loop {
-                    let piece = call(
-                        &source,
-                        "work_pack_read",
-                        json!({ "pack": made, "from": at }),
-                    )?;
-                    let piece = piece.as_str().unwrap_or_default();
-                    if piece.is_empty() {
-                        break;
-                    }
-                    at += (piece.len() / 4 * 3) as u64
-                        - piece.bytes().rev().take_while(|b| *b == b'=').count() as u64;
+            let bytes = packed["bytes"].as_u64().unwrap_or(0);
+            let read = |method: &str, params: Value| {
+                opening.set(None);
+                raw_call(&source, method, params)
+            };
+            let broke_off = |_: &str| match &source {
+                Route::Local(_) => false,
+                Route::Remote { host, .. } => !remotes
+                    .live_connection(host)
+                    .is_some_and(|connection| opening.get() == Some(connection.opening())),
+            };
+            let back = || match &source {
+                Route::Local(_) => false,
+                Route::Remote { host, .. } => back(&remotes, host),
+            };
+            let carried = chord_core::take_work::carry(
+                &made,
+                bytes,
+                &read,
+                &broke_off,
+                &back,
+                &mut |piece| {
                     let written = call(
                         &target,
                         "work_pack_write",
                         json!({ "pack": copy, "data": piece }),
                     )?;
                     copy = written.as_str().map(str::to_string);
-                }
+                    Ok(())
+                },
+            )
+            .and_then(|()| {
                 copy.clone()
                     .ok_or_else(|| "The session's work came across empty".to_string())
-            })();
+            });
             let _ = call(&source, "work_pack_drop", json!({ "pack": made }));
             match carried {
                 Ok(carried) => packed["pack"] = json!(carried),

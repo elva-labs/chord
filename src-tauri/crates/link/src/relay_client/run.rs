@@ -586,7 +586,7 @@ impl<H: Hosts> Running<H> {
         if let Some(paced) = self
             .outbox
             .front()
-            .and_then(|(_, frame)| self.pacer.ready_at(now, frame.len()))
+            .map(|(_, frame)| self.pacer.due(now, frame.len()))
         {
             deadline = deadline.min(paced);
         }

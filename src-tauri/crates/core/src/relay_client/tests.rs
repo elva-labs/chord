@@ -757,6 +757,63 @@ mod through_the_broker {
         (world, connection)
     }
 
+    /// `bytes` that do not compress, the same for a seed.
+    fn incompressible(bytes: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed | 1;
+        (0..bytes)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// Carries a pack of `bytes` on the host through the relay, as taking
+    /// carries one, and checks it came across whole.
+    fn carry_through_the_relay(bytes: usize) {
+        use base64::Engine;
+        let (_world, connection) = opened_world();
+        let pack = incompressible(bytes, bytes as u64);
+        let mut id: Option<String> = None;
+        for chunk in pack.chunks(1 << 20) {
+            let data = base64::engine::general_purpose::STANDARD.encode(chunk);
+            id = Some(crate::take_work::write_piece(id.as_deref(), &data).unwrap());
+        }
+        let id = id.unwrap();
+        let mut carried = Vec::new();
+        let read = |method: &str, params: Value| connection.call_within(method, params, PATIENCE);
+        let outcome = crate::take_work::carry(
+            &id,
+            bytes as u64,
+            &read,
+            &|_| false,
+            &|| false,
+            &mut |piece| {
+                let piece = base64::engine::general_purpose::STANDARD
+                    .decode(piece)
+                    .unwrap();
+                carried.extend_from_slice(&piece);
+                Ok(())
+            },
+        );
+        let _ = crate::take_work::drop_pack(&id);
+        outcome.unwrap();
+        assert!(carried == pack, "the pack came across changed");
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_pack_of_a_few_hundred_kilobytes_comes_across_the_relay() {
+        carry_through_the_relay(330 * 1024);
+    }
+
+    #[test]
+    fn a_pack_of_a_few_megabytes_comes_across_the_relay() {
+        carry_through_the_relay(5 * 1024 * 1024);
+    }
+
     #[test]
     fn an_answer_heard_on_the_connection_a_renewal_replaced_is_taken() {
         let (world, connection) = opened_world();
