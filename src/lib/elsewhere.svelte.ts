@@ -27,6 +27,7 @@ import {
   type ContinueWaitingRun,
   type ProjectInfo,
   type SessionHereRow,
+  type SessionSyncRow,
   type WorkState,
 } from "$lib/core";
 import { continuing, runGone } from "$lib/continuing.svelte";
@@ -654,7 +655,7 @@ export async function goOnFromNotes(token: string, project: string): Promise<Ses
 }
 
 /** What the core is told of a session this window holds. */
-export function rowOf(session: Session): SessionHereRow {
+export function rowOf(session: Session): SessionSyncRow {
   return {
     token: session.token,
     project: session.project,
@@ -669,15 +670,16 @@ export function rowOf(session: Session): SessionHereRow {
   };
 }
 
-/** Tells the core of every session this window holds whenever they
-    change; the core decides what it writes and when. Says the time again
-    every [`TICK_MS`] for the card's times. Answers the way to stop. */
-export function followSessionsHere(): () => void {
+/** Tells the core of every session this window holds, each as `rowFor`
+    says it, whenever they change; the core decides what it writes and
+    when. Says the time again every [`TICK_MS`] for the card's times.
+    Answers the way to stop. */
+export function followSessionsHere(rowFor: (session: Session) => SessionHereRow): () => void {
   let last = "";
   const tick = setInterval(() => (elsewhere.now = Date.now()), TICK_MS);
   const stop = $effect.root(() => {
     $effect(() => {
-      const rows = sessions.all.filter((session) => session.status !== "failed").map(rowOf);
+      const rows = sessions.all.filter((session) => session.status !== "failed").map(rowFor);
       const said = JSON.stringify(rows);
       if (said === last) return;
       last = said;

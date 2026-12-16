@@ -4051,6 +4051,11 @@ export async function installFakeCore(
           const w = window as unknown as { __sessionsHere?: unknown[][] };
           (w.__sessionsHere ??= []).push(rows);
         },
+        // Another device's read mark is heard through `__sessionsHeldRead`.
+        onSessionsHeldRead: async (handler: (event: { token: string; host?: string }) => void) => {
+          (window as unknown as Record<string, unknown>).__sessionsHeldRead = handler;
+          return () => {};
+        },
         // The tokens of sessions archived or closed for good are kept in
         // `__sessionsGone`.
         accountSessionsGone: async (tokens: string[]) => {

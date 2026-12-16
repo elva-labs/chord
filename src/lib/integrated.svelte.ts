@@ -462,6 +462,33 @@ export function handleOf(key: string): string | null {
   return links.get(key)?.handle ?? null;
 }
 
+/** The mode a session runs in now, where the window knows it: an
+    integrated session's as its agent says, and a terminal's as its hooks
+    last said, since a mode chosen in it is seen only through them. A
+    terminal whose hooks do not say its mode has none known: the mode it
+    was started in may have been narrowed since. Null where none is known. */
+export function modeNow(session: Session): string | null {
+  if (session.kind === "integrated") return linkOf(session.key)?.conversation.settings.mode ?? null;
+  return capsOf(session.agent).reportsMode ? session.modeSeen : null;
+}
+
+/** What a session waits on from the user: a question its agent asked, a
+    permission request, or nothing. A question is said over a permission
+    request. A terminal's questions are not seen, only the permission its
+    hooks say it is blocked on. */
+export function waitsOn(session: Session): "question" | "permission" | null {
+  if (session.kind !== "integrated") return session.needs;
+  const open = linkOf(session.key)?.conversation.open ?? [];
+  if (open.some((request) => request.asked.type === "questionAsked")) return "question";
+  return open.some((request) => request.asked.type === "permissionAsked") ? "permission" : null;
+}
+
+/** The id of a session's run while one is up: the pty's for a terminal,
+    the core's for an integrated session. */
+export function runIdOf(session: Session): string | null {
+  return session.kind === "integrated" ? handleOf(session.key) : session.ptyId;
+}
+
 /** Listens to every integrated session's events for as long as the window
     is open. Answers with what stops listening. */
 export async function listenIntegrated(): Promise<() => void> {

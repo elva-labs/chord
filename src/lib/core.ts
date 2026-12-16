@@ -3551,7 +3551,7 @@ export type ContinueOutcome =
 
 /** One session this window holds, as the core is told of it so it can
     write the sessions of projects that sync to the account. */
-export interface SessionHereRow {
+export interface SessionSyncRow {
   token: string;
   project: string;
   title: string | null;
@@ -3562,6 +3562,29 @@ export interface SessionHereRow {
   lastTurn: number | null;
   running: boolean;
   cwd: string | null;
+}
+
+/** A session the window holds, as it tells the core: what the account's
+    sync writes, and what another device that follows it is told. */
+export interface SessionHereRow extends SessionSyncRow {
+  /** The id of its run while one is up: the pty's, or the integrated
+      session's. */
+  run: string | null;
+  model: string | null;
+  /** The permission mode it runs in, where it is known. */
+  mode: string | null;
+  unread: boolean;
+  /** It runs in a terminal, not integrated. */
+  terminal: boolean;
+  /** What it waits on from the user. */
+  waits: "question" | "permission" | null;
+}
+
+/** Another device marked the session `token` read; `host` names the
+    machine whose core said so, absent for this one. */
+export interface SessionsHeldRead {
+  token: string;
+  host?: string;
 }
 
 /** A project known to the account's sync state. */
@@ -4862,6 +4885,8 @@ export interface Core {
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
+  /** Hears another device mark a session this window holds read. */
+  onSessionsHeldRead(handler: (event: SessionsHeldRead) => void): Promise<() => void>;
   /** The briefing a fresh session goes on from for another machine's
       session, from its notes as they reached the account. */
   accountElsewhereBriefing(token: string): Promise<string>;
@@ -5751,6 +5776,9 @@ const tauriCore: Core = {
   accountMachineRemove: (id) => invoke<AccountMachineRemoved>("account_machine_remove", { id }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
+  async onSessionsHeldRead(handler) {
+    return listen<SessionsHeldRead>("sessions_held_read", (event) => handler(event.payload));
+  },
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
   accountContinueChecks: (token, folders, into, account) =>
@@ -6491,6 +6519,9 @@ const detachedCore: Core = {
   },
   async accountSessionsHere() {},
   async accountSessionsGone() {},
+  async onSessionsHeldRead() {
+    return () => {};
+  },
   async accountElsewhereBriefing() {
     throw new Error("no core");
   },

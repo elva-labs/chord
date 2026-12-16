@@ -197,6 +197,7 @@ export const noopCore = (): Core => {
     accountStorageEvict: nothing,
     accountSessionsHere: nothing,
     accountSessionsGone: nothing,
+    onSessionsHeldRead: nothing,
     accountElsewhereBriefing: nothing,
     accountContinueChecks: nothing,
     accountContinue: nothing,
