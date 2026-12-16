@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
 import type { SessionNews } from "$lib/core";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
-import { going, resetGoingOn } from "$lib/goingOn.svelte";
-import { launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
+import { askWhole, going, replacedBy, resetGoingOn, takesOverFrom } from "$lib/goingOn.svelte";
+import { launch, listenIntegrated, resetIntegrated, resumeWhole } from "$lib/integrated.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
 import { tellPluginsOfSessions } from "$lib/sessionsTold.svelte";
 import {
@@ -15,9 +15,11 @@ import {
   launch as launchTerminal,
   renamed,
   reset as resetSessions,
+  resumeWholeTerminal,
   sessions,
   started,
   titled,
+  wake,
   type Session,
 } from "$lib/sessions.svelte";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
@@ -322,5 +324,79 @@ describe("a starter that goes on from its notes under a new id", () => {
     // up, the row goes on from what it did before.
     going.runs[back.key] = { from: "lead-2", context: 1, briefing: null, spoken: false };
     expect(await said()).toEqual([]);
+  });
+});
+
+describe("a session that moves back to an id it had", () => {
+  /** What was said of `id`, emptied. */
+  async function saidOf(id: string) {
+    return (await said()).flatMap(({ sessions }) => sessions).filter((news) => news.id === id);
+  }
+
+  it("names the fresh conversation it leaves to be resumed whole, and its sessions follow", async () => {
+    const lead = live(A, "pty-lead", "lead-1");
+    kid(lead, "pty-1", "kid-1");
+    kid(lead, "pty-2", "kid-2");
+    ended({ id: "pty-2", code: 0, clean: true } as never);
+    goesOnAs(lead, "lead-2");
+    await said();
+    askWhole(lead.key);
+    expect(takesOverFrom(lead.key, "lead-1")).toBe("lead-2");
+    started(lead.key, "pty-lead-again", "lead-1");
+    const news = (await said()).flatMap(({ sessions }) => sessions);
+    expect(news).toContainEqual({ id: "lead-1", name: null, continues: "lead-2" });
+    expect(news).toContainEqual({ id: "kid-1", name: null, starter: "lead-1" });
+    expect(news).toContainEqual({ id: "kid-2", name: null, starter: "lead-1", ended: { cwd: A } });
+    // A window that starts again still names it.
+    stop();
+    stop = tellPluginsOfSessions();
+    expect(await saidOf("lead-1")).toEqual([{ id: "lead-1", name: null, continues: "lead-2" }]);
+  });
+
+  it("names the fresh conversation it went back from before its first message, and that one names it when undone", async () => {
+    const lead = live(A, "pty-lead", "lead-1");
+    goesOnAs(lead, "lead-2");
+    expect(await saidOf("lead-2")).toEqual([{ id: "lead-2", name: null, continues: "lead-1" }]);
+    replacedBy(lead.key, "lead-2", "lead-3");
+    started(lead.key, "pty-back", "lead-3");
+    expect(await saidOf("lead-3")).toEqual([{ id: "lead-3", name: null, continues: "lead-2" }]);
+    replacedBy(lead.key, "lead-3", "lead-2");
+    started(lead.key, "pty-undone", "lead-2");
+    expect(await saidOf("lead-2")).toEqual([{ id: "lead-2", name: null, continues: "lead-3" }]);
+    // A window that starts again still names it.
+    stop();
+    stop = tellPluginsOfSessions();
+    expect(await saidOf("lead-2")).toEqual([{ id: "lead-2", name: null, continues: "lead-3" }]);
+    going.runs = {};
+    expect(takesOverFrom(null, "lead-2")).toBe("lead-3");
+  });
+
+  it("names the fresh conversation it leaves on the start of a terminal resumed whole", async () => {
+    const lead = live(A, "pty-lead", "lead-1");
+    goesOnAs(lead, "lead-2");
+    ended({ id: "pty-lead", code: 0, clean: true } as never);
+    expect(await resumeWholeTerminal(lead.key, "lead-1")).toBe(true);
+    wake(lead.key);
+    await launchTerminal(lead.key, 80, 24, () => {});
+    expect(spawned.at(-1)).toMatchObject({ session: "lead-1", continues: "lead-2" });
+  });
+
+  it("names the fresh conversation it leaves on the start of a conversation resumed whole", async () => {
+    const chat = create(A, "lead-2", "claude-code", null, null, null, null, null, "integrated");
+    going.runs[chat.key] = { from: "lead-1", context: 400_000, briefing: null, spoken: false, id: "lead-2" };
+    chat.status = "dormant";
+    expect(await resumeWhole(chat.key)).toBe(true);
+    wake(chat.key);
+    await launch(chat.key);
+    const start = fake.calls.filter((call) => call.method === "start").at(-1);
+    expect(start).toMatchObject({ options: { session: "lead-1", continues: "lead-2" } });
+  });
+
+  it("names the conversation it took the place of when it starts again", () => {
+    const lead = live(A, "pty-lead", "lead-1");
+    replacedBy(lead.key, "lead-1", "lead-2");
+    going.runs = {};
+    expect(takesOverFrom(lead.key, "lead-2")).toBe("lead-1");
+    expect(takesOverFrom(null, "lead-2")).toBe("lead-1");
   });
 });

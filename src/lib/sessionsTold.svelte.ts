@@ -1,10 +1,12 @@
 /**
  * Keeps what plugins know of a session in step with the window: what its
- * row reads as, the id the session that started it goes by, and the one it
- * goes on from the notes of. All are said as a session starts, and can
- * change while it runs: the user or the agent names it, or its starter goes
- * on from its notes as a fresh conversation, under a new id. The window
- * says what changed, and the core tells the plugins.
+ * row reads as, the id the session that started it goes by, and the id its
+ * row went by right before. All are said as a session starts, and can
+ * change while it runs: the user or the agent names it, or its starter or
+ * the session itself takes another id, going on from its notes as a fresh
+ * conversation, going back to before its first message, or resuming
+ * whole the conversation it went on from. The window says what changed,
+ * and the core tells the plugins.
  *
  * What is said counts only once the core there takes it. What does not land
  * is said again: once its machine is back, once the session runs anew, so
@@ -14,7 +16,7 @@
 import { untrack } from "svelte";
 import { conductor } from "$lib/conductor.svelte";
 import { core, type SessionNews } from "$lib/core";
-import { goesOnFrom, lineage } from "$lib/goingOn.svelte";
+import { takesOverFrom } from "$lib/goingOn.svelte";
 import { handleOf } from "$lib/integrated.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
 import { hostOf } from "$lib/remote.svelte";
@@ -28,13 +30,22 @@ interface Told {
   news: SessionNews;
 }
 
-/** What is said of each running session now, by its row's key. */
-function running(): Map<string, Told> {
+/** The id a row went by right before the one it goes by now, by its key. */
+interface Moved {
+  id: string;
+  from: string;
+}
+
+/** What is said of each running session now, by its row's key. A row
+    whose id changed while the window watched it continues from the id it
+    had right before; any other from the one its run takes over from. */
+function running(moves: ReadonlyMap<string, Moved>): Map<string, Told> {
   const now = new Map<string, Told>();
   for (const session of sessions.all) {
     if (session.status !== "running" || session.id === null) continue;
     const { starter } = originOf(session);
-    const continues = goesOnFrom(session.key, session.id);
+    const moved = moves.get(session.key);
+    const continues = moved?.id === session.id ? moved.from : takesOverFrom(session.key, session.id);
     now.set(session.key, {
       project: session.project,
       run: session.ptyId ?? handleOf(session.key),
@@ -54,6 +65,12 @@ function runs(id: string): boolean {
   return sessions.all.some((row) => row.id === id && isLive(row));
 }
 
+/** The `continues` of a session no row runs. */
+function continuesOf(id: string): { continues?: string } {
+  const from = takesOverFrom(null, id);
+  return from === null ? {} : { continues: from };
+}
+
 /** What is said of the sessions `starter` started that are not running,
     each under the starter's id as it is now. */
 function over(starter: Session): Told[] {
@@ -68,7 +85,7 @@ function over(starter: Session): Told[] {
         id: entry.id,
         name: sessions.names[entry.id] ?? entry.name,
         starter: id,
-        ...(lineage()[entry.id] === undefined ? {} : { continues: lineage()[entry.id] }),
+        ...continuesOf(entry.id),
         ended: {
           cwd: entry.worktree ?? entry.project,
           ...(entry.worktree === null ? {} : { madeWorktree: true }),
@@ -78,8 +95,8 @@ function over(starter: Session): Told[] {
 }
 
 /**
- * Says each running session's name, its starter and the session it goes on
- * from as any of them changes, and, when a session's own id changes, says
+ * Says each running session's name, its starter and the id its row went by
+ * before as any of them changes, and, when a session's own id changes, says
  * the sessions it started that have ended under the new one. Called once by
  * the page; the function it returns stops the watching.
  */
@@ -92,6 +109,8 @@ export function tellPluginsOfSessions(): () => void {
       them. */
   const owed = new Map<string, Told & { asked: boolean }>();
   const ids = new Map<string, string>();
+  /** The id each row went by before its last change of id, by its key. */
+  const moves = new Map<string, Moved>();
   // One call at a time for a project, so a later name never lands before
   // an earlier one.
   const last = new Map<string, Promise<void>>();
@@ -149,7 +168,6 @@ export function tellPluginsOfSessions(): () => void {
 
   return $effect.root(() => {
     $effect(() => {
-      const now = running();
       const away = new Set(Object.keys(reconnect.hosts));
       const reached = (told: Told) => {
         const host = hostOf(told.project);
@@ -161,10 +179,15 @@ export function tellPluginsOfSessions(): () => void {
         keys.add(session.key);
         if (session.id === null) continue;
         const before = ids.get(session.key);
-        if (before !== undefined && before !== session.id) moved.push(session);
+        if (before !== undefined && before !== session.id) {
+          moved.push(session);
+          moves.set(session.key, { id: session.id, from: before });
+        }
         ids.set(session.key, session.id);
       }
       for (const key of [...ids.keys()]) if (!keys.has(key)) ids.delete(key);
+      for (const key of [...moves.keys()]) if (!keys.has(key)) moves.delete(key);
+      const now = running(moves);
       untrack(() => {
         for (const told of moved.flatMap(over)) owed.set(told.news.id, { ...told, asked: false });
         const due: (Saying | null)[] = [];
