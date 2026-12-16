@@ -2360,7 +2360,7 @@
         class:moved={moved !== null}
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
-      <span class="first">
+      <span class="first" class:away={moved === null && hostOf(session.project) !== null}>
         {#if isFork(session)}
           <span class="fork-glyph" title={forkGlyphTitle(session)} data-testid="fork-glyph"><Icon name="fork" size={11} /></span>
         {/if}
@@ -2371,6 +2371,7 @@
           class:unnamed={rowName(session) === null}
           class:gone={moved !== null}>{shownName(session)}</span
         >
+        {#if moved === null}{@render onMachine(session)}{/if}
         {#if byChat !== null}
           <span class="chat-tag" title="Started by the chat {shownName(byChat)}" data-testid="chat-tag"
             ><Icon name="chat" size={11} /></span
@@ -2687,6 +2688,15 @@
      with it, then the account, and the name gives way last; the time, the
      step and round, and asking always stand. Delete does nothing on these
      rows; their own × stops them. -->
+<!-- A session on another machine: a quiet laptop after its name, the
+     machine's name in its hover. A session here has none. -->
+{#snippet onMachine(session: Session)}
+  {@const host = hostOf(session.project)}
+  {#if host !== null}
+    <span class="on-machine" title="On {machineName(host)}" data-testid="session-machine"><Icon name="laptop" size={12} /></span>
+  {/if}
+{/snippet}
+
 {#snippet rail(parent: Session)}
   {@const kids = childrenOf(parent)}
   {@const run = leadRunOf(parent)}
@@ -2735,9 +2745,18 @@
               title={kidStays === null ? stateWord(kid) : `${stateWord(kid)}, ${kidStays.line}`}
             ></span>
             <span class="fit">
-              <span class="label" class:unread={kid.unread || isAsking(kid)} class:unnamed={rowName(kid) === null}
-                >{rowName(kid) ?? "New session"}</span
-              >
+              {#snippet kidLabel()}
+                <span class="label" class:unread={kid.unread || isAsking(kid)} class:unnamed={rowName(kid) === null}
+                  >{rowName(kid) ?? "New session"}</span
+                >
+              {/snippet}
+              {#if hostOf(kid.project) === null}
+                {@render kidLabel()}
+              {:else}
+                <!-- Its name and its machine's mark go as one, so the name
+                     is cut before the mark. -->
+                <span class="named">{@render kidLabel()}{@render onMachine(kid)}</span>
+              {/if}
               {#if otherAccount(kid)}<span
                   class="account"
                   title="Runs under the {accountLabel(kid.account)} account"
@@ -3685,6 +3704,7 @@
   .nav.folded .label,
   .nav.folded .when,
   .nav.folded .secrets,
+  .nav.folded .on-machine,
   .nav.folded .second,
   .nav.folded .model,
   .nav.folded .where,
@@ -4172,6 +4192,31 @@
 
   .menu.sub {
     min-width: 160px;
+  }
+
+  /* The machine a session on another machine runs on, as a quiet laptop
+     after its name. */
+  .on-machine {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    margin-left: 6px;
+    color: var(--ink-3);
+  }
+
+  /* On a row of another machine's session the name takes only its own
+     width, so the mark follows it and the time stays at the end. */
+  .first.away .label {
+    flex: 0 1 auto;
+  }
+
+  /* A started session's name with its machine's mark, kept on one line
+     so the name is cut before the mark. */
+  .kid-row .named {
+    flex: 0 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
   }
 
   /* The secrets a session holds: a quiet lock before its time. */
