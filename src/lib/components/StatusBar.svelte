@@ -22,7 +22,7 @@
   import { refreshFor } from "$lib/limitsPoll";
   import { namesOf, said } from "$lib/limitsWords";
   import { sessionState } from "$lib/orchestrator.svelte";
-  import { hostOf } from "$lib/remote.svelte";
+  import { hostOf, isFromSsh, machineName } from "$lib/remote.svelte";
   import { activeSession, unreadCount } from "$lib/sessions.svelte";
   import { isChat } from "$lib/chats.svelte";
   import Icon from "./conversation/Icon.svelte";
@@ -31,7 +31,10 @@
   import { ACCOUNT_SHOWN } from "$lib/chordAccount.svelte";
 
   /**
-   * The window's foot. At the left the branch the session on screen works
+   * The window's foot. At the left, for a session on another machine, that
+   * machine's name, in full ink since the branch, the account and the
+   * allowance after it are that machine's; nothing is said of a session
+   * here. Then the branch the session on screen works
    * on, or for a chat that it is one; at its right the account it runs under, once there is more than one,
    * and the profile it runs under where it runs under one, with that account's
    * allowance, the share used of each limit window the agent reported,
@@ -61,7 +64,8 @@
    * Short of room, the bar lets its parts go in order: the words "account:"
    * and "profile:", then every figure but the one nearest its end, then the
    * branch, then that figure's reset time. Only after that is the account's
-   * name cut short; what waits for you never is. A word in passing takes no
+   * name cut short, and the machine's name only once the account's is gone;
+   * what waits for you never is. A word in passing takes no
    * room: it stands in the space before the allowance, and where that space
    * is too short it is drawn over the parts before it while it shows, so
    * nothing moves for it.
@@ -116,6 +120,12 @@
       stale = true;
     };
   });
+
+  /** The machine the session runs on, where it is not this one, and how it
+      is reached. */
+  let host = $derived(session === null ? null : hostOf(session.project));
+  let machine = $derived(host === null ? null : machineName(host));
+  let through = $derived(host !== null && isFromSsh(host) ? "ssh" : "the relay");
 
   let account = $derived(session !== null && hasAccounts() ? accountLabel(session.account) : null);
   let profile = $derived(session?.profile ?? null);
@@ -409,8 +419,13 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <footer class="status no-select" bind:this={bar} use:fits={STEPS} onkeydown={onBarKey} data-testid="status-bar" data-focus={layout.focus} data-state={doing}>
   {#if session !== null}
-    <span class="place" data-testid="session-place">
+    <span class="place" class:away={machine !== null} data-testid="session-place">
       <span class="sr" aria-live="polite" data-testid="state-said">{asked}</span>
+      {#if machine !== null}
+        <span class="where machine" title="Runs on {machine}, through {through}" data-testid="machine-readout"
+          ><Icon name="laptop" size={12} /><span class="txt">{machine}</span></span
+        >
+      {/if}
       {#if chat}
         <span class="where" data-testid="chat-readout"><Icon name="chat" size={12} /><span class="txt">Chat</span></span>
       {:else if branch !== null}
@@ -674,6 +689,21 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* The machine's name reads as the fact the rest of the bar depends on. */
+  .machine {
+    color: var(--ink);
+  }
+
+  .where.machine :global(svg) {
+    color: var(--ink-2);
+  }
+
+  /* A session on another machine: the account's name is cut short before
+     the machine's is. */
+  .place.away {
+    flex-shrink: 0.0001;
   }
 
   /* ---- the account and its allowance ---- */
