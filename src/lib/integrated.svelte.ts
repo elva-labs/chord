@@ -472,6 +472,19 @@ export function modeNow(session: Session): string | null {
   return capsOf(session.agent).reportsMode ? session.modeSeen : null;
 }
 
+/** The effort a session runs at, or last ran at, where it is known. */
+export function effortNow(session: Session): string | null {
+  const now = session.kind === "integrated" ? (linkOf(session.key)?.conversation.settings.effort ?? null) : null;
+  if (now !== null) return now;
+  return session.id === null ? null : (ranOn(session.id, session.agent)?.effort ?? null);
+}
+
+/** Whether the session's next start reads only, as a start here decides
+    it, or null to leave it to the core. */
+export function readsOnlyNext(session: Session): boolean | null {
+  return readsOnlyAtStart(session) ?? null;
+}
+
 /** What a session waits on from the user: a question its agent asked, a
     permission request, or nothing. A question is said over a permission
     request. A terminal's questions are not seen, only the permission its

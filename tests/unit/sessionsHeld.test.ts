@@ -5,6 +5,7 @@ import { byKey, create, lastActive, reset as resetSessions, started, type Sessio
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
+import { keepRun } from "$lib/sessionModels";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 
 const A = "/home/ada/dev/one";
@@ -96,6 +97,14 @@ describe("what the window tells its core of a session it holds", () => {
     });
     flushSync();
     expect(heldRowOf(session).waits).toBe("question");
+  });
+
+  it("says the effort, profile and reading only another device starts it again on", () => {
+    const session = terminal();
+    expect(heldRowOf(session)).toMatchObject({ effort: null, profile: null, readsOnly: null });
+    keepRun("id-7", "claude-code", null, "high");
+    session.profile = "deep";
+    expect(heldRowOf(session)).toMatchObject({ effort: "high", profile: "deep" });
   });
 
   it("names a terminal's pty and what its hooks say it is blocked on", () => {

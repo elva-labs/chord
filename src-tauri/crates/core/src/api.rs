@@ -2429,6 +2429,22 @@ impl Core {
         ids.iter().any(|id| self.integrated.running(id))
     }
 
+    /// The machine the session `token` went on on, where it went on on
+    /// another one: it starts there, not here, until it is brought back.
+    fn continues_on(&self, token: &str) -> Option<String> {
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        if let Some(account) = &self.account {
+            return account
+                .moved_away(token)
+                .map(|one| one.machine.unwrap_or_else(|| "another machine".into()));
+        }
+        let _ = token;
+        None
+    }
+
     /// Whether a session with this token runs here or is being started, as
     /// this core knows it: an integrated session, a lead on its way up, or
     /// a terminal its start named the token of.
@@ -4455,10 +4471,12 @@ impl Core {
     /// it no longer runs: its harness takes the conversation up under the
     /// account the row names, in that account's directory for the harness,
     /// in the folder it worked in, and every client
-    /// is told of the start as of one a window made. Refuses a session that
-    /// runs or is being started, as the row or this core says, one with no
-    /// conversation, and one not held here, so it starts no new
-    /// conversation and never two runs of one.
+    /// is told of the start as of one a window made, at the effort, under
+    /// the Codex profile and reading only as the row says. Refuses a
+    /// session that runs or is being started, as the row or this core
+    /// says, one with no conversation, one not held here, so it starts no
+    /// new conversation and never two runs of one, and one that went on
+    /// on another machine, which starts there until it is brought back.
     pub fn sessions_held_resume(&self, token: &str) -> Result<crate::integrated::Started, String> {
         let row = self
             .sessions_held()
@@ -4471,6 +4489,11 @@ impl Core {
         };
         if row.run.is_some() || self.token_live(token) {
             return Err(runs_already());
+        }
+        if let Some(machine) = self.continues_on(token) {
+            return Err(format!(
+                "the session {token} continues on {machine}; bring it back here first"
+            ));
         }
         let conversation = row
             .conversation
@@ -4500,15 +4523,15 @@ impl Core {
             Some(token),
             row.model.as_deref(),
             row.mode.as_deref(),
-            None,
+            row.effort.as_deref(),
             config_dir.as_deref(),
-            None,
+            row.profile.as_deref(),
             None,
             false,
             false,
             None,
             None,
-            None,
+            row.reads_only,
             None,
             false,
             None,
@@ -4612,6 +4635,9 @@ impl Core {
                 started: entry.as_ref().map(|entry| entry.started_at),
                 working,
                 waits: held.and_then(|held| held.waits),
+                effort: start.and_then(|run| run.effort.clone()),
+                profile: start.and_then(|run| run.profile.clone()),
+                reads_only: start.map(|run| run.reads_only),
             });
         }
         for pty in self.pty_standings().into_iter().filter(|pty| !pty.shell) {
@@ -4637,6 +4663,9 @@ impl Core {
                 started: entry.as_ref().map(|entry| entry.started_at),
                 working: false,
                 waits: None,
+                effort: None,
+                profile: said(&about, "profile"),
+                reads_only: None,
             });
         }
         let key = (
@@ -9773,7 +9802,9 @@ pub(crate) mod tests {
 
     /// A held session that no longer runs starts again from its
     /// conversation under the account its row names, in that account's
-    /// directory for its harness.
+    /// directory for its harness, at its effort, under its profile and
+    /// reading only as its row says. One that went on on another machine
+    /// does not.
     #[cfg(unix)]
     #[test]
     fn a_held_session_starts_again_under_its_account() {
@@ -9805,16 +9836,32 @@ pub(crate) mod tests {
             "token": "t-held", "project": project, "title": "Fix the relay",
             "harness": "reforking", "conversation": "c-1",
             "harnessAccount": "Work", "started": null, "lastTurn": null,
-            "running": false, "cwd": null, "run": null
+            "running": false, "cwd": null, "run": null,
+            "effort": "high", "profile": "deep", "readsOnly": true
         }))
         .unwrap();
-        core.sessions_held_here(vec![row]);
+        let mut moved = row.clone();
+        moved.token = "t-moved".into();
+        core.sessions_held_here(vec![row, moved]);
+        std::fs::create_dir_all(crate::home::dir(&home)).unwrap();
+        std::fs::write(
+            crate::home::dir(&home).join("moved-away.json"),
+            r#"{ "t-moved": { "to": "m-2", "at": 1, "stage": "done" } }"#,
+        )
+        .unwrap();
+        assert!(core
+            .sessions_held_resume("t-moved")
+            .unwrap_err()
+            .contains("continues on another machine"));
 
         let started = core.sessions_held_resume("t-held").unwrap();
         let run = core.run(&started.id).unwrap();
         assert_eq!(run.session.as_deref(), Some("c-1"));
         assert_eq!(run.token.as_deref(), Some("t-held"));
         assert_eq!(run.config_dir.as_deref(), Some("~/.reforking-work"));
+        assert_eq!(run.effort.as_deref(), Some("high"));
+        assert_eq!(run.profile.as_deref(), Some("deep"));
+        assert!(run.reads_only);
         assert_eq!(
             run.account.as_ref().and_then(|dirs| dirs.of("reforking")),
             Some("~/.reforking-work")

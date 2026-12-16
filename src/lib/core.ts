@@ -3578,6 +3578,12 @@ export interface SessionHereRow extends SessionSyncRow {
   terminal: boolean;
   /** What it waits on from the user. */
   waits: "question" | "permission" | null;
+  /** The effort it runs at, where it is known. */
+  effort: string | null;
+  /** The Codex profile it runs under. */
+  profile: string | null;
+  /** Whether it starts reading only; null leaves it to the core. */
+  readsOnly: boolean | null;
 }
 
 /** Another device marked the session `token` read as of its turn at

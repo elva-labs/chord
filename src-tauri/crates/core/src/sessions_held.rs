@@ -81,6 +81,16 @@ pub struct HeldRow {
     pub terminal: bool,
     #[serde(default)]
     pub waits: Option<Waits>,
+    /// The effort it runs at, where it is known.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The Codex profile it runs under.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Whether it starts reading only; null leaves it to the core, which
+    /// keeps a member of a team's run that reads only reading only.
+    #[serde(default)]
+    pub reads_only: Option<bool>,
 }
 
 /// A run on a machine with no window, as the core knows it.
@@ -99,6 +109,9 @@ pub struct RunHere {
     pub started: Option<u64>,
     pub working: bool,
     pub waits: Option<Waits>,
+    pub effort: Option<String>,
+    pub profile: Option<String>,
+    pub reads_only: Option<bool>,
 }
 
 /// A conversation the session store keeps, as its harness's records say
@@ -171,6 +184,9 @@ pub fn headless(
                 unread: false,
                 terminal: run.terminal,
                 waits: run.waits,
+                effort: run.effort,
+                profile: run.profile,
+                reads_only: run.reads_only,
             })
         })
         .collect();
@@ -205,6 +221,9 @@ pub fn headless(
                 unread: false,
                 terminal: false,
                 waits: None,
+                effort: None,
+                profile: None,
+                reads_only: None,
             });
         }
     }
@@ -421,6 +440,9 @@ mod tests {
             unread: false,
             terminal: false,
             waits: None,
+            effort: None,
+            profile: None,
+            reads_only: None,
         }
     }
 

@@ -199,8 +199,10 @@ runs, ran at the last look, or its session store was written since.
 
 A session that no longer runs is started again from its conversation with
 `sessions_held_resume` and its token, as its row says it: the same harness,
-account, folder, model and mode. It starts only a session the machine holds
-that has a conversation and no run, never a new one.
+account, folder, model, mode, effort and Codex profile, reading only if it
+did. It starts only a session the machine holds that has a conversation and
+no run, never a new one, and never one that runs or is being started there
+whatever its row last said, or one that went on on another machine.
 
 Read marks are shared, between desktops as well as with any other device. A
 device that read a session marks it read with `sessions_held_read`, its
