@@ -3609,6 +3609,187 @@ fn a_question_cut_off_by_the_cores_end_comes_back_and_its_answer_goes_as_a_messa
     heard(&recorder, &waits, &id, |event| event["type"] == "ended");
 }
 
+#[test]
+fn a_question_put_back_takes_no_answer_once_its_conversation_went_on_elsewhere() {
+    let first = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        ASKS_COLOUR,
+        "drain",
+    ]
+    .join("\n");
+    let second = [READY, "drain"].join("\n");
+    let dir = two_runs("kept-moved", &first, &second);
+    let home = Scratch::new("kept-moved-home");
+    let (recorder, waits) = (Arc::new(Recorder::default()), Waits::default());
+    let before = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(&dir, &home, "conv-moved", false, &before, &recorder);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ready");
+    send(
+        &before,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "ask me",
+        &[],
+    )
+    .unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked"
+    });
+    stop_all(&before);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, "conv-moved", true, &after, &recorder);
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked" && event["request"] == "restored:q1"
+    });
+    // The conversation went on on another machine, which let go of it here.
+    let file = crate::kept_asks::path(home.path());
+    crate::kept_asks::went_elsewhere(&file, "conv-moved").unwrap();
+    let said = said_to(&dir).len();
+    assert!(reply(
+        &after,
+        &id,
+        "restored:q1",
+        Some(&[vec!["Blue".into()], vec!["Dim".into()]]),
+    )
+    .is_err());
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "withdrawn" && event["request"] == "restored:q1"
+    });
+    assert_eq!(said_to(&dir).len(), said, "nothing is sent");
+    let late = serde_json::to_value(snapshot(&after, &id).unwrap()).unwrap();
+    assert_eq!(late["requests"], json!([]));
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+}
+
+#[test]
+fn a_question_put_back_and_no_longer_in_the_file_is_still_answered_while_no_move_is_recorded() {
+    let first = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        ASKS_COLOUR,
+        "drain",
+    ]
+    .join("\n");
+    let second = [READY, r#"expect "type":"user""#, "drain"].join("\n");
+    let dir = two_runs("kept-lost", &first, &second);
+    let home = Scratch::new("kept-lost-home");
+    let (recorder, waits) = (Arc::new(Recorder::default()), Waits::default());
+    let before = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(&dir, &home, "conv-lost", false, &before, &recorder);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ready");
+    send(
+        &before,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "ask me",
+        &[],
+    )
+    .unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked"
+    });
+    stop_all(&before);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+
+    let after = Arc::new(Sessions::with_deadlines(short_graces()));
+    let waits = Waits::default();
+    let id = run_at_home(&dir, &home, "conv-lost", true, &after, &recorder);
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "questionAsked" && event["request"] == "restored:q1"
+    });
+    // The file no longer holds it, as when it did not read or a write of
+    // it failed, but no move was seen: the card shown here is answered.
+    let file = crate::kept_asks::path(home.path());
+    crate::kept_asks::forget_all(&file, "conv-lost").unwrap();
+    reply(
+        &after,
+        &id,
+        "restored:q1",
+        Some(&[vec!["Blue".into()], vec!["Dim".into()]]),
+    )
+    .unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "answered" && event["request"] == "restored:q1"
+    });
+    stop(&after, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+}
+
+#[test]
+fn a_permission_waited_on_live_is_declined_and_withdrawn_once_its_conversation_went_on_elsewhere() {
+    let script = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        ASKS_TO_TEST,
+        r#"expect "request_id":"p1""#,
+        "drain",
+    ]
+    .join("\n");
+    let dir = two_runs("live-moved", &script, READY);
+    let home = Scratch::new("live-moved-home");
+    let (recorder, waits) = (Arc::new(Recorder::default()), Waits::default());
+    let sessions = Arc::new(Sessions::with_deadlines(short_graces()));
+    let id = run_at_home(&dir, &home, "conv-live", false, &sessions, &recorder);
+    heard(&recorder, &waits, &id, |event| event["type"] == "ready");
+    send(
+        &sessions,
+        &id,
+        &uuid::Uuid::new_v4().to_string(),
+        "run the tests",
+        &[],
+    )
+    .unwrap();
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "permissionAsked" && event["request"] == "p1"
+    });
+    let file = crate::kept_asks::path(home.path());
+    assert!(crate::kept_asks::holds(&file, "conv-live"));
+
+    // Another session's conversation is left alone.
+    went_elsewhere(&sessions, "another");
+    let open = serde_json::to_value(snapshot(&sessions, &id).unwrap()).unwrap();
+    assert_eq!(open["requests"].as_array().map(Vec::len), Some(1));
+
+    crate::kept_asks::went_elsewhere(&file, "conv-live").unwrap();
+    went_elsewhere(&sessions, "conv-live");
+    heard(&recorder, &waits, &id, |event| {
+        event["type"] == "withdrawn" && event["request"] == "p1"
+    });
+    let late = serde_json::to_value(snapshot(&sessions, &id).unwrap()).unwrap();
+    assert_eq!(late["requests"], json!([]));
+    // The harness is told no, with why, and stops waiting. The writer
+    // thread sends the deny and the stand-in logs it after the withdrawal
+    // is heard, so the log is read until it holds the deny.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let declined = loop {
+        let answered = std::fs::read_to_string(dir.join("stdin"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|line| line["response"]["request_id"] == "p1");
+        if let Some(line) = answered {
+            break line;
+        }
+        assert!(Instant::now() < deadline, "the harness is answered");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(declined["response"]["response"]["behavior"], "deny");
+    assert!(declined.to_string().contains("another machine"));
+    stop(&sessions, &id).unwrap();
+    heard(&recorder, &waits, &id, |event| event["type"] == "ended");
+}
+
 const ASKS_TO_TEST: &str = r#"say {"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"call-1"}}"#;
 
 #[test]

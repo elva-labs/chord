@@ -542,6 +542,11 @@ pub fn padme(len: usize) -> usize {
     (len + mask) & !mask
 }
 
+/// The length of a record's envelope around a plaintext of `len` bytes.
+pub fn sealed_record_len(len: usize) -> usize {
+    HEADER + padme(len + 1) + TAG
+}
+
 /// The plaintext followed by `0x80` and zeros up to the Padmé length of the
 /// two together.
 pub(crate) fn pad_record(plaintext: &[u8]) -> Zeroizing<Vec<u8>> {

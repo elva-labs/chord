@@ -43,6 +43,9 @@ pub struct Checkpoint {
     pub was_running: bool,
     pub retry_at: u64,
     pub failures: u32,
+    /// The requests waiting on the user published with the head, as
+    /// written out.
+    pub asks: String,
 }
 
 fn eligible(state: &State, id: &str, device: Id, project: &str, ids: &items::Ids) -> bool {
@@ -123,7 +126,9 @@ impl Engine {
         Ok(true)
     }
 
-    /// Publishes the complete head and its cursor together. A concurrent
+    /// Publishes the complete head and its cursor together, with `asks`, the
+    /// requests the conversation waits on the user for (see
+    /// [`crate::kept_asks::carried`]); none clears them. A concurrent
     /// archive or project switch cannot resurrect the session. None means the
     /// session is no longer eligible; Some says whether record fields changed
     /// and the sync runner needs waking.
@@ -136,6 +141,7 @@ impl Engine {
         conversation: &Conversation,
         version: &Version,
         origin: &Origin,
+        asks: &[serde_json::Value],
         now: u64,
     ) -> Result<Option<bool>, Error> {
         let ids = self.ids()?;
@@ -171,11 +177,59 @@ impl Engine {
                 locked.state.pending_delete_streams.insert(old);
             }
         }
+        let asks = fitting(&locked.state, &id, &fields, device, asks);
+        fields.insert(
+            "asks".into(),
+            if asks.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::Array(asks.to_vec())
+            },
+        );
         let changed = stamp(&mut locked.state, &kinds::SESSION, &id, fields, device, now);
         locked.state.conversations.insert(id, checkpoint.clone());
         locked.save()?;
         Ok(Some(changed))
     }
+}
+
+/// The newest of `asks` that the session record `id`, with `fields` set,
+/// holds and still seals under [`MOST_BODY`](super::engine::MOST_BODY); a
+/// record too large is not written at all.
+fn fitting<'a>(
+    state: &State,
+    id: &str,
+    fields: &Map<String, serde_json::Value>,
+    device: Id,
+    asks: &'a [serde_json::Value],
+) -> &'a [serde_json::Value] {
+    use super::body::{Entry, Stamp};
+    let mut body = state
+        .mirror(kinds::SESSION.kind, id)
+        .map(|mirror| mirror.body.clone())
+        .unwrap_or_default();
+    // The widest stamp, so that the one written takes no more.
+    let stamp = Stamp::new(u64::MAX, u16::MAX);
+    for (name, value) in fields {
+        body.set(name, Entry::new(value.clone(), stamp, device));
+    }
+    let mut from = 0;
+    while from < asks.len() {
+        body.set(
+            "asks",
+            Entry::new(
+                serde_json::Value::Array(asks[from..].to_vec()),
+                stamp,
+                device,
+            ),
+        );
+        let sealed = crate::account_crypto::envelope::sealed_record_len(body.to_json().len());
+        if sealed <= super::engine::MOST_BODY {
+            break;
+        }
+        from += 1;
+    }
+    &asks[from..]
 }
 
 mod digest {

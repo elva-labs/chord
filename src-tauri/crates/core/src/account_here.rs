@@ -665,7 +665,13 @@ struct Inner {
     /// The number the last overview built to emit or answer carried.
     /// Taken before the slot, never while it is held.
     seq: Mutex<u64>,
+    /// Told of each conversation seen to go on on another machine, so that
+    /// what its sessions here wait on the user for is withdrawn.
+    went_elsewhere: OnceLock<WentElsewhere>,
 }
+
+/// What is told of a conversation that went on on another machine.
+type WentElsewhere = Box<dyn Fn(&str) + Send + Sync>;
 
 /// The keychain and the network, set once.
 #[derive(Clone)]
@@ -853,8 +859,15 @@ impl AccountHere {
                 poked: Condvar::new(),
                 life: Mutex::new(()),
                 seq: Mutex::new(0),
+                went_elsewhere: OnceLock::new(),
             }),
         }
+    }
+
+    /// Tells `told` of each conversation seen to go on on another machine,
+    /// once a move, as its requests here are let go. Set once.
+    pub fn on_went_elsewhere(&self, told: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.inner.went_elsewhere.set(Box::new(told));
     }
 
     /// Uses `store` and the issuer at `issuer` over `http`, in place of

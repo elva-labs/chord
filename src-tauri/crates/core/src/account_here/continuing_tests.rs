@@ -352,6 +352,9 @@ struct Two {
     repo: PathBuf,
     remote: PathBuf,
     project: String,
+    /// What machine a publishes as waiting on the user with the
+    /// conversation.
+    asks: std::sync::Mutex<Vec<serde_json::Value>>,
     // Last, so that the folders go once nothing writes to them.
     _home: HomeAfter,
     _a_home: Scratch,
@@ -553,6 +556,7 @@ impl Two {
             repo,
             remote,
             project,
+            asks: Default::default(),
         }
     }
 
@@ -700,6 +704,7 @@ impl Two {
                     home: self._a_home.to_string_lossy().to_string(),
                     platform: Platform::current(),
                 },
+                &self.asks.lock().unwrap(),
                 T0 + 200,
             )
             .unwrap();
@@ -2669,4 +2674,81 @@ fn a_record_file_repaired_counts_without_a_restart() {
         matches!(outcome, ContinueOutcome::Continued(_)),
         "{outcome:?}"
     );
+}
+
+fn waiting_question(request: &str, call: &str) -> crate::integrated::Event {
+    crate::integrated::Event::QuestionAsked {
+        request: request.into(),
+        call: Some(call.into()),
+        parent: None,
+        questions: vec![crate::integrated::Question {
+            header: Some("Store".into()),
+            question: "Which database?".into(),
+            options: vec![],
+            multiple: false,
+            secret: false,
+            other: true,
+            optional: false,
+        }],
+        before_restart: false,
+    }
+}
+
+fn asked_by_all(events: &[crate::integrated::Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            crate::integrated::Event::QuestionAsked { request, .. }
+            | crate::integrated::Event::PermissionAsked { request, .. } => Some(request.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn what_the_conversation_waited_on_there_comes_with_it_and_is_put_back_on_resume() {
+    let two = Two::new("asks-carried");
+    let there = crate::kept_asks::path(two._a_home.path());
+    crate::kept_asks::keep(&there, "c0ffee", &waiting_question("q1", "toolu_1")).unwrap();
+    crate::kept_asks::restore(&there, "c0ffee");
+    crate::kept_asks::keep(&there, "c0ffee", &waiting_question("q2", "toolu_2")).unwrap();
+    *two.asks.lock().unwrap() = crate::kept_asks::carried(&there, "c0ffee");
+    two.publish(true);
+    let (outcome, _) = two.go(None);
+    let ContinueOutcome::Continued(continued) = outcome else {
+        panic!("not continued: {outcome:?}");
+    };
+
+    // Kept here for the conversation as placed, as asked there.
+    let here = crate::kept_asks::path(two._home._home.path());
+    let kept = crate::kept_asks::kept(&here, &continued.placed.session);
+    assert_eq!(asked_by_all(&kept), ["restored:q1", "q2"]);
+    // Put back on resume as one kept here is: each under a restored id.
+    let back = crate::kept_asks::restore(&here, &continued.placed.session);
+    assert_eq!(asked_by_all(&back), ["restored:q1", "restored:q2"]);
+    assert!(back.iter().all(|asked| matches!(
+        asked,
+        crate::integrated::Event::QuestionAsked {
+            before_restart: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_record_that_carries_no_requests_leaves_none_waiting_here() {
+    // An older machine publishes no requests with the conversation; one
+    // kept here from an earlier stay of it is not put back.
+    let two = Two::new("asks-older");
+    let here = crate::kept_asks::path(two._home._home.path());
+    crate::kept_asks::keep(&here, "resumed", &waiting_question("q0", "toolu_0")).unwrap();
+    two.publish(true);
+    let (outcome, _) = two.go(None);
+    let ContinueOutcome::Continued(continued) = outcome else {
+        panic!("not continued: {outcome:?}");
+    };
+    assert_eq!(continued.placed.session, "resumed");
+    assert!(!crate::kept_asks::holds(&here, "resumed"));
+    // The record has no field for them at all, as an older version writes it.
+    assert!(two.engine().carried_asks(TOKEN).unwrap().is_empty());
 }

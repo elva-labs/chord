@@ -591,6 +591,18 @@ impl Core {
                 account
             });
         let integrated = Arc::new(crate::integrated::Sessions::default());
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        if let Some(account) = &account {
+            let sessions = Arc::downgrade(&integrated);
+            account.on_went_elsewhere(move |conversation| {
+                if let Some(sessions) = sessions.upgrade() {
+                    crate::integrated::went_elsewhere(&sessions, conversation);
+                }
+            });
+        }
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
         let limits = Arc::new(crate::limits::Limits::new(home.as_deref()));
