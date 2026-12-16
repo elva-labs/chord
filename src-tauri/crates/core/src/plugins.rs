@@ -3408,23 +3408,10 @@ impl Inner {
             if !still_on {
                 running.remove(&key);
             }
+            self.forget_asked(&key);
             out
         };
-        // Its actions are answered by no one now, and the next process
-        // under its name answers nothing the user did for this one.
         self.drop_picks(&key, "stopped before it answered");
-        self.pending
-            .lock()
-            .expect("plugins lock")
-            .retain(|_, plugin| plugin != &key);
-        self.acts
-            .lock()
-            .expect("plugins lock")
-            .retain(|_, act| act.plugin != key);
-        self.sending
-            .lock()
-            .expect("plugins lock")
-            .retain(|_, sending| sending.plugin != key);
         self.publish();
         self.forget_sections(source_id, name);
         self.forget_views(source_id, name);
@@ -3488,6 +3475,7 @@ impl Inner {
                 Some(live) => {
                     if let Ok(Some(_)) = live.child.try_wait() {
                         running.remove(&key);
+                        self.forget_asked(&key);
                         return;
                     }
                 }
@@ -3500,7 +3488,29 @@ impl Inner {
                 let _ = live.child.kill();
                 let _ = live.child.wait();
             }
+            self.forget_asked(&key);
         }
+    }
+
+    /// Forgets what the user did that went to a plugin whose process is
+    /// gone, and the lines it sent: no one answers them now, and the next
+    /// process under its name answers nothing meant for this one. Stop and
+    /// the reader can each be first to find the process gone. Whichever is
+    /// calls this before it lets go of the lock on what is running, so
+    /// whoever finds the process gone finds these gone with it.
+    fn forget_asked(&self, plugin: &Key) {
+        self.pending
+            .lock()
+            .expect("plugins lock")
+            .retain(|_, asked| asked != plugin);
+        self.acts
+            .lock()
+            .expect("plugins lock")
+            .retain(|_, act| &act.plugin != plugin);
+        self.sending
+            .lock()
+            .expect("plugins lock")
+            .retain(|_, sending| &sending.plugin != plugin);
     }
 
     /// The tools of the plugins that are running, in a fixed order so the
@@ -8094,6 +8104,58 @@ run = ["sh", "main.sh"]
 
     #[cfg(unix)]
     #[test]
+    fn a_plugin_turned_off_before_its_output_ends_leaves_nothing_to_answer() {
+        let home = Scratch::absent("plugins-held-output-home");
+        let dir = source_with(
+            r#"
+[[plugin]]
+name = "board"
+path = "github"
+description = "Answers nothing."
+version = "1.0.0"
+run = ["sh", "main.sh"]
+"#,
+            "held-output",
+        );
+        // What it leaves running holds its output open, so its reader does
+        // not see it go and stop is the first to.
+        std::fs::write(
+            dir.join("github/main.sh"),
+            r#"sleep 10 &
+echo '{"type":"hello","protocol":1,"tools":[]}'
+while read -r line; do
+  case "$line" in
+    *'"type":"stop"'*) exit 0 ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        let here = dir.to_string_lossy().to_string();
+        let plugins = plugins_at(&home, Arc::new(Recorder::default()));
+        let added = plugins.add(&here, None).unwrap();
+        plugins.enable(&added.id, "board", true).unwrap();
+        plugins
+            .action(
+                &added.id,
+                "board",
+                "checks",
+                "open",
+                None,
+                &serde_json::json!({}),
+                &here,
+                None,
+            )
+            .unwrap();
+        assert_eq!(plugins.inner.acts.lock().unwrap().len(), 1);
+        assert_eq!(plugins.inner.pending.lock().unwrap().len(), 1);
+        plugins.enable(&added.id, "board", false).unwrap();
+        assert!(plugins.inner.acts.lock().unwrap().is_empty());
+        assert!(plugins.inner.pending.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_plugin_starts_and_sends_only_in_answer_to_the_user_and_only_to_its_own() {
         let home = Scratch::absent("plugins-starts-home");
         let dir = source_with(
@@ -8148,25 +8210,27 @@ run = ["sh", "main.sh"]
                 .collect()
         };
         let heard = |plugin: &str, ok: &dyn Fn(&serde_json::Value) -> bool| {
-            for _ in 0..50 {
+            let until = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < until {
                 if let Some(line) = lines(plugin).into_iter().find(|line| ok(line)) {
                     return line;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(20));
             }
             panic!("{plugin} heard nothing of the kind");
         };
         // The plugin says when it has said all it says to one thing, so
         // what it was refused is known to have been refused.
         let done = |what: &str| {
-            for _ in 0..50 {
+            let until = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < until {
                 if events(PLUGIN_VIEW_DATA)
                     .iter()
                     .any(|payload| payload["data"]["done"] == what)
                 {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(20));
             }
             panic!("the plugin did not finish with the {what}");
         };
