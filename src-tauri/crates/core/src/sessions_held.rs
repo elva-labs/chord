@@ -19,7 +19,7 @@
 //! told as read in the window's next report, and a window that reads a
 //! session of a project on another machine sends that machine the mark.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -291,13 +291,31 @@ impl Recheck {
 type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 
 /// What the core keeps of the sessions held: the rows the window last
-/// told, none where no window told any, and the rows last sent to other
-/// devices.
+/// told, none where no window told any, the rows last sent to other
+/// devices, and the tokens of those another device is starting again.
 #[derive(Default)]
 pub struct Kept {
     window: Mutex<Option<Vec<HeldRow>>>,
     told: Mutex<Option<Vec<HeldRow>>>,
     stored: Mutex<Option<(StoredKey, StoredRead)>>,
+    resuming: Mutex<BTreeSet<String>>,
+}
+
+/// A held session being started again, by its token, for as long as the
+/// guard lives.
+pub struct Resuming<'a> {
+    kept: &'a Kept,
+    token: String,
+}
+
+impl Drop for Resuming<'_> {
+    fn drop(&mut self) {
+        self.kept
+            .resuming
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.token);
+    }
 }
 
 /// When the session store was last written, and the ids of what ran, as a
@@ -305,6 +323,20 @@ pub struct Kept {
 pub type StoredKey = (Option<SystemTime>, Vec<String>);
 
 impl Kept {
+    /// Holds the session `token` as being started again until the guard
+    /// goes, or None where a start of it is under way already.
+    pub fn resuming(&self, token: &str) -> Option<Resuming<'_>> {
+        let fresh = self
+            .resuming
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(token.to_string());
+        fresh.then(|| Resuming {
+            kept: self,
+            token: token.to_string(),
+        })
+    }
+
     /// The session store and the conversations found for it, read again
     /// with `read` only where `key` differs from the last read's.
     pub fn stored(&self, key: StoredKey, read: impl FnOnce() -> StoredRead) -> StoredRead {

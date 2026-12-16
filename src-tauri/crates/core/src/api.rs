@@ -2429,6 +2429,18 @@ impl Core {
         ids.iter().any(|id| self.integrated.running(id))
     }
 
+    /// Whether a session with this token runs here or is being started, as
+    /// this core knows it: an integrated session, a lead on its way up, or
+    /// a terminal its start named the token of.
+    fn token_live(&self, token: &str) -> bool {
+        self.lead_live(token)
+            || self.pty_standings().iter().any(|pty| {
+                self.running.get(&pty.id).is_some_and(|entry| {
+                    entry.about.get("token").and_then(serde_json::Value::as_str) == Some(token)
+                })
+            })
+    }
+
     /// The name the harness takes for its own agent `name`, for a session
     /// in `project` under the account whose directory is `config_dir`, or
     /// None where none is asked: the harness's agents say whether it runs
@@ -4444,16 +4456,21 @@ impl Core {
     /// account the row names, in that account's directory for the harness,
     /// in the folder it worked in, and every client
     /// is told of the start as of one a window made. Refuses a session that
-    /// runs, one with no conversation, and one not held here, so it starts
-    /// no new conversation.
+    /// runs or is being started, as the row or this core says, one with no
+    /// conversation, and one not held here, so it starts no new
+    /// conversation and never two runs of one.
     pub fn sessions_held_resume(&self, token: &str) -> Result<crate::integrated::Started, String> {
         let row = self
             .sessions_held()
             .into_iter()
             .find(|row| row.token == token)
             .ok_or_else(|| format!("no session held here has the token {token}"))?;
-        if row.run.is_some() {
-            return Err(format!("the session {token} runs already"));
+        let runs_already = || format!("the session {token} runs already");
+        let Some(_resuming) = self.sessions_held.resuming(token) else {
+            return Err(runs_already());
+        };
+        if row.run.is_some() || self.token_live(token) {
+            return Err(runs_already());
         }
         let conversation = row
             .conversation
@@ -9802,7 +9819,19 @@ pub(crate) mod tests {
             run.account.as_ref().and_then(|dirs| dirs.of("reforking")),
             Some("~/.reforking-work")
         );
+        // The window has not told of the run yet; the core's own runs say
+        // it runs, and a start under way refuses another.
+        assert!(core
+            .sessions_held_resume("t-held")
+            .unwrap_err()
+            .contains("runs already"));
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        let _resuming = core.sessions_held.resuming("t-held").unwrap();
+        assert!(core.sessions_held.resuming("t-held").is_none());
+        assert!(core
+            .sessions_held_resume("t-held")
+            .unwrap_err()
+            .contains("runs already"));
     }
 
     /// A harness that forks, on an agent that makes its own ids.
