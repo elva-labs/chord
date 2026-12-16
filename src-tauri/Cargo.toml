@@ -20,9 +20,10 @@ tauri-build = { version = "2", features = [] }
 
 # The core, everything that does not need a window, is its own crate so the
 # remote daemon can build on it without linking a webview. What a phone
-# needs of it, the account and the relay, is a crate of its own under it.
+# needs of it, the account and the relay, is a crate of its own under it,
+# and the phone app builds on that alone.
 [workspace]
-members = ["crates/core", "crates/link"]
+members = ["crates/core", "crates/link", "../phone/src-tauri"]
 
 [dependencies]
 chord-core = { path = "crates/core" }

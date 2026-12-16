@@ -786,6 +786,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "chord-phone"
+version = "1.0.0-beta.26"
+dependencies = [
+ "chord-link",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+ "zeroize",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
