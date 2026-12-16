@@ -4205,9 +4205,18 @@
   }
 
   /* On a row of another machine's session the name takes only its own
-     width, so the mark follows it and the time stays at the end. */
+     width, so the mark follows it; what comes after the mark, the lock
+     and the time, keeps to the end as on every row. */
   .first.away .label {
     flex: 0 1 auto;
+  }
+
+  .first.away .on-machine {
+    margin-right: auto;
+  }
+
+  .first.away .when {
+    margin-left: 0;
   }
 
   /* A started session's name with its machine's mark, kept on one line

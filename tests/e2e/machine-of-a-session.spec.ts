@@ -136,6 +136,20 @@ test.describe("the sessions list", () => {
     expect(g.x - (label.x + label.width)).toBeLessThan(8);
     const when = (await there.getByTestId("session-when").boundingBox())!;
     expect(when.x).toBeGreaterThan(g.x + g.width);
+    // A lock it holds keeps beside the time, as on a row here.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __spawns: { token?: string }[];
+        __secretHold: (s: string, n: string, v: string) => void;
+      };
+      w.__secretHold(w.__spawns.at(-1)!.token!, "DB_PASSWORD", "hunter22");
+    });
+    const lock = there.getByTestId("session-secrets");
+    await expect(lock).toBeVisible();
+    const l = (await lock.boundingBox())!;
+    const after = (await there.getByTestId("session-when").boundingBox())!;
+    expect(l.x).toBeGreaterThan(g.x + g.width + 8);
+    expect(after.x - (l.x + l.width)).toBeLessThan(18);
     // The session here has none.
     const local = page.locator("[data-testid='session-row']").filter({ hasNot: page.getByTestId("session-machine") });
     await expect(local).toHaveCount(1);
