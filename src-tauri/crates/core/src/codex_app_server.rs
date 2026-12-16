@@ -1376,9 +1376,6 @@ struct AppServer {
     /// the team's run may hold; one Codex began by itself, such as to
     /// compact, is not held.
     answers: bool,
-    /// What the running turn, or the one on its way, did that a gate of the
-    /// run it leads is for.
-    work: crate::run::TurnWork,
     /// The end of a lead's turn the team's run held, told once the turn it
     /// goes on in fails to start; that turn's own end is told in its place.
     held: Option<Event>,
@@ -2080,7 +2077,6 @@ impl AppServer {
             reviewed: None,
             review_echo: Echo::None,
             answers: false,
-            work: crate::run::TurnWork::default(),
             held: None,
             going_on: false,
             shell: None,
@@ -2894,9 +2890,7 @@ impl AppServer {
                 })
                 .is_some();
             self.answers = !messages.is_empty() || offered;
-            if !self.work.begun() {
-                self.read_run();
-            }
+            self.read_run();
             self.base = self.total;
             self.lasts = Tokens::default();
             // The window has this start already where it was told the
@@ -2919,13 +2913,13 @@ impl AppServer {
         self.tell_held(out);
     }
 
-    /// Reads the run the session leads as a turn begins, for what the turn
-    /// did to be told at its end. It is read before the turn is asked for,
-    /// since Codex runs commands without a word to this side, and at its
-    /// start only for a turn this side did not ask for while none ran.
-    fn read_run(&mut self) {
+    /// Reads the run the session leads as its first turn begins, for what
+    /// was done since to be told at a turn's end. It is read before the turn
+    /// is asked for, since Codex runs commands without a word to this side,
+    /// and as it starts for one Codex began itself.
+    fn read_run(&self) {
         if let Some((home, token)) = &self.run {
-            self.work = crate::run::TurnWork::begin(home, token);
+            crate::run::turn_began(home, token);
         }
     }
 
@@ -3174,8 +3168,7 @@ impl AppServer {
         };
         let answers = std::mem::take(&mut self.answers);
         let went_on = std::mem::take(&mut self.going_on);
-        let work = std::mem::take(&mut self.work);
-        match self.hold(outcome, answers && !went_on, &work) {
+        match self.hold(outcome, answers, went_on) {
             Some(line) => {
                 self.held = Some(end);
                 out.writes.push(line);
@@ -3199,25 +3192,34 @@ impl AppServer {
 
     /// The turn a lead goes on in when its turn ended done and the team's
     /// run it leads holds the hand-over, where something it does can move
-    /// the run on and the turn did something the gates are for, with why as
-    /// its input; as Claude Code's Stop hook sends a lead back to work. A
-    /// turn that went on already ends, so a lead that stops twice in a row,
-    /// to ask the user or because it is stuck, is not kept going.
-    fn hold(
-        &mut self,
-        outcome: Outcome,
-        holdable: bool,
-        work: &crate::run::TurnWork,
-    ) -> Option<String> {
-        if outcome != Outcome::Done || !holdable {
+    /// the run on and something the gates are for was done since it was last
+    /// let stop, with why as its input; as Claude Code's Stop hook sends a
+    /// lead back to work. A turn that went on already ends, so a lead that
+    /// stops twice in a row, to ask the user or because it is stuck, is not
+    /// kept going. The next turn counts from where one that ends done is let
+    /// stop; one that was interrupted or failed, or that Codex began itself,
+    /// leaves that as it was.
+    fn hold(&mut self, outcome: Outcome, answers: bool, went_on: bool) -> Option<String> {
+        if outcome != Outcome::Done || !(answers || went_on) {
             return None;
         }
         let thread = self.thread.clone()?;
-        let held = self
-            .run
-            .as_ref()
-            .and_then(|(home, token)| crate::run::stop_hold(&self.registry, home, token, work))?
-            .told;
+        let (home, token) = self.run.as_ref()?;
+        let stopping = if went_on {
+            crate::run::Stopping {
+                hold: None,
+                stood: crate::run::stood(home, token),
+            }
+        } else {
+            crate::run::stopping(&self.registry, home, token)
+        };
+        let Some(hold) = stopping.hold else {
+            if let Some(stood) = stopping.stood {
+                crate::run::let_stop(home, token, &stood);
+            }
+            return None;
+        };
+        let held = hold.told;
         let input = user_input(&held, &[]).ok()?;
         let mut params = json!({ "threadId": thread, "input": input });
         self.review(&mut params);
@@ -3230,9 +3232,7 @@ impl AppServer {
     fn go_on(&mut self, command: &str) -> Option<String> {
         let thread = self.thread.clone()?;
         let input = user_input(OFFERED_TEXT, &[]).ok()?;
-        if self.turn.is_none() {
-            self.read_run();
-        }
+        self.read_run();
         let mut params = json!({
             "threadId": thread,
             "input": input,
@@ -4200,7 +4200,9 @@ impl AppServer {
                 },
             );
             if let Some(held) = held {
-                self.work.refused();
+                if let Some((home, token)) = &self.run {
+                    crate::run::refused(home, token);
+                }
                 out.writes.push(turned_down(id, method));
                 self.notice(NoticeLevel::Warning, Some(held), out);
                 return;
@@ -4683,9 +4685,7 @@ impl Driver for AppServer {
             "input": input,
             "clientUserMessageId": message,
         });
-        if self.turn.is_none() {
-            self.read_run();
-        }
+        self.read_run();
         // The changes go with this turn, and come back if it fails.
         let carried = self.carry(&mut params);
         let (line, id) = self.request(

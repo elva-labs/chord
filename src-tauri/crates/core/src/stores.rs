@@ -40,6 +40,7 @@ use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 mod notes_0001_as_released;
 mod runs_0001_as_released;
 mod runs_0002_followed_branch;
+mod runs_0003_turn_starts;
 
 /// The table in a store that says which migrations it has had.
 const RECORD: &str = "migrations";
@@ -90,6 +91,12 @@ pub static RUNS: Store = Store::new(
             name: "followed branch",
             breaking: false,
             run: runs_0002_followed_branch::run,
+        },
+        Migration {
+            number: 3,
+            name: "turn starts",
+            breaking: false,
+            run: runs_0003_turn_starts::run,
         },
     ],
 );

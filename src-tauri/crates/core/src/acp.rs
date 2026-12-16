@@ -533,8 +533,6 @@ struct Turn {
     /// Whether the turn is the agent compacting the conversation, asked
     /// for by the profile's compact command.
     compacting: bool,
-    /// What it did that a gate of the run the session leads is for.
-    work: crate::run::TurnWork,
 }
 
 /// Text or thinking streaming in one block.
@@ -1558,25 +1556,36 @@ impl AcpDriver {
     }
 
     /// Keeps a turn that ended done going, once, while the team's run holds
-    /// the session's stop and the turn did something its gates are for: the
-    /// agent is told what holds it in a prompt of the same turn. Whether it
-    /// did.
+    /// the session's stop and something its gates are for was done since the
+    /// lead was last let stop: the agent is told what holds it in a prompt
+    /// of the same turn. Whether it did. The next turn counts from where one
+    /// that ended done is let stop; any other turn, a compaction, and one
+    /// whose second prompt failed leave that as it was.
     fn hold(&mut self, out: &mut Reading) -> bool {
         let Some(turn) = self.turn.as_ref() else {
             return false;
         };
         let done = turn.error.is_none() && matches!(turn.stop.as_deref(), Some("end_turn") | None);
-        if !done || turn.held.is_some() || turn.compacting {
+        if !done || turn.compacting {
             return false;
         }
-        let Some(held) = self
-            .run
-            .as_ref()
-            .and_then(|(home, token)| {
-                crate::run::stop_hold(&self.registry, home, token, &turn.work)
-            })
-            .map(|hold| hold.told)
-        else {
+        let Some((home, token)) = self.run.as_ref() else {
+            return false;
+        };
+        let stopping = if turn.held.is_none() {
+            crate::run::stopping(&self.registry, home, token)
+        } else if turn.stop.is_some() {
+            crate::run::Stopping {
+                hold: None,
+                stood: crate::run::stood(home, token),
+            }
+        } else {
+            return false;
+        };
+        let Some(held) = stopping.hold.map(|hold| hold.told) else {
+            if let Some(stood) = stopping.stood {
+                crate::run::let_stop(home, token, &stood);
+            }
             return false;
         };
         let Some(session) = self.session.clone() else {
@@ -1719,10 +1728,9 @@ impl AcpDriver {
     ) -> Option<String> {
         let session = self.session.clone()?;
         // Read before the prompt goes, so before the agent changes anything.
-        let work = match &self.run {
-            Some((home, token)) if !compacting => crate::run::TurnWork::begin(home, token),
-            _ => crate::run::TurnWork::default(),
-        };
+        if let Some((home, token)) = &self.run {
+            crate::run::turn_began(home, token);
+        }
         let (line, id) = self.rpc.request(
             "session/prompt",
             json!({ "sessionId": session, "prompt": prompt }),
@@ -1743,7 +1751,6 @@ impl AcpDriver {
             switch_allowed: false,
             failed_in_words: false,
             compacting,
-            work,
         });
         Some(line)
     }
@@ -2197,8 +2204,8 @@ impl AcpDriver {
                 crate::run::command_held(&self.registry, home, token, command)
             });
         if let Some(held) = held {
-            if let Some(turn) = self.turn.as_mut() {
-                turn.work.refused();
+            if let Some((home, token)) = &self.run {
+                crate::run::refused(home, token);
             }
             self.turn_down(acp_rpc::answer(&id, options.refusal()), held, out);
             return;

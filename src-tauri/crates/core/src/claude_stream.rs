@@ -677,8 +677,9 @@ struct Stream {
     /// The core's home and the session's token, by which the team's run it
     /// leads or is in is read.
     run: Option<(PathBuf, String)>,
-    /// What the running turn did that a gate of the run it leads is for.
-    work: crate::run::TurnWork,
+    /// How the run it leads stood as the team hold let the running turn
+    /// stop, kept as what the next counts from once this one completes.
+    stood: Option<crate::run::Stood>,
     /// The core's home, where the running plugins' tools are published.
     home: Option<PathBuf>,
     /// The usage limit the agent said refused the running turn's last
@@ -1386,7 +1387,7 @@ impl Stream {
             wrap_up_told: false,
             attached: false,
             run: None,
-            work: crate::run::TurnWork::default(),
+            stood: None,
             home: None,
             refused: None,
             stop_said: StopSaid::default(),
@@ -1758,15 +1759,16 @@ impl Stream {
 
     /// The agent began a turn of the main conversation, if one is not
     /// running yet: the messages it took since the last one are what it
-    /// answers. The run it leads is read here: Claude Code asks this side's
-    /// hook before every tool, so none runs until this is done.
+    /// answers. The run it leads is read here as its first turn begins:
+    /// Claude Code asks this side's hook before every tool, so none runs
+    /// until this is done.
     fn begin(&mut self, out: &mut Reading) {
         if self.turn {
             return;
         }
         self.turn = true;
         if let Some((home, token)) = &self.run {
-            self.work = crate::run::TurnWork::begin(home, token);
+            crate::run::turn_began(home, token);
         }
         self.interrupting = false;
         out.events.push(Event::TurnStarted {
@@ -2582,7 +2584,11 @@ impl Stream {
         self.told = false;
         self.wrap_up_told = false;
         self.turn = false;
-        self.work = crate::run::TurnWork::default();
+        // An interrupted or failed turn leaves what the next counts from.
+        let stood = self.stood.take().filter(|_| outcome == Outcome::Done);
+        if let (Some(stood), Some((home, token))) = (stood, &self.run) {
+            crate::run::let_stop(home, token, &stood);
+        }
         self.forget_turn();
         if let Some(models) = line["modelUsage"].as_object() {
             let window = |entry: &Value| entry["contextWindow"].as_u64();
@@ -2760,7 +2766,9 @@ impl Stream {
             })
         };
         let decision = if let Some(held) = handing_over {
-            self.work.refused();
+            if let Some((home, token)) = &self.run {
+                crate::run::refused(home, token);
+            }
             decided("deny", &held)
         } else if self.attached && (crate::show::read_only_tool(tool) || self.plugin_reads(tool)) {
             decided("allow", READ_ONLY_ALLOW)
@@ -2810,18 +2818,23 @@ impl Stream {
 
     /// The answer to the team hold for a turn about to end: a lead whose
     /// run's gates hold the hand-over, where something it does can move
-    /// them on and the turn did something they are for, is sent back to work
-    /// with why. A turn the hook already sent
+    /// them on and something they are for was done since it was last let
+    /// stop, is sent back to work with why. A turn the hook already sent
     /// back ends, so a lead that stops twice in a row, to ask the user or
     /// because it is stuck, is not kept going.
     fn stopping(&mut self, id: &str, input: &Value) -> Value {
-        let held = match &self.run {
+        let stopping = match &self.run {
             Some((home, token)) if input["stop_hook_active"] != true => {
-                crate::run::stop_hold(&self.registry, home, token, &self.work)
+                crate::run::stopping(&self.registry, home, token)
             }
-            _ => None,
+            Some((home, token)) => crate::run::Stopping {
+                hold: None,
+                stood: crate::run::stood(home, token),
+            },
+            None => crate::run::Stopping::default(),
         };
-        let decision = match held {
+        self.stood = stopping.stood.filter(|_| stopping.hold.is_none());
+        let decision = match stopping.hold {
             Some(hold) => {
                 let reason = hold.told.clone();
                 self.stop_said.held = Some(hold);
@@ -5467,45 +5480,71 @@ mod tests {
     }
 
     #[test]
-    fn a_held_lead_is_sent_back_only_from_a_turn_that_did_what_the_gate_is_for() {
+    fn a_held_lead_is_sent_back_only_where_something_the_gate_is_for_was_done() {
         use crate::run::tests::{commit, write};
-        let (mut stream, _home, folder) = in_a_run("stream-stop-work", "lead");
+        let (mut stream, home, folder) = in_a_run("stream-stop-work", "lead");
         write(&folder, "src/main.rs", "fn main() { before() }\n");
         let stop = |stream: &mut Stream, active: bool| {
             let input = json!({ "hook_event_name": "Stop", "stop_hook_active": active });
             called_back(stream, TEAM_HOLD_HOOK, input)
         };
+        // A turn's end: sent back once, then let stop, or let stop at once.
+        let ends = |stream: &mut Stream| {
+            let held = stop(stream, false)["decision"] == "block";
+            if held {
+                assert_eq!(stop(stream, true), json!({}), "sent back once");
+            }
+            events(stream, &[result()]);
+            held
+        };
 
         events(&mut stream, &[init()]);
-        assert_eq!(
-            stop(&mut stream, false),
-            json!({}),
+        assert!(
+            !ends(&mut stream),
             "a turn that only answered a question ends"
         );
-        events(&mut stream, &[result(), init()]);
+        events(&mut stream, &[init()]);
         write(&folder, "src/main.rs", "fn main() { edited() }\n");
-        assert_eq!(stop(&mut stream, false)["decision"], "block");
-        assert_eq!(stop(&mut stream, true), json!({}), "sent back once");
+        assert!(ends(&mut stream));
+        events(&mut stream, &[init()]);
+        assert!(!ends(&mut stream), "a question after a stop");
 
-        events(&mut stream, &[result(), init()]);
-        assert_eq!(stop(&mut stream, false), json!({}));
+        events(&mut stream, &[init()]);
         commit(&folder);
-        assert_eq!(
-            stop(&mut stream, false)["decision"],
-            "block",
-            "a turn that only committed is sent back"
-        );
+        assert!(ends(&mut stream), "a turn that only committed is sent back");
 
-        events(&mut stream, &[result(), init()]);
+        events(&mut stream, &[init()]);
         let refused = called_back(&mut stream, READS_ONLY_HOOK, bash("git push origin main"));
         assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
-        assert_eq!(stop(&mut stream, false)["decision"], "block");
-        events(&mut stream, &[result(), init()]);
-        assert_eq!(
-            stop(&mut stream, false),
-            json!({}),
-            "a push refused in an earlier turn is not this one's"
+        assert!(ends(&mut stream));
+        events(&mut stream, &[init()]);
+        assert!(
+            !ends(&mut stream),
+            "a push refused before the last stop counts no more"
         );
+
+        // Turns cut short, one even after its stop was let through, leave
+        // their change to the next.
+        let interrupted = json!({"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"terminal_reason":"aborted_streaming"});
+        let limited = json!({"type":"result","subtype":"success","is_error":true,"api_error":USAGE_LIMIT,"result":"limit"});
+        for (at, cut) in [interrupted, limited].into_iter().enumerate() {
+            events(&mut stream, &[init()]);
+            write(&folder, "src/main.rs", &format!("// cut short {at}\n"));
+            assert_eq!(stop(&mut stream, true), json!({}));
+            events(&mut stream, &[cut, init()]);
+            assert!(ends(&mut stream), "continued with no change");
+            events(&mut stream, &[init()]);
+            assert!(!ends(&mut stream));
+        }
+
+        // A change between turns, and a session started again since.
+        write(&folder, "src/main.rs", "fn main() { between() }\n");
+        let mut stream = self::stream();
+        stream.run = Some((home.to_path_buf(), "lead".into()));
+        events(&mut stream, &[init()]);
+        assert!(ends(&mut stream));
+        events(&mut stream, &[init()]);
+        assert!(!ends(&mut stream), "held once");
     }
 
     fn tool_used(call: &str, agent: Option<&str>) -> Value {

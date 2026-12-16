@@ -77,6 +77,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "d913c86041374e40",
     ),
     (
+        "runs",
+        3,
+        "turn starts",
+        "43001b1ce01ee692",
+        "ff05901f6f95c75e",
+    ),
+    (
         "notes",
         1,
         "as released",
@@ -322,7 +329,7 @@ fn a_store_with_any_one_of_its_tables_or_later_columns_missing_becomes_the_curre
         .unwrap()
         .tables
         .keys()
-        .map(|table| format!("DROP TABLE {table};"))
+        .map(|table| format!("DROP TABLE IF EXISTS {table};"))
         .collect();
     for (table, columns) in [
         ("verdicts", &["base", "follow_ups", "tree", "tree_base"][..]),

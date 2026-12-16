@@ -698,9 +698,8 @@ of its own first, such as branch protection, and the holds as well.
 While a gate on the plan is open, waiting or out of date, **building** is
 held: the lead does not start or send work to a session that would change
 files. While any gate is open, **handing over** is held: the lead does not
-stop after a turn that did something the gate is for, and no session in the
-run pushes, or opens or merges a pull request, from whichever folder it
-works in.
+stop once something the gate is for was done, and no session in the run
+pushes, or opens or merges a pull request, from whichever folder it works in.
 
 A push or a pull request is judged by what it sends, where its own words
 name that plainly and the command line runs nothing else: the branches a
@@ -730,7 +729,7 @@ lead's stop.
 | --- | --- | --- | --- | --- |
 | A start or a send that would change files | refused | refused | refused | refused |
 | A push or a pull request | refused before it runs | turned down when Codex asks to run it | not held | the user is asked first, whatever the mode |
-| The lead's stop | sent back to work after a turn that did something the gate is for | sent back to work after a turn that did something the gate is for | not held | sent back to work once, whatever the turn did |
+| The lead's stop | sent back to work where something the gate is for was done since its last stop | sent back to work where something the gate is for was done since its last stop | not held | sent back to work once, whatever was done |
 
 The last column's second and third rows need Chord's daemon on the machine,
 and nothing is installed for Antigravity CLI on Windows.
@@ -807,25 +806,33 @@ over:
 A refused command says which gate holds it. A run that cannot be read
 holds every such command.
 
-The lead's stop is held in Chord: when it would end a turn that did
-something an open gate is for, while a gate it can move holds the hand-over,
-it is sent back once, told which gate holds and to ask for the verdicts the
-`gates` tool names or to stop and ask the user. A turn did something the gate
-is for when, between its start and its end:
+The lead's stop is held in Chord: when it would end its turn while a gate it
+can move holds the hand-over, and something an open gate is for was done
+since it was last let stop, it is sent back once, told which gate holds and
+to ask for the verdicts the `gates` tool names or to stop and ask the user.
+Something a gate is for was done when:
 
-- the files in a folder the gate holds in came to differ, or the commit
-  checked out there did, whoever changed them: the lead, a member or the
-  user. A gate on the plan holds in every folder of the run. A folder that
-  joined the run in the turn counts when it holds any change;
-- the lead wrote a plan, while a gate on the plan is open;
+- the files in a folder the gate holds in differ, or the commit checked out
+  there does, whoever changed them: the lead, a member or the user. A gate on
+  the plan holds in every folder of the run. A folder that joined the run
+  since counts when it holds any change;
+- a plan was written, while a gate on the plan is open;
 - Chord refused the lead a push or a pull request.
 
-Any other turn ends without being sent back, such as one that only answered a
-question, though a change from before it still waits for its gate. So does one
-that put back what it changed, and one that begins after a member made its
-change. The gate holds a push and a pull request all the same. Chord reads
-the folders as the turn starts and again as it ends. Where either reading
-fails, the turn counts as one that did something.
+Otherwise the turn ends without the lead being sent back, such as one that
+only answered a question, though a change from before still waits for its
+gate. So does one that leaves everything as it was at the last stop. The gate
+holds a push and a pull request all the same.
+
+Chord keeps how the folders stood with the run, so a restart loses nothing.
+It reads them as the lead's first turn in the run begins, and again at the end
+of each turn that completes and in which the lead is let stop. A turn that was
+interrupted or failed, such as on a usage limit, moves nothing: what it did
+counts at the end of the next turn. What a member, a background subagent or
+the user changes between turns counts there too, so a turn that only answers a
+question after such a change is sent back, once. Where the folders cannot be
+read, or how they stood is not known, something counts as done. A run that
+ended and is begun again is read anew at its next turn.
 
 Where a gate on the change that holds is out of date in every folder it
 holds in, each on an approval not kept before and not waiting for the

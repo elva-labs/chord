@@ -54,7 +54,7 @@
 //! commits alone, so they are held too while a place they may send from
 //! holds work that is not committed. The lead's stop is held only at the
 //! end of a turn that did something an open gate is for; see
-//! [`TurnWork`]. A gate that asked for changes as many times as its
+//! [`Stood`]. A gate that asked for changes as many times as its
 //! rounds waits for the user, who may allow it another round or waive it
 //! with a reason. A waiver records what the gate judged when it was
 //! given: the plan's hash, or the change in each place a gate on the
@@ -165,7 +165,7 @@ pub const REASON_MOST: usize = 500;
 pub const HAND_OVER_MOST: usize = 500;
 
 /// The tables that keep a run, by its lead, the run's own last.
-const RUN_TABLES: [&str; 12] = [
+const RUN_TABLES: [&str; 13] = [
     "members",
     "earlier_sessions",
     "gates",
@@ -177,6 +177,7 @@ const RUN_TABLES: [&str; 12] = [
     "passes",
     "keeps",
     "handed_over",
+    "turn_starts",
     "runs",
 ];
 
@@ -1249,9 +1250,10 @@ impl Runs {
             )
             .map_err(failed)?;
         // Nor does one that does not know hand-overs delete a run's hand-over,
-        // one that does not know allowances its allowances, or one that
-        // does not know passes its passes.
-        for table in ["handed_over", "allowed_rounds", "passes"] {
+        // one that does not know allowances its allowances, one that does
+        // not know passes its passes, or one that does not know turn starts
+        // its turn start.
+        for table in ["handed_over", "allowed_rounds", "passes", "turn_starts"] {
             self.conn
                 .execute(
                     &format!("DELETE FROM {table} WHERE lead NOT IN (SELECT lead FROM runs)"),
@@ -1264,7 +1266,8 @@ impl Runs {
 
     /// Takes back the end of a lead's run, with the waivers and the rounds
     /// the user gave it before it ended and the passes those waivers made,
-    /// so it holds again from now on.
+    /// so it holds again from now on. What was done while it was ended is
+    /// no turn's, so its next turn is read anew as it begins.
     /// Nothing for a run that has not ended. True when it had ended.
     fn reopen(&self, lead: &str) -> Result<bool, String> {
         let ended = self
@@ -1273,7 +1276,7 @@ impl Runs {
             .map_err(failed)?
             > 0;
         if ended {
-            for table in ["waivers", "waived", "allowed_rounds"] {
+            for table in ["waivers", "waived", "allowed_rounds", "turn_starts"] {
                 self.conn
                     .execute(
                         &format!("DELETE FROM {table} WHERE lead = ?1"),
@@ -4256,31 +4259,28 @@ fn paused(registry: &crate::adapter::Registry, home: &Path) -> bool {
 /// would end with the work not handed over. None for a session that leads
 /// no run, when nothing holds, when every open gate waits for the user,
 /// while agents are switched off, or when the run cannot be read, so a
-/// broken store never keeps a lead going. It is for a harness that does not
-/// say when a turn began, so the turn counts as one that did something; see
-/// [`TurnWork`].
+/// broken store never keeps a lead going. What the turn did is not asked:
+/// [`stopping`] asks it.
 #[cfg(test)]
 pub(crate) fn test_stop_held(home: &Path, token: &str) -> Option<String> {
     stop_held(crate::adapter::test_registry(), home, token)
 }
 
 pub fn stop_held(registry: &crate::adapter::Registry, home: &Path, token: &str) -> Option<String> {
-    stop_hold(registry, home, token, &TurnWork::default()).map(|hold| hold.told)
+    let state = state_at_once(home, token).ok().flatten()?;
+    stop_hold(registry, home, &state).map(|hold| hold.told)
 }
 
-/// What a lead's turn did that a gate is for, told at its end by how the
-/// run stood as the turn began. A turn whose beginning was not read, the
-/// default, counts as one that did something.
-#[derive(Debug, Clone, Default)]
-pub struct TurnWork {
-    began: Option<Began>,
-    /// Whether a push or a pull request was refused in the turn.
-    refused: bool,
-}
-
-/// A run as a turn of its lead began.
-#[derive(Debug, Clone)]
-struct Began {
+/// How a lead's run stood when the lead was last let stop, or as its first
+/// turn began: what the end of its turn is compared with, to tell whether
+/// anything an open gate is for was done since. It is kept with the run and
+/// moves only when a turn completes and the lead is let stop, so what a turn
+/// that was interrupted or failed did, and what was done between turns,
+/// still counts at the end of the next.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stood {
+    /// When the run began, which tells it from another run of the lead's.
+    run: i64,
     /// The plan's latest version.
     plan: Option<i64>,
     /// Each folder the work is in, with the commit it was on and its tree,
@@ -4288,96 +4288,192 @@ struct Began {
     folders: Vec<(PathBuf, Option<String>, Option<String>)>,
 }
 
-impl TurnWork {
-    /// Reads the run the session a token names leads, as a turn of it
-    /// begins and before the agent can change anything. Nothing is read for
-    /// a session that leads no run.
-    pub fn begin(home: &Path, token: &str) -> Self {
-        let read = || -> Result<Option<Began>, String> {
-            let Some(runs) = Runs::existing(home)? else {
-                return Ok(None);
-            };
-            let Some(run) = runs.run(token)? else {
-                return Ok(None);
-            };
-            let members = runs.members(token)?;
-            Ok(Some(Began {
-                plan: runs.latest_plan(token)?.map(|plan| plan.version),
-                folders: work_folders(&run, &members)
-                    .0
-                    .into_iter()
-                    .map(|(folder, _)| {
-                        (
-                            folder.to_path_buf(),
-                            git::head(folder),
-                            git::tree_hash(folder).ok(),
-                        )
-                    })
-                    .collect(),
-            }))
+impl Runs {
+    /// How the run stood when its lead was last let stop, and whether a push
+    /// or a pull request was refused since. None where that is not kept.
+    fn turn_start(&self, run: &Run) -> Result<Option<(Stood, bool)>, String> {
+        let kept = self
+            .conn
+            .query_row(
+                "SELECT stood, refused FROM turn_starts WHERE lead = ?1",
+                params![run.lead],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .optional()
+            .map_err(failed)?;
+        Ok(kept.and_then(|(stood, refused)| {
+            let stood: Stood = serde_json::from_str(&stood).ok()?;
+            (stood.run == run.at).then_some((stood, refused))
+        }))
+    }
+
+    fn keep_turn_start(&self, lead: &str, stood: &Stood) -> Result<(), String> {
+        let stood = serde_json::to_string(stood).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO turn_starts (lead, stood, refused) VALUES (?1, ?2, 0)
+                 ON CONFLICT (lead) DO UPDATE SET stood = excluded.stood, refused = 0",
+                params![lead, stood],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+}
+
+/// Reads how the run a token leads stands, with no gate judged. None for a
+/// session that leads no run, or where the run cannot be read.
+pub fn stood(home: &Path, token: &str) -> Option<Stood> {
+    let runs = Runs::existing(home).ok()??;
+    let run = runs.run(token).ok()??;
+    stood_in(&runs, &run).ok()
+}
+
+fn stood_in(runs: &Runs, run: &Run) -> Result<Stood, String> {
+    let members = runs.members(&run.lead)?;
+    Ok(Stood {
+        run: run.at,
+        plan: runs.latest_plan(&run.lead)?.map(|plan| plan.version),
+        folders: work_folders(run, &members)
+            .0
+            .into_iter()
+            .map(|(folder, _)| {
+                (
+                    folder.to_path_buf(),
+                    git::head(folder),
+                    git::tree_hash(folder).ok(),
+                )
+            })
+            .collect(),
+    })
+}
+
+/// Keeps how the run a token leads stands as its first turn begins, before
+/// the agent can change anything. Nothing is read for a later turn, which
+/// counts from where the lead was last let stop, or for a session that
+/// leads no run. Where it cannot be kept, the turn counts as one that did
+/// something.
+pub fn turn_began(home: &Path, token: &str) {
+    let keep = || -> Result<(), String> {
+        let Some(runs) = Runs::existing(home)? else {
+            return Ok(());
         };
-        Self {
-            began: read().ok().flatten(),
-            refused: false,
+        let Some(run) = runs.run(token)? else {
+            return Ok(());
+        };
+        if runs.turn_start(&run)?.is_some() {
+            return Ok(());
+        }
+        runs.keep_turn_start(token, &stood_in(&runs, &run)?)
+    };
+    let _ = keep();
+}
+
+/// Notes that a push or a pull request of the lead a token names was
+/// refused, which counts until the lead is let stop.
+pub fn refused(home: &Path, token: &str) {
+    if let Ok(Some(runs)) = Runs::existing(home) {
+        let _ = runs.conn.execute(
+            "UPDATE turn_starts SET refused = 1 WHERE lead = ?1",
+            params![token],
+        );
+    }
+}
+
+/// Keeps how the run stood at the end of a turn that completed and in which
+/// the lead was let stop, so the next turn counts from there.
+pub fn let_stop(home: &Path, token: &str, stood: &Stood) {
+    if let Ok(Some(runs)) = Runs::existing(home) {
+        let _ = runs.keep_turn_start(token, stood);
+    }
+}
+
+/// Whether a lead at the end of its turn is let stop.
+#[derive(Debug, Clone, Default)]
+pub struct Stopping {
+    /// What holds its stop, none where it is let stop.
+    pub hold: Option<StopHold>,
+    /// How its run stands, for [`let_stop`]. None where it leads no run or
+    /// the run cannot be read.
+    pub stood: Option<Stood>,
+}
+
+/// What holds a lead's stop at the end of a turn, as [`stop_held`] says,
+/// where something an open gate is for was done since the lead was last let
+/// stop. A lead that only answered a question is let stop, though a change
+/// from before waits for its gate. Where how the run stood then is not kept,
+/// something was done.
+pub fn stopping(registry: &crate::adapter::Registry, home: &Path, token: &str) -> Stopping {
+    let Some(state) = state_at_once(home, token).ok().flatten() else {
+        return Stopping::default();
+    };
+    let start = Runs::existing(home)
+        .ok()
+        .flatten()
+        .and_then(|runs| runs.turn_start(&state.run).ok().flatten());
+    let stood = Stood::of(&state);
+    let did = start.is_none_or(|(start, refused)| refused || start.did(&state, &stood));
+    Stopping {
+        hold: did.then(|| stop_hold(registry, home, &state)).flatten(),
+        stood: Some(stood),
+    }
+}
+
+impl Stood {
+    fn of(state: &State) -> Stood {
+        Stood {
+            run: state.run.at,
+            plan: state.plan.as_ref().map(|plan| plan.version),
+            folders: state
+                .places
+                .iter()
+                .map(|place| {
+                    (
+                        place.folder.clone(),
+                        git::head(&place.folder),
+                        place.tree.clone().ok(),
+                    )
+                })
+                .collect(),
         }
     }
 
-    /// Whether the run was read as the turn began.
-    pub fn begun(&self) -> bool {
-        self.began.is_some()
-    }
-
-    /// Notes that a push or a pull request was refused in the turn.
-    pub fn refused(&mut self) {
-        self.refused = true;
-    }
-
-    /// Whether the turn did something a gate that is open is for: it tried
-    /// to hand over, it changed files or the commit checked out in a folder
-    /// the gate holds in, or, for a gate on the plan, which holds in every
-    /// folder, it wrote a plan.
-    fn did(&self, state: &State) -> bool {
-        let Some(began) = self.began.as_ref().filter(|_| !self.refused) else {
-            return true;
-        };
+    /// Whether something a gate that is open is for was done between this
+    /// and `now`, how `state` stands: files or the commit checked out
+    /// changed in a folder the gate holds in, or, for a gate on the plan,
+    /// which holds in every folder, a plan was written.
+    fn did(&self, state: &State, now: &Stood) -> bool {
         state
             .gates
             .iter()
             .filter(|gate| gate.standing.open())
             .any(|gate| {
                 let everywhere = gate.gate.when == When::Plan || gate.folders.is_empty();
-                let planned = gate.gate.when == When::Plan
-                    && state.plan.as_ref().map(|plan| plan.version) != began.plan;
+                let planned = gate.gate.when == When::Plan && now.plan != self.plan;
                 planned
                     || state
                         .places
                         .iter()
-                        .filter(|place| {
+                        .zip(&now.folders)
+                        .filter(|(place, _)| {
                             everywhere
                                 || gate.folders.iter().any(|folder| {
                                     folder.standing.open() && same(&folder.folder, &place.folder)
                                 })
                         })
-                        .any(|place| began.moved(place))
+                        .any(|(place, now)| self.moved(place, now))
             })
     }
-}
 
-impl Began {
-    /// Whether a place is not as it was: its files or the commit it is on
-    /// differ, or cannot be read. A folder the work came to be in since
-    /// counts where anything is changed there.
-    fn moved(&self, place: &Place) -> bool {
+    /// Whether a place, which stands as `now`, is not as it was: its files
+    /// or the commit it is on differ, or cannot be read. A folder the work
+    /// came to be in since counts where anything is changed there.
+    fn moved(&self, place: &Place, now: &(PathBuf, Option<String>, Option<String>)) -> bool {
         match self
             .folders
             .iter()
             .find(|(folder, ..)| same(folder, &place.folder))
         {
-            Some((folder, head, tree)) => {
-                tree.is_none()
-                    || place.tree.as_ref().ok() != tree.as_ref()
-                    || git::head(folder) != *head
-            }
+            Some((_, head, tree)) => tree.is_none() || *tree != now.2 || *head != now.1,
             None => place.changed_any(),
         }
     }
@@ -4394,33 +4490,18 @@ pub struct StopHold {
     pub told: String,
 }
 
-/// What holds a lead's stop at the end of a turn that did `work`: None
-/// where [`stop_held`] is None, and where the turn did nothing an open gate
-/// is for, such as one that only answered a question.
 #[cfg(test)]
 pub(crate) fn test_stop_hold(home: &Path, token: &str) -> Option<StopHold> {
-    test_stop_hold_after(home, token, &TurnWork::default())
-}
-
-#[cfg(test)]
-pub(crate) fn test_stop_hold_after(home: &Path, token: &str, work: &TurnWork) -> Option<StopHold> {
-    stop_hold(crate::adapter::test_registry(), home, token, work)
-}
-
-pub fn stop_hold(
-    registry: &crate::adapter::Registry,
-    home: &Path,
-    token: &str,
-    work: &TurnWork,
-) -> Option<StopHold> {
     let state = state_at_once(home, token).ok().flatten()?;
+    stop_hold(crate::adapter::test_registry(), home, &state)
+}
+
+/// What holds a lead's stop as its run stands, whatever its turn did.
+fn stop_hold(registry: &crate::adapter::Registry, home: &Path, state: &State) -> Option<StopHold> {
     if state.waits_for_the_user() || paused(registry, home) {
         return None;
     }
     let held = state.handing_over_held()?;
-    if !work.did(&state) {
-        return None;
-    }
     let keep = if state.keepable() {
         " keep an approval that is out of date where the change since needs no second look,"
     } else {

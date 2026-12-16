@@ -609,21 +609,35 @@ fn a_lead_whose_run_holds_its_stop_goes_on_once_in_the_same_turn() {
 }
 
 #[test]
-fn a_held_lead_goes_on_only_from_a_turn_that_did_what_the_gate_is_for() {
+fn a_held_lead_goes_on_only_where_something_the_gate_is_for_was_done() {
     use crate::run::tests::{commit, write};
     let (home, folder) = run_held_in("acp-stop-work");
     write(&folder, "src/main.rs", "// before\n");
-    let held = |doing: &dyn Fn(&mut AcpDriver)| {
+    let answer = |id: u32, outcome: &str| format!(r#"{{"jsonrpc":"2.0",{outcome},"id":{id}}}"#);
+    let done = r#""result":{"stopReason":"end_turn"}"#;
+    let cancelled = r#""result":{"stopReason":"cancelled"}"#;
+    let failed = r#""error":{"code":-32603,"message":"usage limit"}"#;
+    // Whether a turn during which `doing` happens is held at its end, each
+    // in a session started again. The prompt it goes on with is answered
+    // `then`.
+    let held_then = |first: &str, then: &str, doing: &dyn Fn(&mut AcpDriver)| {
         let mut driver = driver();
         open(&mut driver);
         driver.run = Some((home.to_path_buf(), "lead".into()));
         driver.message("m1", "hello", &[]).unwrap();
+        said(&mut driver);
         doing(&mut driver);
-        let out = driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
-        !out.writes.is_empty()
+        if driver.read(&answer(3, first)).writes.is_empty() {
+            return false;
+        }
+        let out = driver.read(&answer(4, then));
+        assert!(out.writes.is_empty(), "sent back once");
+        true
     };
+    let held = |doing: &dyn Fn(&mut AcpDriver)| held_then(done, done, doing);
     assert!(!held(&|_| ()), "a turn that only answered a question ends");
     assert!(held(&|_| write(&folder, "src/main.rs", "// edited\n")));
+    assert!(!held(&|_| ()), "a question after a stop");
     assert!(held(&|_| commit(&folder)), "a turn that only committed");
     assert!(!held(&|_| ()));
     assert!(held(&|driver| {
@@ -632,6 +646,19 @@ fn a_held_lead_goes_on_only_from_a_turn_that_did_what_the_gate_is_for() {
         );
         assert_eq!(out.writes.len(), 1, "it is refused");
     }));
+    assert!(!held(&|_| ()));
+
+    for cut in [cancelled, failed] {
+        let ended = held_then(cut, done, &|_| write(&folder, "src/main.rs", cut));
+        assert!(!ended, "it ends");
+        assert!(held_then(done, cut, &|_| ()), "{cut}");
+        assert!(held(&|_| ()), "the prompt it went on with: {cut}");
+        assert!(!held(&|_| ()));
+    }
+
+    write(&folder, "src/main.rs", "// between turns\n");
+    assert!(held(&|_| ()));
+    assert!(!held(&|_| ()), "held once");
 }
 
 #[test]
