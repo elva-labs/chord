@@ -667,9 +667,10 @@ impl Client {
     ///
     /// The lock is held for the discovery, the initial refresh, and up to
     /// four calls per request (freshness refresh, request, forced refresh,
-    /// repeated request), each bounded by 30 seconds. A removal is two
-    /// requests, the log's head and the removal, made again at most twice
-    /// when another device's removal comes in between. The first call that
+    /// repeated request), each bounded by 30 seconds. A removal is the
+    /// device list, the log past what this machine holds, the rotation
+    /// statements where the account key changed since, and the removal, made
+    /// again at most twice when another device's removal comes in between. The first call that
     /// gets no answer ends it. Callbacks here do not make repeatable reads
     /// with backoff.
     pub(crate) fn with_account_api<T, E>(
@@ -805,7 +806,7 @@ impl Client {
                 .expect("the sign-in issuer is checked");
                 let signer = session.with_record(|record, _| {
                     let this = self.device_of(record).ok()?;
-                    crate::account_removals::Signer::of(record, &this)
+                    crate::account_removals::Signer::of(record, &this, self.store.folder())
                 });
                 let removed = crate::account_removals::remove_this(&api, signer.as_ref());
                 answer.removed = matches!(

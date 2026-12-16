@@ -2,7 +2,7 @@ use crate::account_api::{
     self,
     fake::machine::{access, discovery, id, World},
 };
-use crate::account_crypto::wire::DeviceList;
+use crate::account_crypto::wire::{DeviceList, RemovalPage};
 use crate::account_signin::{http::Method, UnkeptKey};
 use crate::account_store::Tokens;
 use serde_json::json;
@@ -12,7 +12,9 @@ fn sign_out_removes_then_revokes_then_wipes_despite_network_failures() {
     for outcome in [204, 401, 503, 0] {
         for issuer_up in [true, false] {
             let w = World::new();
-            w.fake.answer(200, &DeviceList::default());
+            w.fake
+                .answer(200, &DeviceList::default())
+                .answer(200, &RemovalPage::default());
             if outcome == 0 {
                 w.fake.fail();
             } else if outcome == 401 {
@@ -35,9 +37,10 @@ fn sign_out_removes_then_revokes_then_wipes_despite_network_failures() {
             assert_eq!(result.revoked, issuer_up);
             let calls = w.fake.sent();
             assert_eq!(calls[0].path(), "/v1/devices");
-            assert_eq!(calls[1].method, Method::Delete);
-            assert_eq!(calls[1].path(), "/v1/devices/me");
-            assert_eq!(calls[1].json()["removal"]["removed"], json!(id(2)));
+            assert!(calls[1].path().starts_with("/v1/devices/removals?"));
+            assert_eq!(calls[2].method, Method::Delete);
+            assert_eq!(calls[2].path(), "/v1/devices/me");
+            assert_eq!(calls[2].json()["removal"]["removed"], json!(id(2)));
             assert_eq!(calls.last().unwrap().path(), "/connect/revoke");
             assert!(w.chain.items().is_empty());
         }
@@ -87,13 +90,13 @@ fn sign_out_revokes_the_token_rotated_while_removing_this_device() {
             Ok(())
         })
         .unwrap();
-    w.fake.answer(200,&discovery()).answer(200,&json!({"access_token":access(2).as_str(),"refresh_token":"rotated-refresh","expires_in":900,"token_type":"Bearer"})).answer(200,&DeviceList::default()).empty(204).empty(200);
+    w.fake.answer(200,&discovery()).answer(200,&json!({"access_token":access(2).as_str(),"refresh_token":"rotated-refresh","expires_in":900,"token_type":"Bearer"})).answer(200,&DeviceList::default()).answer(200,&RemovalPage::default()).empty(204).empty(200);
     let result = w.client.sign_out(UnkeptKey::Refuse).unwrap();
     assert!(result.removed && result.revoked);
     let sent = w.fake.sent();
-    assert_eq!(sent[3].path(), "/v1/devices/me");
-    assert_eq!(sent[4].path(), "/connect/revoke");
-    let form = url::form_urlencoded::parse(sent[4].body.as_ref().unwrap())
+    assert_eq!(sent[4].path(), "/v1/devices/me");
+    assert_eq!(sent[5].path(), "/connect/revoke");
+    let form = url::form_urlencoded::parse(sent[5].body.as_ref().unwrap())
         .collect::<std::collections::BTreeMap<_, _>>();
     assert_eq!(form.get("token").unwrap(), "rotated-refresh");
     assert!(w.chain.items().is_empty());

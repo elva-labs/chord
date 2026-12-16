@@ -156,7 +156,7 @@ pub fn remove(client: &Client, device: &Id) -> Result<(), Error> {
             removed.insert(*device);
             record.remember_removed(&removed);
             save(record)?;
-            Signer::of(record, &this).ok_or(Error::KeysNotHeld)
+            Signer::of(record, &this, client.store().folder()).ok_or(Error::KeysNotHeld)
         })?;
         match account_removals::remove(api, &signer, device) {
             Ok(()) | Err(account_api::Error::NotFound) => Ok(()),
@@ -247,8 +247,12 @@ pub fn register_again(
         // missing one counting as deleted. This id is registered by then,
         // so it signs the removals.
         let remove = |old: Option<Id>| -> Result<(), Error> {
-            let (superseded, signer) = session
-                .with_record(|record, _| (record.superseded.clone(), Signer::of(record, &this)));
+            let (superseded, signer) = session.with_record(|record, _| {
+                (
+                    record.superseded.clone(),
+                    Signer::of(record, &this, client.store().folder()),
+                )
+            });
             let signer = signer.ok_or(Error::Overtaken)?;
             for gone in old.iter().chain(&superseded).filter(|gone| **gone != this) {
                 match account_removals::remove(api, &signer, gone) {

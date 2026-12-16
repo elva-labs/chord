@@ -7,9 +7,9 @@ use crate::account_crypto::wire::{
     DeviceList, DeviceTicket, Download, EvictResult, EvictTranscripts, FinishPairing, HistoryList,
     Id, JoinPhonePairing, OpenPhonePairing, Pairing, PairingList, PhonePairing, PhonePairingOffer,
     PhonePairingSecret, PhonePairingStatus, PutRecord, Record, RecordPage, RegisterDevice,
-    RelayConfig, RemovalHead, RemovalPage, RemoveDevice, RequestDeviceTicket, RevealPhonePairing,
-    RotateKeys, SealedAccountKey, SignOutEverywhere, StartPairing, Transcript, TranscriptPage,
-    UpdateDevice, Upload, WriteResult,
+    RelayConfig, RemovalPage, RemoveDevice, RequestDeviceTicket, RevealPhonePairing, RotateKeys,
+    SealedAccountKey, SignOutEverywhere, StartPairing, Transcript, TranscriptPage, UpdateDevice,
+    Upload, WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -91,13 +91,6 @@ impl ApiClient<'_> {
     /// `GET /v1/devices`.
     pub fn devices(&self) -> Result<DeviceList, Error> {
         self.call(Call::get("devices".into()))
-    }
-
-    /// The head of the log of signed removals, from `GET /v1/devices`. It
-    /// is read once, with no second attempt, since a removal waits on it.
-    pub fn removal_head(&self) -> Result<RemovalHead, Error> {
-        let list: DeviceList = self.call(Call::get("devices".into()).once())?;
-        Ok(list.removals)
     }
 
     /// `POST /v1/devices`.

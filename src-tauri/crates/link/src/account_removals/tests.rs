@@ -4,6 +4,7 @@ use super::*;
 use crate::account_api::fake::machine::{id, World};
 use crate::account_api::fake::server::Server;
 use crate::account_crypto::device::certify;
+use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring;
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
@@ -12,7 +13,8 @@ use crate::account_crypto::wire::{
 use crate::account_devices;
 use crate::account_signin::{http::Method, UnkeptKey};
 use crate::relay_client::{
-    read_peers, ClientAccount, HostAccount, Identity, Peers, Token, Unready,
+    read_peers, removals_path, save_removals, ClientAccount, HostAccount, Identity, KeptRemovals,
+    Peers, Token, Unready,
 };
 
 /// The account of `w` with this machine, device 2, and devices 3 and 4
@@ -43,9 +45,14 @@ fn account(w: &World) -> (Server, Signer) {
     }
     drop(state);
     let signer = Signer {
-        account: id(1),
-        device: id(4),
         keys,
+        reader: Reader {
+            account: id(1),
+            device: id(4),
+            aspk: secrets.aspk(),
+            removed_here: Default::default(),
+        },
+        folder: w.store.folder().to_path_buf(),
     };
     (server, signer)
 }
@@ -162,7 +169,7 @@ fn a_removal_is_signed_again_when_another_came_in_between() {
 fn remove_by(server: &Server, by: &Signer, device: &Id) {
     let mut state = server.state();
     let mut statement = by.sign(&state.removal_head(), device);
-    statement.by_certificate = Some(state.devices[&by.device].certificate.clone());
+    statement.by_certificate = Some(state.devices[&by.reader.device].certificate.clone());
     state.removals.push(statement);
 }
 
@@ -219,7 +226,7 @@ fn a_sign_out_whose_statement_is_refused_still_removes_the_machine() {
 fn signing_out_everywhere_signs_a_removal_of_each_device_its_own_last() {
     let w = World::new();
     let (server, _) = account(&w);
-    let signer = Signer::of(&w.record(), &id(2)).unwrap();
+    let signer = Signer::of(&w.record(), &id(2), w.store.folder()).unwrap();
     sign_out_everywhere(&w.api(), Some(&signer)).unwrap();
     assert_eq!(
         verified(&w, &server),
@@ -238,7 +245,7 @@ fn signing_out_everywhere_reads_the_devices_again_when_one_came_in_between() {
             hooked.state().devices.insert(id(5), fifth.clone());
         }
     });
-    let signer = Signer::of(&w.record(), &id(2)).unwrap();
+    let signer = Signer::of(&w.record(), &id(2), w.store.folder()).unwrap();
     sign_out_everywhere(&w.api(), Some(&signer)).unwrap();
     assert!(verified(&w, &server).contains(&(id(2), id(5))));
     let path = "account/sign-out-everywhere";
@@ -248,17 +255,153 @@ fn signing_out_everywhere_reads_the_devices_again_when_one_came_in_between() {
 #[test]
 fn only_the_device_the_token_is_for_signs() {
     let w = World::new();
-    assert!(Signer::of(&w.record(), &id(2)).is_some());
-    assert!(Signer::of(&w.record(), &id(3)).is_none());
+    assert!(Signer::of(&w.record(), &id(2), w.store.folder()).is_some());
+    assert!(Signer::of(&w.record(), &id(3), w.store.folder()).is_none());
 }
 
 #[test]
 fn a_head_at_the_last_seq_is_signed_after_without_a_panic() {
     let w = World::new();
-    let signer = Signer::of(&w.record(), &id(2)).unwrap();
+    let signer = Signer::of(&w.record(), &id(2), w.store.folder()).unwrap();
     let head = RemovalHead {
         seq: u32::MAX,
         ..RemovalHead::EMPTY
     };
     assert!(!signer.sign(&head, &id(3)).follows(&head));
+}
+
+/// Keeps `log`, and the heads `wanted` other devices said they hold, as the
+/// relay's client does for this machine.
+fn keep(w: &World, log: &[RemovalStatement], wanted: &[(Id, RemovalHead)]) {
+    let aspk = w.record().trusted().unwrap().aspk.clone();
+    let mut held = RemovalLog::default();
+    let taken = held.take(&id(1), std::slice::from_ref(&aspk), log);
+    assert_eq!(taken.added, log.len());
+    let kept = KeptRemovals {
+        log: held,
+        device: id(2),
+        aspks: vec![aspk],
+        wanted: wanted.iter().copied().collect(),
+    };
+    save_removals(&removals_path(w.store.folder()), &id(1), &kept).unwrap();
+}
+
+/// A statement of the fourth device's that removes `device` after `head`.
+fn by_fourth(
+    server: &Server,
+    fourth: &Signer,
+    head: &RemovalHead,
+    device: &Id,
+) -> RemovalStatement {
+    let mut statement = fourth.sign(head, device);
+    statement.by_certificate = Some(server.state().devices[&id(4)].certificate.clone());
+    statement
+}
+
+/// A removal of `device` the server made up under a key no one holds.
+fn forged(device: &Id) -> RemovalStatement {
+    let keys = DeviceKeys::generate();
+    let other = AccountKey::generate().derive(&id(1));
+    let (dsk, dxk) = (keys.dsk_public(), keys.dxk_public());
+    let head = RemovalHead::EMPTY;
+    let mut statement = sign_removal(&keys, &id(1), &head, device, &id(8), 1);
+    statement.by_certificate = Some(certify(&other.ask, &id(1), &id(8), &dsk, &dxk, 1));
+    statement
+}
+
+#[test]
+fn a_removal_continues_the_log_held_and_what_the_server_added_to_it() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    remove_by(&server, &fourth, &id(8));
+    keep(&w, &server.state().removals.clone(), &[]);
+    remove_by(&server, &fourth, &id(9));
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    assert_eq!(
+        verified(&w, &server),
+        [(id(4), id(8)), (id(4), id(9)), (id(2), id(3))]
+    );
+}
+
+#[test]
+fn a_removal_continues_a_log_whose_start_does_not_verify_here() {
+    let w = World::new();
+    let (server, _) = account(&w);
+    server.state().removals = vec![forged(&id(9))];
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    let peers = peers(&w);
+    assert_eq!(peers.removals().head().seq, 2);
+    assert!(peers.removals().removes_verified(&id(3)));
+    assert!(!peers.removals().removes_verified(&id(9)));
+}
+
+#[test]
+fn no_second_statement_is_signed_where_the_server_leaves_out_one_held() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    let held = by_fourth(&server, &fourth, &RemovalHead::EMPTY, &id(9));
+    keep(&w, &[held], &[]);
+
+    // The server shows a log without it, and then one that forks from it.
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    assert!(server.state().removals.is_empty());
+    assert!(!server.state().devices.contains_key(&id(3)));
+
+    remove_by(&server, &fourth, &id(8));
+    account_devices::remove(&w.client, &id(4)).unwrap();
+    assert_eq!(server.state().removals.len(), 1);
+    assert!(!server.state().devices.contains_key(&id(4)));
+}
+
+#[test]
+fn a_machine_that_took_a_forged_removal_still_removes_a_device() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    keep(&w, &[forged(&id(9))], &[]);
+    remove_by(&server, &fourth, &id(8));
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    assert!(!server.state().devices.contains_key(&id(3)));
+    assert_eq!(verified(&w, &server), [(id(4), id(8))]);
+}
+
+#[test]
+fn a_removal_another_device_holds_is_waited_for_unless_that_device_is_removed() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    let theirs = by_fourth(&server, &fourth, &RemovalHead::EMPTY, &id(9));
+    let head = theirs.head(statement_hash(&id(1), &theirs));
+    keep(&w, &[], &[(id(4), head)]);
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    assert!(!server.state().devices.contains_key(&id(3)));
+    assert!(server.state().removals.is_empty());
+
+    // What the device being removed says it holds does not count.
+    account_devices::remove(&w.client, &id(4)).unwrap();
+    assert_eq!(verified(&w, &server), [(id(2), id(4))]);
+}
+
+#[test]
+fn a_machine_a_removal_names_signs_nothing() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    remove_by(&server, &fourth, &id(2));
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    assert!(!server.state().devices.contains_key(&id(3)));
+    assert_eq!(verified(&w, &server), [(id(4), id(2))]);
+}
+
+#[test]
+fn removing_a_device_another_machine_removed_adds_nothing() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    remove_by(&server, &fourth, &id(3));
+    let third = server.state().devices.remove(&id(3)).unwrap();
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    assert_eq!(verified(&w, &server), [(id(4), id(3))]);
+
+    // Listed again by the server, it is removed again and the log still
+    // verifies whole.
+    list_again(&server, third);
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    assert_eq!(verified(&w, &server), [(id(4), id(3)), (id(2), id(3))]);
 }

@@ -544,7 +544,7 @@ fn a_signed_removal_is_taken_and_read_back_as_one_that_verifies() {
         other.register_device(&server.registration(device)).unwrap();
     }
 
-    let empty = first.removal_head().unwrap();
+    let empty = first.devices().unwrap().removals;
     let signed = |head, device| RemoveDevice {
         removal: Some(sign_removal(&keys, &server.account, head, device, &a, NOW)),
     };
@@ -556,7 +556,7 @@ fn a_signed_removal_is_taken_and_read_back_as_one_that_verifies() {
         first.remove_device(&c, &signed(&empty, &c)).unwrap_err(),
         Error::DevicesChanged
     );
-    let head = first.removal_head().unwrap();
+    let head = first.devices().unwrap().removals;
     first.remove_device(&c, &signed(&head, &c)).unwrap();
 
     let page = first.removals(0, None).unwrap();
@@ -564,7 +564,7 @@ fn a_signed_removal_is_taken_and_read_back_as_one_that_verifies() {
     let taken = log.take(&server.account, &[server.secrets.aspk()], &page.removals);
     assert_eq!((taken.added, taken.refused), (2, None));
     assert!(log.removes(&b) && log.removes(&c));
-    assert_eq!(log.head(), first.removal_head().unwrap());
+    assert_eq!(log.head(), first.devices().unwrap().removals);
 }
 
 #[test]

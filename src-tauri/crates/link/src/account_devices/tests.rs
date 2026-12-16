@@ -10,7 +10,7 @@ use crate::account_api::{
 use crate::account_crypto::{
     device::verify_certificate,
     keyring,
-    wire::{AccountKeys, Device, DeviceList, Platform, RegisterDevice},
+    wire::{AccountKeys, Device, DeviceList, Platform, RegisterDevice, RemovalPage},
 };
 use crate::account_signin::{http::Method, Client, UnkeptKey};
 use crate::account_store::AccountStore;
@@ -41,17 +41,30 @@ fn listing_opens_labels_and_preserves_metadata_with_one_bad_label() {
     assert!(result.devices[1].label.is_err());
     assert!(!format!("{result:?}").contains("personal-machine-name"));
 }
-/// The answer to a read of the devices that tells only the log's head: a
-/// log with nothing in it.
-fn empty_log() -> Vec<u8> {
+/// The answers to the two reads a removal makes before it signs, of the
+/// devices and of the log: a log with nothing in it.
+fn empty_list() -> Vec<u8> {
     serde_json::to_vec(&DeviceList::default()).unwrap()
+}
+fn empty_log() -> Vec<u8> {
+    serde_json::to_vec(&RemovalPage::default()).unwrap()
+}
+fn empty_read(path: &str) -> Vec<u8> {
+    if path.contains("/removals") {
+        empty_log()
+    } else {
+        empty_list()
+    }
 }
 #[test]
 fn removal_remembers_intent_and_refuses_both_local_ids() {
     let w = World::new();
     assert_eq!(remove(&w.client, &id(2)), Err(Error::ThisMachine));
     assert!(w.fake.sent().is_empty());
-    w.fake.bytes(200, &empty_log()).empty(204);
+    w.fake
+        .bytes(200, &empty_list())
+        .bytes(200, &empty_log())
+        .empty(204);
     remove(&w.client, &id(3)).unwrap();
     assert!(w.record().removed().contains(&id(3)));
     assert_eq!(w.fake.last().path(), format!("/v1/devices/{}", id(3)));
@@ -59,6 +72,7 @@ fn removal_remembers_intent_and_refuses_both_local_ids() {
     assert!(remove(&w.client, &id(4)).is_err());
     assert!(w.record().removed().contains(&id(4)));
     w.fake
+        .bytes(200, &empty_list())
         .bytes(200, &empty_log())
         .answer(404, &json!({"error":"not_found"}));
     remove(&w.client, &id(4)).unwrap();
@@ -125,7 +139,7 @@ fn two_runs_register_the_token_id_and_retire_the_previous_id() {
                 };
                 Ok((201, serde_json::to_vec(&device).unwrap()))
             } else if sent.method == Method::Get {
-                Ok((200, empty_log()))
+                Ok((200, empty_read(sent.path())))
             } else {
                 Ok((204, Vec::new()))
             }
@@ -422,7 +436,7 @@ fn a_replaced_registration_whose_answer_was_lost_is_removed_too() {
             };
             Ok((201, serde_json::to_vec(&device).unwrap()))
         } else if sent.method == Method::Get {
-            Ok((200, empty_log()))
+            Ok((200, empty_read(sent.path())))
         } else {
             Ok((204, Vec::new()))
         }
@@ -487,7 +501,10 @@ fn replaced_registrations_left_by_a_registered_machine_are_deleted() {
             Ok(())
         })
         .unwrap();
-    w.fake.bytes(200, &empty_log()).empty(204);
+    w.fake
+        .bytes(200, &empty_list())
+        .bytes(200, &empty_log())
+        .empty(204);
     register_again(
         &w.client,
         &crate::account_keys::Keys::Held,

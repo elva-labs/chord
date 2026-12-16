@@ -238,7 +238,7 @@ impl Inner {
         let signer = wiring
             .store
             .load()?
-            .and_then(|record| Signer::of(&record, &this));
+            .and_then(|record| Signer::of(&record, &this, wiring.store.folder()));
         account_removals::sign_out_everywhere(api, signer.as_ref())
     }
 

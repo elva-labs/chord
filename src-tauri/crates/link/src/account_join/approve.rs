@@ -247,7 +247,8 @@ pub fn not_me(client: &Client, pairing: &Pairing) -> Result<NotMe, Error> {
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
     check_joiner(&api, &record, &this, &joiner)?;
-    let signer = Signer::of(&record, &this).ok_or(account_devices::Error::KeysNotHeld)?;
+    let signer = Signer::of(&record, &this, client.store().folder())
+        .ok_or(account_devices::Error::KeysNotHeld)?;
     drop(record);
     let (answered_here, _) = client.store().update_waiting(&account, |record| {
         if joiner == this || record.device() == Some(&joiner) {
@@ -262,12 +263,7 @@ pub fn not_me(client: &Client, pairing: &Pairing) -> Result<NotMe, Error> {
     })?;
     let answered_before = answered_here || pairing.state != PairingState::Pending;
     let declined = account_removals::with_removal(&api, &signer, &joiner, |removal| {
-        api.decline_pairing(
-            &pairing.id,
-            &DeclinePairing {
-                removal: Some(removal),
-            },
-        )
+        api.decline_pairing(&pairing.id, &DeclinePairing { removal })
     });
     match declined {
         Ok(declined) => Ok(NotMe {
