@@ -6,9 +6,31 @@
 ; in beside it, two entries in the list of apps and two shortcuts. Before
 ; installing, an Agent Workbench install of this user's, and then one of the
 ; machine's, is taken out by its own uninstaller, run silently and in place.
-; Silently it keeps the app's data, which lives under the bundle identifier
-; Chord keeps, and it takes the old shortcuts and pins with it. A machine
+; Silently it keeps the app's data, which Chord brings over on its first
+; start, and it takes the old shortcuts and pins with it. A machine
 ; install that this user may not remove is left as it was.
+
+; The bundle identifier is not the one earlier installs of Chord have. The
+; installer finds those by the product's and the publisher's names, which
+; tauri.conf.json sets, so an update goes in over them. What carries the
+; identifier on this machine is the shortcuts and the app's data, which are
+; seen to below.
+
+!define CHORD_EARLIER_ID "com.elva-labs.agent-workbench"
+
+; Gives a shortcut to this install the identifier the app has. Windows shows
+; an app's notifications only where its Start menu shortcut carries the
+; identifier they are sent under, and Tauri's own step leaves a shortcut
+; that is already there with the one it has.
+!macro CHORD_SHORTCUT_ID LNK
+  ${If} ${FileExists} "${LNK}"
+    !insertmacro IsShortcutTarget "${LNK}" "$INSTDIR\${MAINBINARYNAME}.exe"
+    Pop $0
+    ${If} $0 = 1
+      !insertmacro SetLnkAppUserModelId "${LNK}"
+    ${EndIf}
+  ${EndIf}
+!macroend
 
 !macro CHORD_REMOVE_EARLIER ROOT
   Push $R6
@@ -55,4 +77,18 @@
   ; An update of a Chord whose executable had the earlier name leaves it
   ; beside chord.exe; nothing runs it now.
   Delete "$INSTDIR\agent-workbench.exe"
+  !insertmacro CHORD_SHORTCUT_ID "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+  !insertmacro CHORD_SHORTCUT_ID "$DESKTOP\${PRODUCTNAME}.lnk"
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ; Asked to delete the app's data, the uninstaller deletes what is kept
+  ; under the identifier the app has. What an earlier Chord kept under its
+  ; own stays after it is brought over, and goes with it.
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    SetShellVarContext current
+    RmDir /r "$APPDATA\${CHORD_EARLIER_ID}"
+    RmDir /r "$LOCALAPPDATA\${CHORD_EARLIER_ID}"
+  ${EndIf}
 !macroend

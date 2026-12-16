@@ -37,6 +37,11 @@ tauri-plugin-clipboard-manager = "2"
 uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["sync"] }
 
+# The user's local data folder, which Tauri keeps the web view's storage
+# under, found as Tauri finds it. On macOS WebKit has its own place for it.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+dirs = "7"
+
 [dev-dependencies]
 chord-core = { path = "crates/core", features = ["test-support"] }
 
@@ -49,8 +54,8 @@ tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSEvent", "NSApplication", "NSGraphicsContext", "NSScreen", "NSPasteboard", "NSWorkspace", "block2"] }
-objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSNotification", "NSOperation", "NSString", "NSArray", "NSError", "NSDictionary", "NSData", "NSValue", "NSBundle", "NSUserDefaults", "NSUserNotification", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSEvent", "NSApplication", "NSGraphicsContext", "NSScreen", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSNotification", "NSOperation", "NSString", "NSArray", "NSError", "NSDictionary", "NSData", "NSValue", "NSBundle", "NSUserDefaults", "NSUserNotification", "NSPathUtilities", "block2"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "objc2-app-kit", "block2"] }
 block2 = "0.6"
 objc2-local-authentication = { version = "0.3.2", features = ["LAContext", "block2"] }

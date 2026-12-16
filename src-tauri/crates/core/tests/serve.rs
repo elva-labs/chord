@@ -172,7 +172,7 @@ mod client {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use chord_core::client::CLOSED;
+    use chord_core::client::{OverProcess, CLOSED};
     use chord_core::Connection;
     #[cfg(unix)]
     use chord_core::Output;

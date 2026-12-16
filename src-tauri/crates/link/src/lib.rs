@@ -3,8 +3,9 @@
 //! What any of the account's devices needs to be one: the account's
 //! cryptography, its keys kept in the platform's keychain, signing in and
 //! the devices it holds, the relay that carries a session between two of
-//! its machines and the client that opens one, and the messages of the
-//! protocol a window speaks to a core over it. It holds nothing of the
+//! its machines and the client that opens one, the messages of the protocol
+//! a window speaks to a core over it, and the connection that speaks them
+//! and picks up where it was after a drop. It holds nothing of the
 //! desktop, no terminals, git, file watching or databases, so that a phone
 //! can build on it alone.
 //!
@@ -79,6 +80,7 @@ pub mod account_removals;
 pub mod account_signin;
 pub mod account_store;
 pub mod account_sync;
+pub mod connection;
 pub mod protocol;
 pub mod relay;
 #[cfg(any(

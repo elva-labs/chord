@@ -81,7 +81,7 @@ use crate::account_crypto::wire::{AccountKeys, Id, Platform};
 use crate::account_devices;
 use crate::account_keys::{self, Keys};
 use crate::account_signin::{self as signin, Cancel, Client, SignInOptions, UnkeptKey};
-use crate::account_store::{Account, AccountStore, Profile};
+use crate::account_store::{self, Account, AccountStore, KeychainError, Profile};
 use crate::account_sync::items::STYLE_NAME;
 use crate::account_sync::kinds::Part;
 use crate::account_sync::run::{FIRST_BACKOFF_MS, FOCUS_EVERY_MS, MOST_BACKOFF_MS};
@@ -972,7 +972,9 @@ impl AccountHere {
 
     /// Signs the machine in, handing `open` the link to open in the user's
     /// browser, and waits for the browser until the link expires or
-    /// [`cancel_sign_in`](Self::cancel_sign_in). Then asks the account for
+    /// [`cancel_sign_in`](Self::cancel_sign_in). A machine that is signed in
+    /// already, and did not say so because the user had refused the app the
+    /// keychain, goes on with that sign-in. Otherwise asks the account for
     /// its keys and, when the machine holds them, registers it again and
     /// starts syncing. A sign-in cancelled answers the overview as it is.
     pub fn sign_in(&self, open: impl FnOnce(&str)) -> Result<Overview, String> {
@@ -1000,6 +1002,7 @@ impl AccountHere {
     /// Removes another machine from the account, and lists them again.
     /// This machine is refused: it leaves by signing out.
     pub fn remove_machine(&self, id: &str) -> Result<MachineRemoved, String> {
+        self.inner.ask_keychain_again();
         let device: Id = id
             .parse()
             .map_err(|_| format!("{id} is not a machine's id"))?;
@@ -1524,6 +1527,15 @@ impl Inner {
         Ok(())
     }
 
+    /// The user does something that needs the keychain, so the system may
+    /// ask about it again if they refused it before. Answers whether they
+    /// had. What runs in the background never calls this.
+    fn ask_keychain_again(&self) -> bool {
+        self.wiring
+            .get()
+            .is_some_and(|wiring| wiring.store.ask_again())
+    }
+
     fn sign_in(&self, open: impl FnOnce(&str)) -> Result<Overview, String> {
         let wiring = self.wiring()?.clone();
         let cancel = Cancel::new();
@@ -1535,9 +1547,29 @@ impl Inner {
             slot.signing_in = Some(cancel.clone());
         }
         self.poke();
+        let had_refused = self.ask_keychain_again();
+        let held = match wiring.store.load() {
+            Ok(record) => record.filter(|record| record.tokens().is_some()),
+            // What the browser brings could not be kept either.
+            Err(error @ account_store::Error::Keychain(KeychainError::Refused(_))) => {
+                self.slot().signing_in = None;
+                self.poke();
+                return Err(error.to_string());
+            }
+            Err(_) => None,
+        };
+        if had_refused && held.is_some() && self.slot().seen.is_none() {
+            // The machine was signed in all along, and can now tell.
+            self.slot().signing_in = None;
+            let resumed = self.resume();
+            // The window hears that the sign-in ended however it did: the
+            // system may ask again partway through, and the user refuse.
+            self.poke();
+            return resumed.map(|()| self.overview());
+        }
         let options = SignInOptions {
             max_age: None,
-            device_token: wiring.store.load().ok().flatten().and_then(|record| {
+            device_token: held.and_then(|record| {
                 record
                     .tokens()
                     .map(|tokens| Zeroizing::new(tokens.access().to_string()))
@@ -1596,6 +1628,7 @@ impl Inner {
     }
 
     fn sign_out(&self) -> Result<SignOut, String> {
+        self.ask_keychain_again();
         let wiring = self.wiring()?.clone();
         let _life = self.life();
         let record = wiring.store.load().map_err(|error| error.to_string())?;

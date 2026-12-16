@@ -65,6 +65,7 @@ pub use keychain::{Keychain, KeychainError};
 use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::Id;
 use built::BuiltKeys;
+use keychain::{Refusal, Remembering};
 use record::{Index, Parts, Unreadable};
 
 const INDEX_ITEM: &str = "index";
@@ -198,6 +199,9 @@ struct Shared {
     /// with the keychain held.
     built: BuiltKeys,
     folder: PathBuf,
+    /// What the user last answered the system with, where the store
+    /// remembers a refusal.
+    refusal: Refusal,
     /// The system is going to sleep, or has woken without a user at it.
     asleep: AtomicBool,
     /// The wait for the store that [`AccountStore::settle`] started last.
@@ -231,9 +235,32 @@ impl AccountStore {
     /// app's folder: `.chord` in the user's home on the desktop, the app's
     /// own data folder on a phone.
     pub fn new(keychain: impl Keychain + 'static, folder: &Path) -> Self {
+        Self::over(Box::new(keychain), Refusal::default(), folder)
+    }
+
+    /// As [`new`](Self::new), for a keychain that may ask the user: once
+    /// they refuse, every call fails with that refusal and the keychain is
+    /// left alone until [`ask_again`](Self::ask_again).
+    pub fn remembering_a_refusal(keychain: impl Keychain + 'static, folder: &Path) -> Self {
+        let refusal = Refusal::default();
+        let keychain = Remembering {
+            keychain,
+            refusal: refusal.clone(),
+        };
+        Self::over(Box::new(keychain), refusal, folder)
+    }
+
+    /// The user does something that needs the keychain, so the system may
+    /// ask them again if they refused before. Answers whether they had.
+    pub fn ask_again(&self) -> bool {
+        self.shared.refusal.forget()
+    }
+
+    fn over(keychain: Box<dyn Keychain>, refusal: Refusal, folder: &Path) -> Self {
         AccountStore {
             shared: Arc::new(Shared {
-                keychain: Mutex::new(Box::new(keychain)),
+                keychain: Mutex::new(keychain),
+                refusal,
                 built: BuiltKeys::default(),
                 folder: folder.to_path_buf(),
                 asleep: AtomicBool::new(false),
@@ -244,7 +271,8 @@ impl AccountStore {
 
     /// The store in this machine's keychain, one for the whole process,
     /// with its files in `folder`, the app's folder. A call that fails is
-    /// tried afresh by the next.
+    /// tried afresh by the next, except after the user refused the app the
+    /// keychain, which [remains](Self::remembering_a_refusal) for the run.
     #[cfg(all(
         any(
             target_os = "macos",
@@ -261,7 +289,7 @@ impl AccountStore {
         if let Some(store) = &*system {
             return Ok(store.clone());
         }
-        let store = Self::new(keychain::SystemKeychain::new()?, folder);
+        let store = Self::remembering_a_refusal(keychain::SystemKeychain::new()?, folder);
         *system = Some(store.clone());
         Ok(store)
     }
@@ -571,8 +599,10 @@ impl AccountStore {
     }
 
     /// Checks readable records and performs bounded sign-out calls before
-    /// wiping, under the same lock as the deletion. Unreadable records are
-    /// still deleted. A failure from `before` leaves every item unchanged.
+    /// wiping, under the same lock as the deletion. Damaged records are
+    /// still deleted. A record the keychain refuses to give may hold the
+    /// only copy of the account key, so a refusal leaves every item
+    /// unchanged, as a failure from `before` does.
     pub(crate) fn wipe_waiting<T, E: From<Error>>(
         &self,
         before: impl FnOnce(
@@ -594,11 +624,14 @@ impl AccountStore {
             Err(Error::Newer(_, version)) => return Err(Error::WipeNeedsNewer(version).into()),
             Err(error) => return Err(error.into()),
         };
-        let mut records: Vec<_> = index
-            .accounts
-            .iter()
-            .filter_map(|id| read_account(keychain, built, id).ok())
-            .collect();
+        let mut records = Vec::new();
+        for id in &index.accounts {
+            match read_account(keychain, built, id) {
+                Ok(record) => records.push(record),
+                Err(error @ Error::Keychain(_)) => return Err(error.into()),
+                Err(_) => {}
+            }
+        }
         let result = before(index.current, &mut records, &|record| {
             write_account(keychain, built, record)
         })?;

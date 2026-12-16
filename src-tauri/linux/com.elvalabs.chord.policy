@@ -6,7 +6,7 @@
   <vendor>Elva Labs</vendor>
   <vendor_url>https://github.com/elva-labs/chord</vendor_url>
   <icon_name>chord</icon_name>
-  <action id="com.elva-labs.agent-workbench.show-account-key">
+  <action id="com.elvalabs.chord.show-account-key">
     <description>Show, save or copy the Chord account key</description>
     <message>Chord needs to know it is you before it can show, save or copy your Chord account key.</message>
     <defaults>
@@ -15,7 +15,7 @@
       <allow_active>auth_self</allow_active>
     </defaults>
   </action>
-  <action id="com.elva-labs.agent-workbench.add-phone">
+  <action id="com.elvalabs.chord.add-phone">
     <description>Add a phone to the Chord account</description>
     <message>Chord needs to know it is you before it can add a phone to your Chord account.</message>
     <defaults>

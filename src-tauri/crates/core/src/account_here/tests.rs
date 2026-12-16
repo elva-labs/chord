@@ -111,7 +111,7 @@ impl World {
     pub(super) fn new(keys: bool) -> Self {
         let home = Scratch::new("account-here");
         let keychain = MemoryKeychain::default();
-        let store = AccountStore::new(keychain.clone(), &crate::home::dir(&home));
+        let store = AccountStore::remembering_a_refusal(keychain.clone(), &crate::home::dir(&home));
         store.enter(&id(1)).unwrap();
         let key = AccountKey::generate();
         let aspk = key.derive(&id(1)).aspk();
@@ -358,15 +358,19 @@ impl World {
     }
 
     fn emitted(&self) -> Vec<Value> {
-        self.sink
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(event, _)| event == ACCOUNT_CHANGED)
-            .map(|(_, payload)| payload.clone())
-            .collect()
+        emitted_by(&self.sink)
     }
+}
+
+/// The overviews `sink` was told, in order.
+fn emitted_by(sink: &Recorder) -> Vec<Value> {
+    sink.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(event, _)| event == ACCOUNT_CHANGED)
+        .map(|(_, payload)| payload.clone())
+        .collect()
 }
 
 fn plugin(name: &str, enabled: bool) -> PluginInfo {
@@ -1057,6 +1061,76 @@ fn a_keychain_that_cannot_be_read_is_not_taken_for_signed_out() {
     world.here.inner().resume().unwrap();
     assert!(!world.here.overview().unreadable);
     assert_eq!(world.here.standing(), Standing::SignedIn);
+}
+
+/// After a refusal nothing the app does by itself has the system ask again.
+/// Signing in does, and goes on with the sign-in the machine holds.
+#[test]
+fn a_refused_keychain_is_asked_again_only_when_the_user_signs_in() {
+    use crate::account_store::keychain::KeychainError;
+    let world = World::new(true);
+    world
+        .keychain
+        .refuse(Some(KeychainError::Refused("no".into())));
+    assert!(world.here.inner().resume().is_err());
+    world.here.inner().slot().loaded = true;
+    let asked = world.keychain.reads();
+    world.here.focused();
+    assert!(world.here.inner().resume().is_err());
+    assert!(world.here.sign_in_client().unwrap().device().is_err());
+    assert_eq!(world.keychain.reads(), asked);
+
+    let refused = world.here.sign_in(|_| panic!("the browser opened"));
+    assert!(refused.is_err());
+    assert!(world.keychain.reads() > asked);
+    assert!(!world.here.overview().signing_in);
+
+    world.keychain.refuse(None);
+    assert!(world.here.inner().resume().is_err());
+    let overview = world
+        .here
+        .sign_in(|_| panic!("the browser opened"))
+        .unwrap();
+    assert!(overview.signed_in && !overview.signing_in);
+    assert_eq!(world.here.standing(), Standing::SignedIn);
+}
+
+/// The system asks about each item, so the user can allow the first read
+/// of a sign-in and refuse a later one. The window is told it ended.
+#[test]
+fn a_keychain_refused_partway_through_a_sign_in_ends_it_in_the_window() {
+    use crate::account_store::keychain::KeychainError;
+    let refusal = || Some(KeychainError::Refused("no".into()));
+    let world = World::new(true);
+    let before = world.keychain.reads();
+    world.store.load().unwrap();
+    let in_a_load = world.keychain.reads() - before;
+    world.keychain.refuse(refusal());
+    assert!(world.here.inner().resume().is_err());
+    world.keychain.refuse(None);
+    world.here.inner().watch();
+
+    let first = world.keychain.reads() + 1;
+    let (keychain, sink) = (world.keychain.clone(), world.sink.clone());
+    world.keychain.on_read(move |read| {
+        if read == first {
+            until("the window says signing in", || {
+                emitted_by(&sink)
+                    .last()
+                    .is_some_and(|overview| overview["signingIn"] == true)
+            });
+        } else if read == first + in_a_load {
+            keychain.refuse(refusal());
+        }
+    });
+    let refused = world.here.sign_in(|_| panic!("the browser opened"));
+    assert!(refused.is_err());
+    assert_eq!(world.keychain.reads(), first + in_a_load);
+    until("the window says the sign-in ended", || {
+        world.emitted().last().is_some_and(|overview| {
+            overview["signingIn"] == false && overview["unreadable"] == true
+        })
+    });
 }
 
 #[test]

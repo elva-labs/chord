@@ -16,6 +16,18 @@ use serde_json::{json, Value};
 /// JSON cannot hold them raw.
 pub const PTY_OUTPUT: &str = "pty_output";
 
+/// The event that says a pty ended: `{ id, code, clean }`.
+pub const SESSION_ENDED: &str = "session_ended";
+
+/// The event that says which clients are there, whenever that changes:
+/// `{ clients }`, each with its client id, its label and since when.
+pub const CLIENTS: &str = "clients";
+
+/// A pty's output as it arrives, raw: a read can land in the middle of a
+/// UTF-8 sequence and the terminal's decoder is the one that handles that.
+/// Returns false once nobody is listening any more, which ends the reader.
+pub type Output = Box<dyn FnMut(&[u8]) -> bool + Send>;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Request {
     pub id: u64,

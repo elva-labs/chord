@@ -158,12 +158,14 @@ impl AccountHere {
     /// Signs every machine on the account out, this one too. This machine
     /// keeps its account key and everything local.
     pub fn sign_out_everywhere(&self) -> Result<Everywhere, String> {
+        self.inner.ask_keychain_again();
         self.inner.sign_out_everywhere()
     }
 
     /// Deletes the account, once a sign-in through GitHub again shows the
     /// user is `login`. `open` opens the sign-in page in the browser.
     pub fn delete_account(&self, login: &str, open: impl FnOnce(&str)) -> Result<Deleted, String> {
+        self.inner.ask_keychain_again();
         self.inner.delete_account(login, open)
     }
 }

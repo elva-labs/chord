@@ -684,6 +684,7 @@ version = "1.0.0-beta.26"
 dependencies = [
  "block2",
  "chord-core",
+ "dirs",
  "gtk",
  "libc",
  "objc2",
