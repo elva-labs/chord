@@ -153,6 +153,7 @@
   import { holdsActive, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
+  import { keptElsewhereFold, setElsewhereFold } from "$lib/elsewhereFolds.svelte";
   import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
@@ -1514,11 +1515,11 @@
       as the user left it, or by itself while one runs there or has work
       not pushed. */
   function elsewhereOpen(path: string, there: ElsewhereSession[]): boolean {
-    return opened[`elsewhere:${path}`] ?? opensByItself(there);
+    return keptElsewhereFold(path) ?? opensByItself(there);
   }
 
   function toggleElsewhere(path: string, there: ElsewhereSession[]) {
-    opened[`elsewhere:${path}`] = !elsewhereOpen(path, there);
+    setElsewhereFold(path, !elsewhereOpen(path, there));
   }
 
   /** Shows another machine's session as a card in the conversation's
