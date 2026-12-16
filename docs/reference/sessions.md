@@ -227,8 +227,41 @@ newer version, with the version. A turn the
 quit cut short ends where it stood, its last steps stopped rather than
 failed, and its row says Stopped for the restart, or for the update, until
 it is opened. A terminal session starts again in its terminal, its row
-saying the same when its turn was cut. Shells are not started again. A row
-that came back from an earlier start and was never started since stays as
+saying the same when its turn was cut. Shells are not started again.
+
+A turn an update cut goes on by itself. Once the session is back, Chord
+sends its agent one message saying that the update cut the turn short and
+asking it to go on from where it stopped, looking first at any command or
+edit that may be half done. The message shows in the conversation as
+Chord's, and goes as any message does, in the mode the session last ran in
+and with the same permissions asked for. A session in a terminal is started
+with it as its prompt. It is the same for every harness. The row says Went
+on after the update until it is opened, or until the session asks something
+or has a line of its own to show.
+
+Only a turn the agent was at work on goes on. One that had ended, waited on
+an answer or a permission, or was being stopped by the user does not, and
+nothing is sent where the user writes first. Where a turn cannot go on,
+because the session does not start, the agent is not signed in or it does
+not take the message, the row says Stopped for the update with the reason,
+and so does the thread.
+
+Chord takes its end as one for an update when a newer version of it is
+already in place on the disk as it is quit or closed, as `brew upgrade` or
+a Linux package leaves one under the running app, and a newer version is
+what starts next. A turn cut by any other end waits for the user: a quit
+with the update installed only afterwards, a crash, or a kill. So does one
+cut by the installer on Windows, which ends Chord before it puts the new
+version in place, and one cut by going over to a newer AppImage, which
+Chord does not see while it runs.
+
+On another machine, a restart asked for with Restart or an update with
+Update there has the turns it cut go on in the same way, with the window
+open on the machine until it is back. Update there does so only for
+projects opened through the relay; see
+[remote](../remote.md#updating-it).
+
+A row that came back from an earlier start and was never started since stays as
 it was, starting when it is selected. Sessions on another machine run on
 there through the restart and are taken up again; see
 [remote](../remote.md). Reloading the window starts nothing again: what

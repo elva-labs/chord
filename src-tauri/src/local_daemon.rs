@@ -30,6 +30,17 @@ fn daemon_build(target: &str, resources: Option<&Path>) -> Option<PathBuf> {
     beside.is_file().then_some(beside)
 }
 
+/// The daemon's build for this machine in the app's resource folder, where
+/// the bundle carries one.
+#[cfg(target_os = "linux")]
+pub fn bundled(resources: &Path) -> Option<PathBuf> {
+    let path = resources
+        .join(BUNDLED_DAEMONS)
+        .join(daemon_target()?)
+        .join(DAEMON_NAME);
+    path.is_file().then_some(path)
+}
+
 /// The name the release gives the daemon's build for this machine, or none
 /// where there is no such build.
 fn daemon_target() -> Option<&'static str> {

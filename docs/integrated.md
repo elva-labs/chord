@@ -799,6 +799,18 @@ declined and the turn as interrupted, and a permission as a request that
 failed as its stream closed; Codex writes the command as declined and the
 turn as interrupted. Neither takes an answer to the call afterwards.
 
+A turn that was at work goes on by itself where the end was an update's. The
+app writes its run's id to `last-end.json` under Chord's home as it ends in
+order, which a crash or a kill does not, and with it whether a newer version
+of the app was in place on the disk by then: on macOS the version the bundle
+says, and on Linux, where the program was replaced, that of the daemon
+beside it in the package. The window keeps its own record of which sessions
+had a turn at work, with the version and the run it was written under. At
+the next start, a newer version and a record written under the run that
+ended for an update mean an update. The session is resumed, and once
+it is ready it is sent one message asking it to go on, through the same send
+as any other message.
+
 So the core keeps each request a session waits on in `asks.json` under
 Chord's home, by conversation, as it is asked, and lets it go once it is
 answered, or withdrawn by the harness while the core goes on. A request

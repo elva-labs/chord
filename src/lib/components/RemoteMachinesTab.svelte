@@ -30,7 +30,7 @@
   import { agoWords } from "$lib/elsewhere.svelte";
   import { chordAccount, loadMachines, openSetUp, seenWords } from "$lib/chordAccount.svelte";
   import { isDesktop, learnDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
-  import { askRestart, blockedOn, machineName, reconnect, tryNow, whatRuns } from "$lib/reconnect.svelte";
+  import { askRestart, blockedOn, machineName, reconnect, tryNow, updatingThere, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
   import { isVersion, olderThan } from "$lib/version";
@@ -251,12 +251,15 @@
     updateAsk = null;
     updatingOn = device;
     delete updateSaid[device];
+    const machine = relay.machines.find((one) => one.device === device)?.machine ?? null;
+    const updated = machine === null ? null : updatingThere(`${CHORD}${machine}`);
     try {
       const said = await core().relayUpdate(device);
       if (said.desktop === true) {
         learnDesktop(device, true);
         return;
       }
+      if (said.updated !== undefined) updated?.(said.updated);
       updateSaid[device] =
         said.updated !== undefined
           ? { text: `Updated to Chord ${said.updated}. ${name} restarts on it and is listed again once it is back.`, bad: false }

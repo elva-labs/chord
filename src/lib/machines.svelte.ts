@@ -45,6 +45,11 @@ export interface Restarting {
   shells: number;
   /** The conversations whose turn was running or waiting on the user. */
   busy: string[];
+  /** The sessions whose running turn goes on by itself once it is back. */
+  goes: string[];
+  /** The machine was asked to update itself, so being back on that build
+      is its restart. */
+  updated?: boolean;
   /** Which ask this is, so a later one is not ended by an earlier's
       timer. */
   asked: number;
