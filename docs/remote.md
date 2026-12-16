@@ -124,8 +124,8 @@ never carries it to another machine. While it is on and the app runs, the
 desktop's connection to the relay says it may be opened, and any device of the
 account, a phone included, may open it on the same terms as a machine with no
 window. The relay takes one connection per device, so the desktop hosts on the
-connection it opens other machines with. Turning it off closes every session other machines
-have open to it.
+connection it opens other machines with. Turning it off closes every session
+other machines have open to it.
 
 The desktop's core then has a hub in front of it, as a daemon's does. The
 core's events go to the window and to the hub, and a terminal the window
@@ -146,18 +146,17 @@ sessions each has open. While any is, the status bar names it, or says how
 many, counting phones apart, and its popover and the Attached now list in
 Settings each can disconnect one, which closes its sessions now; it may open
 them again, and shutting a machine out for good is removing it from the
-account. When the app
-quits, each attached machine is told before the connection closes. When the
-system is going to sleep, each attached machine is told so it can show the
-desktop asleep rather than offline, until it is heard again; nothing is said
-when none is attached. macOS says so before it sleeps, Windows through a
-suspend notification, and Linux through logind, which the app holds back with
-a delay lock until the machines are told. A second setting, also off until
-turned on and kept in the same file, keeps the machine from sleeping on its
-own while a machine is attached: a power assertion on macOS, the thread's
-execution state on Windows, and an idle inhibitor lock through
-`systemd-inhibit` on Linux where there is one. It is let go when the last
-machine leaves, and never stops a sleep the person asks for.
+account. When the app quits, each attached machine is told before the
+connection closes. When the system is going to sleep, each attached machine is
+told so it can show the desktop asleep rather than offline, until it is heard
+again; nothing is said when none is attached. macOS says so before it sleeps,
+Windows through a suspend notification, and Linux through logind, which the
+app holds back with a delay lock until the machines are told. A second
+setting, also off until turned on and kept in the same file, keeps the machine
+from sleeping on its own while a machine is attached: a power assertion on
+macOS, the thread's execution state on Windows, and an idle inhibitor lock
+through `systemd-inhibit` on Linux where there is one. It is let go when the
+last machine leaves, and never stops a sleep the person asks for.
 
 A session of such a desktop that another machine lists under On other
 machines opens live from its card there, with Open on the desktop's name,

@@ -84,9 +84,10 @@ impl Purpose {
     }
 }
 
-/// Asks who is at the machine for `purpose`, over `window` where the system takes one. Answers whether
-/// the user passed; an error when it could not be asked. `password` is
-/// the login password Chord asked for itself, which only Linux takes.
+/// Asks who is at the machine for `purpose`, over `window` where the system
+/// takes one. Answers whether the user passed; an error when it could not be
+/// asked. `password` is the login password Chord asked for itself, which only
+/// Linux takes.
 #[cfg(target_os = "macos")]
 fn ask_owner(
     _window: &Window,
