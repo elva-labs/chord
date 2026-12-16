@@ -363,6 +363,28 @@ own build's server in the scratch project's `.agents` folder, as `chord-dev`,
 and leaves `~/.gemini` as it is. The trust the check gives each harness for
 the scratch folder stays in the harness's own configuration.
 
+## Pairing a phone with a running account service
+
+The tests of a phone's pairing run both sides against a fake of the account
+service. The `phone_pairing` example runs them against a real one, such as a
+development stage: it is the desktop and the phone in one program, pairs by
+the QR code's link and by the typed code, gets the phone's tokens with a wrong
+clock and a lost answer, and checks that a removed phone is refused. It runs
+on macOS and Linux.
+
+```
+cd src-tauri
+export CHORD_ACCOUNT_ISSUER=https://<the stage's domain>/
+cargo run -p chord-link --example phone_pairing -- sign-in <folder>
+cargo run -p chord-link --example phone_pairing -- run <folder>
+```
+
+`sign-in` is done once, and prints a link to sign in with GitHub in a
+browser. It keeps the account's keys and tokens in files in the folder, so the
+account is one made for testing and the folder is outside any repository.
+`run` needs nobody and cleans up after itself. An account takes ten pairings
+an hour and a run uses three. Neither runs against production.
+
 ## The placement probe
 
 A native view's place on screen cannot be read from the page it sits over,
