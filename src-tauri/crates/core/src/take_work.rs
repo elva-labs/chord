@@ -21,7 +21,10 @@
 //! remote are never touched, and nothing is fetched or pushed. A pack is
 //! refused when it comes from another repository than the starter's, by
 //! the identity of their remotes, and when the starter's repository lacks
-//! commits the bundle is built on.
+//! commits the bundle is built on. An SSH host alias in a remote is resolved
+//! through the ssh configuration of the machine whose remote names it (see
+//! [`crate::ssh_alias`]), so a clone that reaches the forge through an alias
+//! is told apart by the repository it leads to.
 //!
 //! Packs are kept in a folder open to this user alone, which is refused
 //! when it is a link, another user's, or open to others. A pack is
@@ -36,6 +39,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::continue_work::{self, Git, WorkError};
+use crate::ssh_alias;
 use crate::work_snapshot::{
     self, BuildError, LeftOutFile, LeftOutReason, SnapshotLimits, SnapshotOutcome,
     DEFAULT_MAX_SNAPSHOT_BYTES,
@@ -66,7 +70,8 @@ pub struct Packed {
     pub pack: String,
     /// The compressed bundle's size in bytes.
     pub bytes: u64,
-    /// The identity of the checkout's remote, when it has one.
+    /// The identity of the checkout's remote, when it has one, with an SSH
+    /// host alias resolved on the machine that holds the checkout.
     pub remote: Option<String>,
     /// The branch the session's checkout is on.
     pub branch: Option<String>,
@@ -239,7 +244,12 @@ fn listed(files: &[LeftOutFile], more: u64) -> String {
 /// Packs the work of the checkout at `checkout`, reading it and writing
 /// nothing to it.
 pub fn pack(checkout: &Path) -> Result<Packed, String> {
-    let remote = crate::project::identify(checkout)
+    pack_resolving(checkout, &ssh_alias::resolve_with_ssh)
+}
+
+/// [`pack`], with SSH host aliases resolved by `resolve`.
+fn pack_resolving(checkout: &Path, resolve: &Resolve) -> Result<Packed, String> {
+    let remote = unaliased(checkout, resolve)
         .ok()
         .map(|identity| identity.remote().to_string());
     let branch = crate::work_state::read(checkout).and_then(|state| state.branch);
@@ -390,23 +400,29 @@ impl Drop for Scratch {
 /// Takes the pack into a new worktree of the project at `into`, and drops
 /// the pack whatever comes of it.
 pub fn take(into: &Path, wanted: &Take) -> Result<Taken, String> {
-    let taken = take_kept(into, wanted);
+    take_resolving(into, wanted, &ssh_alias::resolve_with_ssh)
+}
+
+/// [`take`], with SSH host aliases resolved by `resolve`.
+fn take_resolving(into: &Path, wanted: &Take, resolve: &Resolve) -> Result<Taken, String> {
+    let taken = take_kept(into, wanted, resolve);
     let _ = drop_pack(&wanted.pack.pack);
     taken
 }
 
-fn take_kept(into: &Path, wanted: &Take) -> Result<Taken, String> {
+fn take_kept(into: &Path, wanted: &Take, resolve: &Resolve) -> Result<Taken, String> {
     let repo = crate::git::workdir(into)
         .map_err(|_| "Your project is not a git repository".to_string())?;
-    let ours = crate::project::identify(into)
+    let written = crate::project::identify(into)
         .map_err(|_| "Your project has no remote Chord can tell its repository by".to_string())?;
+    let ours = unaliased(into, resolve).unwrap_or_else(|_| written.clone());
     match &wanted.pack.remote {
         None => {
             return Err(
                 "The session's project has no remote Chord can tell its repository by".into(),
             )
         }
-        Some(theirs) if theirs != ours.remote() => {
+        Some(theirs) if theirs != ours.remote() && theirs != written.remote() => {
             return Err(format!(
                 "The session's project is another repository than yours: its remote is {theirs}, yours is {}",
                 ours.remote()
@@ -469,6 +485,18 @@ fn take_kept(into: &Path, wanted: &Take) -> Result<Taken, String> {
             Err(error)
         }
     }
+}
+
+/// Resolves an SSH host name to where ssh connects for it.
+type Resolve = dyn Fn(&str) -> Option<ssh_alias::Endpoint>;
+
+/// The identity of the project at `path`, with an SSH host alias in its
+/// remote resolved by `resolve`.
+fn unaliased(
+    path: &Path,
+    resolve: &Resolve,
+) -> Result<crate::project::ProjectIdentity, crate::project::IdentityWhy> {
+    crate::project::identify_through(path, |url| ssh_alias::unalias(url, resolve))
 }
 
 fn plain_or_session(name: &str) -> String {

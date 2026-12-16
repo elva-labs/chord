@@ -1,0 +1,342 @@
+//! SSH host aliases in git remotes, resolved through this machine's ssh
+//! configuration.
+//!
+//! A remote such as `git@github.com-work:team/repo.git` names a `Host` from
+//! `~/.ssh/config` rather than the host git connects to. Only the machine
+//! whose configuration holds the alias knows where it leads, so the remote is
+//! rewritten there, to the host, port and user ssh would use, before it is
+//! compared with a remote from another machine.
+//!
+//! Resolution reads the configuration with `ssh -G`, which connects nowhere.
+//! A remote that is not SSH, already names a known forge, or whose host ssh
+//! leaves as it is stays untouched, and so does any remote when ssh is
+//! missing, fails or takes too long.
+
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// How long `ssh -G` may take before the remote is left as written.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Where ssh connects for a host name: the host, port and login user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub hostname: String,
+    pub port: u16,
+    pub user: String,
+}
+
+/// `url` with an SSH host alias replaced by the endpoint `resolve` gives for
+/// it, or `url` itself when there is nothing to replace.
+pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> String {
+    let Some(remote) = SshRemote::parse(url) else {
+        return url.to_string();
+    };
+    if remote.host.is_empty()
+        || remote.host.starts_with('-')
+        || remote.host.starts_with('[')
+        || crate::project::canonical_forge_host(&remote.host, remote.port, true).is_some()
+    {
+        return url.to_string();
+    }
+    let Some(endpoint) = resolve(&remote.host) else {
+        return url.to_string();
+    };
+    if endpoint.hostname.is_empty()
+        || (endpoint.hostname.eq_ignore_ascii_case(&remote.host)
+            && endpoint.port == remote.port.unwrap_or(22))
+    {
+        return url.to_string();
+    }
+    let user = remote.user.unwrap_or(endpoint.user.as_str());
+    let user = if user.is_empty() {
+        String::new()
+    } else {
+        format!("{user}@")
+    };
+    let host = if endpoint.hostname.contains(':') {
+        format!("[{}]", endpoint.hostname)
+    } else {
+        endpoint.hostname.clone()
+    };
+    match remote.path {
+        Path::Scp(path) if endpoint.port == 22 => format!("{user}{host}:{path}"),
+        Path::Scp(path) => {
+            let forge = crate::project::canonical_forge_host(
+                &endpoint.hostname.to_ascii_lowercase(),
+                Some(endpoint.port),
+                true,
+            )
+            .is_some();
+            let path = if path.starts_with('/') {
+                path.to_string()
+            } else if path.starts_with('~') || forge {
+                format!("/{path}")
+            } else {
+                format!("/~/{path}")
+            };
+            format!("ssh://{user}{host}:{}{path}", endpoint.port)
+        }
+        Path::Url(path) => format!("ssh://{user}{host}:{}{path}", endpoint.port),
+    }
+}
+
+/// The endpoint this machine's ssh configuration gives for `host`, or `None`
+/// when ssh cannot say within [`PATIENCE`].
+pub fn resolve_with_ssh(host: &str) -> Option<Endpoint> {
+    if host.starts_with('-') {
+        return None;
+    }
+    let mut command = Command::new("ssh");
+    command
+        .args(["-G", "--", host])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (send, read) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let ok = stdout.read_to_string(&mut text).is_ok();
+        let _ = send.send(ok.then_some(text));
+    });
+    let text = match read.recv_timeout(PATIENCE) {
+        Ok(text) => text,
+        Err(_) => {
+            let _ = child.kill();
+            None
+        }
+    };
+    let status = child.wait().ok()?;
+    if !status.success() {
+        return None;
+    }
+    parse_config(&text?)
+}
+
+/// The endpoint in `ssh -G` output: its `hostname`, `port` and `user` lines.
+fn parse_config(text: &str) -> Option<Endpoint> {
+    let mut hostname = None;
+    let mut port = None;
+    let mut user = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(' ') else {
+            continue;
+        };
+        let value = value.trim();
+        match key {
+            "hostname" => hostname = Some(value.to_string()),
+            "port" => port = value.parse().ok(),
+            "user" => user = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    Some(Endpoint {
+        hostname: hostname.filter(|h| !h.is_empty())?,
+        port: port?,
+        user: user.unwrap_or_default(),
+    })
+}
+
+/// The path of an SSH remote as written: after the `:` of the scp-like form,
+/// or from the `/` after the authority of an `ssh://` URL.
+enum Path<'a> {
+    Scp(&'a str),
+    Url(&'a str),
+}
+
+/// The parts of an SSH remote that ssh reads: user, host and port.
+struct SshRemote<'a> {
+    user: Option<&'a str>,
+    host: String,
+    port: Option<u16>,
+    path: Path<'a>,
+}
+
+impl<'a> SshRemote<'a> {
+    fn parse(url: &'a str) -> Option<Self> {
+        let url = url.trim();
+        if let Some((scheme, rest)) = url.split_once("://") {
+            if !matches!(
+                scheme.to_ascii_lowercase().as_str(),
+                "ssh" | "git+ssh" | "ssh+git"
+            ) {
+                return None;
+            }
+            let end = rest.find('/').unwrap_or(rest.len());
+            let (authority, path) = rest.split_at(end);
+            let (user, host_port) = match authority.rsplit_once('@') {
+                Some((user, host_port)) => (Some(user), host_port),
+                None => (None, authority),
+            };
+            if user.is_some_and(|user| user.contains(':') || user.contains('%')) {
+                return None;
+            }
+            let (host, port) = match host_port.rsplit_once(':') {
+                Some((host, port)) if !host.starts_with('[') || host.ends_with(']') => {
+                    (host, Some(port.parse().ok()?))
+                }
+                _ => (host_port, None),
+            };
+            Some(Self {
+                user,
+                host: host.to_ascii_lowercase(),
+                port: port.filter(|port| *port != 22),
+                path: Path::Url(path),
+            })
+        } else {
+            let first = url.find(['/', '\\', ':', '@', '['])?;
+            let (user, rest) = match url.as_bytes()[first] {
+                b'@' => (Some(&url[..first]), &url[first + 1..]),
+                b':' => (None, url),
+                _ => return None,
+            };
+            let (host, path) = rest.split_once(':')?;
+            if host.len() < 2 || host.contains(['/', '\\', '@', '[', ']']) {
+                return None;
+            }
+            Some(Self {
+                user,
+                host: host.to_ascii_lowercase(),
+                port: None,
+                path: Path::Scp(path),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn to(hostname: &str, port: u16, user: &str) -> Option<Endpoint> {
+        Some(Endpoint {
+            hostname: hostname.into(),
+            port,
+            user: user.into(),
+        })
+    }
+
+    fn github(host: &str) -> Option<Endpoint> {
+        if host == "github.com-chord" {
+            to("github.com", 22, "me")
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn an_alias_of_a_forge_resolves_to_the_forge_identity() {
+        for url in [
+            "git@github.com-chord:elva-labs/chord.git",
+            "github.com-chord:elva-labs/chord.git",
+            "ssh://git@github.com-chord/elva-labs/chord.git",
+            "ssh://GitHub.com-Chord:22/elva-labs/chord.git",
+        ] {
+            let resolved = unalias(url, github);
+            assert_eq!(
+                crate::project::normalise_remote_url(&resolved).as_deref(),
+                Some("github.com/elva-labs/chord"),
+                "{url} became {resolved}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_alias_to_a_forge_over_another_port_keeps_the_forge_path() {
+        let resolved = unalias("git@gh443:elva-labs/chord.git", |_| {
+            to("ssh.github.com", 443, "git")
+        });
+        assert_eq!(
+            crate::project::normalise_remote_url(&resolved).as_deref(),
+            Some("github.com/elva-labs/chord"),
+            "{resolved}"
+        );
+    }
+
+    #[test]
+    fn an_alias_of_another_host_keeps_user_port_and_home_relative_path() {
+        let resolve = |_: &str| to("git.example.com", 2222, "deploy");
+        assert_eq!(
+            unalias("box:team/repo.git", resolve),
+            "ssh://deploy@git.example.com:2222/~/team/repo.git"
+        );
+        assert_eq!(
+            unalias("me@box:/srv/repo.git", resolve),
+            "ssh://me@git.example.com:2222/srv/repo.git"
+        );
+        assert_eq!(
+            unalias("box:~other/repo.git", resolve),
+            "ssh://deploy@git.example.com:2222/~other/repo.git"
+        );
+        assert_eq!(
+            unalias("box:team/repo.git", |_| to("git.example.com", 22, "deploy")),
+            "deploy@git.example.com:team/repo.git"
+        );
+        assert_eq!(unalias("box:repo", |_| to("::1", 22, "")), "[::1]:repo");
+    }
+
+    #[test]
+    fn two_aliases_of_different_repositories_stay_different() {
+        let a = unalias("git@work:team/one.git", |_| to("github.com", 22, "git"));
+        let b = unalias("git@home:team/two.git", |_| to("github.com", 22, "git"));
+        assert_ne!(
+            crate::project::normalise_remote_url(&a),
+            crate::project::normalise_remote_url(&b)
+        );
+        let c = unalias("git@work:team/one.git", |_| to("gitlab.com", 22, "git"));
+        assert_ne!(
+            crate::project::normalise_remote_url(&a),
+            crate::project::normalise_remote_url(&c)
+        );
+    }
+
+    #[test]
+    fn leaves_a_remote_alone_when_there_is_no_alias_to_resolve() {
+        let asked = std::cell::Cell::new(0);
+        let count = |_: &str| {
+            asked.set(asked.get() + 1);
+            to("elsewhere.example", 22, "x")
+        };
+        for url in [
+            "https://github.com/elva-labs/chord.git",
+            "git@github.com:elva-labs/chord.git",
+            "ssh://git@ssh.github.com:443/elva-labs/chord.git",
+            "git://example.com/repo.git",
+            "/srv/repo.git",
+            "./repo",
+            "C:\\repo",
+            "-oProxyCommand=x:repo",
+            "git@[::1]:repo",
+            "file:///srv/repo.git",
+        ] {
+            assert_eq!(unalias(url, count), url);
+        }
+        assert_eq!(asked.get(), 0);
+        for (url, endpoint) in [
+            ("git@box:repo.git", None),
+            ("git@box:repo.git", to("box", 22, "someone")),
+            ("ssh://box:2222/repo.git", to("box", 2222, "someone")),
+            ("git@box:repo.git", to("", 22, "someone")),
+        ] {
+            assert_eq!(unalias(url, |_| endpoint.clone()), url);
+        }
+    }
+
+    #[test]
+    fn reads_the_endpoint_from_ssh_config_output() {
+        let text = "user git\nhostname github.com\nport 443\nidentityfile ~/.ssh/id\n";
+        assert_eq!(parse_config(text), to("github.com", 443, "git"));
+        assert_eq!(parse_config("user git\nport 22\n"), None);
+        assert_eq!(parse_config("hostname h\nport x\n"), None);
+    }
+}

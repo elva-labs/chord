@@ -388,6 +388,108 @@ fn refuses_work_of_another_repository() {
     assert!(gone(&packed));
 }
 
+/// The ssh configuration of the session's machine in the tests below: the
+/// alias `github.com-work` leads to GitHub and `gitlab-work` to GitLab.
+fn their_ssh(host: &str) -> Option<ssh_alias::Endpoint> {
+    let hostname = match host {
+        "github.com-work" => "github.com",
+        "gitlab-work" => "gitlab.com",
+        _ => return None,
+    };
+    Some(ssh_alias::Endpoint {
+        hostname: hostname.into(),
+        port: 22,
+        user: "someone".into(),
+    })
+}
+
+/// A starter's machine whose ssh configuration holds no alias.
+fn no_ssh(_: &str) -> Option<ssh_alias::Endpoint> {
+    None
+}
+
+#[test]
+fn takes_work_whose_remote_names_an_ssh_host_alias() {
+    let two = two("alias");
+    git(
+        &two.there,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com-work:example/demo.git",
+        ],
+    );
+    let packed = pack_resolving(&two.there, &their_ssh).unwrap();
+    assert_eq!(packed.remote.as_deref(), Some("github.com/example/demo"));
+    let taken = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), &no_ssh).unwrap();
+    assert_eq!(taken.branch, "fix-it-taken");
+}
+
+#[test]
+fn refuses_work_whose_ssh_host_alias_leads_to_another_repository() {
+    let two = two("alias-other");
+    git(
+        &two.there,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@gitlab-work:example/demo.git",
+        ],
+    );
+    let packed = pack_resolving(&two.there, &their_ssh).unwrap();
+    assert_eq!(packed.remote.as_deref(), Some("gitlab.com/example/demo"));
+    let error = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), &no_ssh).unwrap_err();
+    assert!(error.contains("another repository"), "{error}");
+}
+
+/// Both checkouts name the remote through the same alias: the same machine,
+/// or two whose configurations agree. They match whether or not ssh can
+/// resolve the alias.
+#[test]
+fn takes_work_when_both_remotes_name_the_same_alias() {
+    for (name, resolve) in [
+        ("alias-both", &their_ssh as &Resolve),
+        ("alias-unresolved", &no_ssh as &Resolve),
+    ] {
+        let two = two(name);
+        for dir in [&two.there, &two.here] {
+            git(
+                dir,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "git@github.com-work:example/demo.git",
+                ],
+            );
+        }
+        let packed = pack_resolving(&two.there, resolve).unwrap();
+        let taken = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), resolve);
+        assert_eq!(taken.unwrap().branch, "fix-it-taken", "{name}");
+    }
+}
+
+/// The starter's clone names its remote through an alias and the session's
+/// does not.
+#[test]
+fn takes_work_into_a_project_whose_remote_names_an_alias() {
+    let two = two("alias-here");
+    git(
+        &two.here,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com-work:example/demo.git",
+        ],
+    );
+    let packed = pack_resolving(&two.there, &no_ssh).unwrap();
+    let taken = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), &their_ssh);
+    assert_eq!(taken.unwrap().branch, "fix-it-taken");
+}
+
 #[test]
 fn refuses_a_project_with_no_remote_to_tell_it_by() {
     let two = two("no-remote");
