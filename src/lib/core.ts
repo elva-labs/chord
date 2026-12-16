@@ -3595,6 +3595,15 @@ export interface SessionsHeldRead {
   host?: string;
 }
 
+/** What changed among the sessions a machine holds: each row that is new
+    or differs, and the tokens of those that went; `host` names the machine
+    whose core said so, absent for this one. */
+export interface SessionsHeldChanges {
+  rows: SessionHereRow[];
+  gone: string[];
+  host?: string;
+}
+
 /** A project known to the account's sync state. */
 export interface AccountSyncedProject {
   id: string;
@@ -4898,6 +4907,8 @@ export interface Core {
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;
   /** Hears another device mark a session this window holds read. */
   onSessionsHeldRead(handler: (event: SessionsHeldRead) => void): Promise<() => void>;
+  /** Hears the sessions a machine holds change, this one or another. */
+  onSessionsHeld(handler: (event: SessionsHeldChanges) => void): Promise<() => void>;
   /** The briefing a fresh session goes on from for another machine's
       session, from its notes as they reached the account. */
   accountElsewhereBriefing(token: string): Promise<string>;
@@ -5791,6 +5802,9 @@ const tauriCore: Core = {
   async onSessionsHeldRead(handler) {
     return listen<SessionsHeldRead>("sessions_held_read", (event) => handler(event.payload));
   },
+  async onSessionsHeld(handler) {
+    return listen<SessionsHeldChanges>("sessions_held", (event) => handler(event.payload));
+  },
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
   accountContinueChecks: (token, folders, into, account) =>
@@ -6533,6 +6547,9 @@ const detachedCore: Core = {
   async accountSessionsGone() {},
   async sessionsHeldRead() {},
   async onSessionsHeldRead() {
+    return () => {};
+  },
+  async onSessionsHeld() {
     return () => {};
   },
   async accountElsewhereBriefing() {

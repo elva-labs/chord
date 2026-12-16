@@ -12,12 +12,14 @@
 //! as its daemon looks every [`CHECK_EVERY_MS`].
 //!
 //! Read marks are shared. Another device marks a held session read with
-//! `sessions_held_read`, naming the last turn it saw by when it was: the
-//! core sends [`SESSIONS_HELD_READ`] with the session's token and that
-//! time, every window that holds the session marks it read unless it had a
-//! turn since, and the rows say so at once. A session read in a window is
-//! told as read in the window's next report, and a window that reads a
-//! session of a project on another machine sends that machine the mark.
+//! `sessions_held_read`, naming the last turn it saw by when it was, as
+//! this machine's rows said it and so by this machine's clock: the core
+//! sends [`SESSIONS_HELD_READ`] with the session's token and that time,
+//! every window that holds the session marks it read unless it had a turn
+//! since, and the rows say so at once. A session read in a window is told
+//! as read in the window's next report, and a window that reads a session
+//! of a project on another machine sends that machine the mark, and marks
+//! one read that machine's [`SESSIONS_HELD`] says was read there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;

@@ -4062,6 +4062,12 @@ export async function installFakeCore(
           (window as unknown as Record<string, unknown>).__sessionsHeldRead = handler;
           return () => {};
         },
+        // What another machine says changed among the sessions it holds is
+        // heard through `__sessionsHeld`.
+        onSessionsHeld: async (handler: (event: { rows: unknown[]; gone: string[]; host?: string }) => void) => {
+          (window as unknown as Record<string, unknown>).__sessionsHeld = handler;
+          return () => {};
+        },
         // The tokens of sessions archived or closed for good are kept in
         // `__sessionsGone`.
         accountSessionsGone: async (tokens: string[]) => {

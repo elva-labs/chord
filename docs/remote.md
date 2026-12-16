@@ -208,11 +208,17 @@ whatever its row last said, or one that went on on another machine.
 
 Read marks are shared, between desktops as well as with any other device. A
 device that read a session marks it read with `sessions_held_read`, its
-token, and when the last turn it saw was. Every window that holds the
-session marks it read, as if it had been looked at, unless the session had a
-turn after that one, which stays unread. A session read in a window is told
-as read with the window's next report, and a window that reads a session of
-a project on another machine sends that machine the mark the same way.
+token, and when the last turn it saw was, as the session's rows said it:
+the time is the machine's own, so no two clocks are compared. Every window
+that holds the session marks it read, as if it had been looked at, unless
+the session had a turn after that one, which stays unread. A session read
+in a window is told as read with the window's next report. A window that
+reads a session of a project on another machine sends that machine the mark
+the same way, naming the last turn as that machine's `sessions_held` events
+last said it, or none where none said it since the window began listening,
+as no turn ended since. A window that hears from another machine that a
+session it held unread was read there marks it read too; a machine with no
+window holds none unread, so it never does.
 
 A machine that answers `sessions_held` as a method it does not know runs a
 build from before it, and has none of this.

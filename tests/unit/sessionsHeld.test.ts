@@ -6,6 +6,7 @@ import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
 import { keepRun } from "$lib/sessionModels";
+import type { SessionHereRow, SessionsHeldChanges } from "$lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 
 const A = "/home/ada/dev/one";
@@ -14,6 +15,7 @@ const B = "chord://box/srv/api";
 let fake: FakeIntegrated;
 let stop = () => {};
 let readMark: (event: { token: string; turn?: number | null }) => void = () => {};
+let heldChanged: (event: SessionsHeldChanges) => void = () => {};
 let sent: { project: string; token: string; turn: number | null }[] = [];
 
 async function integrated(): Promise<Session> {
@@ -51,6 +53,10 @@ beforeEach(async () => {
     },
     onSessionsHeldRead: async (handler: typeof readMark) => {
       readMark = handler;
+      return () => {};
+    },
+    onSessionsHeld: async (handler: typeof heldChanged) => {
+      heldChanged = handler;
       return () => {};
     },
     projectInfo: async (path: string) => ({ path, name: "one", repository: path, isGit: true }),
@@ -152,7 +158,7 @@ describe("read marks sent to the machine a session runs on", () => {
     there.unread = false;
     flushSync();
     await Promise.resolve();
-    expect(sent).toEqual([{ project: B, token: there.token, turn: lastActive(there) }]);
+    expect(sent).toEqual([{ project: B, token: there.token, turn: null }]);
 
     there.unread = true;
     flushSync();
@@ -163,4 +169,65 @@ describe("read marks sent to the machine a session runs on", () => {
     stopReads();
     stopShare();
   });
+
+  it("names the last turn as the machine running the session told it, by its clock", async () => {
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopShare = shareReadMarks();
+    const stopReads = await followReadMarks();
+    heldChanged({ rows: [theirRow(there.token, { lastTurn: 1_234, unread: false })], gone: [], host: "chord://box" });
+    there.unread = true;
+    flushSync();
+    there.unread = false;
+    flushSync();
+    await Promise.resolve();
+    expect(sent).toEqual([{ project: B, token: there.token, turn: 1_234 }]);
+    stopReads();
+    stopShare();
+  });
+
+  it("marks read here a session read on the machine it runs on, and not one that machine never held unread", async () => {
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopShare = shareReadMarks();
+    const stopReads = await followReadMarks();
+    there.unread = true;
+    flushSync();
+    heldChanged({ rows: [theirRow(there.token, { unread: false })], gone: [], host: "chord://box" });
+    expect(there.unread).toBe(true);
+    heldChanged({ rows: [theirRow(there.token, { unread: true })], gone: [], host: "chord://box" });
+    heldChanged({ rows: [theirRow(there.token, { unread: false })], gone: [], host: "chord://other" });
+    expect(there.unread).toBe(true);
+    heldChanged({ rows: [theirRow(there.token, { unread: false })], gone: [], host: "chord://box" });
+    expect(there.unread).toBe(false);
+    flushSync();
+    await Promise.resolve();
+    expect(sent).toEqual([]);
+    stopReads();
+    stopShare();
+  });
 });
+
+/** A row another machine tells of a session it holds. */
+function theirRow(token: string, said: Partial<SessionHereRow>): SessionHereRow {
+  return {
+    token,
+    project: B,
+    title: null,
+    harness: "claude-code",
+    conversation: null,
+    harnessAccount: null,
+    started: null,
+    lastTurn: null,
+    running: false,
+    cwd: null,
+    run: null,
+    model: null,
+    mode: null,
+    unread: false,
+    terminal: true,
+    waits: null,
+    effort: null,
+    profile: null,
+    readsOnly: null,
+    ...said,
+  };
+}

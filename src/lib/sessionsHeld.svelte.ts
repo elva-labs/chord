@@ -3,13 +3,16 @@
  * device of the account that follows it, such as a phone: the account's
  * sync row, with the session's run, model, mode, whether it is unread, a
  * terminal, what it waits on, and the effort, Codex profile and reading
- * only another device starts it again on. Read marks are shared: a session another
- * device read is marked read here, unless it had a turn after the one the
- * mark names, and a session of a project on another machine read here is
- * marked read there.
+ * only another device starts it again on.
+ *
+ * Read marks are shared. A session another device read is marked read
+ * here, unless it had a turn after the one the mark names. A session of a
+ * project on another machine read here is marked read there, the mark
+ * naming its last turn as that machine last told it, by that machine's
+ * clock; and one that machine says was read there is marked read here.
  */
 
-import { core, type SessionHereRow } from "$lib/core";
+import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, modeNow, readsOnlyNext, runIdOf, waitsOn } from "$lib/integrated.svelte";
@@ -18,6 +21,15 @@ import { lastActive, markRead, sessions, type Session } from "$lib/sessions.svel
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
 const heard = new Set<string>();
+
+/** Each session of another machine as that machine last told it, by
+    `theirKey`: when it last had a turn, by that machine's clock or null where it
+    did not say, and whether it was unread there. */
+const theirs = new Map<string, { lastTurn: number | null; unread: boolean }>();
+
+function theirKey(host: string, token: string): string {
+  return `${host} ${token}`;
+}
 
 /** What the core is told of a session this window holds. */
 export function heldRowOf(session: Session): SessionHereRow {
@@ -36,38 +48,72 @@ export function heldRowOf(session: Session): SessionHereRow {
 }
 
 /** Marks read each session another device read, as the core says, unless
-    it had a turn after the one the mark names. Answers the way to stop. */
+    it had a turn after the one the mark names, and each session of another
+    machine that machine says was read there. Answers the way to stop. */
 export async function followReadMarks(): Promise<() => void> {
+  const stops: (() => void)[] = [];
   try {
-    return await core().onSessionsHeldRead(({ token, turn }) => {
-      const session = sessions.all.find((candidate) => candidate.token === token);
-      if (session === undefined) return;
-      if (turn !== null && turn !== undefined && lastActive(session) > turn) return;
-      if (session.unread && hostOf(session.project) !== null) heard.add(token);
-      markRead(session.key);
-    });
+    stops.push(
+      await core().onSessionsHeldRead(({ token, turn }) => {
+        const session = sessions.all.find((candidate) => candidate.token === token);
+        if (session === undefined) return;
+        if (turn !== null && turn !== undefined && lastActive(session) > turn) return;
+        readHere(session);
+      }),
+    );
+    stops.push(await core().onSessionsHeld(heardFrom));
   } catch {
-    return () => {};
+    // A core that cannot tell leaves the marks unshared.
+  }
+  return () => stops.forEach((stop) => stop());
+}
+
+/** Takes what another machine says of the sessions it holds: when each
+    last had a turn, and which were read there since they were unread. A
+    machine that keeps no unread, such as one with no window, never marks
+    one read this way. */
+function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
+  if (host === undefined) return;
+  for (const token of gone) theirs.delete(theirKey(host, token));
+  for (const row of rows) {
+    const key = theirKey(host, row.token);
+    const was = theirs.get(key);
+    theirs.set(key, { lastTurn: row.lastTurn, unread: row.unread });
+    if (row.unread || was?.unread !== true) continue;
+    const session = sessions.all.find(
+      (candidate) => candidate.token === row.token && hostOf(candidate.project) === host,
+    );
+    if (session?.unread) readHere(session);
   }
 }
 
+/** Marks a session read here as another device said, not sending the mark
+    back to the machine it runs on. */
+function readHere(session: Session) {
+  if (session.unread && hostOf(session.project) !== null) heard.add(session.token);
+  markRead(session.key);
+}
+
 /** Sends the machine a session runs on the read mark when a session of a
-    project on another machine is read here, naming the last turn the
-    window saw by when it was. A mark that machine sent is not sent back.
-    Answers the way to stop. */
+    project on another machine is read here, naming its last turn as that
+    machine last told it, or none where it told none: it tells each turn
+    that ends while this window listens, so one it did not tell ended
+    before. A mark that machine sent is not sent back. Answers the way to
+    stop. */
 export function shareReadMarks(): () => void {
   const unread = new Set<string>();
   return $effect.root(() => {
     $effect(() => {
       for (const session of sessions.all) {
-        if (hostOf(session.project) === null) continue;
+        const host = hostOf(session.project);
+        if (host === null) continue;
         if (session.unread) {
           unread.add(session.key);
           continue;
         }
         if (!unread.delete(session.key) || heard.delete(session.token)) continue;
         core()
-          .sessionsHeldRead(session.project, session.token, lastActive(session))
+          .sessionsHeldRead(session.project, session.token, theirs.get(theirKey(host, session.token))?.lastTurn ?? null)
           .catch(() => {});
       }
     });

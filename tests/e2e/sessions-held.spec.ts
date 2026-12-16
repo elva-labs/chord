@@ -60,12 +60,12 @@ test("a session another device read is marked read here, and the window says so"
   await expect.poll(async () => (await lastTold(page)).some((row) => row.unread)).toBe(false);
 });
 
-test("a session of another machine read here is marked read on that machine", async ({ page }) => {
-  const project = "chord://lab/home/ada/dev/demo";
+/** Starts a session in `project` on another computer, which the window
+    shows unread, and answers its row. */
+async function startedThere(page: Page, project: string) {
   await installFakeCore(page, { open: [project], settings: { integrated: ["claude-code"] } });
   await page.goto("/");
   await page.waitForFunction(() => (window as unknown as { __started?: unknown }).__started !== undefined);
-  // Another computer starts a session in the project, and the window shows it unread.
   await page.evaluate((project) => {
     const fake = window as unknown as {
       __integrated: { start(options: Record<string, unknown>): { id: string; sessionId: string | null } };
@@ -82,6 +82,36 @@ test("a session of another machine read here is marked read on that machine", as
   }, project);
   const row = page.getByTestId("session-row");
   await expect(row.locator(".dot")).toHaveClass(/unread/);
+  return row;
+}
+
+test("a session read on the machine it runs on is marked read here", async ({ page }) => {
+  const project = "chord://lab/home/ada/dev/demo";
+  const row = await startedThere(page, project);
+  const tell = (unread: boolean) =>
+    page.evaluate(
+      ({ project, unread }) =>
+        (
+          window as unknown as {
+            __sessionsHeld: (event: { rows: unknown[]; gone: string[]; host: string }) => void;
+          }
+        ).__sessionsHeld({
+          rows: [{ token: "tok-lab", project, lastTurn: 5, unread }],
+          gone: [],
+          host: "chord://lab",
+        }),
+      { project, unread },
+    );
+  await tell(true);
+  await tell(false);
+  await expect(row.locator(".dot")).not.toHaveClass(/unread/);
+  const sent = await page.evaluate(() => (window as unknown as { __readMarksSent?: unknown[] }).__readMarksSent ?? []);
+  expect(sent).toEqual([]);
+});
+
+test("a session of another machine read here is marked read on that machine", async ({ page }) => {
+  const project = "chord://lab/home/ada/dev/demo";
+  const row = await startedThere(page, project);
   const sent = () =>
     page.evaluate(() => (window as unknown as { __readMarksSent?: { project: string; token: string }[] }).__readMarksSent ?? []);
   expect(await sent()).toEqual([]);
