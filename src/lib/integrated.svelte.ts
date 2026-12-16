@@ -14,6 +14,7 @@ import {
   filesBackNote,
   ownImages,
   readsOnlyLine,
+  type CommandsGoBy,
   spoken,
   typedWords,
   unansweredNote,
@@ -51,7 +52,7 @@ import { leftOut, leftOutOf, senderOf, sentAt, sentBy, sentFrom, starterOf, type
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
 import { keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
-import { modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
+import { asksUserInSandbox, modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
 import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
 import { limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
@@ -3917,12 +3918,14 @@ function readsNow(link: Link, session: Session): boolean {
   return readsOnlyAtStart(session) ?? link.conversation.readsOnly;
 }
 
-/** The name of the mode that decides on a command while the session reads
-    only: the one its harness holds it by, else the one it is in. */
-function commandsGoBy(link: Link, session: Session): string | null {
+/** What decides on a command while the session reads only: the user, where
+    a read-only sandbox puts what needs more to them, else the mode its
+    harness holds it by or the one it is in. */
+function commandsGoBy(link: Link, session: Session): CommandsGoBy {
   const hold = harnessDescriptor(session.agent)?.readsOnly;
   const mode = hold?.by === "mode" ? hold.mode : link.conversation.settings.mode;
-  return mode === null ? null : nameOfMode(session.agent, mode);
+  if (mode === null) return null;
+  return asksUserInSandbox(session.agent, mode) ? "user" : { mode: nameOfMode(session.agent, mode) };
 }
 
 /** The effort `agent` sets a session on `harness` to, or null for none:

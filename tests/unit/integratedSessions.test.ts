@@ -6154,6 +6154,7 @@ describe("reading only turned by hand", () => {
     resetSessionAgents();
     resetReadsOnly();
   });
+  afterEach(() => resetReadsOnly());
 
   const reviewer = {
     key: "own:reviewer",
@@ -6236,6 +6237,20 @@ describe("reading only turned by hand", () => {
     await settled();
     expect(conversationOf(session.key).readsOnly).toBe(true);
     expect(readsOnlyByHand(session.key, session.id)).toBe(true);
+  });
+
+  it.each([
+    ["auto-review", "What a command needs beyond the sandbox is put to the user."],
+    ["auto", "What a command needs beyond the sandbox is put to the user."],
+    ["full-access", 'Commands go by the mode "Full access".'],
+  ])("tells Codex in %s what decides on its commands", async (mode, says) => {
+    const session = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    await configure(session.key, { mode });
+    await turnReadsOnly(session.key, true);
+    send(session.key, "one");
+    expect(texts()[0]).toMatch(ON);
+    expect(texts()[0]).toContain(`${says}\n\none`);
   });
 });
 

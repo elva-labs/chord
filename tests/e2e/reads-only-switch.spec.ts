@@ -193,6 +193,17 @@ for (const [harness, id, word, says] of [
     await expect(turn(page).locator(".ic.warns")).toBeVisible();
   });
 
+test("says with the message that Codex's approvals come to the user, in Auto review too", async ({ page }) => {
+  await inMode(page, "codex", "auto-review");
+  await chip(page, "mode").click();
+  await turn(page).click();
+  await expect(about(page)).toHaveText(/Approvals come to you, not Codex's reviewer/);
+  await page.keyboard.press("Escape");
+  await page.getByTestId("composer-input").fill("Check the open PRs");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("workbench-reads-only")).toHaveText("Reads only from here · Approvals come to you");
+});
+
 test("keeps its lock in the row as the room runs out, its first words going first", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await inMode(page, "claude-code", "auto");

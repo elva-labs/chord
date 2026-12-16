@@ -4,7 +4,7 @@ import type { Agent } from "$lib/agents.svelte";
 import { agentEffort, configure, linkOf } from "$lib/integrated.svelte";
 import { asksFirst, choose as keepChoice, chooseOwn as keepOwnChoice } from "$lib/lastChosen.svelte";
 import { harnessDescriptor } from "$lib/harness.svelte";
-import { modeAbout, reviewed, standing } from "$lib/modeFit";
+import { asksUserInSandbox, modeAbout, reviewed, standing, unguarded } from "$lib/modeFit";
 import { modelLabel } from "$lib/models";
 import { byKey, cannotDirect } from "$lib/sessions.svelte";
 import { switches } from "$lib/switches.svelte";
@@ -75,16 +75,13 @@ export function modeName(conversation: Conversation, mode: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** Where a harness's mode that asks for nothing stands. */
-const UNGUARDED = 5;
-
 /** The icon that says how far a mode goes: a lock where it changes
     nothing, a warning where it runs anything unasked, and a shield where it
     asks or keeps to some bound. A mode the harness does not describe, such
     as a Codex approval policy and sandbox, goes by its sandbox. */
 export function modeIcon(harness: HarnessId, mode: string): "lock" | "shield" | "warn" {
   const at = standing(harness, mode);
-  if (at === UNGUARDED || (at === null && /\bdanger-full-access$/.test(mode))) return "warn";
+  if (unguarded(harness, mode)) return "warn";
   return at === 0 || /\bread-only$/.test(mode) ? "lock" : "shield";
 }
 
@@ -181,15 +178,14 @@ export function readsOnlySwitch(
       ? says(`${name} edits files without asking, so reads only does not hold in it: only what the agent is told does.`, true)
       : says(`${name} edits files without asking, so reads only would not hold in it.`, false, true);
   if (!on) return says("Refuses file edits and tells the agent to change nothing, whichever mode it is in.");
-  const unguarded = modeIcon(harness, mode) === "warn";
   if (by === "sandbox") {
-    if (unguarded) return says(`The sandbox is read only, and ${name} asks for nothing: a command that needs more fails.`, true);
+    if (!asksUserInSandbox(harness, mode)) return says(`The sandbox is read only, and ${name} asks for nothing: a command that needs more fails.`, true);
     const approver = reviewed(harness, mode) ? `you, not ${harnessDescriptor(harness)?.name ?? "its"}'s reviewer` : "you";
     return says(
       `Edits are refused and the sandbox is read only. Approvals come to ${approver}, and a command that needs the network asks.`,
     );
   }
-  if (unguarded)
+  if (unguarded(harness, mode))
     return says(
       `Edits are refused, but ${modeWord(conversation, mode)} runs every command unasked: only what the agent is told keeps them from changing files.`,
       true,

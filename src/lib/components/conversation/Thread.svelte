@@ -1738,8 +1738,8 @@
     {#if "readsOnly" in words && words.readsOnly !== undefined}
       <p class="state turned" data-testid="workbench-reads-only"
         ><Icon name={words.readsOnly.on ? "lock" : "edit"} size={11} /><span
-          >{words.readsOnly.on ? "Reads only from here" : "Changes files from here"}{#if words.readsOnly.mode !== null}{" · Commands go by "}<Plain
-              text={words.readsOnly.mode}
+          >{words.readsOnly.on ? "Reads only from here" : "Changes files from here"}{#if words.readsOnly.by === "user"}{" · Approvals come to you"}{:else if words.readsOnly.by !== null}{" · Commands go by "}<Plain
+              text={words.readsOnly.by.mode}
             />{/if}</span
         ></p
       >

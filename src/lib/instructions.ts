@@ -273,30 +273,42 @@ export function agentNoteSaysReadsOnly(note: string): boolean {
 }
 
 /** The lines that go ahead of the user's next message once reading only is
-    turned on or off by hand. On, it names the mode that decides on a
-    command, where the session has one. */
+    turned on or off by hand. On, it says what decides on a command, where
+    the session has a mode. */
 const READS_ONLY_ON =
-  /^From Chord, not the user: this session reads only from here\. Change no files, whether by editing them or by a command you run\.(?: Commands go by the mode "(.*)"\.)?$/;
+  /^From Chord, not the user: this session reads only from here\. Change no files, whether by editing them or by a command you run\.(?: Commands go by the mode "(.*)"\.| (What a command needs beyond the sandbox is put to the user)\.)?$/;
 const READS_ONLY_OFF =
   "From Chord, not the user: this session no longer reads only. From here you may change files, as its permission mode allows.";
 
+/** What decides on a command of a session that reads only: a mode, by its
+    name, or the user. Null where the session has no mode. */
+export type CommandsGoBy = { mode: string } | "user" | null;
+
 /** The line that tells the agent the session reads only from its next
-    message, with the name of the mode its commands go by, or no longer
-    does. */
-export function readsOnlyLine(on: boolean, mode: string | null): string {
+    message, with what its commands go by, or no longer does. */
+export function readsOnlyLine(on: boolean, by: CommandsGoBy): string {
   if (!on) return READS_ONLY_OFF;
-  return `From Chord, not the user: this session reads only from here. Change no files, whether by editing them or by a command you run.${mode === null ? "" : ` Commands go by the mode "${oneLine(mode)}".`}`;
+  const decides =
+    by === null
+      ? ""
+      : by === "user"
+        ? " What a command needs beyond the sandbox is put to the user."
+        : ` Commands go by the mode "${oneLine(by.mode)}".`;
+  return `From Chord, not the user: this session reads only from here. Change no files, whether by editing them or by a command you run.${decides}`;
 }
 
-/** The line on reading only at the start of `words`, with the mode it
-    names, and the words after it; null where there is none. */
-function readsOnlyAt(words: string): { readsOnly: { on: boolean; mode: string | null }; rest: string } | null {
+/** The line on reading only at the start of `words`, with what it says
+    commands go by, and the words after it; null where there is none. */
+function readsOnlyAt(words: string): { readsOnly: { on: boolean; by: CommandsGoBy }; rest: string } | null {
   const end = words.indexOf("\n");
   const line = end === -1 ? words : words.slice(0, end);
   const on = READS_ONLY_ON.exec(line);
   if (on === null && line !== READS_ONLY_OFF) return null;
   return {
-    readsOnly: { on: on !== null, mode: on?.[1] ?? null },
+    readsOnly: {
+      on: on !== null,
+      by: on?.[1] !== undefined ? { mode: on[1] } : on?.[2] !== undefined ? "user" : null,
+    },
     rest: words.slice(line.length).replace(/^\n{1,2}/, ""),
   };
 }
@@ -427,7 +439,7 @@ export function spoken(
   filesBack: string | null;
   briefing?: string;
   agent?: { title: string; text: string };
-  readsOnly?: { on: boolean; mode: string | null };
+  readsOnly?: { on: boolean; by: CommandsGoBy };
   carried?: { messages: number; images: number };
   continued?: string;
 } {
@@ -445,7 +457,7 @@ export function spoken(
   const briefed: {
     briefing?: string;
     agent?: { title: string; text: string };
-    readsOnly?: { on: boolean; mode: string | null };
+    readsOnly?: { on: boolean; by: CommandsGoBy };
     carried?: { messages: number; images: number };
     continued?: string;
   } = going === null ? {} : { briefing: going.briefing };
