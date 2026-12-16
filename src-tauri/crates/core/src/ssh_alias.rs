@@ -107,12 +107,16 @@ pub fn unalias(url: &str, resolve: impl FnOnce(&Lookup) -> Option<Endpoint>) -> 
 /// The endpoint this machine's ssh configuration gives for `lookup`, or
 /// `None` when ssh cannot say within [`PATIENCE`].
 pub fn resolve_with_ssh(lookup: &Lookup) -> Option<Endpoint> {
-    ask_ssh(lookup, None)
+    ask_ssh(lookup, None, PATIENCE)
 }
 
 /// [`resolve_with_ssh`], reading the configuration file `config` alone
-/// where one is given.
-fn ask_ssh(lookup: &Lookup, config: Option<&std::path::Path>) -> Option<Endpoint> {
+/// where one is given, and waiting for ssh at most `patience`.
+fn ask_ssh(
+    lookup: &Lookup,
+    config: Option<&std::path::Path>,
+    patience: Duration,
+) -> Option<Endpoint> {
     if lookup.host.starts_with('-') || lookup.user.is_some_and(|user| user.starts_with('-')) {
         return None;
     }
@@ -146,7 +150,7 @@ fn ask_ssh(lookup: &Lookup, config: Option<&std::path::Path>) -> Option<Endpoint
         let ok = stdout.read_to_string(&mut text).is_ok();
         let _ = send.send(ok.then_some(text));
     });
-    let text = match read.recv_timeout(PATIENCE) {
+    let text = match read.recv_timeout(patience) {
         Ok(text) => text,
         Err(_) => {
             let _ = child.kill();
@@ -452,6 +456,10 @@ mod tests {
         );
     }
 
+    /// How long the tests wait for a real ssh, far longer than it takes on
+    /// a loaded machine.
+    const TEST_PATIENCE: Duration = Duration::from_secs(120);
+
     /// Runs the real ssh against a configuration file of the test's own,
     /// where ssh is installed.
     #[test]
@@ -474,6 +482,7 @@ mod tests {
                     port,
                 },
                 Some(&config),
+                TEST_PATIENCE,
             )
         };
         assert_eq!(ask(None, None), to("git.example.com", 2222, "deploy"));
@@ -489,7 +498,8 @@ mod tests {
                     user: None,
                     port: None
                 },
-                Some(&config)
+                Some(&config),
+                TEST_PATIENCE,
             )
             .map(|endpoint| endpoint.hostname),
             Some("work".into())
@@ -501,7 +511,8 @@ mod tests {
                     user: None,
                     port: None
                 },
-                Some(&config)
+                Some(&config),
+                TEST_PATIENCE,
             ),
             None
         );
