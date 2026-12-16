@@ -9,7 +9,9 @@
 //! again. The claim writes `home`, a `state` of idle naming this machine
 //! (a record whose state names another machine than its home does not
 //! read), and `moved`, saying when, from which machine and what work it
-//! took, so the machine it came from can tell its own newer work apart.
+//! took, so the machine it came from can tell its own newer work apart. It
+//! clears `starter`: the session that started it stays on the machine it
+//! left, and the moved session is listed on its own.
 //!
 //! The machine a session moved from finds it again by `moved`: a record
 //! whose home is another machine and whose `moved` names this one as
@@ -279,6 +281,8 @@ impl Engine {
                     moved["took"] = serde_json::to_value(took).unwrap_or(Value::Null);
                 }
                 fields.insert("moved".into(), moved);
+                // The session that started it stays on the machine it left.
+                fields.insert("starter".into(), Value::Null);
                 for (field, value) in fields {
                     let stamp = locked.state.clock.stamp_over(body.fields.get(&field), now);
                     body.set(&field, super::body::Entry::new(value, stamp, device));

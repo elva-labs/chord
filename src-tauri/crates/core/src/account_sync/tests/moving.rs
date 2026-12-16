@@ -157,6 +157,35 @@ fn claiming_makes_this_machine_the_home_and_names_the_move() {
 }
 
 #[test]
+fn claiming_a_session_another_started_leaves_its_starter_behind() {
+    let world = World::new();
+    let (a, b, _) = three(&world);
+    let project = a.engine.project_id(&chord()).unwrap();
+    let started = SessionHere {
+        starter: Some("9a7b3c1d-2e4f-4a5b-8c6d-7e8f9a0b1c2d".into()),
+        ..session(&project)
+    };
+    a.engine
+        .sessions_here(&[started], &[], &[], T0 + 7_000)
+        .unwrap();
+    a.engine.flush(T0 + 12_000, false).unwrap();
+    b.engine.pull(T0 + 13_000).unwrap();
+    let from = a.engine.this_device().unwrap();
+    assert_eq!(
+        b.engine.claim_home(TOKEN, from, T0 + 20_000).unwrap(),
+        Claim::Claimed
+    );
+    let id = b.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    let held = world.held_named("session", &id).unwrap();
+    assert_eq!(value_of(&held, "starter"), json!(null));
+    // The machine it left lists it on its own.
+    a.engine.pull(T0 + 21_000).unwrap();
+    let there = a.engine.elsewhere().unwrap();
+    assert_eq!(there.len(), 1);
+    assert!(there[0].starter.is_none());
+}
+
+#[test]
 fn a_machine_that_claimed_first_wins_over_a_stale_read() {
     let world = World::new();
     let (a, b, c) = three(&world);
