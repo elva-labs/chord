@@ -42,7 +42,7 @@ import { refresh as refreshFiles } from "$lib/files.svelte";
 import { projectLabel, refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
 import { CHORD, hostOf, machineName } from "$lib/remote.svelte";
-import { lastSeenLine, relay, relayMachine } from "$lib/relay.svelte";
+import { atStart, lastSeenLine, relay, relayMachine } from "$lib/relay.svelte";
 import { openChordAccount, openRemoteMachines } from "$lib/settings.svelte";
 import { machineBack } from "$lib/secrets.svelte";
 import { adoptFrom } from "$lib/clients.svelte";
@@ -223,7 +223,7 @@ export function blockedFoot(path: string): BlockedFoot | null {
   if (blocked === "newer")
     return {
       host,
-      text: `${name} runs a newer Chord than this app.`,
+      text: `${atStart(name)} runs a newer Chord than this app.`,
       more: "This session keeps running there. Update Chord here to use it.",
       action: null,
     };
@@ -246,7 +246,7 @@ export function terminalOff(ptyId: string | null): string | null {
   const why = relayWhy(host);
   if (why !== null) return relayTerminal(why, name);
   const blocked = blockedOn(host);
-  if (blocked === "newer") return `${name} runs a newer Chord than this app. Typing is off.`;
+  if (blocked === "newer") return `${atStart(name)} runs a newer Chord than this app. Typing is off.`;
   if (blocked !== null) return `Chord on ${name} is too old for this app. Typing is off.`;
   return off === "reconnecting"
     ? `Reconnecting to ${name}. Typing is off until it is back.`
@@ -376,17 +376,17 @@ function keepPutAway(host: string) {
 /** What the composer of a machine out of reach for a reason of the
     relay's says. */
 function relayComposer(why: RelayWhy, name: string): string {
-  if (why.why === "asleep") return `${name} is asleep. You can write once it wakes.`;
-  if (why.why === "offline") return `${name} is offline. You can write once it is back.`;
-  if (why.why === "closed") return `${name} doesn't let other machines open it. You can write once it does.`;
+  if (why.why === "asleep") return `${atStart(name)} is asleep. You can write once it wakes.`;
+  if (why.why === "offline") return `${atStart(name)} is offline. You can write once it is back.`;
+  if (why.why === "closed") return `${atStart(name)} doesn't let other machines open it. You can write once it does.`;
   return "Opening machines through your Chord account is off here. You can write once it is on.";
 }
 
 /** What a terminal of such a machine says along its foot. */
 function relayTerminal(why: RelayWhy, name: string): string {
-  if (why.why === "asleep") return `${name} is asleep. Typing is off until it wakes.`;
-  if (why.why === "offline") return `${name} is offline. Typing is off until it is back.`;
-  if (why.why === "closed") return `${name} doesn't let other machines open it. Typing is off.`;
+  if (why.why === "asleep") return `${atStart(name)} is asleep. Typing is off until it wakes.`;
+  if (why.why === "offline") return `${atStart(name)} is offline. Typing is off until it is back.`;
+  if (why.why === "closed") return `${atStart(name)} doesn't let other machines open it. Typing is off.`;
   return "Opening machines through your Chord account is off here. Typing is off.";
 }
 
@@ -402,17 +402,17 @@ function relayReach(host: string, why: RelayWhy, name: string, trying: boolean):
   switch (why.why) {
     case "asleep":
       return reach(
-        `${name} is asleep. Its sessions wait there and come back when it wakes.`,
+        `${atStart(name)} is asleep. Its sessions wait there and come back when it wakes.`,
         lastSeenLine(why.since, reconnect.now),
       );
     case "offline":
       return reach(
-        `${name} is offline. Once it is on and Chord runs there, its sessions come back here.`,
+        `${atStart(name)} is offline. Once it is on and Chord runs there, its sessions come back here.`,
         lastSeenLine(why.since, reconnect.now),
       );
     case "closed":
       return reach(
-        `${name} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+        `${atStart(name)} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
         null,
       );
   }

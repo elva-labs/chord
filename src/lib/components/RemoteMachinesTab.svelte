@@ -7,7 +7,9 @@
    * when it cannot be; a project here on a machine no longer in the
    * account; and, while the relay is away, the machines projects here are
    * on. Each row has its dot, how it is reached, the Chord it runs, what
-   * runs there, and where its Chord stands against this app. What needs
+   * runs there, and where its Chord stands against this app. A machine of
+   * the same name as this one reads "the other" before it, and its line
+   * says it has this machine's name. What needs
    * doing opens under its row: Restart for an update waiting, the command
    * to run there for a machine too old, with Update there, which asks
    * first, and Try again. A machine through the account on an older
@@ -32,7 +34,7 @@
   import { hostOf, openRemote } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
   import { isVersion, olderThan } from "$lib/version";
-  import { lookAgain, platformWord, relay, standingWords } from "$lib/relay.svelte";
+  import { apart, lookAgain, platformWord, relay, sameAsThis, standingWords } from "$lib/relay.svelte";
   import {
     attachedLine,
     attachedName,
@@ -224,6 +226,15 @@
     }
   }
 
+  /** A machine's line, which says so where its name is the same as this
+      machine's: that is why it reads "the other" before its name. */
+  function lineOf(machine: RelayMachine, told: Through): string {
+    if (machine.name === null || !sameAsThis(machine.name)) return told.line;
+    const parts = told.line.split(" · ");
+    parts.splice(1, 0, `same name as this ${kind}`);
+    return parts.join(" · ");
+  }
+
   /** The command that updates Chord on a machine through the relay. Where
       Homebrew put it there, it says to run Homebrew's instead. */
   const RELAY_UPDATE: UpdateLine[] = [{ label: null, command: "chord-remote update" }];
@@ -310,7 +321,7 @@
       {#each relay.machines as machine (machine.device)}
         {@const told = through(machine)}
         {@const host = relayHost(machine)}
-        {@const name = machine.name ?? "Unnamed machine"}
+        {@const name = machine.name === null ? "Unnamed machine" : apart(machine.name)}
         {@const heard = host === null ? undefined : machines.heard[host]}
         <div
           class="s-wrap"
@@ -323,7 +334,7 @@
           <div class="s-row">
             <span class="s-name"
               ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span>{name}</span><small
-                data-testid="machine-line">{told.line}</small
+                data-testid="machine-line">{lineOf(machine, told)}</small
               ></span
             >
             <div class="s-ctl">

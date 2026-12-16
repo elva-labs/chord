@@ -96,6 +96,7 @@ import { heardDaemon, machines, resetMachines } from "$lib/machines.svelte";
 import type { RelayMachine, RemoteDaemon } from "$lib/core";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { settings } from "$lib/settings.svelte";
+import { chordAccount } from "$lib/chordAccount.svelte";
 
 const HOST = "chord://box";
 const PROJECT = `${HOST}/home/ada/api`;
@@ -268,6 +269,20 @@ describe("one of the account's machines out of reach", () => {
     expect(offTurns("reconnecting", ON_STUDIO)).toBe(false);
     expect(composerOff(ON_STUDIO)).toBe("studio is asleep. You can write once it wakes.");
     expect(terminalOff(`${STUDIO}#pty-2`)).toBe("studio is asleep. Typing is off until it wakes.");
+  });
+
+  it("starts a sentence with The other for a machine named as this one", () => {
+    const here = chordAccount.overview.machineName;
+    chordAccount.overview.machineName = "studio";
+    try {
+      listed({ state: "asleep", choosable: false });
+      droppedStudio();
+      expect(reachOf(ON_STUDIO)?.text).toBe("The other studio is asleep. Its sessions wait there and come back when it wakes.");
+      expect(composerOff(ON_STUDIO)).toBe("The other studio is asleep. You can write once it wakes.");
+      expect(terminalOff(`${STUDIO}#pty-2`)).toBe("The other studio is asleep. Typing is off until it wakes.");
+    } finally {
+      chordAccount.overview.machineName = here;
+    }
   });
 
   it("says a try is running in place of when it was seen", () => {

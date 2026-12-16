@@ -44,6 +44,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
+use chord_core::client::OverProcess;
 use chord_core::scratch::Scratch;
 use chord_core::Connection;
 use serde_json::{json, Value};

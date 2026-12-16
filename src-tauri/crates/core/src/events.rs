@@ -7,6 +7,8 @@
 
 use std::sync::Arc;
 
+pub use chord_link::protocol::Output;
+
 /// Named events with a JSON payload, the shape the window listens to.
 pub trait Sink: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
@@ -26,11 +28,6 @@ impl Sink for Both {
         self.second.emit(event, payload);
     }
 }
-
-/// A pty's output as it arrives, raw: a read can land in the middle of a
-/// UTF-8 sequence and the terminal's decoder is the one that handles that.
-/// Returns false once nobody is listening any more, which ends the reader.
-pub type Output = Box<dyn FnMut(&[u8]) -> bool + Send>;
 
 /// Serializes and emits, dropping a payload that will not serialize: none
 /// of them can, and an event is not worth a panic.

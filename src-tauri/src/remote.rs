@@ -21,7 +21,7 @@ use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use chord_core::client::{Connection, OnReset, Peer, CLOSED};
+use chord_core::client::{Connection, OnReset, OverProcess, Peer, CLOSED};
 use chord_core::env;
 use chord_core::protocol::{self, PROTOCOL, PROTOCOL_OLDEST};
 use serde_json::{json, Value};

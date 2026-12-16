@@ -11,6 +11,7 @@
  * from its notes: a fresh session of the same harness in this project,
  * briefed with what its notes said as they reached the account.
  */
+import { apart } from "$lib/relay.svelte";
 import {
   ACCOUNT_SHOWN,
   chordAccount,
@@ -263,7 +264,7 @@ export function opensByItself(list: ElsewhereSession[]): boolean {
     machines were listed. A tag of the machine is drawn only once it has
     its name. */
 export function machineName(one: ElsewhereSession): string {
-  return one.machine ?? "another machine";
+  return one.machine === null ? "another machine" : apart(one.machine);
 }
 
 /** The name a session of another machine is shown by. */
@@ -628,7 +629,7 @@ export function stillRunningWords(one: ElsewhereSession): string {
 /** What the changes pane says in its place while another machine's
     session is on screen. */
 export function awayWords(one: ElsewhereSession): string {
-  const whose = one.machine === null ? "another machine's" : `${one.machine}'s`;
+  const whose = `${machineName(one)}'s`;
   const work = one.work === null ? "Its work is not known here yet." : "Its work is on the card.";
   return `This is ${whose} session. ${work}`;
 }

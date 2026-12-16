@@ -309,6 +309,11 @@ as `now`; for a terminal session its hooks report the same. Bringing a
 session back, its run coming up or going down, reopening the window, a
 window taking up a run already going and moving the row change neither the
 time nor the dot, and both come back unchanged after a quit. A session
+that runs on another machine, in a project there or started there by
+another session, has a small laptop after its name in the row's faint ink,
+and the laptop's hover names the machine; the name is cut short before the
+laptop, which keeps its place, and the dot is unchanged. A session on this
+machine has no mark. A session
 the agent has left a line for, or one that started others, takes a second
 line: the agent's line, in the accent while it asks for a permission, or
 for a session that started others what those are doing; at its end is the

@@ -79,6 +79,13 @@ one shows its folders, and Open this folder opens the one shown as a project.
 Where there is no machine to list, the dialog says why, with a way to the
 Chord account when this app is signed out.
 
+A machine is named everywhere in the window by its name from the device list:
+in this dialog, in Settings, on a project there, in a session's hover and on
+the status bar while one of its sessions is on screen. A machine whose name
+is the same as this one's reads `the other` before its name, so the two are
+never taken for each other, and its row in Settings says it has this
+machine's name.
+
 The account's phones are in neither this list nor the one in Settings, since a
 phone runs no sessions. They are listed in Settings › Chord account, where one
 is [added](reference/settings.md#adding-a-phone).
