@@ -3532,7 +3532,7 @@ describe("a session reopened the other way", () => {
 
   /** The integrated start the fake core was last asked for. */
   const lastStart = () =>
-    (fake.calls.filter((call) => call.method === "start").at(-1) as { options: { mode?: string } }).options;
+    (fake.calls.filter((call) => call.method === "start").at(-1) as { options: { mode?: string; readsOnly?: boolean } }).options;
 
   it("keeps the mode the user last chose through a terminal run that is killed, and leaves it to the agent once one shuts down", async () => {
     stopListening();
@@ -3644,6 +3644,54 @@ describe("a session reopened the other way", () => {
     expect(pty.spawned.at(-1)).toMatchObject({ session: other.session.id, mode: "plan" });
     seam.integratedConfigure = configureNow;
     seam.integratedStop = stopNow;
+  });
+
+  it("keeps reading only as it is turned while it is being reopened, or just before and not answered", async () => {
+    resetReadsOnly();
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, (...args: never[]) => unknown> })
+      .__CHORD_CORE__;
+    const stopNow = seam.integratedStop;
+    const configureNow = seam.integratedConfigure;
+    let release = () => {};
+    seam.integratedStop = (async (handle: string) => {
+      release = () => void stopNow(handle as never);
+    }) as never;
+    /** Goes on with the row in a terminal, then as a conversation again,
+        and answers what that run was started with. */
+    const thereAndBack = async (key: string, reopening: Promise<boolean>) => {
+      release();
+      expect(await reopening).toBe(true);
+      await launchTerminal(key, 80, 24, () => {});
+      const back = reopenOtherWay(key);
+      await settled();
+      endedTerminal({ id: byKey(key)!.ptyId!, code: 0, clean: true });
+      expect(await back).toBe(true);
+      await launch(key);
+      return lastStart();
+    };
+    const { session, key } = await spoken();
+    const reopening = reopenOtherWay(key);
+    await settled();
+    const asked = fake.calls.filter((call) => call.method === "configure").length;
+    await turnReadsOnly(key, true);
+    expect(conversationOf(key).readsOnly).toBe(true);
+    expect(fake.calls.filter((call) => call.method === "configure")).toHaveLength(asked);
+    expect(readsOnlyByHand(key, session.id)).toBe(true);
+    expect((await thereAndBack(key, reopening)).readsOnly).toBe(true);
+
+    // A turn the run had not answered when the reopen stops it.
+    seam.integratedConfigure = (() => new Promise(() => {})) as never;
+    void turnReadsOnly(key, false);
+    await settled();
+    expect(readsOnlyByHand(key, session.id)).toBe(true);
+    const again = reopenOtherWay(key);
+    await settled();
+    expect(readsOnlyByHand(key, session.id)).toBe(false);
+    release();
+    expect(await again).toBe(true);
+    seam.integratedConfigure = configureNow;
+    seam.integratedStop = stopNow;
+    resetReadsOnly();
   });
 
   it("starts a session another started in the mode its starter gave it, integrated and in a terminal", async () => {
@@ -6230,13 +6278,32 @@ describe("reading only turned by hand", () => {
     expect(linkFor(session.key).configureError).toContain("keeps its lead reading only");
   });
 
-  it("stays as no agent is picked where there was none", async () => {
+  it("stays as no agent is picked, whether or not there was one", async () => {
     const { session } = await started();
     await turnReadsOnly(session.key, true);
     workAs(session.key, null);
     await settled();
     expect(conversationOf(session.key).readsOnly).toBe(true);
     expect(readsOnlyByHand(session.key, session.id)).toBe(true);
+
+    // An agent that says either way goes before it, and leaving one that
+    // was not turned by hand since ends what it said.
+    workAs(session.key, { ...reviewer, readsOnly: false });
+    await settled();
+    expect(conversationOf(session.key).readsOnly).toBe(false);
+    expect(readsOnlyByHand(session.key, session.id)).toBeNull();
+    await turnReadsOnly(session.key, true);
+    workAs(session.key, null);
+    await settled();
+    expect(configured().at(-1)).toEqual({ readsOnly: true });
+    expect(conversationOf(session.key).readsOnly).toBe(true);
+    expect(readsOnlyByHand(session.key, session.id)).toBe(true);
+    workAs(session.key, reviewer);
+    await settled();
+    expect(readsOnlyByHand(session.key, session.id)).toBeNull();
+    workAs(session.key, null);
+    await settled();
+    expect(conversationOf(session.key).readsOnly).toBe(false);
   });
 
   it.each([

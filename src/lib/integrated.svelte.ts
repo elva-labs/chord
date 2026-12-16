@@ -3899,8 +3899,34 @@ export async function configure(key: string, change: Change, chosen = true): Pro
     core refuses, as it does one off in the lead of a team's run that holds
     it. */
 export async function turnReadsOnly(key: string, on: boolean) {
-  if (!(await configure(key, { readsOnly: on }, false))) return;
-  if (links.has(key)) turnedByHand(key, byKey(key)?.id ?? null, on, agentWaits(key));
+  const link = links.get(key);
+  if (link === undefined) return;
+  // A run a reopen is stopping takes nothing more: the switch is kept for
+  // the next one.
+  if (reopeningRow(key)) {
+    keepTurned(key, on);
+    link.conversation.readsOnly = on;
+    return;
+  }
+  const change: Change = { readsOnly: on };
+  turns.add(change);
+  if ((await configure(key, change, false)) && links.has(key)) keepTurned(key, on);
+}
+
+/** The changes asked of a run that are the user's own turn of reading
+    only. */
+const turns = new WeakSet<Change>();
+
+function keepTurned(key: string, on: boolean) {
+  turnedByHand(key, byKey(key)?.id ?? null, on, agentWaits(key));
+}
+
+/** Keeps a turn of reading only that the run being stopped has not
+    answered, unless an agent picked since decides it: the next run starts
+    on it. */
+function keepUnansweredTurn(key: string, link: Link) {
+  const last = [...link.unanswered].findLast((change) => change.readsOnly !== undefined);
+  if (last?.readsOnly !== undefined && turns.has(last)) keepTurned(key, last.readsOnly);
 }
 
 /** Whether the row's run starts reading only: as it was turned by hand,
@@ -3984,19 +4010,20 @@ function setChosenBeforeStart(link: Link, session: Session, change: Change) {
     effort where the session offers it, and reading only or not as the
     agent does. A session whose first run is still to be asked for starts
     on them. Leaving an agent for none leaves the model and the effort as
-    they are. The pick is the last for `purpose`, the composer's unless
-    another is named, and no purpose's where that is null. What a pick set
-    is taken back while agents are switched off, and set again once they
-    are on. An installed agent that runs as itself on the session's harness
-    sets none of them: the run is started as it, again where it runs
-    already, before the next message. */
+    they are, and reading only as the user turned it by hand. The pick is
+    the last for `purpose`, the composer's unless another is named, and no
+    purpose's where that is null. What a pick set is taken back while
+    agents are switched off, and set again once they are on. An installed
+    agent that runs as itself on the session's harness sets none of them:
+    the run is started as it, again where it runs already, before the next
+    message. */
 export function workAs(key: string, picked: Agent | null, purpose: AgentPurpose | null = "composer") {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
   const agent = picked === null ? null : agentOn(picked, session.agent);
-  // Picking none where there is none leaves a switch turned by hand.
-  if (agent !== null || agentOfRow(key, session.id) !== null) goesByAgent(key, session.id);
+  // No agent says nothing of reading only, so a switch turned by hand stays.
+  if (agent !== null) goesByAgent(key, session.id);
   pickAgent(key, session.id, agent);
   if (purpose !== null) keepLastAgent(purpose, agent?.key ?? null);
   const change: Change = { readsOnly: agent?.readsOnly ?? readsOnlyByHand(key, session.id) ?? false };
@@ -4094,6 +4121,7 @@ function halt(session: Session) {
   const asked: Change = Object.assign({}, ...link.unanswered);
   if (asked.mode !== undefined && session.id !== null && offers(link, asked.mode))
     keepMode(session.id, asked.mode, true);
+  keepUnansweredTurn(session.key, link);
   const handle = link.handle;
   core()
     .integratedStop(handle)

@@ -514,7 +514,8 @@ change no file and reach nothing outside it, reach the user saying the
 session reads only. A Codex lead of a team's run is not asked before the
 start, send and stop its run leaves to it, on the conditions [what a run
 holds](teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and
-the window hears which. In the lead of a team's run that holds it to
+the window hears which. Turned by hand, it stays so when the session goes
+on with no agent, and an agent picked then decides it again. In the lead of a team's run that holds it to
 reading only, Chord refuses to turn it off until the run ends.
 
 What reading only comes to depends on the mode beside it. In Claude
