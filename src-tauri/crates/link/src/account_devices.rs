@@ -10,6 +10,7 @@
 //! Removing this machine is sign-out, which also deletes its account key.
 
 use std::fmt;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
@@ -141,6 +142,35 @@ pub fn announce_version(client: &Client) -> Result<bool, Error> {
         label: None,
     })?;
     Ok(true)
+}
+
+/// Held while this device's label is read and written again, so that a new
+/// account key taken up meanwhile does not put back the name a rename
+/// replaced.
+static LABEL: Mutex<()> = Mutex::new(());
+
+pub(crate) fn writing_label() -> MutexGuard<'static, ()> {
+    LABEL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Renames this device, for every device of the account: its label is
+/// sealed again under the newest epoch. Returns the name as the others
+/// read it, without the space around it and cut to what a label holds.
+pub fn rename(client: &Client, name: &str) -> Result<Zeroizing<String>, Error> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(account_api::Error::NotSent("a device without a name").into());
+    }
+    let _writing = writing_label();
+    let (record, api, this) = client.account_snapshot()?;
+    let keys = record.epoch_keys().ok_or(Error::KeysNotHeld)?;
+    let label = seal_label(keys, record.id(), &this, name);
+    let kept = open_label(keys, record.id(), &this, &label)?;
+    api.update_this_device(&UpdateDevice {
+        chord_version: None,
+        label: Some(Bytes::from(label)),
+    })?;
+    Ok(Zeroizing::new(kept))
 }
 
 /// Removes another machine and remembers the intent, even on an uncertain

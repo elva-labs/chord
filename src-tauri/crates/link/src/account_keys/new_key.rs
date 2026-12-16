@@ -68,6 +68,7 @@ use crate::account_crypto::envelope::{open_label, seal_label};
 use crate::account_crypto::keyring::{self, EpochKeys};
 use crate::account_crypto::rotation::{self, ChainEnd, LeftOut, RemovedDevices, RotationPlan};
 use crate::account_crypto::wire::{AccountKeys, Bytes, Id, RotateKeys, UpdateDevice};
+use crate::account_devices;
 use crate::account_join;
 use crate::account_signin::Client;
 use crate::account_store::{self as store, AccountStore, Change, PendingRotation};
@@ -651,6 +652,7 @@ pub(super) fn take_up(
 /// until it does, others read the one it wrote before, which the keyring
 /// still opens.
 fn relabel(api: &Api, account: &Id, device: &Id, keys: &EpochKeys) {
+    let _writing = account_devices::writing_label();
     let Ok(list) = api.devices() else {
         return;
     };

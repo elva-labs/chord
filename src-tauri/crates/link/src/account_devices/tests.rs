@@ -715,3 +715,56 @@ fn a_machine_the_account_does_not_list_is_left_alone() {
     assert_eq!(announce_version(&w.client), Ok(false));
     assert_eq!(w.fake.sent().len(), 1);
 }
+
+#[test]
+fn a_rename_seals_the_name_for_every_device() {
+    let w = World::new();
+    let server = Server::default();
+    server.serve(&w.fake);
+    server
+        .state()
+        .devices
+        .insert(id(2), w.device(2, "old name"));
+
+    assert_eq!(
+        rename(&w.client, "  Pixel 9 \n").unwrap().as_str(),
+        "Pixel 9"
+    );
+    let listed = list(&w.client).unwrap();
+    assert_eq!(
+        listed.devices[0].label.as_ref().unwrap().as_str(),
+        "Pixel 9"
+    );
+    let sent = w
+        .fake
+        .sent()
+        .into_iter()
+        .find(|sent| sent.method == Method::Patch)
+        .unwrap();
+    assert!(!String::from_utf8_lossy(sent.body.as_deref().unwrap()).contains("Pixel"));
+    assert_eq!(sent.json().as_object().unwrap().len(), 1, "the label alone");
+}
+
+#[test]
+fn a_long_name_comes_back_as_the_others_read_it() {
+    let w = World::new();
+    let server = Server::default();
+    server.serve(&w.fake);
+    server.state().devices.insert(id(2), w.device(2, "old"));
+    let kept = rename(&w.client, &"é".repeat(40)).unwrap();
+    assert_eq!(kept.as_str(), "é".repeat(31));
+    assert_eq!(
+        list(&w.client).unwrap().devices[0].label.as_ref().unwrap(),
+        &kept
+    );
+}
+
+#[test]
+fn a_rename_to_nothing_sends_nothing() {
+    let w = World::new();
+    assert!(matches!(
+        rename(&w.client, " \t"),
+        Err(Error::Api(account_api::Error::NotSent(_)))
+    ));
+    assert!(w.fake.sent().is_empty());
+}
