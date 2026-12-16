@@ -32,6 +32,7 @@ import { continuing, runGone } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
 import { hostOf } from "$lib/remotePath";
+import { outsideFolder } from "$lib/senders.svelte";
 import {
   create,
   isLive,
@@ -662,6 +663,13 @@ export async function goOnFromNotes(token: string, project: string): Promise<Ses
   }
 }
 
+/** The token of the session that started this one, for the core; none for
+    an agent the workbench did not start, which no record can stand for. */
+function sessionStarter(session: Session): string | null {
+  const starter = starterTokenOf(session);
+  return starter === null || outsideFolder(starter) !== null ? null : starter;
+}
+
 /** What the core is told of a session this window holds. */
 export function rowOf(session: Session): SessionHereRow {
   return {
@@ -675,7 +683,7 @@ export function rowOf(session: Session): SessionHereRow {
     lastTurn: lastActive(session),
     running: midTurn(session),
     cwd: session.startIn ?? session.cwd,
-    starter: starterTokenOf(session),
+    starter: sessionStarter(session),
   };
 }
 

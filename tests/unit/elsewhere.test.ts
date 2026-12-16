@@ -678,4 +678,11 @@ describe("what the core is told of a session this window holds", () => {
     expect(rowOf(byToken).starter).toBe("lead");
     expect(rowOf(byAgent).starter).toBe("lead");
   });
+
+  it("names no starter for one an agent the workbench did not start started", () => {
+    const outside = held("k-outside", "outside");
+    sessions.all = [outside];
+    startersFrom((key) => (key === "k-outside" ? "outside:/u/sam/chord" : null));
+    expect(rowOf(outside).starter).toBeNull();
+  });
 });
