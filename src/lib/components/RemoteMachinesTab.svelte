@@ -37,7 +37,7 @@
   import { hostOf, openRemote } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
   import { isVersion, olderThan } from "$lib/version";
-  import { apart, lookAgain, platformWord, relay, sameAsThis, standingWords } from "$lib/relay.svelte";
+  import { apart, lookAgain, platformWord, readRelay, relay, sameAsThis, standingWords } from "$lib/relay.svelte";
   import {
     attachedLine,
     attachedName,
@@ -57,6 +57,9 @@
   onMount(() => {
     // This machine's name in the account, for the group at the foot.
     if (chordAccount.overview.signedIn && chordAccount.machines === null) void loadMachines();
+    // The machines as the account lists them now, so a name changed on
+    // another machine shows here.
+    void readRelay();
     // A field left open is closed with the page, leaving the name as it was.
     return cancelRename;
   });
