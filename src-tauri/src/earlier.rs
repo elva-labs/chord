@@ -14,9 +14,13 @@
 //! runs beside the installed app.
 
 use std::path::PathBuf;
+use std::thread::JoinHandle;
 
 use chord_core::migrate::{self, window_data};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use crate::local_daemon;
 
 /// Why the app does not start.
 pub enum Halt {
@@ -50,48 +54,86 @@ pub fn bring_window_data(identifier: &str) -> Option<Halt> {
 
 /// Says why the app does not start, in a dialog with no window behind it,
 /// and ends or, where the user would rather go on without what the window
-/// kept, starts again.
-pub fn say(halt: Halt, mut context: tauri::Context) {
+/// kept, starts again. `moved` is how the move of an install from before
+/// Chord went, when this start made one: the next start may find it made
+/// and say nothing of it, so its error is said here first, and the daemon its
+/// renamed entries run is put in place before the app ends.
+pub fn say(halt: Halt, moved: Option<Result<(), String>>, mut context: tauri::Context) {
     context.config_mut().app.windows.clear();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let handle = app.handle().clone();
-            match halt {
-                Halt::StillOpen => app
-                    .dialog()
-                    .message("The Chord that was here before the update is still running, and both would use the same sessions and settings. Quit it, then open Chord again.")
-                    .title("An earlier Chord is still open")
-                    .kind(MessageDialogKind::Warning)
-                    .show(move |_| handle.exit(0)),
-                Halt::NotBrought { error, kept } => app
-                    .dialog()
-                    .message(format!(
-                        "Chord could not bring over what its window kept before the update: your open projects, session names and look. Nothing is lost: it is still where it was.\n\nQuit and open Chord again to try once more, or open it without them, which is not asked again.\n\n{error}."
-                    ))
-                    .title("Moving what the window kept")
-                    .kind(MessageDialogKind::Warning)
-                    // Closing the dialog is the second answer.
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Open Without Them".into(),
-                        "Quit".into(),
-                    ))
-                    .show(move |without| {
-                        if !without {
-                            handle.exit(0);
-                        } else if let Err(error) = window_data::settle(&kept) {
-                            eprintln!("opening without what the window kept: {error}");
-                            handle.exit(1);
-                        } else {
-                            handle.request_restart();
-                        }
-                    }),
+            let daemon = moved.is_some().then(|| place_daemon(&handle));
+            let ask = move || halt_dialog(handle, halt, daemon);
+            match moved {
+                Some(Err(error)) => crate::move_failed(app.handle(), &error).show(move |_| ask()),
+                _ => ask(),
             }
             Ok(())
         })
         .build(context)
         .expect("error while building tauri application")
         .run(|_, _| {});
+}
+
+/// Puts the daemon in place on a thread of its own, since it may wait for
+/// another process that does.
+fn place_daemon(app: &AppHandle) -> JoinHandle<()> {
+    let resources = app.path().resource_dir().ok();
+    std::thread::spawn(move || {
+        let Some(home) = chord_core::api::home_directory() else {
+            return;
+        };
+        if let Err(error) = local_daemon::ensure_local_daemon(&home, resources.as_deref()) {
+            eprintln!("putting the daemon in place: {error}");
+        }
+    })
+}
+
+/// Shows why the app does not start, and ends it or starts it again once
+/// the user has answered and `daemon` is done.
+fn halt_dialog(handle: AppHandle, halt: Halt, daemon: Option<JoinHandle<()>>) {
+    let app = handle.clone();
+    let placed = move || {
+        if let Some(daemon) = daemon {
+            let _ = daemon.join();
+        }
+    };
+    match halt {
+        Halt::StillOpen => app
+            .dialog()
+            .message("The app that was here before the update is still running, as Chord or under its earlier name, Agent Workbench. Both would use the same sessions and settings. Quit it, then open Chord again.")
+            .title("An earlier Chord or Agent Workbench is still open")
+            .kind(MessageDialogKind::Warning)
+            .show(move |_| {
+                placed();
+                handle.exit(0)
+            }),
+        Halt::NotBrought { error, kept } => app
+            .dialog()
+            .message(format!(
+                "Chord could not bring over what its window kept before the update: your open projects, session names and look. Nothing is lost: it is still where it was.\n\nQuit and open Chord again to try once more, or open it without them, which is not asked again.\n\n{error}."
+            ))
+            .title("Moving what the window kept")
+            .kind(MessageDialogKind::Warning)
+            // Closing the dialog is the second answer.
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Open Without Them".into(),
+                "Quit".into(),
+            ))
+            .show(move |without| {
+                placed();
+                if !without {
+                    handle.exit(0);
+                } else if let Err(error) = window_data::settle(&kept) {
+                    eprintln!("opening without what the window kept: {error}");
+                    handle.exit(1);
+                } else {
+                    handle.request_restart();
+                }
+            }),
+    }
 }
 
 /// The folder the system's web view keeps a folder for each identifier in.
