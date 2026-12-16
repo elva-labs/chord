@@ -645,17 +645,19 @@ impl DesktopOffer {
         })
     }
 
-    /// The answer: the account key and the profile, sealed to the phone
-    /// under a key from `ss1` and an encapsulation to `E_P`. `phone` is the
-    /// device id the desktop drew for it.
+    /// The answer: the account key, the newest epoch and the profile,
+    /// sealed to the phone under a key from `ss1` and an encapsulation to
+    /// `E_P`. `epoch` is the one the desktop's chain end is at, and `phone`
+    /// is the device id the desktop drew for it.
     pub fn answer(
         &self,
         revealed: &Revealed,
         account_key: &AccountKey,
+        epoch: u32,
         phone: &Id,
         profile: &HandedProfile,
     ) -> Result<(Encapsulated, Bytes), Error> {
-        self.answer_with(&mut rng::os(), revealed, account_key, phone, profile)
+        self.answer_with(&mut rng::os(), revealed, account_key, epoch, phone, profile)
     }
 
     /// Draws X-Wing's 64 bytes of encapsulation randomness, then the
@@ -665,6 +667,7 @@ impl DesktopOffer {
         rng: &mut impl CryptoRng,
         revealed: &Revealed,
         account_key: &AccountKey,
+        epoch: u32,
         phone: &Id,
         profile: &HandedProfile,
     ) -> Result<(Encapsulated, Bytes), Error> {
@@ -693,9 +696,10 @@ impl DesktopOffer {
         let key_bytes = account_key.as_bytes();
         let (login, avatar) = (profile.login.as_bytes(), profile.avatar.as_bytes());
         let mut plaintext = Zeroizing::new(Vec::with_capacity(
-            key_bytes.len() + 4 + login.len() + 4 + avatar.len(),
+            key_bytes.len() + 4 + 4 + login.len() + 4 + avatar.len(),
         ));
         plaintext.extend_from_slice(key_bytes);
+        plaintext.extend_from_slice(&epoch.to_be_bytes());
         for field in [login, avatar] {
             let len = u32::try_from(field.len()).expect("a field fits in a u32 length");
             plaintext.extend_from_slice(&len.to_be_bytes());
@@ -793,6 +797,9 @@ impl fmt::Debug for Reveal {
 /// The answer, opened and checked: what the phone keeps.
 pub struct Answered {
     pub account_key: AccountKey,
+    /// The newest epoch when the desktop answered: the epoch of the ASPK
+    /// the account key derives, which the phone trusts from here.
+    pub epoch: u32,
     pub secrets: AccountSecrets,
     pub certificate: DeviceCertificate,
     pub profile: HandedProfile,
@@ -971,11 +978,15 @@ impl PhoneJoiner {
         .aad();
         let padded = open(&key, &aad, answer.sealed.as_slice())?;
         let plaintext = unpad_record(&padded).map_err(|_| Error::Malformed("answer"))?;
-        if plaintext.len() < 16 {
+        if plaintext.len() < 16 + 4 {
             return Err(Error::Malformed("answer"));
         }
         let mut key_bytes = Zeroizing::new(<[u8; 16]>::try_from(&plaintext[..16]).expect("16"));
-        let mut rest = &plaintext[16..];
+        let epoch = u32::from_be_bytes(plaintext[16..20].try_into().expect("4"));
+        if epoch == 0 {
+            return Err(Error::Malformed("epoch"));
+        }
+        let mut rest = &plaintext[20..];
         let login = take_lp(&mut rest, ANSWER_SEALED_LIMIT)?;
         let avatar = take_lp(&mut rest, ANSWER_SEALED_LIMIT)?;
         if !rest.is_empty() {
@@ -1004,6 +1015,7 @@ impl PhoneJoiner {
         }
         Ok(Answered {
             account_key,
+            epoch,
             secrets,
             certificate: certificate.clone(),
             profile,

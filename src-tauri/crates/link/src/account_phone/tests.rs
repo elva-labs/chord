@@ -202,6 +202,10 @@ fn assert_phone_is_a_device(desk: &Desk, phone: &Phone, paired: &Paired) {
     assert_eq!(keys.dsk_public(), device.certificate.dsk);
     assert_eq!(keys.dxk_public(), device.certificate.dxk);
     assert!(kept.phone_finish().is_none());
+    // It trusts the ASPK the key derives, at the epoch the desktop was at.
+    assert_eq!(kept.trusted(), record.trusted());
+    assert_eq!(kept.highest_seen(), record.trusted().unwrap().epoch);
+    assert!(kept.epoch_keys().is_none());
     let profile = kept.profile().unwrap();
     assert_eq!(profile.login.as_deref(), Some("octocat"));
     assert_eq!(paired.login, "octocat");
@@ -854,6 +858,58 @@ fn add_ends_the_pairing_when_the_desktops_key_changed_since_the_reveal() {
     assert_eq!(pairing.status(), DesktopStatus::Cancelled);
     assert!(bodies(&desk, "/answer").is_empty());
     assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Cancelled);
+}
+
+#[test]
+fn a_phone_paired_before_a_new_account_key_follows_to_it() {
+    use crate::account_keys::{self, new_key, Keys};
+    use crate::account_signin::Client;
+    use crate::account_store::Tokens;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let paired = paired(phone.poll(&mut joining).unwrap());
+    desk.poll(&mut pairing).unwrap();
+
+    let plan = new_key::plan(&desk.world.client).unwrap();
+    new_key::make(&desk.world.client, &plan, &[], 2_000).unwrap();
+    let desktop = desk.world.record();
+    assert_eq!(desktop.trusted().unwrap().epoch, 2);
+
+    // The phone signs in as its own device, as chunk 5's ticket will.
+    let claims = serde_json::json!({"sub": id(1), "did": paired.device});
+    let access = format!(
+        "e30.{}.sig",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+    );
+    phone
+        .store
+        .update(&id(1), |record| {
+            record.set_tokens(Tokens::new(
+                zeroize::Zeroizing::new(access),
+                crate::account_signin::now() + 3600,
+                zeroize::Zeroizing::new("refresh".into()),
+            ));
+            Ok(())
+        })
+        .unwrap();
+    let client = Client::new(BASE, desk.world.fake.clone(), phone.store.clone()).unwrap();
+    let api = Api::of_sign_in(std::sync::Arc::new(client), desk.world.fake.clone()).unwrap();
+    assert_eq!(
+        account_keys::ask(&api, &phone.store, &id(1)).unwrap(),
+        Keys::Held
+    );
+    let kept = phone.restarted().load().unwrap().unwrap();
+    assert_eq!(
+        kept.key().unwrap().as_bytes(),
+        desktop.key().unwrap().as_bytes()
+    );
+    assert_eq!(kept.trusted(), desktop.trusted());
+    assert_eq!(kept.epoch_keys().unwrap().latest().epoch(), 2);
 }
 
 #[test]

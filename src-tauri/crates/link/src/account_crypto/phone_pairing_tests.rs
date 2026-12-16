@@ -118,6 +118,9 @@ fn certificate_for(keys: &DeviceKeys, device: &Id) -> DeviceCertificate {
     certificate
 }
 
+/// The newest epoch the desktop answers at.
+const EPOCH: u32 = 3;
+
 fn exchange() -> Exchange {
     let mut rng = FixedRng::new(&stream(0x10, 5 + 32 + 32));
     let desktop = DesktopOffer::open_with(&mut rng, desktop_ids());
@@ -145,7 +148,14 @@ fn exchange() -> Exchange {
     let device = id(0xe1);
     let mut rng = FixedRng::new(&stream(0x40, 64 + 24));
     let (enc, sealed) = desktop
-        .answer_with(&mut rng, &revealed, &account_key(), &device, &profile())
+        .answer_with(
+            &mut rng,
+            &revealed,
+            &account_key(),
+            EPOCH,
+            &device,
+            &profile(),
+        )
         .unwrap();
     assert!(rng.is_empty());
     let answer = PhonePairingAnswer {
@@ -437,6 +447,7 @@ fn the_answer_is_sealed_under_both_secrets_bound_to_every_message() {
     let padded = unseal(&key, &aad, e.answer.sealed.as_slice()).unwrap();
     let plaintext = [
         vec![7u8; 16],
+        EPOCH.to_be_bytes().to_vec(),
         lp(b"octocat"),
         lp(b"https://avatars.example/u/1"),
     ]
@@ -451,6 +462,7 @@ fn the_answer_is_sealed_under_both_secrets_bound_to_every_message() {
 
     let answered = e.phone.open_answer(&e.reveal, &e.answer).unwrap();
     assert_eq!(answered.account_key.as_bytes(), &[7; 16]);
+    assert_eq!(answered.epoch, EPOCH);
     assert_eq!(
         answered.secrets.aspk(),
         account_key().derive(&account()).aspk()
@@ -479,7 +491,7 @@ const PINNED: [(&str, &str); 10] = [
     ("answer enc", "33d9e3df6202b42225333fb80993799d3f7cc0dc4a8ad1e2a499c9af3daf58ac"),
     (
         "answer seal",
-        "00070e151c232a31383f464d545b626970777e858c939aa15c427a8c2bc281b607526ed45d3617d86d89d37c5f6af54c2e9191a3fad74e4d907893c8d5b71818d4810709f5a56a8f12f61ae6e3a6658c77fefbbc2a7bcb7c7d2678514d6a7091121e864c",
+        "00070e151c232a31383f464d545b626970777e858c939aa15c427a8c2bc281b607526ed45d3617d86d89d37830098124229391cc99b62125e40cf8d39bec470a98cf5c09f1b7308b18e459f3f7a2278934aa54c9e3e1e88f4869e5d99cc4fb2c351914232c06e674",
     ),
 ];
 
@@ -679,7 +691,7 @@ fn a_replaced_answer_is_refused_by_the_phone() {
     let e = exchange();
     let (other_enc, other_sealed) = e
         .desktop
-        .answer(&e.revealed, &account_key(), &id(0xe1), &profile())
+        .answer(&e.revealed, &account_key(), EPOCH, &id(0xe1), &profile())
         .unwrap();
     // The other answer opens on its own.
     let other = PhonePairingAnswer {
@@ -733,7 +745,7 @@ fn an_answer_with_another_key_or_certificate_is_refused() {
     let other_key = AccountKey::from_bytes(&mut [8; 16]);
     let (enc, sealed) = e
         .desktop
-        .answer(&e.revealed, &other_key, &device, &profile())
+        .answer(&e.revealed, &other_key, EPOCH, &device, &profile())
         .unwrap();
     let answer = PhonePairingAnswer {
         enc,
@@ -747,7 +759,7 @@ fn an_answer_with_another_key_or_certificate_is_refused() {
     // A certificate for keys that are not the phone's.
     let (enc, sealed) = e
         .desktop
-        .answer(&e.revealed, &account_key(), &device, &profile())
+        .answer(&e.revealed, &account_key(), EPOCH, &device, &profile())
         .unwrap();
     let answer = PhonePairingAnswer {
         enc,

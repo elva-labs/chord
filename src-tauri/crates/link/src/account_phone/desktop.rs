@@ -397,7 +397,8 @@ impl DesktopPairing {
                 login: profile.login.unwrap_or_default(),
                 avatar: profile.picture.unwrap_or_default(),
             };
-            let (enc, sealed) = self.offer.answer(revealed, key, &phone, &handed)?;
+            let epoch = record.trusted().ok_or(Error::KeysNotHeld)?.epoch;
+            let (enc, sealed) = self.offer.answer(revealed, key, epoch, &phone, &handed)?;
             let answer = AnswerPhonePairing {
                 enc,
                 sealed,

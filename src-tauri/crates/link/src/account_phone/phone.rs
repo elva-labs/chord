@@ -14,6 +14,7 @@ use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::phone_pairing::{
     read_link, Answered, HandedProfile, LinkError, PhoneCode, PhoneJoiner, PhoneSelf, Reveal,
 };
+use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::{Id, PhonePairingSecret, PhonePairingState, Sha256};
 use crate::account_store::{AccountStore, PhoneFinish, Profile};
 
@@ -286,6 +287,7 @@ fn compare(reveal: &Reveal) -> Status {
 }
 
 /// Keeps what finishing takes, before it is called: the account key, the
+/// chain end of the ASPK it derives at the epoch the answer carried, the
 /// device id and keys, the profile, and the pairing with its poll secret
 /// and certificate.
 fn keep(
@@ -305,6 +307,10 @@ fn keep(
         record.set_key(AccountKey::from_bytes(
             &mut answered.account_key.as_bytes().to_owned(),
         ));
+        record.trust(ChainEnd {
+            epoch: answered.epoch,
+            aspk: answered.secrets.aspk(),
+        })?;
         record.set_device(device, joiner.device_keys().clone());
         record.set_profile(Profile {
             login: Some(answered.profile.login.clone()).filter(|login| !login.is_empty()),

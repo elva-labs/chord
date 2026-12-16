@@ -416,6 +416,37 @@ impl Account {
         Ok(())
     }
 
+    /// Trusts a chain end before any epoch keys are opened at it, as a
+    /// phone does from the answer that paired it, which also makes its
+    /// epoch the highest seen. Refused as [`Account::set_chain`] refuses,
+    /// and when epoch keys are kept at another epoch.
+    pub fn trust(&mut self, end: ChainEnd) -> Result<(), Error> {
+        if let Some(newest) = self.epoch_keys.as_ref().map(|keys| keys.latest().epoch()) {
+            if newest != end.epoch {
+                return Err(Error::Mismatch {
+                    trusted: end.epoch,
+                    keys: newest,
+                });
+            }
+        }
+        if end.epoch < self.highest_seen {
+            return Err(Error::Rollback {
+                epoch: end.epoch,
+                seen: self.highest_seen,
+            });
+        }
+        if self
+            .trusted
+            .as_ref()
+            .is_some_and(|held| held.epoch == end.epoch && held.aspk != end.aspk)
+        {
+            return Err(Error::OtherKey { epoch: end.epoch });
+        }
+        self.highest_seen = end.epoch;
+        self.trusted = Some(end);
+        Ok(())
+    }
+
     /// Adds to the devices this machine removed. None is ever forgotten.
     pub fn remember_removed(&mut self, devices: &RemovedDevices) {
         for device in devices.iter() {
