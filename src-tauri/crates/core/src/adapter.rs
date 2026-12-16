@@ -815,8 +815,8 @@ pub const CLAUDE_SUBAGENT_TOOLS: &[&str] = &[
 /// may then go by the same name. No other tool of the server is named, so
 /// the rest ask as the session's mode and the user's rules say, and a rule
 /// of the user's that asks or denies still wins. Plan mode refuses the
-/// tools whatever the rules say. The list is ended by the flag that follows it, by `--`
-/// before the prompt, or by the end of the arguments.
+/// tools whatever the rules say. The list is ended by the flag that
+/// follows it, by `--` before the prompt, or by the end of the arguments.
 pub fn claude_unasked(attached: bool) -> Vec<String> {
     if !attached {
         return Vec::new();
