@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Core, ManifestHarness, Setup } from "$lib/core";
 import { ability, addedIds, codeSpans, manifestRow, removeAsk, sentence } from "$lib/manifestRows";
+import { chordAccount } from "$lib/chordAccount.svelte";
 import {
   checkAgain,
   manifests,
@@ -356,6 +357,19 @@ describe("a harness file's row", () => {
       switchable: false,
       remove: null,
     });
+  });
+
+  it("names a machine called the same as this one the other", () => {
+    const here = chordAccount.overview.machineName;
+    chordAccount.overview.machineName = "MacBook Pro";
+    try {
+      expect(manifestRow({ ...WREN, from: "MacBook Pro" }, null)).toMatchObject({ origin: "From the other MacBook Pro" });
+      expect(manifestRow({ ...WREN, removedBy: "MacBook Pro" }, null)).toMatchObject({
+        origin: "Removed on the other MacBook Pro",
+      });
+    } finally {
+      chordAccount.overview.machineName = here;
+    }
   });
 
   it("says what it can do from whether it runs in Chord and is heard", () => {

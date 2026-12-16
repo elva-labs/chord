@@ -63,6 +63,7 @@
   import Icon from "$lib/components/conversation/Icon.svelte";
   import ElsewhereCard from "$lib/components/ElsewhereCard.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
+  import { apart } from "$lib/relay.svelte";
   import { closeElsewhereIfMoved, elsewhereName, openElsewhere } from "$lib/elsewhere.svelte";
   import MovedAwayView from "$lib/components/MovedAwayView.svelte";
   import SubagentThreadView from "$lib/components/SubagentThreadView.svelte";
@@ -289,7 +290,7 @@
 
 <!-- The machine another machine's session is on, beside its name. -->
 {#snippet awayTag()}
-  {#if away !== null && away.session.machine !== null}<MachineTag name={away.session.machine} testid="elsewhere-machine" />{/if}
+  {#if away !== null && away.session.machine !== null}<MachineTag name={apart(away.session.machine)} testid="elsewhere-machine" />{/if}
 {/snippet}
 
 <!-- The machine a session of this machine went on on, dashed. -->

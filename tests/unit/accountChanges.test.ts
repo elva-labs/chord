@@ -18,6 +18,7 @@ import {
   withContext,
   workflowLines,
 } from "$lib/accountChanges";
+import { chordAccount } from "$lib/chordAccount.svelte";
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
 
@@ -121,6 +122,20 @@ describe("the offer", () => {
 
   it("names what waits and where from, for the account's popover", () => {
     expect(waitingWords([prompt])).toBe("An agent's description, from Mac mini. It is not used here until you approve it.");
+  });
+
+  it("names a machine called the same as this one the other", () => {
+    const here = chordAccount.overview.machineName;
+    chordAccount.overview.machineName = "Mac mini";
+    try {
+      expect(offerWords([prompt]).what).toBe("A change from the other Mac mini waits for you");
+      expect(waitingWords([prompt])).toBe(
+        "An agent's description, from the other Mac mini. It is not used here until you approve it.",
+      );
+      expect(rowLine(prompt, NOW)).toBe("Its description changed on the other Mac mini, 20 minutes ago");
+    } finally {
+      chordAccount.overview.machineName = here;
+    }
   });
 });
 

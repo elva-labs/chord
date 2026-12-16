@@ -23,6 +23,7 @@
  * there newer than the one the warning was about. A session the account
  * stops listing for a while keeps its watch.
  */
+import { apart, apartAtStart } from "$lib/relay.svelte";
 import { untrack } from "svelte";
 import { formatBytes } from "$lib/accountStorage.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -301,7 +302,7 @@ function settle(
     case "moved":
       continuing.runs[token] = {
         phase: "ended",
-        title: `${outcome.machine ?? "Another machine"} took it first.`,
+        title: `${outcome.machine === null ? "Another machine" : apartAtStart(outcome.machine)} took it first.`,
         detail: `It continues there now. ${undoneWords(outcome.left, at)}`,
       };
       void readChecks(token);
@@ -528,7 +529,7 @@ export function watchEnded(watch: Watch, now: ElsewhereSession | undefined): boo
 
 /** What the user is told when a watch ends. */
 export function watchWords(watch: Watch, one: ElsewhereSession): { title: string; body: string } {
-  const machine = one.machine ?? "The other machine";
+  const machine = one.machine === null ? "The other machine" : apart(one.machine);
   const name = one.title?.trim() || "Untitled session";
   return watch.kind === "stops"
     ? { title: name, body: `Its turn on ${machine} stopped. It can be continued here.` }
@@ -579,7 +580,7 @@ function listed(parts: string[]): string {
     sends a session continued on `here`: where it moved from, what came
     with it and what was left out, and where paths in the project start. */
 export function toldLine(continued: Continued, here: string): string {
-  const from = continued.machine ?? "another machine";
+  const from = continued.machine === null ? "another machine" : apart(continued.machine);
   const came = ["the conversation"];
   const branch = continued.branch === null ? "a detached commit" : `branch ${continued.branch}`;
   if (continued.workNotCarried === null) {

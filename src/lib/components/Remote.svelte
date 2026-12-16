@@ -13,7 +13,7 @@
     remote,
   } from "$lib/remote.svelte";
   import { machines, updateCommands } from "$lib/machines.svelte";
-  import { platformWord, relay, standingWords, stateWords } from "$lib/relay.svelte";
+  import { apart, platformWord, relay, standingWords, stateWords } from "$lib/relay.svelte";
   import { chordAccount, openSetUp } from "$lib/chordAccount.svelte";
   import { openChordAccount } from "$lib/settings.svelte";
   import SheetClose from "$lib/components/SheetClose.svelte";
@@ -188,7 +188,7 @@
               >
                 <span class="dot" class:on={machine.state !== "asleep" && machine.state !== "offline" && machine.state !== "closed"}></span>
                 <span class="s-opt-name"
-                  ><span class="name">{machine.name ?? "Unnamed machine"}</span>{#if platform !== null}<span class="s-opt-sub"
+                  ><span class="name">{machine.name === null ? "Unnamed machine" : apart(machine.name)}</span>{#if platform !== null}<span class="s-opt-sub"
                       >{platform}</span
                     >{/if}</span
                 >
