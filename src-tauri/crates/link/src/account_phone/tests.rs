@@ -15,7 +15,7 @@ use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::envelope::open_label;
 use crate::account_crypto::keyring;
 use crate::account_crypto::phone_pairing::{PhoneJoiner, PhoneSelf};
-use crate::account_crypto::wire::{AccountKeys, ErrorBody, ErrorCode, Platform};
+use crate::account_crypto::wire::{AccountKeys, ErrorBody, ErrorCode, Id, Platform};
 use crate::account_signin::http::Method;
 use crate::account_store::keychain::MemoryKeychain;
 use crate::account_store::{AccountStore, Profile};
@@ -28,13 +28,13 @@ const ME: PhoneSelf<'static> = PhoneSelf {
 };
 
 /// The account on the fake API, with the desktop registered as device 2.
-struct Desk {
-    world: World,
-    server: Server,
+pub(crate) struct Desk {
+    pub(crate) world: World,
+    pub(crate) server: Server,
 }
 
 impl Desk {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let world = World::new();
         let server = Server::default();
         server.serve(&world.fake);
@@ -78,15 +78,15 @@ impl Desk {
 }
 
 /// A phone with no account: its own keychain and a client with no token.
-struct Phone {
-    home: Scratch,
-    chain: MemoryKeychain,
-    store: AccountStore,
-    api: Api,
+pub(crate) struct Phone {
+    pub(crate) home: Scratch,
+    pub(crate) chain: MemoryKeychain,
+    pub(crate) store: AccountStore,
+    pub(crate) api: Api,
 }
 
 impl Phone {
-    fn new(desk: &Desk) -> Self {
+    pub(crate) fn new(desk: &Desk) -> Self {
         let home = Scratch::new("account-phone");
         let chain = MemoryKeychain::default();
         let store = AccountStore::new(chain.clone(), home.path());
@@ -236,6 +236,19 @@ fn assert_phone_is_a_device(desk: &Desk, phone: &Phone, paired: &Paired) {
     assert_eq!(profile.login.as_deref(), Some("octocat"));
     assert_eq!(paired.login, "octocat");
     assert_eq!(paired.avatar, "https://avatars.example/u/1");
+}
+
+/// An account with a desktop and a phone paired by it, and the phone's
+/// client, whose clock is the server's.
+pub(crate) fn paired_phone() -> (Desk, Phone, crate::account_signin::Client, Id) {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let device = paired(phone.poll(&mut joining).unwrap()).device;
+    let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
+    (desk, phone, client, device)
 }
 
 #[test]
@@ -761,7 +774,11 @@ fn unsettled(desk: &Desk, phone: &Phone) -> Joining {
     joining
 }
 
-fn phone_client(desk: &Desk, phone: &Phone, clock: FakeClock) -> crate::account_signin::Client {
+pub(crate) fn phone_client(
+    desk: &Desk,
+    phone: &Phone,
+    clock: FakeClock,
+) -> crate::account_signin::Client {
     crate::account_signin::Client::phone(BASE, desk.world.fake.clone(), phone.store.clone(), clock)
         .unwrap()
 }
