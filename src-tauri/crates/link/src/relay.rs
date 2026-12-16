@@ -25,9 +25,9 @@ pub mod session;
 use std::io::{Read, Write};
 use std::sync::Arc;
 
-/// A stream that carries one opening in place of a process: the lines the
-/// far end sends, where this end's lines go, what ends it, and what it says
-/// of why it ended, for an error.
+/// A stream that carries one opening: the lines the far end sends, where
+/// this end's lines go, what ends it, and what it says of why it ended, for
+/// an error.
 pub struct Carried {
     pub reader: Box<dyn Read + Send>,
     pub writer: Box<dyn Write + Send>,
