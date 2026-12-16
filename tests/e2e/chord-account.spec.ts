@@ -295,6 +295,27 @@ test.describe("the Chord account page", () => {
     await expect(row).toHaveCount(0);
     await expect(page.getByTestId("machines-count")).toHaveText("2 machines");
     await expect.poll(() => accountCalls(page)).toEqual([["machineRemove", "air"]]);
+    await expect(page.getByTestId("machine-removed-unsigned")).toHaveCount(0);
+  });
+
+  test("says when a machine's removal went unsigned, and offers a new account key", async ({ page }) => {
+    await setOverview(page, signedIn());
+    await page.evaluate(() =>
+      (window as unknown as { __setRemovalSigned: (signed: boolean) => void }).__setRemovalSigned(false),
+    );
+    await openPage(page);
+    const row = page.locator('[data-testid="machine-row"][data-machine="air"]');
+    await row.getByTestId("machine-remove").click();
+    await page.getByTestId("machine-remove-confirm").click();
+    await expect(row).toHaveCount(0);
+    const line = page.getByTestId("machine-removed-unsigned");
+    await expect(line).toContainText("MacBook Air was removed without a signed statement");
+    const last = await box(page.getByTestId("machine-row").last());
+    const said = await box(line);
+    expect(Math.abs(said.y - (last.y + last.height))).toBeLessThanOrEqual(1.5);
+    await page.getByTestId("machine-removed-new-key").click();
+    await expect(line).toHaveCount(0);
+    await expect(page.getByTestId("new-key-ask")).toBeInViewport();
   });
 
   test("reads a part a newer Chord saved only, and says when the style sheet stays here", async ({ page }) => {

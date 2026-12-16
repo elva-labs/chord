@@ -1159,8 +1159,9 @@ fn a_machine_removed_here_is_removed_with_a_signed_removal() {
     let world = World::new(true);
     world.register(2);
     world.register(3);
-    let listed = world.here.remove_machine(&id(3).to_string()).unwrap();
-    assert_eq!(listed.len(), 1);
+    let answer = world.here.remove_machine(&id(3).to_string()).unwrap();
+    assert!(answer.signed);
+    assert_eq!(answer.machines.len(), 1);
     let aspk = world.store.load().unwrap().unwrap();
     let aspk = aspk.trusted().unwrap().aspk.clone();
     let mut log = crate::account_crypto::removals::RemovalLog::default();

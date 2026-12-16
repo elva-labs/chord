@@ -14,6 +14,7 @@
     phonesToRemoveWith,
     dismissMet,
     installOffered,
+    newKeyAfterRemoval,
     newerParts,
     openJoining,
     openSetUp,
@@ -48,7 +49,7 @@
     leaving,
     signOutEverywhere,
   } from "$lib/accountLeaving.svelte";
-  import { KIND_NAMES, pluginName } from "$lib/accountChanges";
+  import { KIND_NAMES, listWords, pluginName } from "$lib/accountChanges";
   import { relay } from "$lib/relay.svelte";
   import { hosting } from "$lib/hosting.svelte";
   import { openRemoteMachines } from "$lib/settings.svelte";
@@ -129,6 +130,7 @@
   onDestroy(() => {
     chordAccount.signOutAsked = false;
     chordAccount.keyNotKept = false;
+    chordAccount.removedUnsigned = [];
     cancelEverywhere();
     deletedRead();
   });
@@ -702,6 +704,20 @@
             </div>
           {/if}
         {/each}
+        {#if chordAccount.removedUnsigned.length > 0}
+          {@const several = chordAccount.removedUnsigned.length > 1}
+          <div class="s-inset" role="status" data-testid="machine-removed-unsigned">
+            <p>
+              <b>{listWords(chordAccount.removedUnsigned.map(machineName))}</b>
+              {several ? "were" : "was"} removed without a signed statement: your other machines learn of
+              {several ? "them" : "it"} from the account only.
+              <button class="inline-link" onclick={newKeyAfterRemoval} data-testid="machine-removed-new-key"
+                >Make a new account key</button
+              >
+              to keep {several ? "them" : "it"} out.
+            </p>
+          </div>
+        {/if}
         {#if chordAccount.machines === null}
           <div class="s-empty" data-testid="machines-reading">Reading the machines</div>
         {/if}

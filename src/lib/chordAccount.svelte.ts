@@ -88,6 +88,9 @@ export const chordAccount = $state({
   overview: signedOut(),
   /** The account's machines, once read; null before the first read. */
   machines: null as AccountMachine[] | null,
+  /** The machines and phones removed without a signed statement, until
+      that is put away. */
+  removedUnsigned: [] as AccountMachine[],
   /** Why the machines could not be read or one could not be removed. */
   machinesError: null as string | null,
   /** Why the last sign-in, sign-out, switch or dismissal did not go
@@ -488,6 +491,7 @@ export function adoptOverview(overview: AccountOverview): boolean {
   }
   if (!overview.signedIn) {
     chordAccount.machines = null;
+    chordAccount.removedUnsigned = [];
     chordAccount.pairingLooked = false;
     chordAccount.signOutAsked = false;
     chordAccount.joinAfterSignIn = false;
@@ -595,10 +599,19 @@ export async function loadMachines() {
 }
 
 /** Removes a machine or a phone from the account, and after it each of
-    `phones`. One that fails stops there, with those before it removed. */
+    `phones`. One that fails stops there, with those before it removed.
+    Each whose removal goes unsigned is named as it is removed, whatever
+    comes of the ones after it. */
 export async function removeMachine(id: string, phones: string[] = []) {
+  const listed = chordAccount.machines ?? [];
   try {
-    for (const each of [id, ...phones]) chordAccount.machines = await core().accountMachineRemove(each);
+    for (const each of [id, ...phones]) {
+      const answer = await core().accountMachineRemove(each);
+      chordAccount.machines = answer.machines;
+      const others = chordAccount.removedUnsigned.filter((one) => one.id !== each);
+      const unsigned = answer.signed ? [] : listed.filter((one) => one.id === each);
+      chordAccount.removedUnsigned = [...others, ...unsigned];
+    }
     chordAccount.machinesError = null;
   } catch (error) {
     chordAccount.machinesError = message(error);
@@ -2100,6 +2113,13 @@ export function phoneSaid(phone: AccountPhone): PhoneSaid | null {
   }
 }
 
+/** Opens the ask before making a new key after something was removed
+    without a signed statement, and puts the line on that away. */
+export function newKeyAfterRemoval() {
+  chordAccount.removedUnsigned = [];
+  askNewKey();
+}
+
 /** Opens the ask before making a new key, in its row. */
 export function askNewKey() {
   chordAccount.newKey = { stage: "ask", machines: [], takeOut: [], changed: false, busy: false, error: null };
@@ -2178,6 +2198,7 @@ export function openGitHubSecurity() {
 export function reset() {
   chordAccount.overview = signedOut();
   chordAccount.machines = null;
+  chordAccount.removedUnsigned = [];
   chordAccount.machinesError = null;
   chordAccount.error = null;
   chordAccount.rowError = null;

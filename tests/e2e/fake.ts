@@ -1242,7 +1242,8 @@ export async function installFakeCore(
       // The Chord account's overview and the window's handler for it. A
       // test sets an overview, or fields of one over the signed-out
       // default, with `__setAccountOverview`, the account's machines with
-      // `__setAccountMachines`, and what the next sign-out answers with
+      // `__setAccountMachines`, whether a removal of one is signed with
+      // `__setRemovalSigned`, and what the next sign-out answers with
       // `__setAccountSignOut`. How setting up and the account key answer
       // is set with `__setAccountKey`: the key, whether the system's check
       // passes, whether saving does, what typing a key answers, the code a
@@ -1321,6 +1322,8 @@ export async function installFakeCore(
       type HeldAccount = {
         overview: Record<string, unknown>;
         machines: { id: string; current?: boolean }[];
+        /** Whether a machine's removal is signed. */
+        removalSigned: boolean;
         signOut: Record<string, unknown>;
         seq: number;
         /** The changes answered, by digest, so an answer can be taken back. */
@@ -1333,6 +1336,7 @@ export async function installFakeCore(
       const heldAccount: HeldAccount = {
         overview: { ...signedOut(), seq: 0 },
         machines: [],
+        removalSigned: true,
         signOut: { outcome: "signedOut", removed: true, revoked: true },
         seq: 0,
         answered: new Map(),
@@ -1394,6 +1398,8 @@ export async function installFakeCore(
       (window as unknown as Record<string, unknown>).__setAccountMachines = (
         machines: { id: string }[],
       ) => (heldAccount.machines = machines);
+      (window as unknown as Record<string, unknown>).__setRemovalSigned = (signed: boolean) =>
+        (heldAccount.removalSigned = signed);
       (window as unknown as Record<string, unknown>).__setAccountKey = (fields: Partial<AccountKey>) =>
         (heldAccount.key = { ...heldAccount.key, ...fields });
       // Adding a phone: `__phone` changes what is shown of it, as the core
@@ -4028,7 +4034,7 @@ export async function installFakeCore(
           if (heldAccount.machines.some((machine) => machine.id === id && machine.current === true))
             throw new Error("this machine cannot be removed from here");
           heldAccount.machines = heldAccount.machines.filter((machine) => machine.id !== id);
-          return heldAccount.machines;
+          return { machines: heldAccount.machines, signed: heldAccount.removalSigned };
         },
         accountSwitch: async (part: "look" | "agentsAndPreferences" | "sessions", on: boolean) => {
           accountCalls.push(["switch", part, on]);

@@ -24,6 +24,7 @@ function told(overview: AccountOverview): AccountOverview {
 const fake = {
   calls: [] as unknown[][],
   machines: [] as AccountMachine[],
+  removalSigned: true,
   storage: {
     usedBytes: 312 * 1024 * 1024,
     limitBytes: 1024 * 1024 * 1024,
@@ -75,7 +76,7 @@ vi.mock("$lib/core", async (original) => ({
     accountMachineRemove: async (id: string) => {
       fake.calls.push(["remove", id]);
       fake.machines = fake.machines.filter((machine) => machine.id !== id);
-      return fake.machines;
+      return { machines: fake.machines, signed: fake.removalSigned };
     },
     accountPhoneStart: async () => {
       fake.calls.push(["phoneStart"]);
@@ -195,6 +196,7 @@ beforeEach(() => {
   fake.calls = [];
   fake.phoneStartFails = false;
   fake.machines = MACHINES.map((machine) => ({ ...machine }));
+  fake.removalSigned = true;
   fake.storage = {
     usedBytes: 312 * 1024 * 1024,
     limitBytes: 1024 * 1024 * 1024,
@@ -596,6 +598,21 @@ describe("phones", () => {
       ["remove", "mini"],
       ["remove", "pixel"],
     ]);
+    expect(screen.queryByTestId("machine-removed-unsigned")).toBeNull();
+  });
+
+  it("are named with their machine when neither removal was signed", async () => {
+    fake.machines = [...fake.machines, PIXEL];
+    fake.removalSigned = false;
+    adoptOverview(signedIn());
+    render(ChordAccountTab);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(4));
+    await fireEvent.click(within(screen.getAllByTestId("machine-row")[1]).getByTestId("machine-remove"));
+    await fireEvent.click(within(screen.getByTestId("machine-remove-phones")).getByRole("checkbox"));
+    await fireEvent.click(screen.getByTestId("machine-remove-confirm"));
+    const line = await screen.findByTestId("machine-removed-unsigned");
+    await waitFor(() => expect(line).toHaveTextContent("Mac mini and Pixel 9 were removed without a signed statement"));
+    expect(line).toHaveTextContent("learn of them from the account only. Make a new account key to keep them out.");
   });
 
   it("are added with a code shown here, then Add beside the digits", async () => {
