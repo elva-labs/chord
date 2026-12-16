@@ -386,11 +386,23 @@ pub async fn about_open(app: AppHandle) {
 /// under another run is from before the app last started.
 static RUN: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
+/// The app ends in order: this run is kept as one that did, for the next
+/// start to tell it from one that stopped unexpectedly.
+pub fn run_ends(core: &Core) {
+    let Some(home) = core.home() else { return };
+    if let Err(error) = chord_core::last_end::ended(home, &RUN) {
+        eprintln!("the end of the app: {error}");
+    }
+}
+
 /// The app's version, the commit it was built from, the system with its
 /// version, and the processor, which About shows and copies for an issue,
-/// with this run of the app.
+/// with this run of the app and the one that last ended in order.
 #[tauri::command]
 pub fn about_info(app: AppHandle) -> serde_json::Value {
+    let ended = app
+        .try_state::<Arc<Core>>()
+        .and_then(|core| chord_core::last_end::last(core.home()?));
     let os = match std::env::consts::OS {
         "macos" => "macOS",
         "windows" => "Windows",
@@ -408,6 +420,7 @@ pub fn about_info(app: AppHandle) -> serde_json::Value {
         "osVersion": chord_core::setup::system_version(),
         "arch": arch,
         "run": RUN.as_str(),
+        "endedRun": ended,
     })
 }
 
