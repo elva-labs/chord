@@ -97,7 +97,8 @@ fn a_feed_read_past_a_project_with_no_kinds_noted_lists_it_on_catching_up() {
         state.kinds_read,
         Some(KindsRead {
             kinds: every_kind(),
-            feed: state.feed
+            feed: state.feed,
+            any_project_id: true,
         })
     );
 }
@@ -120,6 +121,7 @@ fn a_kind_missing_from_the_kinds_read_is_listed_on_catching_up() {
         Some(KindsRead {
             kinds: older.iter().map(|kind| kind.to_string()).collect(),
             feed,
+            any_project_id: false,
         })
     });
     let before = listings(&world);
@@ -153,7 +155,8 @@ fn nothing_is_listed_again_when_every_kind_was_read() {
         state.kinds_read,
         Some(KindsRead {
             kinds: every_kind(),
-            feed: state.feed
+            feed: state.feed,
+            any_project_id: true,
         }),
         "reading the feed keeps what was read up to it"
     );
@@ -235,6 +238,7 @@ fn a_build_that_does_not_know_the_kinds_read_writes_them_back_as_they_came() {
     state.kinds_read = Some(KindsRead {
         kinds: vec!["look".to_string(), "a-kind-from-later".to_string()],
         feed: state.feed,
+        any_project_id: false,
     });
     let moved = moved_by_an_older_build(&state, state.feed + 5);
     assert_eq!(moved.feed, state.feed + 5);
@@ -270,7 +274,8 @@ fn a_part_switched_off_is_not_listed_on_catching_up_and_is_on_switching_on() {
         state.kinds_read,
         Some(KindsRead {
             kinds: every_kind(),
-            feed: state.feed
+            feed: state.feed,
+            any_project_id: true,
         }),
         "a part switched off is listed on switching on"
     );
@@ -324,4 +329,31 @@ fn a_listing_that_fails_keeps_the_kinds_passed_over_for_their_schema() {
     a.engine.catch_up(T0 + 200).unwrap();
     assert_eq!(listed_since(&world, from), vec![Some("prefs".to_string())]);
     assert_eq!(a.state().records["prefs"]["main"].passed_schema, 0);
+}
+
+#[test]
+fn projects_read_under_one_id_only_are_listed_on_catching_up() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let b = world.machine(3).started(T0 + 1);
+    passed_over(&world, &a, &b, |feed| {
+        Some(KindsRead {
+            kinds: every_kind(),
+            feed,
+            any_project_id: false,
+        })
+    });
+    let from = world.server.state().listed.len();
+
+    b.engine.catch_up(T0 + 7_000).unwrap();
+    assert_eq!(
+        listed_since(&world, from),
+        vec![Some("project".to_string())]
+    );
+    assert_eq!(b.engine.projects().unwrap().len(), 1);
+    assert!(b.state().kinds_read.unwrap().any_project_id);
+
+    let from = world.server.state().listed.len();
+    b.engine.catch_up(T0 + 8_000).unwrap();
+    assert!(listed_since(&world, from).is_empty());
 }
