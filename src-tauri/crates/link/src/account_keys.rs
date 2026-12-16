@@ -195,12 +195,18 @@ impl From<crypto::Error> for Error {
 
 /// The platform this build runs on.
 pub fn this_platform() -> Platform {
-    if cfg!(target_os = "macos") {
-        Platform::Macos
-    } else if cfg!(target_os = "windows") {
-        Platform::Windows
-    } else {
-        Platform::Linux
+    platform_of(std::env::consts::OS)
+}
+
+/// The platform of an operating system as Rust names it. Anything that is
+/// not one of the others is Linux, which is what the daemon runs on besides.
+pub(crate) fn platform_of(os: &str) -> Platform {
+    match os {
+        "macos" => Platform::Macos,
+        "windows" => Platform::Windows,
+        "android" => Platform::Android,
+        "ios" => Platform::Ios,
+        _ => Platform::Linux,
     }
 }
 

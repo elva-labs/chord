@@ -82,12 +82,41 @@ pub struct DeviceCode {
 
 /// The platform this build runs on, as the issuer names it.
 pub fn platform_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "macos"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "linux"
+    name_of(std::env::consts::OS)
+}
+
+/// The issuer's name for an operating system as Rust names it. Anything
+/// that is not one of the others is Linux.
+fn name_of(os: &str) -> &'static str {
+    match os {
+        "macos" => "macos",
+        "windows" => "windows",
+        "android" => "android",
+        "ios" => "ios",
+        _ => "linux",
+    }
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::name_of;
+    use crate::account_crypto::wire::Platform;
+
+    #[test]
+    fn android_and_ios_are_their_own_platforms() {
+        for (os, name, platform) in [
+            ("macos", "macos", Platform::Macos),
+            ("windows", "windows", Platform::Windows),
+            ("linux", "linux", Platform::Linux),
+            ("freebsd", "linux", Platform::Linux),
+            ("android", "android", Platform::Android),
+            ("ios", "ios", Platform::Ios),
+        ] {
+            assert_eq!(name_of(os), name, "{os}");
+            assert_eq!(crate::account_keys::platform_of(os), platform, "{os}");
+            let wire: Platform = serde_json::from_value(name.into()).unwrap();
+            assert_eq!(wire, platform, "{os}");
+        }
     }
 }
 

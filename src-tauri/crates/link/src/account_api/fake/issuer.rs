@@ -17,7 +17,7 @@ use super::{Scripted, Sent, BASE};
 use crate::account_crypto::wire::Id;
 use crate::account_signin::device::GRANT_TYPE;
 use crate::account_signin::http::Method;
-use crate::account_signin::{CLIENT_ID, REMOTE_CLIENT_ID};
+use crate::account_signin::{CLIENT_ID, PHONE_CLIENT_ID, REMOTE_CLIENT_ID, TICKET_GRANT};
 
 /// Who signs in at the fake issuer, as a test sets it.
 #[derive(Default)]
@@ -67,7 +67,7 @@ pub enum DevicePoll {
     Approved,
 }
 
-fn jwt(claims: &serde_json::Value) -> String {
+pub(super) fn jwt(claims: &serde_json::Value) -> String {
     format!(
         "e30.{}.sig",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap())
@@ -88,15 +88,20 @@ fn form(sent: &Sent) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn ok(body: serde_json::Value) -> Scripted {
+pub(super) fn ok(body: serde_json::Value) -> Scripted {
     Ok((200, serde_json::to_vec(&body).unwrap()))
 }
 
-fn invalid_grant() -> Scripted {
+pub(super) fn invalid_grant() -> Scripted {
     Ok((
         400,
         serde_json::to_vec(&json!({ "error": "invalid_grant" })).unwrap(),
     ))
+}
+
+/// An OAuth refusal with `error`.
+pub(super) fn refused(error: &str) -> Scripted {
+    Ok((400, serde_json::to_vec(&json!({ "error": error })).unwrap()))
 }
 
 impl State {
@@ -131,6 +136,13 @@ impl State {
     fn token(&mut self, form: &BTreeMap<String, String>) -> Scripted {
         let now = crate::account_signin::now();
         let account = self.issuer.account.unwrap_or(Id::from([1; 16]));
+        // The phone's client has the ticket grant and no other, and no other
+        // client has the ticket grant.
+        if form.get("client_id").map(String::as_str) == Some(PHONE_CLIENT_ID)
+            || form.get("grant_type").map(String::as_str) == Some(TICKET_GRANT)
+        {
+            return self.ticket_grant(form);
+        }
         match form.get("grant_type").map(String::as_str) {
             Some("refresh_token") => {
                 if self.deleted || self.signed_out || self.issuer.refuse_refresh {

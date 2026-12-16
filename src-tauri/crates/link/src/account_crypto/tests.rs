@@ -1192,6 +1192,7 @@ fn listed(device: &Id, certificate: DeviceCertificate) -> Device {
         registered: 1,
         last_seen: 2,
         current: false,
+        added_by: None,
     }
 }
 

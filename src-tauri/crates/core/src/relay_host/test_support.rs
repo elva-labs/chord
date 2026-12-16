@@ -68,6 +68,7 @@ pub(crate) fn listed(machines: &[&Machine]) -> DeviceList {
                 registered: UNIX,
                 last_seen: UNIX,
                 current: false,
+                added_by: None,
             })
             .collect(),
         version: 1,

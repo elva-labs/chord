@@ -90,6 +90,9 @@ mod tag {
     /// The epoch (u32) records are still to be written again under after
     /// a new key made here. Absent for none.
     pub const REWRITE: u8 = 20;
+    /// The last time (u64) the device signed a device ticket request with.
+    /// Absent for none.
+    pub const TICKET_TIME: u8 = 21;
 }
 
 /// An account signing public key: the Ed25519 key and then the ML-DSA-65
@@ -391,6 +394,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
     if !account.approvals.is_empty() {
         fields.push((tag::APPROVALS, Zeroizing::new(account.approvals.to_bytes())));
     }
+    if let Some(time) = account.ticket_time {
+        fields.push((tag::TICKET_TIME, secret(&time.to_be_bytes())));
+    }
     if !account.retired.is_empty() {
         fields.push((tag::RETIRED, encode_retired(&account.retired)));
     }
@@ -576,6 +582,7 @@ pub(super) fn decode_account_with(
                 });
             }
             tag::REWRITE => account.rewrite = Some(u32::from_be_bytes(array(value)?)),
+            tag::TICKET_TIME => account.ticket_time = Some(u64::from_be_bytes(array(value)?)),
             tag::SUPERSEDED => {
                 let (ids, rest) = value.as_chunks::<16>();
                 if !rest.is_empty() {

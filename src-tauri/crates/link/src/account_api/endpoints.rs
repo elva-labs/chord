@@ -3,10 +3,10 @@
 use super::{check_kind, check_record_id, record_path, ApiClient, Call, Error};
 use crate::account_crypto::wire::{
     Account, AccountKeys, AccountSettings, AnswerPairing, Asset, AssetList, BeginAsset,
-    BeginSegment, Changes, CommitResult, CreateKeys, Device, DeviceList, Download, EvictResult,
-    EvictTranscripts, FinishPairing, HistoryList, Id, Pairing, PairingList, PutRecord, Record,
-    RecordPage, RegisterDevice, RelayConfig, RemovalPage, RotateKeys, SealedAccountKey,
-    StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
+    BeginSegment, Changes, CommitResult, CreateKeys, Device, DeviceList, DeviceTicket, Download,
+    EvictResult, EvictTranscripts, FinishPairing, HistoryList, Id, Pairing, PairingList, PutRecord,
+    Record, RecordPage, RegisterDevice, RelayConfig, RemovalPage, RequestDeviceTicket, RotateKeys,
+    SealedAccountKey, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -328,5 +328,18 @@ impl ApiClient<'_> {
     /// `DELETE /v1/assets/<id>`.
     pub fn delete_asset(&self, asset: &Id) -> Result<(), Error> {
         self.call_empty(Call::change(Method::Delete, format!("assets/{asset}")))
+    }
+}
+
+/// The device tickets.
+impl ApiClient<'_> {
+    /// `POST /v1/device-tickets`, which carries no token. It is made once:
+    /// the API takes each time from a device once.
+    pub fn device_ticket(&self, request: &RequestDeviceTicket) -> Result<DeviceTicket, Error> {
+        self.call(
+            Call::change(Method::Post, "device-tickets".into())
+                .anonymous()
+                .json(request)?,
+        )
     }
 }
