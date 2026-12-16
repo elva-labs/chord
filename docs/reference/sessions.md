@@ -246,15 +246,20 @@ because the session does not start, the agent is not signed in or it does
 not take the message, the row says Stopped for the update with the reason,
 and so does the thread.
 
-Chord takes a restart as an update when it was quit or closed in order and
-came back on a newer version, however long it was closed between. A turn
-cut by a crash or a kill waits for the user, and so does one cut by a quit
-when the same or an older version starts. An installer that ends Chord
-itself counts as a kill.
+Chord takes its end as one for an update when a newer version of it is
+already in place on the disk as it is quit or closed, as `brew upgrade` or
+a Linux package leaves one under the running app, and a newer version is
+what starts next. A turn cut by any other end waits for the user: a quit
+with the update installed only afterwards, a crash, or a kill. So does one
+cut by the installer on Windows, which ends Chord before it puts the new
+version in place, and one cut by going over to a newer AppImage, which
+Chord does not see while it runs.
 
 On another machine, a restart asked for with Restart or an update with
 Update there has the turns it cut go on in the same way, with the window
-open on the machine until it is back.
+open on the machine until it is back. Update there does so only for
+projects opened through the relay; see
+[remote](../remote.md#updating-it).
 
 A row that came back from an earlier start and was never started since stays as
 it was, starting when it is selected. Sessions on another machine run on

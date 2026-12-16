@@ -423,9 +423,11 @@ service starts the build on the disk and the desktop connects to it again.
 
 The conversations that ran there stay on record through a restart, to be
 resumed on the new daemon; the shells there close. A turn the restart cut
-goes on by itself once the machine is back, after Update there as well, where
-the desktop stayed open meanwhile; see
-[after a restart](reference/sessions.md#after-a-restart).
+goes on by itself once the machine is back, where the desktop stayed open
+meanwhile; see [after a restart](reference/sessions.md#after-a-restart).
+After Update there that holds for the projects opened through the relay. In
+a project of the same machine opened over SSH, the desktop sees only that
+the connection was lost, and a turn the update cut waits for the user.
 
 ## Versions
 
