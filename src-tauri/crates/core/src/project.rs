@@ -214,8 +214,17 @@ pub fn describe(path: &Path) -> Result<ProjectInfo, String> {
 /// another name, together with the folder's POSIX subpath when `path` is inside
 /// the repository.
 pub fn identify(path: &Path) -> Result<ProjectIdentity, IdentityWhy> {
+    identify_through(path, str::to_string)
+}
+
+/// [`identify`], with the remote's URL passed through `rewrite` before it is
+/// normalised.
+pub fn identify_through(
+    path: &Path,
+    rewrite: impl FnOnce(&str) -> String,
+) -> Result<ProjectIdentity, IdentityWhy> {
     let repo = Repository::discover(path).map_err(|_| IdentityWhy::NoRemote)?;
-    let url = chosen_remote_url(&repo)?;
+    let url = rewrite(&chosen_remote_url(&repo)?);
     let refused = std::cell::Cell::new(false);
     let remote = normalise_remote(&url, &refused).ok_or(if refused.get() {
         IdentityWhy::UnsupportedRemotePath
@@ -297,7 +306,11 @@ const FORGE_ENDPOINTS: &[ForgeEndpoint] = &[
     },
 ];
 
-fn canonical_forge_host(host: &str, port: Option<u16>, is_ssh: bool) -> Option<&'static str> {
+pub(crate) fn canonical_forge_host(
+    host: &str,
+    port: Option<u16>,
+    is_ssh: bool,
+) -> Option<&'static str> {
     FORGE_ENDPOINTS
         .iter()
         .find(|entry| entry.host == host && entry.port == port && (!entry.ssh_only || is_ssh))

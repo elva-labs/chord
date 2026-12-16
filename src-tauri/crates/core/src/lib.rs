@@ -168,6 +168,7 @@ pub mod shell;
 pub(crate) mod short_lived;
 pub mod show;
 pub mod sign_in;
+pub mod ssh_alias;
 pub mod ssh_leftovers;
 mod stores;
 mod stream_bytes;
