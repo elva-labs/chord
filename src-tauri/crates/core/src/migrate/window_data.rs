@@ -8,14 +8,21 @@
 //!
 //! The earlier folder is read and never changed, so an older build finds
 //! its storage as it left it. The copy is made beside the new folder and
-//! takes its name only once it is whole. It holds a marker, [`DONE`], and a
+//! takes its name only once it is whole. The web view's own processes may
+//! outlive the earlier app for a moment, holding its files or still writing
+//! them, so a copy that could not read a file, or whose files changed while
+//! it was made, is thrown away and made again for up to [`PATIENCE`]. The
+//! copy holds a marker, [`DONE`], and a
 //! folder with the marker is never copied over again: what an older build
 //! writes later stays with the older build. A folder that is there without
 //! the marker was made by a build that does not move anything, a
 //! development one, and is set aside beside the new one, not removed.
 
+use std::collections::BTreeMap;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The desktop app's earlier identifier.
 pub const EARLIER_IDENTIFIER: &str = "com.elva-labs.agent-workbench";
@@ -46,6 +53,10 @@ const LEFT_BEHIND: [&str; 12] = [
     "lockfile",
 ];
 
+/// How long a copy is tried again for, and how long after one the next is.
+const PATIENCE: Duration = Duration::from_secs(5);
+const BETWEEN: Duration = Duration::from_millis(200);
+
 /// Whether the window's folder at `new` has yet to take over the earlier
 /// identifier's.
 pub fn needed(new: &Path) -> bool {
@@ -57,6 +68,18 @@ pub fn needed(new: &Path) -> bool {
 /// lock. After an error `old` is as it was, nothing half copied is at
 /// `new`, and the next run starts over.
 pub fn run(home: &Path, old: &Path, new: &Path) -> Result<bool, String> {
+    run_for(PATIENCE, home, old, new, &mut || {})
+}
+
+/// [`run`], trying for `patience`. `copied` is called after each copy,
+/// before it is looked at for changes made meanwhile.
+fn run_for(
+    patience: Duration,
+    home: &Path,
+    old: &Path,
+    new: &Path,
+    copied: &mut dyn FnMut(),
+) -> Result<bool, String> {
     if !needed(new) {
         return Ok(false);
     }
@@ -66,18 +89,22 @@ pub fn run(home: &Path, old: &Path, new: &Path) -> Result<bool, String> {
     }
     match std::fs::metadata(old) {
         Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
             settle(new)?;
             return Ok(false);
         }
         Err(error) => return Err(format!("could not read {}: {error}", old.display())),
     }
     let partial = beside(new, "moving")?;
-    if std::fs::symlink_metadata(&partial).is_ok() {
-        std::fs::remove_dir_all(&partial)
-            .map_err(|e| format!("could not remove {}: {e}", partial.display()))?;
+    let started = Instant::now();
+    while let Err(failed) = copy_whole(old, &partial, copied) {
+        let _ = std::fs::remove_dir_all(&partial);
+        if failed.lasting || started.elapsed() >= patience {
+            return Err(failed.why);
+        }
+        std::thread::sleep(BETWEEN);
     }
-    if let Err(error) = copy_folder(old, &partial).and_then(|()| settle(&partial)) {
+    if let Err(error) = settle(&partial) {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(error);
     }
@@ -141,28 +168,107 @@ fn set_aside(new: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(aside))
 }
 
-/// Copies a folder and what is in it, each with the permissions it had. A
-/// link to a file is copied as the file. A link to a folder, which no web
-/// view makes, is passed over, as it may lead back to where it is.
-fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
-    let read = |e: std::io::Error| format!("could not read {}: {e}", from.display());
-    let permissions = std::fs::metadata(from).map_err(read)?.permissions();
-    std::fs::create_dir_all(to)
-        .and_then(|()| std::fs::set_permissions(to, permissions))
-        .map_err(|e| format!("could not create {}: {e}", to.display()))?;
-    for entry in std::fs::read_dir(from).map_err(read)? {
+/// Why a copy was not made.
+#[derive(Debug)]
+struct Failed {
+    why: String,
+    /// Trying again in a moment would fail the same way.
+    lasting: bool,
+}
+
+/// What was done to `path` when `error` came.
+fn failed(what: &str, path: &Path, error: &std::io::Error) -> Failed {
+    Failed {
+        why: format!("could not {what} {}: {error}", path.display()),
+        lasting: matches!(
+            error.kind(),
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::ReadOnlyFilesystem
+        ),
+    }
+}
+
+/// Each file of a folder that is copied, with its size and when it was last
+/// written, by which a write to any of them is told.
+type Written = BTreeMap<PathBuf, (u64, SystemTime)>;
+
+/// Copies `old` to `partial`, in place of what a copy cut off left there,
+/// and fails when a file came, went or was written while it did: the files
+/// of a database copied around a write do not belong together.
+fn copy_whole(old: &Path, partial: &Path, copied: &mut dyn FnMut()) -> Result<(), Failed> {
+    if std::fs::symlink_metadata(partial).is_ok() {
+        std::fs::remove_dir_all(partial).map_err(|e| failed("remove", partial, &e))?;
+    }
+    let mut before = Written::new();
+    written(old, &mut before)?;
+    copy_folder(old, partial)?;
+    copied();
+    let mut after = Written::new();
+    written(old, &mut after)?;
+    let changed = before
+        .iter()
+        .find(|(path, was)| after.get(*path) != Some(was))
+        .or_else(|| after.iter().find(|(path, _)| !before.contains_key(*path)));
+    match changed {
+        None => Ok(()),
+        Some((path, _)) => Err(Failed {
+            why: format!("{} was still being written", path.display()),
+            lasting: false,
+        }),
+    }
+}
+
+/// Adds the files of `folder` that a copy of it takes.
+fn written(folder: &Path, files: &mut Written) -> Result<(), Failed> {
+    for (path, is_dir) in entries(folder)? {
+        if is_dir {
+            written(&path, files)?;
+            continue;
+        }
+        let about = std::fs::metadata(&path).map_err(|e| failed("read", &path, &e))?;
+        let when = about.modified().map_err(|e| failed("read", &path, &e))?;
+        files.insert(path, (about.len(), when));
+    }
+    Ok(())
+}
+
+/// The folders and files in `folder` that are copied, and whether each is a
+/// folder. A link to a file is taken as the file. A link to a folder, which
+/// no web view makes, is passed over, as it may lead back to where it is.
+fn entries(folder: &Path) -> Result<Vec<(PathBuf, bool)>, Failed> {
+    let read = |e: std::io::Error| failed("read", folder, &e);
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).map_err(read)? {
         let entry = entry.map_err(read)?;
         let name = entry.file_name();
         if LEFT_BEHIND.iter().any(|left| name == *left) {
             continue;
         }
-        let (source, target) = (entry.path(), to.join(&name));
-        let kind = entry.file_type().map_err(read)?;
-        if kind.is_dir() {
+        let path = entry.path();
+        let is_dir = entry.file_type().map_err(read)?.is_dir();
+        if is_dir || path.is_file() {
+            found.push((path, is_dir));
+        }
+    }
+    Ok(found)
+}
+
+/// Copies a folder and what is in it, each with the permissions it had.
+fn copy_folder(from: &Path, to: &Path) -> Result<(), Failed> {
+    let permissions = std::fs::metadata(from)
+        .map_err(|e| failed("read", from, &e))?
+        .permissions();
+    std::fs::create_dir_all(to)
+        .and_then(|()| std::fs::set_permissions(to, permissions))
+        .map_err(|e| failed("create", to, &e))?;
+    for (source, is_dir) in entries(from)? {
+        let Some(name) = source.file_name() else {
+            continue;
+        };
+        let target = to.join(name);
+        if is_dir {
             copy_folder(&source, &target)?;
-        } else if source.is_file() {
-            std::fs::copy(&source, &target)
-                .map_err(|e| format!("could not copy {}: {e}", source.display()))?;
+        } else {
+            std::fs::copy(&source, &target).map_err(|e| failed("copy", &source, &e))?;
         }
     }
     Ok(())
@@ -213,6 +319,11 @@ mod tests {
     impl Place {
         fn run(&self) -> Result<bool, String> {
             run(&self.home, &self.old, &self.new)
+        }
+
+        /// A run that gives up after its first copy fails.
+        fn run_once(&self, copied: &mut dyn FnMut()) -> Result<bool, String> {
+            run_for(Duration::ZERO, &self.home, &self.old, &self.new, copied)
         }
 
         fn names(&self) -> Vec<String> {
@@ -289,7 +400,7 @@ mod tests {
         let place = empty("window-data-fails");
         std::fs::write(&place.old, "not a folder").unwrap();
         write(&place.new.join(STORAGE), "here already");
-        assert!(place.run().is_err());
+        assert!(place.run_once(&mut || {}).is_err());
         assert!(needed(&place.new));
         assert_eq!(read(&place.new.join(STORAGE)), "here already");
         assert_eq!(place.names(), [EARLIER_IDENTIFIER, "com.elvalabs.chord"]);
@@ -297,6 +408,58 @@ mod tests {
         write(&place.old.join(STORAGE), "projects");
         assert_eq!(place.run(), Ok(true));
         assert_eq!(read(&place.new.join(STORAGE)), "projects");
+    }
+
+    /// A process of the earlier app writes its storage as each copy is
+    /// made, and the copy taken is the first one nothing was written in.
+    #[test]
+    fn a_copy_written_into_meanwhile_is_made_again() {
+        let place = with_old("window-data-written");
+        let storage = place.old.join(STORAGE);
+        let wal = place.old.join(format!("{STORAGE}-wal"));
+        let mut copies = 0;
+        let ran = run_for(
+            Duration::from_secs(60 * 60),
+            &place.home,
+            &place.old,
+            &place.new,
+            &mut || {
+                copies += 1;
+                match copies {
+                    1 => write(&storage, "projects and more"),
+                    2 => write(&wal, "a log"),
+                    3 => std::fs::remove_file(&wal).unwrap(),
+                    _ => {}
+                }
+            },
+        );
+        assert_eq!((ran, copies), (Ok(true), 4));
+        assert_eq!(read(&place.new.join(STORAGE)), "projects and more");
+        assert!(!place.new.join(format!("{STORAGE}-wal")).exists());
+        assert_eq!(place.names(), [EARLIER_IDENTIFIER, "com.elvalabs.chord"]);
+    }
+
+    #[test]
+    fn a_copy_still_written_into_at_the_end_is_not_taken() {
+        let place = with_old("window-data-torn");
+        let storage = place.old.join(STORAGE);
+        let error = place
+            .run_once(&mut || write(&storage, "projects and more"))
+            .unwrap_err();
+        assert!(error.contains("was still being written"), "{error}");
+        assert!(needed(&place.new));
+        assert_eq!(place.names(), [EARLIER_IDENTIFIER]);
+        assert_eq!(place.run(), Ok(true));
+        assert_eq!(read(&place.new.join(STORAGE)), "projects and more");
+    }
+
+    /// Caches are not copied, so a write to one tears nothing.
+    #[test]
+    fn a_cache_written_meanwhile_does_not_matter() {
+        let place = with_old("window-data-cache");
+        let cache = place.old.join("WebsiteData/NetworkCache/blob");
+        let ran = place.run_once(&mut || write(&cache, "cached and more"));
+        assert_eq!(ran, Ok(true));
     }
 
     #[test]
