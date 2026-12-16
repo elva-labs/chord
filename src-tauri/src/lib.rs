@@ -15,6 +15,7 @@ mod browser;
 mod browser_keys;
 mod browser_page;
 mod chrome;
+mod earlier;
 mod ending;
 #[cfg(target_os = "macos")]
 mod frame_ipc;
@@ -4762,10 +4763,17 @@ fn tell_move_failed(app: &tauri::AppHandle, error: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context: tauri::Context = tauri::generate_context!();
+    if let Some(halt) = earlier::still_open() {
+        return earlier::say(halt, context);
+    }
     let registry =
         chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let moved = migrate(&registry);
     clear_ssh();
+    if let Some(halt) = earlier::bring_window_data(&context.config().identifier) {
+        return earlier::say(halt, context);
+    }
     let builder = tauri::Builder::default();
     // The single instance plugin has to be the first one registered. A
     // debug build goes without: it has the installed app's identifier, and
@@ -5153,7 +5161,7 @@ pub fn run() {
             browser_page::browser_type,
             browser_page::browser_screenshot
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(launch::on_event);
 }
