@@ -70,6 +70,29 @@ folder on a phone. Nothing in it initialises the platform when it loads; on
 Android the app gives the keychain and the trust store its context before the
 first call.
 
+The **phone app** is a Tauri app of its own, in the same Cargo workspace as
+the desktop so both build from one lock file. Its Rust builds on the link
+alone, which the same CI check holds it to, and every command it answers
+catches a panic at its edge and answers with an error that says nothing of
+it. Keys and tokens stay in its Rust; no command hands one to the page. What
+the phone's system provides, the keystore that wraps the device's keys,
+whether the phone is locked, the prompt for a fingerprint or face and the
+network it is on, is behind one interface that the tests fill with a
+stand-in. A release build talks to the production account service; a debug
+build installs beside it under an id and a name of its own and talks to the
+development stage it was built for, never to production.
+
+Its page is a Svelte app of its own on plain Vite that takes the desktop's
+style sheets, palettes, looks, fonts and components. A shared component
+reaches its core by the same name on both, and the phone answers that name
+with its own core, which states the desktop's types but holds only the calls
+a phone has, so a shared component that calls anything else fails the
+phone's type check. What only a phone does is a second, small interface
+beside it. The page is drawn edge to edge under the system's bars and pads
+itself by the insets Android reports, which the app's activity hands it
+along with the bars' appearance, since the WebView's safe-area insets are
+always zero.
+
 The git the core runs, for projects and for plugins, always works on the
 repository in the folder it is run in. It clears the variables that name a
 repository, a work tree, an index or an object directory before it starts, so
