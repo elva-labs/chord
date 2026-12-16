@@ -48,7 +48,7 @@ const OLD_REPOSITORY = /elva-labs\/agent-workbench(?!-plugins)/i;
 
 /** The migration and its tests, which name the old app on purpose: the
     check lists them, and the rewrite leaves them as they are. */
-const MIGRATION = /(^|\/)migrate(_tests)?\.rs$|(^|\/)migrate\/window_data\.rs$|(^|\/)migrate(\.test)?\.ts$|tests\/upgrade\.rs$|fixtures\/migrate\//;
+const MIGRATION = /(^|\/)migrate(_tests)?\.rs$|(^|\/)migrate\/window_data\.rs$|^src-tauri\/src\/earlier\.rs$|(^|\/)migrate(\.test)?\.ts$|tests\/upgrade\.rs$|fixtures\/migrate\//;
 
 /** Files that name the old app on purpose throughout. */
 const SKIP = new Set(["scripts/chord-words.mjs", "src-tauri/windows/hooks.nsh"]);
@@ -65,7 +65,7 @@ const OLD = { test: (/** @type {string} */ line) => OLD_NAME.test(line) || OLD_I
     one.
     @type {Array<[RegExp | { test: (line: string) => boolean }, string, RegExp?]>} */
 const KEPT = [
-  [/com\.elva-labs\.agent-workbench/, "the earlier bundle identifier, whose window storage the migration brings over and the uninstallers delete"],
+  [/com\.elva-labs\.agent-workbench/, "the earlier bundle identifier, whose window storage the migration brings over and the uninstallers delete", /(^|\/)migrate\/window_data\.rs$|^scripts\/cask\.sh$|^docs\/(reference\/settings|release)\.md$/],
   [/former = \[.*agent-workbench-plugins|`elva-labs\/agent-workbench-plugins`/, "the plugins repository's former address, which installs that stored it are moved off", /known-plugins\.toml$|release\.md$/],
   [/agent-workbench1/, "the embedded browser's data store, which holds its sign-ins"],
   [OLD, "the migration from the earlier names, the one place that knows them, and its tests", MIGRATION],
