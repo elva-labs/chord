@@ -4617,12 +4617,28 @@ impl Core {
                 waits: None,
             });
         }
-        let store = self
-            .session_store_get()
-            .map(|stored| stored.data)
-            .unwrap_or_default();
-        let found = self.stored_conversations(&store);
+        let key = (
+            self.sessions_held_store_stamp(),
+            runs.iter().map(|run| run.id.clone()).collect(),
+        );
+        let (store, found) = self.sessions_held.stored(key, || {
+            let store = self
+                .session_store_get()
+                .map(|stored| stored.data)
+                .unwrap_or_default();
+            let found = self.stored_conversations(&store);
+            (store, found)
+        });
         crate::sessions_held::headless(runs, &store, &found)
+    }
+
+    /// When this machine's session store was last written, where it is
+    /// kept.
+    pub fn sessions_held_store_stamp(&self) -> Option<std::time::SystemTime> {
+        let home = self.home.as_deref()?;
+        std::fs::metadata(crate::session_store::store_path(home))
+            .and_then(|meta| meta.modified())
+            .ok()
     }
 
     /// Each conversation the session store keeps for a project, as the
@@ -9721,13 +9737,14 @@ pub(crate) mod tests {
         assert_eq!(row.title.as_deref(), Some("Fix the relay"));
         assert_eq!(row.run.as_deref(), Some(started.id.as_str()));
         assert_eq!(row.mode.as_deref(), Some("plan"));
-        assert!(!row.terminal && !row.running);
+        assert!(!row.terminal);
+        assert_eq!(row.running, Some(false));
         assert_eq!(row.waits, None);
 
         crate::integrated::tests::says(&core.integrated, &started.id, "question q-1");
         let rows = core.sessions_held();
         assert_eq!(rows[0].waits, Some(crate::sessions_held::Waits::Question));
-        assert!(rows[0].running, "a session asking is mid-turn");
+        assert_eq!(rows[0].running, Some(true), "a session asking is mid-turn");
         core.sessions_held_read("t-held", None).unwrap();
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }

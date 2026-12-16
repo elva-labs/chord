@@ -95,7 +95,7 @@ impl From<&crate::sessions_held::HeldRow> for SessionRow {
             harness_account: row.harness_account.clone(),
             started: row.started,
             last_turn: row.last_turn,
-            running: row.running,
+            running: row.running.unwrap_or(false),
             cwd: row.cwd.clone(),
         }
     }

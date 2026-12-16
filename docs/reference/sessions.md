@@ -503,7 +503,7 @@ none, has been on screen; when the user writes to the session, typing a
 prompt into its terminal or sending a message in its conversation; and
 with Mark as read in the same menu, which reads it without opening it;
 and when the session is read on another device of the account that
-follows it, such as a phone or another desktop, unless it had a turn after
+follows it, such as another desktop, unless it had a turn after
 the last one that device saw, as [the sessions a machine
 holds](../remote.md#the-sessions-a-machine-holds) says. A
 message a session sends to a session it started does not end the user's

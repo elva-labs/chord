@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -59,8 +60,9 @@ pub struct HeldRow {
     /// In milliseconds.
     pub started: Option<u64>,
     pub last_turn: Option<u64>,
-    /// A turn runs.
-    pub running: bool,
+    /// A turn runs; null where that is not known, as for a terminal on a
+    /// machine with no window.
+    pub running: Option<bool>,
     /// The folder it works in, when it is not the project's.
     pub cwd: Option<String>,
     /// The id of its run, while one is up: the pty's, or the integrated
@@ -138,14 +140,10 @@ pub fn headless(
     let mut rows: Vec<HeldRow> = runs
         .into_iter()
         .filter_map(|run| {
-            let conversation = run.conversation.clone().or_else(|| {
-                let token = run.token.as_deref()?;
-                store
-                    .tokens
-                    .iter()
-                    .find(|(_, kept)| kept.token == token)
-                    .map(|(id, _)| id.clone())
-            });
+            let conversation = run
+                .conversation
+                .clone()
+                .or_else(|| newest_with_token(store, run.token.as_deref()?));
             let kept = conversation.as_ref().and_then(|id| store.tokens.get(id));
             let token = run.token.or_else(|| kept.map(|kept| kept.token.clone()))?;
             let project = run
@@ -164,7 +162,7 @@ pub fn headless(
                 harness_account: run.account,
                 started: run.started,
                 last_turn: None,
-                running: run.working,
+                running: (!run.terminal).then_some(run.working),
                 cwd: run.cwd,
                 run: Some(run.id),
                 model: run.model,
@@ -195,7 +193,7 @@ pub fn headless(
                 harness_account: None,
                 started: None,
                 last_turn: conversation.last_turn,
-                running: false,
+                running: Some(false),
                 cwd: conversation.cwd.clone(),
                 run: None,
                 model: None,
@@ -244,6 +242,50 @@ impl Changes {
     }
 }
 
+/// The newest conversation the store keeps under the session `token`: the
+/// one added last to its project's list, where a session went on in more
+/// than one.
+fn newest_with_token(store: &SessionData, token: &str) -> Option<String> {
+    store
+        .tokens
+        .iter()
+        .filter(|(_, kept)| kept.token == token)
+        .max_by_key(|(id, kept)| {
+            store
+                .mine
+                .get(&kept.project)
+                .and_then(|ids| ids.iter().position(|mine| mine == *id))
+        })
+        .map(|(id, _)| id.clone())
+}
+
+/// What a machine with no window looks at to tell whether what it holds
+/// may have changed: whether anything runs, and when its session store was
+/// last written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Recheck {
+    ran: bool,
+    stamp: Option<Option<SystemTime>>,
+}
+
+impl Recheck {
+    /// Whether to look again, as `runs` says whether anything runs now and
+    /// `stamp` when the store was last written: while anything runs or ran
+    /// at the last look, and when the store changed. Nothing changes the
+    /// sessions held when nothing runs and the store stands still.
+    pub fn due(&mut self, runs: bool, stamp: Option<SystemTime>) -> bool {
+        let due = runs || self.ran || self.stamp != Some(stamp);
+        self.ran = runs;
+        self.stamp = Some(stamp);
+        due
+    }
+}
+
+/// The session store as a machine with no window last read it, and the
+/// conversations found for it, kept while the store is not written and the
+/// same runs run.
+type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
+
 /// What the core keeps of the sessions held: the rows the window last
 /// told, none where no window told any, and the rows last sent to other
 /// devices.
@@ -251,9 +293,28 @@ impl Changes {
 pub struct Kept {
     window: Mutex<Option<Vec<HeldRow>>>,
     told: Mutex<Option<Vec<HeldRow>>>,
+    stored: Mutex<Option<(StoredKey, StoredRead)>>,
 }
 
+/// When the session store was last written, and the ids of what ran, as a
+/// read of it was made.
+pub type StoredKey = (Option<SystemTime>, Vec<String>);
+
 impl Kept {
+    /// The session store and the conversations found for it, read again
+    /// with `read` only where `key` differs from the last read's.
+    pub fn stored(&self, key: StoredKey, read: impl FnOnce() -> StoredRead) -> StoredRead {
+        let mut stored = self.stored.lock().expect("held lock");
+        match stored.as_ref() {
+            Some((kept, read)) if *kept == key => read.clone(),
+            _ => {
+                let fresh = read();
+                *stored = Some((key, fresh.clone()));
+                fresh
+            }
+        }
+    }
+
     /// Takes the rows the window holds.
     pub fn window(&self, rows: Vec<HeldRow>) {
         *self.window.lock().expect("held lock") = Some(rows);
@@ -316,7 +377,7 @@ mod tests {
             harness_account: None,
             started: None,
             last_turn: None,
-            running: false,
+            running: Some(false),
             cwd: None,
             run: None,
             model: None,
@@ -400,7 +461,8 @@ mod tests {
         assert_eq!(integrated.token, "tok-1");
         assert_eq!(integrated.project, "/work/chord");
         assert_eq!(integrated.title.as_deref(), Some("Fix the relay"));
-        assert!(integrated.running && !integrated.terminal);
+        assert_eq!(integrated.running, Some(true));
+        assert!(!integrated.terminal);
         assert_eq!(integrated.waits, Some(Waits::Question));
         let terminal = rows
             .iter()
@@ -408,6 +470,7 @@ mod tests {
             .unwrap();
         assert_eq!(terminal.conversation.as_deref(), Some("conv-1"));
         assert!(terminal.terminal);
+        assert_eq!(terminal.running, None, "a terminal's turn is not known");
     }
 
     #[test]
@@ -446,7 +509,8 @@ mod tests {
         assert_eq!(rows.len(), 2, "{rows:?}");
         let ended = rows.iter().find(|row| row.token == "tok-2").unwrap();
         assert_eq!(ended.run, None);
-        assert!(!ended.running && !ended.terminal);
+        assert_eq!(ended.running, Some(false));
+        assert!(!ended.terminal);
         assert_eq!(ended.conversation.as_deref(), Some("conv-2"));
         assert_eq!(ended.title.as_deref(), Some("Ended one"));
         assert_eq!(ended.harness, "claude");
@@ -497,6 +561,64 @@ mod tests {
         assert!(kept.told_by_window().unwrap()[0].unread);
         kept.mark_read("a", Some(2_000));
         assert!(!kept.told_by_window().unwrap()[0].unread);
+    }
+
+    #[test]
+    fn a_terminal_with_no_conversation_takes_the_newest_kept_under_its_token() {
+        let mut data = store();
+        data.tokens.insert(
+            "conv-0".into(),
+            KeptToken {
+                token: "tok-1".into(),
+                project: "/work/chord".into(),
+                team: None,
+                extra: Default::default(),
+            },
+        );
+        data.mine
+            .insert("/work/chord".into(), vec!["conv-1".into(), "conv-0".into()]);
+        let runs = vec![RunHere {
+            id: "pty-1".into(),
+            terminal: true,
+            token: Some("tok-1".into()),
+            ..Default::default()
+        }];
+        let rows = headless(runs, &data, &BTreeMap::new());
+        assert_eq!(rows[0].conversation.as_deref(), Some("conv-0"));
+    }
+
+    #[test]
+    fn a_machine_with_no_window_looks_again_only_while_something_runs_or_its_store_changed() {
+        let mut recheck = Recheck::default();
+        let then = SystemTime::UNIX_EPOCH;
+        let later = then + std::time::Duration::from_secs(1);
+        assert!(recheck.due(false, Some(then)), "the first look");
+        assert!(
+            !recheck.due(false, Some(then)),
+            "nothing runs, nothing changed"
+        );
+        assert!(recheck.due(true, Some(then)));
+        assert!(recheck.due(false, Some(then)), "what ran ended");
+        assert!(!recheck.due(false, Some(then)));
+        assert!(recheck.due(false, Some(later)), "the store was written");
+        assert!(!recheck.due(false, Some(later)));
+    }
+
+    #[test]
+    fn the_store_is_read_again_only_when_it_was_written_or_the_runs_changed() {
+        let kept = Kept::default();
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            (store(), BTreeMap::new())
+        };
+        let then = Some(SystemTime::UNIX_EPOCH);
+        kept.stored((then, vec![]), read);
+        kept.stored((then, vec![]), read);
+        assert_eq!(reads.get(), 1);
+        kept.stored((then, vec!["int-1".into()]), read);
+        kept.stored((None, vec!["int-1".into()]), read);
+        assert_eq!(reads.get(), 3);
     }
 
     #[test]
