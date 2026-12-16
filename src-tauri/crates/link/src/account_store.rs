@@ -571,8 +571,10 @@ impl AccountStore {
     }
 
     /// Checks readable records and performs bounded sign-out calls before
-    /// wiping, under the same lock as the deletion. Unreadable records are
-    /// still deleted. A failure from `before` leaves every item unchanged.
+    /// wiping, under the same lock as the deletion. Damaged records are
+    /// still deleted. A record the keychain refuses to give may hold the
+    /// only copy of the account key, so a refusal leaves every item
+    /// unchanged, as a failure from `before` does.
     pub(crate) fn wipe_waiting<T, E: From<Error>>(
         &self,
         before: impl FnOnce(
@@ -594,11 +596,14 @@ impl AccountStore {
             Err(Error::Newer(_, version)) => return Err(Error::WipeNeedsNewer(version).into()),
             Err(error) => return Err(error.into()),
         };
-        let mut records: Vec<_> = index
-            .accounts
-            .iter()
-            .filter_map(|id| read_account(keychain, built, id).ok())
-            .collect();
+        let mut records = Vec::new();
+        for id in &index.accounts {
+            match read_account(keychain, built, id) {
+                Ok(record) => records.push(record),
+                Err(error @ Error::Keychain(_)) => return Err(error.into()),
+                Err(_) => {}
+            }
+        }
         let result = before(index.current, &mut records, &|record| {
             write_account(keychain, built, record)
         })?;

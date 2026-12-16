@@ -342,6 +342,29 @@ fn a_keychain_that_cannot_be_used_is_its_own_error() {
     assert!(store.load().unwrap().is_some());
 }
 
+/// macOS asks for each item on its own, so the list of accounts may be
+/// given and the record refused. Nothing done then writes over the record
+/// or deletes it, and once it is given the account is as it was.
+#[test]
+fn a_record_the_keychain_refuses_to_give_is_never_lost() {
+    let (keychain, store) = filled(usize::MAX);
+    let before = keychain.items();
+    let name = head_name(&id(1));
+    let refusal = KeychainError::Locked("refused".into());
+    keychain.refuse_item(&name, Some(refusal.clone()));
+    let refused = Error::Keychain(refusal);
+    assert_eq!(store.load().unwrap_err(), refused);
+    assert_eq!(store.enter(&id(1)).unwrap_err(), refused);
+    assert_eq!(
+        store.update(&id(1), |a| fill(a, 3, 'b')).unwrap_err(),
+        refused
+    );
+    assert_eq!(store.wipe().unwrap_err(), refused);
+    assert_eq!(keychain.items(), before);
+    keychain.refuse_item(&name, None);
+    assert_eq!(store.load().unwrap().unwrap().highest_seen(), 2);
+}
+
 #[test]
 fn the_highest_epoch_seen_never_goes_down() {
     let (keychain, store) = filled(usize::MAX);

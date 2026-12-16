@@ -11,6 +11,10 @@ use zeroize::Zeroizing;
 
 /// Names the account's items in the keychain. It stays as it is, whatever
 /// the app's identifier is, since items kept under it are found by it alone.
+/// macOS also keeps with each item which apps may read it, known by their
+/// signature and identifier, and asks the user before another reads it. A
+/// user who says no leaves the item as it was, and the read fails with
+/// [`KeychainError::Locked`].
 const SERVICE: &str = "com.elva-labs.chord.account";
 
 /// The service the account's items are kept under. A debug build takes a name
@@ -348,6 +352,9 @@ mod memory {
         /// How many more changes succeed before every one fails.
         changes_left: Option<usize>,
         refusal: Option<KeychainError>,
+        /// Items that cannot be read, as when access to each is asked for
+        /// on its own.
+        refused: BTreeMap<String, KeychainError>,
     }
 
     impl Default for MemoryKeychain {
@@ -363,6 +370,7 @@ mod memory {
                 limit,
                 changes_left: None,
                 refusal: None,
+                refused: BTreeMap::new(),
             })))
         }
 
@@ -402,6 +410,15 @@ mod memory {
             self.state().refusal = error;
         }
 
+        /// Fails every read of one item with this error.
+        pub fn refuse_item(&self, name: &str, error: Option<KeychainError>) {
+            let mut state = self.state();
+            match error {
+                Some(error) => state.refused.insert(name.to_string(), error),
+                None => state.refused.remove(name),
+            };
+        }
+
         fn change(&self) -> Result<MutexGuard<'_, State>, KeychainError> {
             let mut state = self.state();
             if let Some(error) = &state.refusal {
@@ -420,6 +437,9 @@ mod memory {
         fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
             let state = self.state();
             if let Some(error) = &state.refusal {
+                return Err(error.clone());
+            }
+            if let Some(error) = state.refused.get(name) {
                 return Err(error.clone());
             }
             Ok(state.items.get(name).cloned().map(Zeroizing::new))
