@@ -112,8 +112,10 @@ its row in Settings says it has this machine's name and that renaming this
 machine tells them apart.
 
 This machine's name is first under This machine at the foot of Settings ›
-Remote machines, with Rename. Rename turns the name into a field: Return
-keeps the name typed and Escape leaves it as it was. A name that is empty,
+Remote machines, with Rename. Rename turns the name into a field with the
+whole name chosen, so typing replaces it. Return keeps the name typed, as
+does a click away unless the field is empty or unchanged, and Escape leaves
+the name as it was. A name that is empty,
 longer than 63 bytes or holds a line break or tab is refused before anything
 is sent. The reason shows under the field, as does the reason the account
 did not take a name. The account keeps the name sealed with its keys, so

@@ -7,6 +7,7 @@ const fake = {
   overviewFails: false,
   name: "Ada's MacBook Pro",
   wait: null as Promise<void> | null,
+  overviewWait: null as Promise<void> | null,
 };
 
 function machines(): AccountMachine[] {
@@ -27,13 +28,14 @@ vi.mock("$lib/core", async (original) => ({
       return machines();
     },
     accountOverview: async (): Promise<AccountOverview> => {
+      if (fake.overviewWait !== null) await fake.overviewWait;
       if (fake.overviewFails) throw new Error("no answer");
       return { ...SIGNED_OUT, seq: 100 + fake.calls.length, signedIn: true, machineName: fake.name };
     },
   }),
 }));
 
-const { NAME_BYTES, cancelRename, keepRename, nameRefused, renaming, startRename } = await import(
+const { NAME_BYTES, cancelRename, keepRename, leaveRename, nameRefused, renaming, resetRename, startRename } = await import(
   "$lib/machineRename.svelte"
 );
 const { chordAccount } = await import("$lib/chordAccount.svelte");
@@ -44,6 +46,7 @@ beforeEach(() => {
   fake.overviewFails = false;
   fake.name = "Ada's MacBook Pro";
   fake.wait = null;
+  fake.overviewWait = null;
   chordAccount.overview = { ...SIGNED_OUT, seq: 0, signedIn: true, machineName: fake.name };
   chordAccount.machines = machines();
   renaming.open = false;
@@ -154,5 +157,89 @@ describe("renaming this machine", () => {
     expect(renaming.open).toBe(false);
     expect(renaming.error).toBeNull();
     expect(chordAccount.overview.machineName).toBe("Ada's MacBook Pro");
+  });
+});
+
+describe("the field around a rename", () => {
+  it("stays open until the window names this machine by the new name", async () => {
+    let release = () => {};
+    fake.overviewWait = new Promise((resolve) => (release = resolve));
+    startRename();
+    renaming.draft = "Home MacBook";
+    const kept = keepRename("Mac");
+    await vi.waitFor(() => expect(fake.calls).toEqual(["Home MacBook"]));
+    // The account has it and the overview is not read yet: the old name is
+    // still the one shown, so the field stays.
+    await Promise.resolve();
+    expect(chordAccount.overview.machineName).toBe("Ada's MacBook Pro");
+    expect(renaming.open).toBe(true);
+    release();
+    expect(await kept).toBe(true);
+    expect(chordAccount.overview.machineName).toBe("Home MacBook");
+    expect(renaming.open).toBe(false);
+  });
+
+  it("a click away keeps a new name, as Return does", async () => {
+    startRename();
+    renaming.draft = "Home MacBook";
+    await leaveRename("Mac");
+    expect(fake.calls).toEqual(["Home MacBook"]);
+    expect(renaming.open).toBe(false);
+  });
+
+  it("a click away from an empty or unchanged field leaves the name as it was", async () => {
+    startRename();
+    renaming.draft = "  ";
+    await leaveRename("Mac");
+    expect(renaming.open).toBe(false);
+    expect(renaming.error).toBeNull();
+    startRename();
+    await leaveRename("Mac");
+    expect(renaming.open).toBe(false);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("a click away from a name refused for its length keeps the field open with why", async () => {
+    startRename();
+    renaming.draft = "a".repeat(NAME_BYTES + 1);
+    await leaveRename("Mac");
+    expect(renaming.open).toBe(true);
+    expect(renaming.error).toBe("That name is too long. Make it shorter.");
+  });
+
+  it("a click away while a rename is on its way sends nothing more", async () => {
+    let release = () => {};
+    fake.wait = new Promise((resolve) => (release = resolve));
+    startRename();
+    renaming.draft = "Home MacBook";
+    const first = keepRename("Mac");
+    await leaveRename("Mac");
+    release();
+    await first;
+    expect(fake.calls).toEqual(["Home MacBook"]);
+  });
+
+  it("a rename refused after the page closed leaves nothing behind for the next time", async () => {
+    let release = () => {};
+    fake.wait = new Promise((resolve) => (release = resolve));
+    fake.fails = "the account service did not answer";
+    startRename();
+    renaming.draft = "Home MacBook";
+    const first = keepRename("Mac");
+    // The page closes and opens again while the rename is on its way.
+    resetRename();
+    release();
+    expect(await first).toBe(false);
+    expect(renaming.open).toBe(false);
+    expect(renaming.error).toBeNull();
+    expect(renaming.saving).toBe(false);
+  });
+
+  it("the page opening closes a field left open", () => {
+    startRename();
+    renaming.error = "Give this Mac a name.";
+    resetRename();
+    expect(renaming.open).toBe(false);
+    expect(renaming.error).toBeNull();
   });
 });

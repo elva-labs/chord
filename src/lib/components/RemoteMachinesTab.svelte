@@ -20,18 +20,19 @@
    * The last row opens the machine picker.
    *
    * At the foot, signed in to the account, this machine: its name in the
-   * account, which Rename turns into a field where Return keeps a new name
-   * and Escape leaves it as it was; the switch that
+   * account, which Rename turns into a field with the name chosen, where
+   * Return or a click away keeps a new name and Escape leaves it as it
+   * was; the switch that
    * lets the account's other machines open it, which asks first in the
    * row since it lets them run commands here; once on, whether to keep the
    * machine awake while one is attached; and the machines attached now,
    * each with Disconnect.
    */
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { core, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
   import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
-  import { cancelRename, keepRename, renaming, startRename } from "$lib/machineRename.svelte";
+  import { cancelRename, keepRename, leaveRename, renaming, resetRename, startRename } from "$lib/machineRename.svelte";
   import { isDesktop, learnDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updatingThere, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
@@ -60,8 +61,8 @@
     // The machines as the account lists them now, so a name changed on
     // another machine shows here.
     void readRelay();
-    // A field left open is closed with the page, leaving the name as it was.
-    return cancelRename;
+    // The name's field starts closed each time the page opens.
+    resetRename();
   });
 
   let now = $state(Date.now());
@@ -304,17 +305,35 @@
 
   let kind = $derived(thisKind());
 
+  /** Rename, which takes the focus back once the field closes from the
+      keyboard. */
+  let renameButton: HTMLButtonElement | undefined = $state();
+
+  async function focusRename() {
+    await tick();
+    renameButton?.focus();
+  }
+
+  /** The field takes the focus with the whole name chosen, so typing
+      replaces it. */
+  function chosen(node: HTMLInputElement) {
+    node.focus();
+    node.select();
+  }
+
   /** Return keeps the name typed and Escape leaves it as it was, without
       closing Settings. */
-  function onNameKey(e: KeyboardEvent) {
+  async function onNameKey(e: KeyboardEvent) {
     if (e.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      void keepRename(kind);
+      if (await keepRename(kind)) await focusRename();
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      if (renaming.saving) return;
       cancelRename();
+      await focusRename();
     }
   }
 </script>
@@ -528,7 +547,6 @@
         <div class="s-row" data-testid="this-machine-row">
           <span class="s-name" class:naming={renaming.open}>
             {#if renaming.open}
-              <!-- svelte-ignore a11y_autofocus -->
               <input
                 class="s-field name-field"
                 class:refused={renaming.error !== null}
@@ -536,10 +554,12 @@
                 bind:value={renaming.draft}
                 oninput={() => (renaming.error = null)}
                 onkeydown={onNameKey}
-                disabled={renaming.saving}
+                onblur={() => void leaveRename(kind)}
+                readonly={renaming.saving}
+                aria-busy={renaming.saving}
                 spellcheck="false"
                 autocomplete="off"
-                autofocus
+                use:chosen
                 aria-label="This {kind}'s name"
                 aria-invalid={renaming.error !== null}
                 aria-describedby="machine-name-line"
@@ -562,7 +582,9 @@
           </span>
           {#if !renaming.open}
             <div class="s-ctl">
-              <button class="s-btn" onclick={startRename} data-testid="machine-rename">Rename</button>
+              <button class="s-btn" bind:this={renameButton} onclick={startRename} data-testid="machine-rename"
+                >Rename</button
+              >
             </div>
           {/if}
         </div>
