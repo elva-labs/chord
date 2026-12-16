@@ -711,6 +711,86 @@ mod through_the_broker {
         connection.close();
     }
 
+    /// The world, with a session opened from the desktop to the host and
+    /// its hello answered.
+    fn opened_world() -> (World, Arc<Connection>) {
+        let world = world(RelayState::On);
+        world.heard_host();
+        let connection = Connection::unopened(Box::new(|_, _| {}));
+        connection.reopen_carried(world.client.open(world.host.id).unwrap());
+        connection
+            .hello(
+                json!({ "protocol": [RANGE.oldest, RANGE.newest] }),
+                PATIENCE,
+            )
+            .unwrap();
+        (world, connection)
+    }
+
+    #[test]
+    fn an_answer_heard_on_the_connection_a_renewal_replaced_is_taken() {
+        let (world, connection) = opened_world();
+        let to_desktop = crate::account_crypto::wire::Topic::Device {
+            account: account(),
+            to: world.desktop.id,
+            from: world.host.id,
+        }
+        .to_string();
+        world._broker.hold(world.desktop.id);
+        let calling = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || connection.call_within("ping", Value::Null, PATIENCE)
+        });
+        until("the answer to wait on the old connection", || {
+            world._broker.held(world.desktop.id).contains(&to_desktop)
+        });
+
+        // The renewal's connection takes the client id over, and the answer
+        // reaches the old one only then.
+        world.client.woke();
+
+        let answer = calling.join().unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_gone_left_by_a_connection_the_host_replaced_leaves_it_online() {
+        use crate::account_crypto::wire::{FrameHeader, Topic};
+        use crate::relay::mqtt::gone_frame;
+
+        let (world, connection) = opened_world();
+        let will = world._broker.will(world.host.id);
+        let (header, _) = FrameHeader::parse(&will).unwrap();
+        let from_host = Topic::All {
+            account: account(),
+            from: world.host.id,
+        }
+        .to_string();
+        let online = || {
+            world
+                .client
+                .heard()
+                .get(&world.host.id)
+                .is_some_and(|h| h.online)
+        };
+
+        // Heard late, after the host's here on the connection it is on.
+        world
+            ._broker
+            .deliver(account(), &from_host, gone_frame(header.counter - 1));
+        // The answer comes after it on the same connection.
+        let ping: Value = connection.call("ping", Value::Null).unwrap();
+        assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
+        assert!(online(), "a stale gone listed the host offline");
+
+        world
+            ._broker
+            .deliver(account(), &from_host, gone_frame(header.counter));
+        until("the host's own gone to list it offline", || !online());
+        connection.close();
+    }
+
     /// A desktop that may host, and another desktop opening it, both
     /// through the broker.
     struct Desktops {
@@ -903,6 +983,42 @@ mod through_the_broker {
         assert!(mine.get("conductor").is_none());
         drop((heard, window));
         connection.close();
+        until("nobody is attached", || world.hosting.attached().is_empty());
+    }
+
+    #[test]
+    fn a_close_heard_on_a_replaced_connection_while_none_is_up_ends_the_hosted_session() {
+        let world = desktops();
+        world.host();
+        let (connection, _events) = world.open();
+        until("the hosting desktop lists the other as attached", || {
+            !world.hosting.attached().is_empty()
+        });
+        let to_here = crate::account_crypto::wire::Topic::Device {
+            account: account(),
+            to: world.here.id,
+            from: world.there.id,
+        }
+        .to_string();
+        world._broker.keep(world.here.id);
+        connection.close();
+        until(
+            "the close to wait on the hosting desktop's connection",
+            || world._broker.held(world.here.id).contains(&to_here),
+        );
+        world.hosting.woke();
+        until("the renewal's connection", || {
+            world._broker.kept_and_replaced(world.here.id)
+        });
+
+        // The renewal's connection drops, and the close reaches the old one
+        // while the hosting desktop waits to connect again.
+        world._broker.refuse(world.here.id);
+        until("the drop", || {
+            world.hosting.standing() != Standing::Connected
+        });
+        world._broker.release(world.here.id);
+
         until("nobody is attached", || world.hosting.attached().is_empty());
     }
 
