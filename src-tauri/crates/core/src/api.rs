@@ -4441,7 +4441,8 @@ impl Core {
 
     /// Starts the held session `token` again from its conversation, where
     /// it no longer runs: its harness takes the conversation up under the
-    /// account the row names, in the folder it worked in, and every client
+    /// account the row names, in that account's directory for the harness,
+    /// in the folder it worked in, and every client
     /// is told of the start as of one a window made. Refuses a session that
     /// runs, one with no conversation, and one not held here, so it starts
     /// no new conversation.
@@ -4470,6 +4471,10 @@ impl Core {
             ),
             None => None,
         };
+        let config_dir = account
+            .as_ref()
+            .and_then(|dirs| dirs.of(&row.harness))
+            .map(str::to_string);
         let started = self.integrated_start(
             &row.harness,
             Path::new(&row.project),
@@ -4479,7 +4484,7 @@ impl Core {
             row.model.as_deref(),
             row.mode.as_deref(),
             None,
-            None,
+            config_dir.as_deref(),
             None,
             None,
             false,
@@ -9746,6 +9751,57 @@ pub(crate) mod tests {
         assert_eq!(rows[0].waits, Some(crate::sessions_held::Waits::Question));
         assert_eq!(rows[0].running, Some(true), "a session asking is mid-turn");
         core.sessions_held_read("t-held", None).unwrap();
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    /// A held session that no longer runs starts again from its
+    /// conversation under the account its row names, in that account's
+    /// directory for its harness.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_session_starts_again_under_its_account() {
+        let mut registry = crate::adapter::Registry::default();
+        let home = Scratch::new("api-held-resume");
+        registry
+            .register(std::sync::Arc::new(Reforking(&REFORKING_HARNESS)))
+            .unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        core.session_store()
+            .unwrap()
+            .hand_over(crate::session_store::SessionData::default())
+            .unwrap();
+        core.settings()
+            .unwrap()
+            .set(
+                &serde_json::json!({ "accounts": { "list": { "Work": { "directories": {
+                "reforking": "~/.reforking-work"
+            } } } } }),
+            )
+            .unwrap();
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let row: crate::sessions_held::HeldRow = serde_json::from_value(serde_json::json!({
+            "token": "t-held", "project": project, "title": "Fix the relay",
+            "harness": "reforking", "conversation": "c-1",
+            "harnessAccount": "Work", "started": null, "lastTurn": null,
+            "running": false, "cwd": null, "run": null
+        }))
+        .unwrap();
+        core.sessions_held_here(vec![row]);
+
+        let started = core.sessions_held_resume("t-held").unwrap();
+        let run = core.run(&started.id).unwrap();
+        assert_eq!(run.session.as_deref(), Some("c-1"));
+        assert_eq!(run.token.as_deref(), Some("t-held"));
+        assert_eq!(run.config_dir.as_deref(), Some("~/.reforking-work"));
+        assert_eq!(
+            run.account.as_ref().and_then(|dirs| dirs.of("reforking")),
+            Some("~/.reforking-work")
+        );
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }
 
