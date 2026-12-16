@@ -460,6 +460,21 @@ impl Account {
         self.tokens = None;
         self.device_keys = None;
     }
+
+    /// What a phone does on finding itself removed or signed out: as
+    /// [`Account::drop_session`], and the account key and the epoch keys go
+    /// too. A phone can do nothing with them but hand them to whoever takes
+    /// it, and comes back only by being paired again. The key the account
+    /// is trusted under is public and stays.
+    pub fn drop_phone_session(&mut self) {
+        self.drop_session();
+        self.key = None;
+        self.epoch_keys = None;
+        self.key_unshown = false;
+        self.pending = None;
+        self.pending_rotation = None;
+        self.rewrite = None;
+    }
 }
 
 impl fmt::Debug for Account {

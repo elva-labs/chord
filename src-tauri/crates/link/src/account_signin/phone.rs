@@ -9,7 +9,9 @@
 //! signs with the later of its clock and that time plus one. Its clock is
 //! corrected by the difference the API names when it answers `clock_skew`,
 //! for as long as this client lives. A time answered `clock_skew` was not
-//! taken and is not kept.
+//! taken and is not kept, and a kept time more than [`SKEW`] past the API's
+//! own is lowered to the API's plus [`SKEW`], the furthest the API could have
+//! taken.
 //!
 //! Every renewal runs with the store locked against every thread and
 //! process, and decides from the record as it stands under the lock, so
@@ -179,8 +181,17 @@ impl Client {
             let asked = match api.device_ticket(&request) {
                 Ok(ticket) => Asked::Ticket(ticket),
                 Err(api::Error::ClockSkew { time }) => {
-                    // Not taken, so not kept.
-                    account.set_ticket_time(held);
+                    // Not taken, so not kept. A kept time further past the
+                    // API's than it takes times from is one the API cannot
+                    // have taken, from a clock that was ahead, so it comes
+                    // down to the furthest the API could have taken.
+                    let kept = match (held, time) {
+                        (Some(held), Some(api_time)) if held > api_time.saturating_add(SKEW) => {
+                            Some(api_time.saturating_add(SKEW))
+                        }
+                        _ => held,
+                    };
+                    account.set_ticket_time(kept);
                     match time {
                         Some(api_time) if !skewed => {
                             phone.correct_to(api_time);
@@ -202,7 +213,7 @@ impl Client {
             let ticket = match asked {
                 Asked::Ticket(ticket) => ticket,
                 Asked::Removed(refusal) => {
-                    account.drop_session();
+                    self.drop_session_of(account);
                     self.dropped(Some(&refusal));
                     return Ok(Change::Save(Refreshed::SignedOut));
                 }

@@ -14,6 +14,7 @@ use crate::account_crypto::device::{certify, DeviceKeys};
 use crate::account_crypto::envelope::seal_label;
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::EpochKeys;
+use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::{Bytes, Device, ErrorBody, ErrorCode, Id, Platform};
 use crate::account_signin::device::Clock;
 use crate::account_signin::http::{Http, Request};
@@ -63,6 +64,10 @@ impl Rig {
         };
         store
             .update(&id(1), |record| {
+                let key = AccountKey::generate();
+                let aspk = key.derive(&id(1)).aspk();
+                record.set_key(key);
+                record.set_chain(ChainEnd { epoch: 1, aspk }, EpochKeys::first())?;
                 record.set_device(id(5), keys);
                 Ok(())
             })
@@ -129,6 +134,15 @@ impl Rig {
             })
             .unwrap();
     }
+}
+
+/// A phone that found itself removed keeps no key but the public one it
+/// trusts the account under.
+fn assert_phone_forgot_its_keys(record: &crate::account_store::Account) {
+    assert!(record.key().is_none() && record.epoch_keys().is_none());
+    assert!(!record.key_unshown() && record.device_keys().is_none());
+    assert!(record.trusted().is_some());
+    assert_eq!(record.device(), Some(&id(5)));
 }
 
 fn did(token: &str) -> Id {
@@ -325,6 +339,7 @@ fn a_removed_phone_is_refused_and_drops_its_session() {
     assert_eq!(rig.redemptions(), 0);
     let held = rig.record();
     assert!(held.tokens().is_none() && held.device_keys().is_none());
+    assert_phone_forgot_its_keys(&held);
     assert_eq!(rig.client.refused(), Some(api::Error::DeviceRemoved));
     // With no keys it asks for nothing more.
     assert_eq!(rig.client.access_token().unwrap_err(), Error::NotSignedIn);
@@ -514,4 +529,78 @@ fn callers_that_ask_together_share_one_renewal() {
         }
     });
     assert_eq!((rig.ticket_requests(), rig.redemptions()), (2, 2));
+}
+
+#[test]
+fn a_phone_the_api_refuses_with_a_token_forgets_its_keys_where_a_computer_keeps_them() {
+    for (removal, refusal) in [
+        (false, api::Error::DeviceRemoved),
+        (true, api::Error::SignedOutEverywhere),
+    ] {
+        let rig = Rig::new(T);
+        rig.hold_token(800);
+        let api = ApiClient::of_sign_in(Arc::new(rig.client.clone()), rig.fake.clone()).unwrap();
+        if removal {
+            rig.server.state().signed_out = true;
+        } else {
+            rig.server.state().removed.insert(rig.device);
+        }
+        assert_eq!(api.account().unwrap_err(), refusal);
+        let held = rig.record();
+        assert!(held.tokens().is_none());
+        assert_phone_forgot_its_keys(&held);
+    }
+
+    // The same refusal to a computer leaves its keys where they are.
+    let rig = Rig::new(T);
+    rig.hold_token(800);
+    let computer = Client::new(BASE, rig.fake.clone(), rig.store.clone()).unwrap();
+    let api = ApiClient::of_sign_in(Arc::new(computer), rig.fake.clone()).unwrap();
+    rig.server.state().removed.insert(rig.device);
+    assert_eq!(api.account().unwrap_err(), api::Error::DeviceRemoved);
+    let held = rig.record();
+    assert!(held.tokens().is_none() && held.device_keys().is_none());
+    assert!(held.key().is_some() && held.epoch_keys().is_some());
+}
+
+#[test]
+fn a_kept_time_the_api_cannot_have_taken_comes_down_and_the_phone_is_not_locked_out() {
+    // The phone's clock is a day ahead and a time from it was kept, with the
+    // correction lost to a restart.
+    let rig = Rig::new(T + 86_400);
+    rig.store
+        .update(&id(1), |record| {
+            record.set_ticket_time(Some(T + 86_400));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        rig.client.access_token().unwrap_err(),
+        Error::Refused("clock_skew".into())
+    );
+    assert_eq!(rig.record().ticket_time(), Some(T + SKEW));
+    assert!(rig.server.state().tickets.taken.is_empty());
+
+    // Once the API's clock is past the lowered time's window, a ticket comes.
+    rig.pass(2);
+    rig.client.access_token().unwrap();
+    assert_eq!(rig.server.state().tickets.taken, vec![T + SKEW + 1]);
+    assert_eq!(rig.record().ticket_time(), Some(T + SKEW + 1));
+}
+
+#[test]
+fn a_kept_time_within_reach_of_the_api_is_not_lowered() {
+    let rig = Rig::new(T + 300);
+    rig.store
+        .update(&id(1), |record| {
+            record.set_ticket_time(Some(T + SKEW));
+            Ok(())
+        })
+        .unwrap();
+    // The kept time may have been taken, so the next is later than it.
+    assert_eq!(
+        rig.client.access_token().unwrap_err(),
+        Error::Refused("clock_skew".into())
+    );
+    assert_eq!(rig.record().ticket_time(), Some(T + SKEW));
 }

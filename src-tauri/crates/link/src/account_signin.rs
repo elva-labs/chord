@@ -727,6 +727,16 @@ impl Client {
         (!signed_in).then_some(refused)
     }
 
+    /// Drops the session of `record` as this client's machine does: a phone
+    /// deletes its account key too, a computer keeps it.
+    pub(super) fn drop_session_of(&self, record: &mut account_store::Account) {
+        if self.is_phone() {
+            record.drop_phone_session();
+        } else {
+            record.drop_session();
+        }
+    }
+
     /// Keeps `refusal` as the reason the session was dropped, or forgets
     /// the reason when the session was dropped for another or tokens were
     /// kept again. The caller holds the store's lock.
@@ -749,7 +759,7 @@ impl Client {
             {
                 return Ok::<_, Error>(Change::Leave(false));
             }
-            record.drop_session();
+            self.drop_session_of(record);
             self.dropped(Some(refusal));
             Ok(Change::Save(true))
         }) {

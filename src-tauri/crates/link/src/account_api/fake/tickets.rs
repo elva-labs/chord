@@ -14,14 +14,10 @@ use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::wire::{
     DeviceTicket, ErrorBody, ErrorCode, Fixed, Id, Platform, RequestDeviceTicket,
 };
-use crate::account_signin::phone::{PHONE_CLIENT_ID, PHONE_SCOPE, TICKET_GRANT};
+use crate::account_signin::phone::{PHONE_CLIENT_ID, PHONE_SCOPE, SKEW, TICKET_GRANT};
 
 /// How long a ticket lives, in seconds.
 pub const TICKET_LIFETIME: u64 = 60;
-
-/// The most the server's clock and a request's time may differ, in
-/// seconds.
-pub const SKEW: u64 = 120;
 
 /// A ticket the fake API drew and the issuer has not taken yet.
 #[derive(Debug, Clone, Copy)]

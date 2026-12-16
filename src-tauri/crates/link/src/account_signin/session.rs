@@ -96,7 +96,7 @@ impl TokenSource for Session<'_> {
             if record.tokens().is_none_or(|t| t.access() != token) {
                 return Ok(false);
             }
-            record.drop_session();
+            self.client.drop_session_of(record);
             save(record)?;
             self.client.dropped(Some(refusal));
             Ok(true)
