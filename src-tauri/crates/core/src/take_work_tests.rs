@@ -490,6 +490,62 @@ fn takes_work_into_a_project_whose_remote_names_an_alias() {
     assert_eq!(taken.unwrap().branch, "fix-it-taken");
 }
 
+/// Two clones naming the same alias, packed where ssh resolves it and taken
+/// where it cannot.
+#[test]
+fn takes_work_naming_the_same_alias_where_only_the_session_resolves_it() {
+    let two = two("alias-there-only");
+    for dir in [&two.there, &two.here] {
+        git(
+            dir,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "git@github.com-work:example/demo.git",
+            ],
+        );
+    }
+    let packed = pack_resolving(&two.there, &their_ssh).unwrap();
+    assert_eq!(packed.remote.as_deref(), Some("github.com/example/demo"));
+    assert_eq!(
+        packed.remote_as_written.as_deref(),
+        Some("git@github.com-work/~/example/demo.git")
+    );
+    let taken = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), &no_ssh);
+    assert_eq!(taken.unwrap().branch, "fix-it-taken");
+}
+
+/// One alias name that leads to GitHub on the session's machine and to
+/// GitLab on the starter's.
+#[test]
+fn refuses_the_same_alias_leading_to_different_repositories() {
+    let two = two("alias-differs");
+    for dir in [&two.there, &two.here] {
+        git(
+            dir,
+            &["remote", "set-url", "origin", "git@work:example/demo.git"],
+        );
+    }
+    let to = |hostname: &'static str| {
+        move |_: &ssh_alias::Lookup| {
+            Some(ssh_alias::Endpoint {
+                hostname: hostname.into(),
+                port: 22,
+                user: "git".into(),
+            })
+        }
+    };
+    let packed = pack_resolving(&two.there, &to("github.com")).unwrap();
+    let error = take_resolving(
+        &two.here,
+        &asked(packed, Uncommitted::Leave),
+        &to("gitlab.com"),
+    )
+    .unwrap_err();
+    assert!(error.contains("another repository"), "{error}");
+}
+
 #[test]
 fn refuses_a_project_with_no_remote_to_tell_it_by() {
     let two = two("no-remote");

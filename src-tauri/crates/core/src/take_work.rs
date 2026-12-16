@@ -73,6 +73,10 @@ pub struct Packed {
     /// The identity of the checkout's remote, when it has one, with an SSH
     /// host alias resolved on the machine that holds the checkout.
     pub remote: Option<String>,
+    /// The identity of the checkout's remote as written, an SSH host alias
+    /// left as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_as_written: Option<String>,
     /// The branch the session's checkout is on.
     pub branch: Option<String>,
     /// Files held back from the pack, as a work snapshot holds them back.
@@ -252,6 +256,9 @@ fn pack_resolving(checkout: &Path, resolve: &Resolve) -> Result<Packed, String> 
     let remote = unaliased(checkout, resolve)
         .ok()
         .map(|identity| identity.remote().to_string());
+    let remote_as_written = crate::project::identify(checkout)
+        .ok()
+        .map(|identity| identity.remote().to_string());
     let branch = crate::work_state::read(checkout).and_then(|state| state.branch);
     let outcome = work_snapshot::build(checkout, &[], SnapshotLimits::default(), None).map_err(
         |e| match e {
@@ -305,6 +312,7 @@ fn pack_resolving(checkout: &Path, resolve: &Resolve) -> Result<Packed, String> 
         pack: id,
         bytes: built.compressed_size,
         remote,
+        remote_as_written,
         branch,
         left_out: built.left_out,
         left_out_more: built.left_out_more,
@@ -422,7 +430,12 @@ fn take_kept(into: &Path, wanted: &Take, resolve: &Resolve) -> Result<Taken, Str
                 "The session's project has no remote Chord can tell its repository by".into(),
             )
         }
-        Some(theirs) if theirs != ours.remote() && theirs != written.remote() => {
+        Some(theirs)
+            if !same_repository(
+                (theirs, wanted.pack.remote_as_written.as_deref().unwrap_or(theirs)),
+                (ours.remote(), written.remote()),
+            ) =>
+        {
             return Err(format!(
                 "The session's project is another repository than yours: its remote is {theirs}, yours is {}",
                 ours.remote()
@@ -485,6 +498,26 @@ fn take_kept(into: &Path, wanted: &Take, resolve: &Resolve) -> Result<Taken, Str
             Err(error)
         }
     }
+}
+
+/// Whether two remotes, each a pair of its identity with any SSH host alias
+/// resolved and as written, name one repository. Where both sides resolved
+/// an alias, the resolved identities alone decide, since one alias may lead
+/// to different repositories on two machines. Otherwise a match of either
+/// form with either is enough, so two clones naming the same alias match on
+/// a machine whose ssh cannot resolve it.
+fn same_repository(theirs: (&str, &str), ours: (&str, &str)) -> bool {
+    let (their_resolved, their_written) = theirs;
+    let (our_resolved, our_written) = ours;
+    if their_resolved == our_resolved {
+        return true;
+    }
+    if their_resolved != their_written && our_resolved != our_written {
+        return false;
+    }
+    [their_resolved, their_written]
+        .iter()
+        .any(|theirs| [our_resolved, our_written].contains(theirs))
 }
 
 /// Resolves an SSH remote's host to where ssh connects for it.
