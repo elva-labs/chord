@@ -361,27 +361,26 @@ caller's own git identity, with the message the call gives or one naming
 the session. Nothing is fetched or pushed, and the caller's own checkout
 and its branch stay as they are.
 
-The answer names the branch, the session's own branch, the worktree's
-path, the commits the caller's remote-tracking branches lack, oldest first,
-the files they change, what became of the uncommitted changes and which
-files were held back. `take` refuses, with why, a session the caller did
-not start, work from another repository than the caller's project, told by
-the identity of their remotes, a project with no remote to tell it by, a
+The answer names the branch, the session's own branch, the worktree's path,
+the commits the caller's remote-tracking branches lack, oldest first, the
+files they change, what became of the uncommitted changes and which files
+were held back. `take` refuses, with why, a session the caller did not
+start, work from another repository than the caller's project, told by the
+identity of their remotes, a project with no remote to tell it by, a
 repository that lacks commits the work is built on, which a fetch from the
 remote brings, a session with nothing a remote lacks, and a session that
 worked in the project's own checkout or the caller's rather than a worktree
-of its own, whose work is already where the caller is. A remote that names an
-SSH host alias is told by the host, port and user the alias leads to in the
-ssh configuration of the machine whose clone names it, read with `ssh -G`,
-with a port or user written in the remote taking precedence as it does for
-git. Where both machines resolve the alias, only where it leads counts.
-Where one cannot, two remotes that name the same alias match as written. A
-session with
-uncommitted changes and no commits of its own is refused when the call
-leaves its uncommitted changes out, since the worktree would hold none of
-its work. A take that has not answered within ten minutes may still go on
-to make its worktree, so the caller looks for the branch before it takes
-again.
+of its own, whose work is already where the caller is. A remote that names
+an SSH host alias is told by the host, port and user the alias leads to in
+the ssh configuration of the machine whose clone names it, read with
+`ssh -G`, with a port or user written in the remote taking precedence as it
+does for git. Where both machines resolve the alias, only where it leads
+counts. Where one cannot, two remotes that name the same alias match as
+written. A session with uncommitted changes and no commits of its own is
+refused when the call leaves its uncommitted changes out, since the
+worktree would hold none of its work. A take that has not answered within
+ten minutes may still go on to make its worktree, so the caller looks for
+the branch before it takes again.
 
 ## When the work is over
 
