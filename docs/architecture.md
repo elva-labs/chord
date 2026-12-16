@@ -33,24 +33,24 @@ the relay's client, which finds the account's machines and opens sessions
 to them. The connection that speaks the protocol over such a session is the
 link's too: it matches answers to requests, and opened again after a drop it
 goes on from the last event and the last byte of each terminal it had. The
-core adds running a child process as the stream of one. The client takes the device's hosting as something plugged into
-it: the desktop plugs in its own, which lets the account's other machines
-open it over the same connection, and a phone plugs in one that never
-hosts. It also opens the records the account syncs and reads their bodies,
-while what each kind of record holds and keeping a machine's records in
-sync stay in the core. The core builds on the link and gives it to the rest
-of the code under the same names, so the core's hosting, sync and terminals
-use it as they would their own. A phone signs in by proving its device key,
-since it holds no refresh token: it asks the account for a ticket it signs
-with both halves of that key and trades the ticket for an access token, one
-renewal at a time however many callers ask. A phone app builds on the link
-alone. It has no git, ptys, file watching or databases, on any platform, which
-CI checks along with builds for Android and iOS. The account's files, its lock
-and the log of token refreshes, go in a folder its caller names: the app's
-folder in the user's home on the desktop, the app's own data folder on a
-phone. Nothing in it initialises the platform when it loads; on Android the
-app gives the keychain and the trust store its context before the first
-call.
+core adds running a child process as the stream of one. The client takes the
+device's hosting as something plugged into it: the desktop plugs in its own,
+which lets the account's other machines open it over the same connection, and
+a phone plugs in one that never hosts. It also opens the records the account
+syncs and reads their bodies, while what each kind of record holds and keeping
+a machine's records in sync stay in the core. The core builds on the link and
+gives it to the rest of the code under the same names, so the core's hosting,
+sync and terminals use it as they would their own. A phone signs in by proving
+its device key, since it holds no refresh token: it asks the account for a
+ticket it signs with both halves of that key and trades the ticket for an
+access token, one renewal at a time however many callers ask. A phone app
+builds on the link alone. It has no git, ptys, file watching or databases, on
+any platform, which CI checks along with builds for Android and iOS. The
+account's files, its lock and the log of token refreshes, go in a folder its
+caller names: the app's folder in the user's home on the desktop, the app's
+own data folder on a phone. Nothing in it initialises the platform when it
+loads; on Android the app gives the keychain and the trust store its context
+before the first call.
 
 The git the core runs, for projects and for plugins, always works on the
 repository in the folder it is run in. It clears the variables that name a

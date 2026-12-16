@@ -460,3 +460,31 @@ fn a_streams_last_words_are_waited_for_only_once_it_is_over() {
         (CLOSED.to_string(), json!("the connection closed: over"))
     );
 }
+
+#[test]
+fn an_answer_after_its_call_gave_up_is_ignored_and_the_next_call_gets_its_own() {
+    let (connection, _events) = connection();
+    let (carried, mut far) = stream("");
+    connection.reopen_carried(carried);
+    let error = connection
+        .call_within("slow", Value::Null, Duration::from_millis(10))
+        .unwrap_err();
+    assert_eq!(error, "no answer to slow in time");
+    let late = far.asked();
+    assert_eq!(late["method"], "slow");
+
+    // The late answer arrives while the next call is waiting for its own.
+    let (answer, asked) = meanwhile(
+        || connection.call("ping", Value::Null),
+        || {
+            let asked = far.asked();
+            far.says(json!({ "id": late["id"], "result": "late" }));
+            far.says(json!({ "id": asked["id"], "result": "pong" }));
+            asked
+        },
+    );
+    assert_eq!(asked["method"], "ping");
+    assert_eq!(answer.unwrap(), "pong");
+    assert!(connection.is_alive());
+    connection.close();
+}
