@@ -131,7 +131,8 @@ pub fn here(rows: &[HeldRow]) -> Vec<HeldRow> {
 /// no run holds, with no run. A run whose token or project is known from
 /// neither is left out, as no device could follow it, and so is a kept
 /// conversation whose harness is not in `found`, as none could start it
-/// again.
+/// again. A token kept with more than one conversation is listed with its
+/// newest.
 pub fn headless(
     runs: Vec<RunHere>,
     store: &SessionData,
@@ -174,7 +175,10 @@ pub fn headless(
         })
         .collect();
     for (project, ids) in &store.mine {
-        for id in ids {
+        // Newest first: the store adds a project's conversations at the
+        // end, and a session that went on in more than one is listed by
+        // the one it went on in last.
+        for id in ids.iter().rev() {
             let (Some(kept), Some(conversation)) = (store.tokens.get(id), found.get(id)) else {
                 continue;
             };
@@ -520,6 +524,35 @@ mod tests {
 
         let unknown = headless(Vec::new(), &data, &BTreeMap::new());
         assert!(unknown.is_empty(), "no harness found, none could start it");
+    }
+
+    #[test]
+    fn a_token_kept_with_more_than_one_conversation_is_listed_with_its_newest() {
+        let mut data = store();
+        data.tokens.insert(
+            "conv-2".into(),
+            KeptToken {
+                token: "tok-1".into(),
+                project: "/work/chord".into(),
+                team: None,
+                extra: Default::default(),
+            },
+        );
+        data.mine
+            .insert("/work/chord".into(), vec!["conv-1".into(), "conv-2".into()]);
+        let found: BTreeMap<String, StoredConversation> = ["conv-1", "conv-2"]
+            .into_iter()
+            .map(|id| {
+                let conversation = StoredConversation {
+                    harness: "claude".into(),
+                    ..Default::default()
+                };
+                (id.to_string(), conversation)
+            })
+            .collect();
+        let rows = headless(Vec::new(), &data, &found);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].conversation.as_deref(), Some("conv-2"));
     }
 
     /// What `kept` sends of the rows the window told, if anything.
