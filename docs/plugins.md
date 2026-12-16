@@ -301,18 +301,22 @@ that started it.
 
 `startedBy` names the session that started this one, when another session
 did and is still known to the window. A session the user started has none.
-It is the starter's id as it is now: a starter that goes on from its notes
-as a fresh conversation gets a new id, and the sessions it started name
-that one from then on.
+It is the starter's id as it is now: a starter that takes another id, as
+`continues` below describes, is named by the new one from then on.
 
-`continues` is on the lines of a session that goes on from another's notes
-as a fresh conversation, as a large one left to rest does. It is the id of
-the session it goes on from, which is the same row in the app under its
-earlier id. A plugin that keeps something by a session's id can move it to
-the new one when it hears this. That covers the sessions it started and then
-stopped, which are not told again under the new id. It names only the
-session right before: one that has gone on twice names the second id, not
-the first. Any other session has none.
+`continues` is on the lines of a session whose row in the app went by
+another id right before, and is that id. A row takes another id when its
+session goes on from its notes as a fresh conversation, as a large one
+left to rest does, when the user resumes whole the conversation it went
+on from, and when the user goes back to before the first message of a
+conversation, or undoes that. The move can go either way: a conversation
+resumed whole names the fresh one it was left for, and a session named
+by `continues` before can name the one that had named it. A plugin that
+keeps something by a session's id can move it to the new one when it
+hears this. That covers the sessions it started and then stopped, which
+are not told again under the new id. It names only the id right before:
+a row that has moved twice names the second id, not the first. Any other
+session has none.
 
 `ref` is on the lines of a session the plugin itself asked to start, as
 the plugin gave it with the start, and only on the lines that go to that
@@ -326,6 +330,9 @@ changes:
 
 - A running session whose `name` changes, by the user or by its agent, or
   goes, is told again as `started`.
+- A running session that takes another id is told as `started` under the
+  new one with `continues` naming the id before, on a second line where
+  the first did not have it yet.
 - When a starter's id changes, each running session it started is told
   again as `started` with the new `startedBy`. Those that have ended and
   are still on the starter's list of sessions are told again as `ended`,

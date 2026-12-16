@@ -657,13 +657,19 @@ export function lineage(): Readonly<Record<string, string>> {
   return going.lineage;
 }
 
-/** The conversation a row's run under `id` goes on from the notes of, or
-    null where it goes on from none. `id` is null for a fresh run about to
-    start, whose own is not known yet. */
-export function goesOnFrom(key: string, id: string | null): string | null {
-  const from = going.runs[key]?.from;
+/** The conversation a row's run under `id` takes over from: the one it
+    took the place of by going back to before its first message or by
+    undoing that, the fresh one it was left for to resume this one whole,
+    or else the one it goes on from the notes of. Null where it takes over
+    from none. `key` is null for a session no row runs, and `id` is null for
+    a fresh run about to start, whose own is not known yet. */
+export function takesOverFrom(key: string | null, id: string | null): string | null {
+  load();
+  const back = id === null ? undefined : going.back[id];
+  if (back !== undefined) return back;
+  const from = key === null ? undefined : going.runs[key]?.from;
   if (from !== undefined && from !== id) return from;
-  return id === null ? null : (lineage()[id] ?? null);
+  return id === null ? null : (going.lineage[id] ?? null);
 }
 
 /** The conversations a row's messages are read from, oldest first, ending
