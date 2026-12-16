@@ -4636,10 +4636,13 @@ impl Core {
                 account: said(&about, "account"),
                 started: entry.as_ref().map(|entry| entry.started_at),
                 working,
+                reads_only: held
+                    .as_ref()
+                    .map(|held| held.reads_only)
+                    .or_else(|| start.map(|run| run.reads_only)),
                 waits: held.and_then(|held| held.waits),
                 effort: start.and_then(|run| run.effort.clone()),
                 profile: start.and_then(|run| run.profile.clone()),
-                reads_only: start.map(|run| run.reads_only),
             });
         }
         for pty in self.pty_standings().into_iter().filter(|pty| !pty.shell) {
@@ -9899,7 +9902,25 @@ pub(crate) mod tests {
         assert_eq!(core.sessions_held()[0].reads_only, Some(false));
         let started = core.sessions_held_resume("t-work").unwrap();
         assert!(!core.run(&started.id).unwrap().reads_only);
+        let said = core
+            .integrated_configure(
+                &started.id,
+                None,
+                None,
+                None,
+                Some(true),
+                &Default::default(),
+            )
+            .unwrap();
+        assert!(said.reads_only, "switched to reading only as it runs");
+        let row = core.sessions_held()[0].reads_only;
+        let kept_now = kept().get("c-work").copied();
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        let ended = core.sessions_held()[0].clone();
+        assert_eq!(
+            (row, kept_now, ended.run, ended.reads_only),
+            (Some(true), Some(true), None, Some(true))
+        );
     }
 
     /// A held session that no longer runs starts again from its

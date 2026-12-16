@@ -4735,6 +4735,7 @@ pub fn activity(sessions: &Sessions, id: &str) -> Result<u64, String> {
 pub struct Followed {
     pub model: Option<String>,
     pub mode: Option<String>,
+    pub reads_only: bool,
     pub waits: Option<crate::sessions_held::Waits>,
 }
 
@@ -4761,6 +4762,7 @@ pub fn followed(sessions: &Sessions, id: &str) -> Result<Followed, String> {
     Ok(Followed {
         model: tracker.settings.model.clone(),
         mode: tracker.settings.mode.clone(),
+        reads_only: tracker.settings.reads_only,
         waits,
     })
 }
@@ -7070,11 +7072,16 @@ pub(crate) mod tests {
                 | Control::Withdraw(_)
                 | Control::RewindFiles { .. }
                 | Control::Revert { .. }
-                | Control::SetReadsOnly(_)
                 | Control::Review { .. }
                 | Control::Goal { .. }
                 | Control::SignIn { .. }
                 | Control::SetAgentSetting { .. } => return Err("not here".into()),
+                Control::SetReadsOnly(on) => {
+                    return Ok(Sending::Local {
+                        reply: serde_json::json!({ "readsOnly": on }),
+                        events: vec![Event::ReadsOnly { on: *on }],
+                    })
+                }
             };
             self.model = model.clone();
             Ok(Sending::Local {
