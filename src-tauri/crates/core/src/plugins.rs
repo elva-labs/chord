@@ -5544,26 +5544,36 @@ echo '{"type":"hello","name":"board","version":"1.0.0"}'
 echo '{"type":"palette","project":"/not/open","commands":[{"id":"first","label":"First"}]}'
 echo '{"type":"palette","project":"PROJECT","commands":[{"id":"slow","label":"Slow"},{"id":"first","label":"First"},{"id":"second","label":"Second"},{"id":"crash","label":"Crash"},{"id":"after","label":"After"}]}'
 first=""
+slow=""
+# A palette that differs by one label, to say all written before it is out.
+heard() {
+  printf '{"type":"palette","project":"PROJECT","commands":[{"id":"slow","label":"Heard %s"},{"id":"first","label":"First"},{"id":"second","label":"Second"},{"id":"crash","label":"Crash"},{"id":"after","label":"After"}]}\n' "$1"
+}
 while IFS= read -r line; do
   case "$line" in
     *'"type":"stop"'*) exit 0;;
     *'"type":"pick"'*)
       id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
       case "$line" in
-        *'"command":"slow"'*)
-          (sleep 1
-           printf '{"type":"open_url","project":"PROJECT","answers":"%s","url":"https://example.com/late"}\n' "$id"
-           printf '{"type":"result","id":"%s","error":"too late"}\n' "$id") &
+        *'"command":"slow"'*) slow=$id;;
+        *'"command":"first"'*)
+          first=$id
+          if [ -n "$slow" ]; then
+            printf '{"type":"open_url","project":"PROJECT","answers":"%s","url":"https://example.com/late"}\n' "$slow"
+            printf '{"type":"result","id":"%s","error":"too late"}\n' "$slow"
+            heard 1
+          fi
           ;;
-        *'"command":"first"'*) first=$id;;
         *'"command":"second"'*)
           printf '{"type":"result","id":"%s","error":"second went wrong"}\n' "$id"
           printf '{"type":"result","id":"%s"}\n' "$first"
+          heard 2
           ;;
         *'"command":"crash"'*) exit 3;;
         *'"command":"after"'*)
           printf '{"type":"result","id":"%s"}\n' "$id"
           printf '{"type":"open_url","project":"PROJECT","answers":"%s","url":"https://example.com/after"}\n' "$id"
+          heard 3
           ;;
       esac
       ;;
@@ -6695,10 +6705,11 @@ palette = ["overview", "checks", "refresh", "long", "lower", "twin"]
         assert_eq!(after, "the board plugin is not running");
     }
 
+    /// A core running `PICKS`, the project it runs in, the id of its source
+    /// and what it said. A pick there waits `wait` for its result.
     #[cfg(unix)]
-    #[test]
-    fn a_pick_ends_once_whether_answered_late_together_or_never() {
-        let home = Scratch::absent("plugins-picks-home");
+    fn picking(tag: &str, wait: Duration) -> (Plugins, String, String, Arc<Recorder>, Scratch) {
+        let home = Scratch::absent(&format!("plugins-{tag}-home"));
         let dir = source_with(
             r#"
 [[plugin]]
@@ -6707,7 +6718,7 @@ path = "github"
 run = ["sh", "main.sh"]
 palette = ["slow", "first", "second", "crash", "after"]
 "#,
-            "palette-picks",
+            tag,
         );
         let here = dunce::canonicalize(&dir)
             .unwrap()
@@ -6715,100 +6726,144 @@ palette = ["slow", "first", "second", "crash", "after"]
             .to_string();
         std::fs::write(dir.join("github/main.sh"), PICKS.replace("PROJECT", &here)).unwrap();
         let recorder = Arc::new(Recorder::default());
-        let plugins =
-            plugins_at(&home, recorder.clone()).waiting_for_picks(Duration::from_millis(300));
+        let plugins = plugins_at(&home, recorder.clone()).waiting_for_picks(wait);
         plugins.set_projects(vec![here.clone()]);
         let added = plugins.add(&here, None).unwrap();
         plugins.enable(&added.id, "board", true).unwrap();
+        said_once(&recorder, PLUGIN_PALETTE, |payload| {
+            payload["project"] == here
+        });
+        (plugins, here, added.id, recorder, home)
+    }
 
-        let said = |event: &str| -> Vec<serde_json::Value> {
-            recorder
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(name, _)| name == event)
-                .map(|(_, payload)| payload.clone())
-                .collect()
-        };
-        let wait = |event: &'static str, ok: &dyn Fn(&serde_json::Value) -> bool| {
-            for _ in 0..50 {
-                if let Some(payload) = said(event).into_iter().find(|payload| ok(payload)) {
-                    return payload;
-                }
-                std::thread::sleep(Duration::from_millis(100));
+    #[cfg(unix)]
+    fn said(recorder: &Recorder, event: &str) -> Vec<serde_json::Value> {
+        recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == event)
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    }
+
+    /// The first `event` said that is `ok`, waited for.
+    #[cfg(unix)]
+    fn said_once(
+        recorder: &Recorder,
+        event: &str,
+        ok: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(payload) = said(recorder, event).into_iter().find(&ok) {
+                return payload;
             }
-            panic!("nothing said {event}");
-        };
-        let notices = |label: &str| {
-            said(PLUGIN_NOTICE)
-                .into_iter()
-                .filter(|notice| notice["command"] == label)
-                .map(|notice| notice["text"].as_str().unwrap_or_default().to_string())
-                .collect::<Vec<_>>()
-        };
+            assert!(std::time::Instant::now() < deadline, "nothing said {event}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Waits until every line `PICKS` wrote before its `heard` mark of this
+    /// number has been read.
+    #[cfg(unix)]
+    fn heard(recorder: &Recorder, number: u32) {
+        let label = format!("Heard {number}");
+        said_once(recorder, PLUGIN_PALETTE, |payload| {
+            payload["commands"]
+                .as_array()
+                .is_some_and(|commands| commands.iter().any(|c| c["label"] == label))
+        });
+    }
+
+    #[cfg(unix)]
+    fn notices(recorder: &Recorder, label: &str) -> Vec<String> {
+        said(recorder, PLUGIN_NOTICE)
+            .into_iter()
+            .filter(|notice| notice["command"] == label)
+            .map(|notice| notice["text"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pick_not_answered_in_time_is_over_for_what_comes_later() {
+        let (plugins, here, id, recorder, home) =
+            picking("palette-silent", Duration::from_millis(300));
 
         // Commands for a project not open here go nowhere.
-        wait(PLUGIN_PALETTE, &|payload| payload["project"] == here);
-        assert!(said(PLUGIN_PALETTE)
+        assert!(said(&recorder, PLUGIN_PALETTE)
             .iter()
             .all(|payload| payload["project"] == here));
 
         // No result in time is the plugin's silence, and what it sends for
         // the pick after that opens nothing, is said nowhere and is
-        // written for no tool call.
+        // written for no tool call. The plugin sends it on the next pick.
         plugins
-            .palette_pick(&added.id, "board", "slow", &here, None)
+            .palette_pick(&id, "board", "slow", &here, None)
             .unwrap();
-        let silent = wait(PLUGIN_NOTICE, &|payload| payload["command"] == "Slow");
-        assert_eq!(silent["text"], "the board plugin did not answer");
-        std::thread::sleep(Duration::from_millis(1500));
+        said_once(&recorder, PLUGIN_NOTICE, |payload| {
+            payload["command"] == "Slow"
+        });
+        plugins
+            .palette_pick(&id, "board", "first", &here, None)
+            .unwrap();
+        heard(&recorder, 1);
         assert!(
-            said(PLUGIN_OPEN_URL).is_empty(),
+            said(&recorder, PLUGIN_OPEN_URL).is_empty(),
             "a pick that is over opens nothing"
         );
-        assert_eq!(notices("Slow"), ["the board plugin did not answer"]);
+        assert_eq!(
+            notices(&recorder, "Slow"),
+            ["the board plugin did not answer"]
+        );
         let written = std::fs::read_dir(crate::show::answers_path(&home))
             .map(|entries| entries.count())
             .unwrap_or(0);
         assert_eq!(written, 0, "a pick's result is no tool call's answer");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pick_ends_once_whether_answered_together_or_never() {
+        // A wait no run reaches: a pick here ends by what the plugin does.
+        let (plugins, here, id, recorder, _home) =
+            picking("palette-picks", Duration::from_secs(600));
+        let pick = |command: &str| {
+            plugins
+                .palette_pick(&id, "board", command, &here, None)
+                .unwrap()
+        };
+        let waiting = || plugins.inner.picks.lock().unwrap().len();
 
         // Two picks at once: each is ended by its own result.
-        plugins
-            .palette_pick(&added.id, "board", "first", &here, None)
-            .unwrap();
-        plugins
-            .palette_pick(&added.id, "board", "second", &here, None)
-            .unwrap();
-        let wrong = wait(PLUGIN_NOTICE, &|payload| payload["command"] == "Second");
-        assert_eq!(wrong["text"], "second went wrong");
-        std::thread::sleep(Duration::from_millis(600));
-        assert!(notices("First").is_empty(), "the first pick was answered");
-        assert_eq!(notices("Second"), ["second went wrong"]);
+        pick("first");
+        pick("second");
+        heard(&recorder, 2);
+        assert_eq!(waiting(), 0, "both picks were answered");
+        assert!(notices(&recorder, "First").is_empty());
+        assert_eq!(notices(&recorder, "Second"), ["second went wrong"]);
 
         // Once its result is in, the plugin can no longer act on the pick.
-        plugins
-            .palette_pick(&added.id, "board", "after", &here, None)
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(600));
+        pick("after");
+        heard(&recorder, 3);
+        assert_eq!(waiting(), 0, "the pick was answered");
         assert!(
-            said(PLUGIN_OPEN_URL).is_empty(),
+            said(&recorder, PLUGIN_OPEN_URL).is_empty(),
             "a pick that has its result opens nothing"
         );
-        assert!(notices("After").is_empty(), "the pick was answered");
+        assert!(notices(&recorder, "After").is_empty());
 
-        // A plugin that stops on a pick is told as stopped, once.
-        plugins
-            .palette_pick(&added.id, "board", "crash", &here, None)
-            .unwrap();
-        let stopped = wait(PLUGIN_NOTICE, &|payload| payload["command"] == "Crash");
+        // A plugin that stops on a pick is told as stopped, once: nothing
+        // is left waiting to be told of again.
+        pick("crash");
+        said_once(&recorder, PLUGIN_NOTICE, |payload| {
+            payload["command"] == "Crash"
+        });
+        assert_eq!(waiting(), 0);
         assert_eq!(
-            stopped["text"],
-            "the board plugin stopped before it answered"
-        );
-        std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(
-            notices("Crash"),
+            notices(&recorder, "Crash"),
             ["the board plugin stopped before it answered"]
         );
     }
