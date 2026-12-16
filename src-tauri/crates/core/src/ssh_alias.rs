@@ -28,9 +28,18 @@ pub struct Endpoint {
     pub user: String,
 }
 
+/// What ssh is asked about for a remote: its host as written, and the user
+/// and port the URL names, which git hands to ssh as `-l` and `-p`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lookup<'a> {
+    pub host: &'a str,
+    pub user: Option<&'a str>,
+    pub port: Option<u16>,
+}
+
 /// `url` with an SSH host alias replaced by the endpoint `resolve` gives for
 /// it, or `url` itself when there is nothing to replace.
-pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> String {
+pub fn unalias(url: &str, resolve: impl FnOnce(&Lookup) -> Option<Endpoint>) -> String {
     let Some(remote) = SshRemote::parse(url) else {
         return url.to_string();
     };
@@ -46,7 +55,11 @@ pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> Str
     {
         return url.to_string();
     }
-    let Some(endpoint) = resolve(remote.host) else {
+    let Some(endpoint) = resolve(&Lookup {
+        host: remote.host,
+        user: remote.user,
+        port: remote.port,
+    }) else {
         return url.to_string();
     };
     // Git hands a port written in the URL to ssh as `-p`, which wins over
@@ -91,15 +104,31 @@ pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> Str
     }
 }
 
-/// The endpoint this machine's ssh configuration gives for `host`, or `None`
-/// when ssh cannot say within [`PATIENCE`].
-pub fn resolve_with_ssh(host: &str) -> Option<Endpoint> {
-    if host.starts_with('-') {
+/// The endpoint this machine's ssh configuration gives for `lookup`, or
+/// `None` when ssh cannot say within [`PATIENCE`].
+pub fn resolve_with_ssh(lookup: &Lookup) -> Option<Endpoint> {
+    ask_ssh(lookup, None)
+}
+
+/// [`resolve_with_ssh`], reading the configuration file `config` alone
+/// where one is given.
+fn ask_ssh(lookup: &Lookup, config: Option<&std::path::Path>) -> Option<Endpoint> {
+    if lookup.host.starts_with('-') || lookup.user.is_some_and(|user| user.starts_with('-')) {
         return None;
     }
     let mut command = Command::new("ssh");
+    command.arg("-G");
+    if let Some(config) = config {
+        command.arg("-F").arg(config);
+    }
+    if let Some(user) = lookup.user {
+        command.args(["-l", user]);
+    }
+    if let Some(port) = lookup.port {
+        command.args(["-p", &port.to_string()]);
+    }
     command
-        .args(["-G", "--", host])
+        .args(["--", lookup.host])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -235,8 +264,8 @@ mod tests {
         })
     }
 
-    fn github(host: &str) -> Option<Endpoint> {
-        if host == "github.com-chord" {
+    fn github(asked: &Lookup) -> Option<Endpoint> {
+        if asked.host == "github.com-chord" {
             to("github.com", 22, "me")
         } else {
             None
@@ -274,7 +303,7 @@ mod tests {
 
     #[test]
     fn an_alias_of_another_host_keeps_user_port_and_home_relative_path() {
-        let resolve = |_: &str| to("git.example.com", 2222, "deploy");
+        let resolve = |_: &Lookup| to("git.example.com", 2222, "deploy");
         assert_eq!(
             unalias("box:team/repo.git", resolve),
             "ssh://deploy@git.example.com:2222/~/team/repo.git"
@@ -296,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_port_written_in_the_url_wins_over_the_configuration() {
-        let resolve = |_: &str| to("git.example.com", 2200, "git");
+        let resolve = |_: &Lookup| to("git.example.com", 2200, "git");
         let normalised = |url| crate::project::normalise_remote_url(&unalias(url, resolve));
         assert_eq!(
             normalised("ssh://git@box:2222/team/repo.git").as_deref(),
@@ -322,8 +351,8 @@ mod tests {
 
     #[test]
     fn asks_about_the_host_as_written() {
-        let resolve = |host: &str| {
-            if host == "Work" {
+        let resolve = |asked: &Lookup| {
+            if asked.host == "Work" {
                 to("github.com", 22, "git")
             } else {
                 None
@@ -366,7 +395,7 @@ mod tests {
     #[test]
     fn leaves_a_remote_alone_when_there_is_no_alias_to_resolve() {
         let asked = std::cell::Cell::new(0);
-        let count = |_: &str| {
+        let count = |_: &Lookup| {
             asked.set(asked.get() + 1);
             to("elsewhere.example", 22, "x")
         };
@@ -393,6 +422,89 @@ mod tests {
         ] {
             assert_eq!(unalias(url, |_| endpoint.clone()), url);
         }
+    }
+
+    #[test]
+    fn hands_the_user_and_port_written_in_the_url_to_the_lookup() {
+        let mut seen = Vec::new();
+        for url in [
+            "git@Work:team/repo.git",
+            "ssh://me@Work:2222/team/repo.git",
+            "Work:team/repo.git",
+        ] {
+            unalias(url, |asked| {
+                seen.push((
+                    asked.host.to_string(),
+                    asked.user.map(str::to_string),
+                    asked.port,
+                ));
+                None
+            });
+        }
+        let work = || "Work".to_string();
+        assert_eq!(
+            seen,
+            [
+                (work(), Some("git".into()), None),
+                (work(), Some("me".into()), Some(2222)),
+                (work(), None, None),
+            ]
+        );
+    }
+
+    /// Runs the real ssh against a configuration file of the test's own,
+    /// where ssh is installed.
+    #[test]
+    fn ssh_resolves_an_alias_from_its_configuration() {
+        if Command::new("ssh").arg("-V").output().is_err() {
+            return;
+        }
+        let dir = crate::scratch::Scratch::new("ssh-alias-config");
+        let config = dir.join("config");
+        std::fs::write(
+            &config,
+            "Match originalhost Work user special\n  Port 4444\n\nHost Work\n  HostName git.example.com\n  Port 2222\n  User deploy\n",
+        )
+        .unwrap();
+        let ask = |user, port| {
+            ask_ssh(
+                &Lookup {
+                    host: "Work",
+                    user,
+                    port,
+                },
+                Some(&config),
+            )
+        };
+        assert_eq!(ask(None, None), to("git.example.com", 2222, "deploy"));
+        assert_eq!(ask(Some("me"), Some(22)), to("git.example.com", 22, "me"));
+        assert_eq!(
+            ask(Some("special"), None),
+            to("git.example.com", 4444, "special")
+        );
+        assert_eq!(
+            ask_ssh(
+                &Lookup {
+                    host: "work",
+                    user: None,
+                    port: None
+                },
+                Some(&config)
+            )
+            .map(|endpoint| endpoint.hostname),
+            Some("work".into())
+        );
+        assert_eq!(
+            ask_ssh(
+                &Lookup {
+                    host: "-oProxyCommand=x",
+                    user: None,
+                    port: None
+                },
+                Some(&config)
+            ),
+            None
+        );
     }
 
     #[test]

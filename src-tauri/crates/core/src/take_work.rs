@@ -487,8 +487,8 @@ fn take_kept(into: &Path, wanted: &Take, resolve: &Resolve) -> Result<Taken, Str
     }
 }
 
-/// Resolves an SSH host name to where ssh connects for it.
-type Resolve = dyn Fn(&str) -> Option<ssh_alias::Endpoint>;
+/// Resolves an SSH remote's host to where ssh connects for it.
+type Resolve = dyn Fn(&ssh_alias::Lookup) -> Option<ssh_alias::Endpoint>;
 
 /// The identity of the project at `path`, with an SSH host alias in its
 /// remote resolved by `resolve`.

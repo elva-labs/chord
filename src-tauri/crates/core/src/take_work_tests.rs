@@ -390,8 +390,8 @@ fn refuses_work_of_another_repository() {
 
 /// The ssh configuration of the session's machine in the tests below: the
 /// alias `github.com-work` leads to GitHub and `gitlab-work` to GitLab.
-fn their_ssh(host: &str) -> Option<ssh_alias::Endpoint> {
-    let hostname = match host {
+fn their_ssh(asked: &ssh_alias::Lookup) -> Option<ssh_alias::Endpoint> {
+    let hostname = match asked.host {
         "github.com-work" => "github.com",
         "gitlab-work" => "gitlab.com",
         _ => return None,
@@ -404,7 +404,7 @@ fn their_ssh(host: &str) -> Option<ssh_alias::Endpoint> {
 }
 
 /// A starter's machine whose ssh configuration holds no alias.
-fn no_ssh(_: &str) -> Option<ssh_alias::Endpoint> {
+fn no_ssh(_: &ssh_alias::Lookup) -> Option<ssh_alias::Endpoint> {
     None
 }
 
