@@ -66,6 +66,12 @@ impl Pacer {
         Some(now + SECOND)
     }
 
+    /// When a publish of `bytes` is due: `now` when it may go at once,
+    /// otherwise the first time it may.
+    pub fn due(&mut self, now: Instant, bytes: usize) -> Instant {
+        self.ready_at(now, bytes).unwrap_or(now)
+    }
+
     /// Notes a publish of `bytes` at `now`.
     pub fn sent(&mut self, now: Instant, bytes: usize) {
         self.forget_before(now);

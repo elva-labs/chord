@@ -398,6 +398,22 @@ fn a_connection_keeps_under_409600_bytes_a_second() {
     assert_eq!(pacer.ready_at(at, 1000), None);
 }
 
+#[test]
+fn a_publish_held_back_is_due_at_once_when_its_time_has_passed() {
+    let t0 = Instant::now();
+    let mut pacer = Pacer::default();
+    let frame = MAX_FRAME_BYTES;
+    for i in 0..3u32 {
+        pacer.sent(t0 + i * MS, frame);
+    }
+    let second = t0 + Duration::from_secs(1);
+    assert_eq!(pacer.due(t0 + 10 * MS, frame), second);
+    // Asked after the time it was held back to, it is due then and there,
+    // not never.
+    let later = second + 5 * MS;
+    assert_eq!(pacer.due(later, frame), later);
+}
+
 // Ordering, loss and duplicates.
 
 #[test]
