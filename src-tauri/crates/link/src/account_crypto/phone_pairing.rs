@@ -690,13 +690,17 @@ impl DesktopOffer {
             desktop: &self.ids.desktop,
         }
         .aad();
-        let plaintext = Zeroizing::new(
-            ByteString::default()
-                .raw(account_key.as_bytes())
-                .lp(profile.login.as_bytes())
-                .lp(profile.avatar.as_bytes())
-                .finish(),
-        );
+        let key_bytes = account_key.as_bytes();
+        let (login, avatar) = (profile.login.as_bytes(), profile.avatar.as_bytes());
+        let mut plaintext = Zeroizing::new(Vec::with_capacity(
+            key_bytes.len() + 4 + login.len() + 4 + avatar.len(),
+        ));
+        plaintext.extend_from_slice(key_bytes);
+        for field in [login, avatar] {
+            let len = u32::try_from(field.len()).expect("a field fits in a u32 length");
+            plaintext.extend_from_slice(&len.to_be_bytes());
+            plaintext.extend_from_slice(field);
+        }
         let sealed = seal(rng, &key, &aad, &pad_record(&plaintext));
         if sealed.len() > ANSWER_SEALED_LIMIT {
             return Err(Error::Malformed("profile"));
