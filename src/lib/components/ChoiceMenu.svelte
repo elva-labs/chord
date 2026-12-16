@@ -3,6 +3,7 @@
   import type { Choice } from "$lib/settingChoices";
   import Icon from "./conversation/Icon.svelte";
   import Plain from "./conversation/Plain.svelte";
+  import Switch from "./Switch.svelte";
   import { clipArea } from "$lib/clipArea";
 
   /**
@@ -25,6 +26,10 @@
    * it again, and Escape clears it before it puts the menu away. Actions
    * after the choices, under a rule, stay whatever is typed.
    *
+   * A switch can stand at its foot, under a rule, for something that holds
+   * beside whichever choice is in use. The arrows reach it as they do a
+   * choice, and turning it leaves the menu open.
+   *
    * It opens above what holds it, or with `below` under it, from its left edge or with `end` from
    * its right, or at a place the owner gives, where what holds it cuts off
    * what overflows it. It moves sideways as far as it takes to stay inside
@@ -39,6 +44,23 @@
    * there is no room beside the menu, inside where it can be seen, the
    * choice's line says it instead.
    */
+  interface Foot {
+    name: string;
+    /** What it does, in the choice in use. */
+    about: string;
+    on: boolean;
+    /** It cannot be turned here. */
+    off?: boolean;
+    /** Its icon is a warning. */
+    warns?: boolean;
+    /** Who turned it on, with an icon ahead. */
+    by?: { icon: string; text: string } | null;
+    /** The keyboard starts on it, as when the menu comes back after it was
+        turned. */
+    first?: boolean;
+    onturn: (on: boolean) => void;
+  }
+
   interface Props {
     label: string;
     /** A heading over the choices, where the menu shows one. */
@@ -72,6 +94,8 @@
     most?: number | null;
     /** Actions under a rule after the choices, picked through `onpick`. */
     extra?: Choice[];
+    /** A switch at the menu's foot. */
+    foot?: Foot | null;
     /** What a choice shows beside the menu, by its value. */
     aside?: Snippet<[string]>;
     /** Whether a choice has something to show beside the menu. */
@@ -96,6 +120,7 @@
     filter = false,
     most = null,
     extra = [],
+    foot = null,
     aside,
     asides = () => false,
     testid,
@@ -213,7 +238,8 @@
     place();
     fit();
     void tick().then(() => {
-      (menu?.querySelector<HTMLButtonElement>("[aria-checked='true']") ?? items()[0])?.focus();
+      const at = foot?.first === true ? "[role='menuitemcheckbox']" : "[role='menuitemradio'][aria-checked='true']";
+      (menu?.querySelector<HTMLButtonElement>(at) ?? items()[0])?.focus();
     });
   });
 
@@ -362,6 +388,30 @@
       {@render entry(choice, true)}
     {/each}
   {/if}
+  {#if foot !== null}
+    {@const turns = foot}
+    <div class="rule" role="separator"></div>
+    <button
+      class="foot"
+      class:off={turns.off}
+      role="menuitemcheckbox"
+      aria-checked={turns.on}
+      aria-disabled={turns.off ? "true" : undefined}
+      onclick={() => {
+        if (!turns.off) turns.onturn(!turns.on);
+      }}
+      data-testid="{testid}-switch"
+    >
+      <span class="name marked"
+        ><span class="ic" class:warns={turns.warns} class:lit={turns.on && !turns.warns}
+          ><Icon name={turns.warns ? "warn" : "lock"} size={13} /></span
+        ><Plain text={turns.name} /></span
+      >
+      <Switch drawn compact on={turns.on} disabled={turns.off} />
+      <span class="about under" data-testid="{testid}-switch-about"><Plain text={turns.about} /></span>
+      {#if turns.by}<span class="by" data-testid="{testid}-switch-by"><Icon name={turns.by.icon} size={11} /><Plain text={turns.by.text} /></span>{/if}
+    </button>
+  {/if}
   {#if note !== null}
     <p class="menu-note" data-testid="{testid}-note">{note}</p>
   {/if}
@@ -483,6 +533,44 @@
     color: var(--ink-3);
   }
 
+  .foot {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 10px;
+    row-gap: 1px;
+    padding: 6px 8px 5px;
+    color: var(--ink);
+  }
+
+  .pointing .foot:focus:not(:hover) {
+    color: var(--ink);
+  }
+
+  .foot.off,
+  .foot.off:focus,
+  .pointing .foot.off:focus:not(:hover) {
+    color: var(--ink);
+  }
+
+  .foot.off .about {
+    color: var(--ink-2);
+  }
+
+  .foot .about,
+  .foot .by {
+    grid-column: 1 / span 2;
+    max-width: 300px;
+  }
+
+  .by {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 3px;
+    padding-left: 19px;
+    font-size: calc(var(--meta-size) - 0.5px);
+    color: var(--ink-3);
+  }
+
   .name {
     grid-column: 1;
   }
@@ -549,6 +637,10 @@
     display: flex;
     flex: none;
     color: var(--ink-3);
+  }
+
+  .ic.lit {
+    color: var(--accent);
   }
 
   .ic.warns {

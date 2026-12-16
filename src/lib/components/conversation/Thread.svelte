@@ -1735,6 +1735,15 @@
           ><Plain text={words.agent.text} /></p
         >{/if}
     {/if}
+    {#if "readsOnly" in words && words.readsOnly !== undefined}
+      <p class="state turned" data-testid="workbench-reads-only"
+        ><Icon name={words.readsOnly.on ? "lock" : "edit"} size={11} /><span
+          >{words.readsOnly.on ? "Reads only from here" : "Changes files from here"}{#if words.readsOnly.mode !== null}{" · Commands go by "}<Plain
+              text={words.readsOnly.mode}
+            />{/if}</span
+        ></p
+      >
+    {/if}
     {#if "continued" in words && words.continued !== undefined}
       <p class="state continued" data-testid="workbench-continued">
         Told <Plain text={agent} /><InfoTip text={words.continued} label="What {agent} was told" size={13} testid="workbench-continued-info" />
@@ -2327,6 +2336,14 @@
     font-size: var(--conv-fine);
     color: var(--ink-2);
     text-align: right;
+  }
+
+  .state.turned {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    color: var(--ink-3);
   }
 
   .state.bad {

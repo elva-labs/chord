@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Conversation } from "$lib/conversation.svelte";
-import { agentSettings, effortChoices, effortInUse, heldModel, modeChoices, modeIcon, modeName, modeWord, workflowChoices } from "$lib/settingChoices";
+import { agentSettings, effortChoices, effortInUse, heldModel, modeChoices, modeIcon, modeName, modeWord, readsOnlyMode, readsOnlySwitch, readsOnlyWord, workflowChoices } from "$lib/settingChoices";
 import { agentEffort, defaultOffered, effortScale, lowerEffort } from "$lib/integrated.svelte";
 import type { Agent } from "$lib/agents.svelte";
 import type { HarnessId } from "$lib/core";
@@ -29,6 +29,55 @@ function ready(model: string | null, effort: string | null, efforts: string[], m
   });
   return c;
 }
+
+describe("the switch to reading only beside the mode", () => {
+  const at = (harness: HarnessId, mode: string, on = true) => readsOnlySwitch(ready(null, null, []), harness, mode, on);
+  const word = (harness: HarnessId, mode: string) => readsOnlyWord(ready(null, null, []), harness, mode);
+
+  it("says which mode commands go by, and warns in one that runs anything unasked", () => {
+    expect(at("claude-code", "auto")).toEqual({
+      about: "File edits are refused and the agent is told to change nothing. Commands go by Auto.",
+      warns: false,
+      off: false,
+    });
+    expect(at("claude-code", "bypassPermissions")).toMatchObject({
+      about: expect.stringContaining("Bypass runs every command unasked"),
+      warns: true,
+    });
+    expect(at("claude-code", "bypassPermissions", false).warns).toBe(false);
+  });
+
+  it("says what a read-only sandbox does to each Codex mode", () => {
+    expect(at("codex", "auto").about).toContain("Approvals come to you, and");
+    expect(at("codex", "auto-review").about).toContain("Approvals come to you, not Codex's reviewer");
+    expect(at("codex", "full-access")).toMatchObject({ about: expect.stringContaining("fails"), warns: true });
+  });
+
+  it("names the mode Antigravity works in meanwhile, whichever is chosen", () => {
+    expect(readsOnlyMode("antigravity")).toBe("plan");
+    expect(word("antigravity", "auto")).toBe("Plan");
+    expect(at("antigravity", "auto").about).toBe("Antigravity works in Plan while it reads only. Auto comes back when it ends.");
+    expect(at("antigravity", "plan").about).toBe("Antigravity works in Plan while it reads only.");
+  });
+
+  it("leaves the mode that asks first off the chip", () => {
+    expect(word("claude-code", "default")).toBeNull();
+    expect(word("claude-code", "auto")).toBe("Auto");
+  });
+
+  it("cannot be turned on where the harness would not hold it, and warns where it is on", () => {
+    const known = harnessDescriptor("claude-code")!;
+    const was = known.readsOnly;
+    known.readsOnly = { by: "asks" };
+    try {
+      expect(at("claude-code", "default", false).off).toBe(false);
+      expect(at("claude-code", "acceptEdits", false).off).toBe(true);
+      expect(at("claude-code", "acceptEdits")).toMatchObject({ warns: true, off: false });
+    } finally {
+      known.readsOnly = was;
+    }
+  });
+});
 
 describe("the effort the session runs at", () => {
   it("is the one the agent names where the model takes efforts", () => {

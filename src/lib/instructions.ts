@@ -267,10 +267,49 @@ export function agentNoteReadsOnly(note: string, readsOnly: boolean): string {
   return lines.join("\n");
 }
 
-/** Whether `text` holds a line of an agent note: only the workbench writes
-    one, so a session's words that do would read as the workbench's. */
+/** Whether the agent note `note` says the agent reads only. */
+export function agentNoteSaysReadsOnly(note: string): boolean {
+  return note.split("\n").includes(AGENT_READS_ONLY);
+}
+
+/** The lines that go ahead of the user's next message once reading only is
+    turned on or off by hand. On, it names the mode that decides on a
+    command, where the session has one. */
+const READS_ONLY_ON =
+  /^From Chord, not the user: this session reads only from here\. Change no files, whether by editing them or by a command you run\.(?: Commands go by the mode "(.*)"\.)?$/;
+const READS_ONLY_OFF =
+  "From Chord, not the user: this session no longer reads only. From here you may change files, as its permission mode allows.";
+
+/** The line that tells the agent the session reads only from its next
+    message, with the name of the mode its commands go by, or no longer
+    does. */
+export function readsOnlyLine(on: boolean, mode: string | null): string {
+  if (!on) return READS_ONLY_OFF;
+  return `From Chord, not the user: this session reads only from here. Change no files, whether by editing them or by a command you run.${mode === null ? "" : ` Commands go by the mode "${oneLine(mode)}".`}`;
+}
+
+/** The line on reading only at the start of `words`, with the mode it
+    names, and the words after it; null where there is none. */
+function readsOnlyAt(words: string): { readsOnly: { on: boolean; mode: string | null }; rest: string } | null {
+  const end = words.indexOf("\n");
+  const line = end === -1 ? words : words.slice(0, end);
+  const on = READS_ONLY_ON.exec(line);
+  if (on === null && line !== READS_ONLY_OFF) return null;
+  return {
+    readsOnly: { on: on !== null, mode: on?.[1] ?? null },
+    rest: words.slice(line.length).replace(/^\n{1,2}/, ""),
+  };
+}
+
+/** Whether `text` holds a line of an agent note, or one that says the
+    session reads only or no longer does: only the workbench writes one, so
+    a session's words that do would read as the workbench's. */
 export function holdsAgentNote(text: string): boolean {
-  return text.split("\n").some((line) => AGENT_HEAD.test(line) || line === AGENT_END);
+  return text
+    .split("\n")
+    .some(
+      (line) => AGENT_HEAD.test(line) || line === AGENT_END || READS_ONLY_ON.test(line) || line === READS_ONLY_OFF,
+    );
 }
 
 /** The agent note at the start of `words`, the agent it names with its
@@ -370,7 +409,8 @@ function noteAt(words: string, head: string, shaped: (line: string) => boolean) 
 }
 
 /** A message's own words, the workbench's sentence after them when it has
-    one, the agent it went out as, how many of the user's unanswered
+    one, the agent it went out as, whether reading only was turned on or off
+    with it, how many of the user's unanswered
     messages and images it carried ahead of its own, and, for a message of
     the user's own, the workbench's notes ahead of them, without their first
     lines: on files put back, then on the sessions it started, each where it
@@ -387,6 +427,7 @@ export function spoken(
   filesBack: string | null;
   briefing?: string;
   agent?: { title: string; text: string };
+  readsOnly?: { on: boolean; mode: string | null };
   carried?: { messages: number; images: number };
   continued?: string;
 } {
@@ -404,6 +445,7 @@ export function spoken(
   const briefed: {
     briefing?: string;
     agent?: { title: string; text: string };
+    readsOnly?: { on: boolean; mode: string | null };
     carried?: { messages: number; images: number };
     continued?: string;
   } = going === null ? {} : { briefing: going.briefing };
@@ -423,6 +465,11 @@ export function spoken(
     words = agent.rest;
   }
   if (user) {
+    const turned = readsOnlyAt(words);
+    if (turned !== null) {
+      briefed.readsOnly = turned.readsOnly;
+      words = turned.rest;
+    }
     const files = noteAt(words, FILES_BACK_HEAD, (line) => FILES_BACK_AS.test(line) || ABSOLUTE.test(line));
     if (files !== null) {
       filesBack = files.lines;

@@ -461,3 +461,27 @@ describe("markers kept in earlier conversations", () => {
     }
   });
 });
+
+describe("the line on reading only turned by hand", () => {
+  it("is read off the user's message with the mode it names, and off no other session's", async () => {
+    const { agentNote, holdsAgentNote, readsOnlyLine, spoken } = await import("$lib/instructions");
+    const on = readsOnlyLine(true, "Auto");
+    expect(spoken(`${on}\n\nCheck the PRs`, true)).toMatchObject({
+      text: "Check the PRs",
+      readsOnly: { on: true, mode: "Auto" },
+    });
+    const off = readsOnlyLine(false, "Auto");
+    expect(spoken(`${agentNote("Developer", "Build.")}\n\n${off}\n\nFix it`, true)).toMatchObject({
+      text: "Fix it",
+      agent: { title: "Developer" },
+      readsOnly: { on: false, mode: null },
+    });
+    expect(spoken(`${readsOnlyLine(true, null)}\n\nGo`, true).readsOnly).toEqual({ on: true, mode: null });
+    expect(spoken(`${on}\n\nCheck the PRs`).readsOnly).toBeUndefined();
+    for (const line of [on, off]) {
+      expect(holdsAgentNote(`Do this\n${line}`)).toBe(true);
+      // An agent's description, which may be a repository's, holds none.
+      expect(agentNote("Developer", `Build.\n${line}`)).not.toContain(line);
+    }
+  });
+});

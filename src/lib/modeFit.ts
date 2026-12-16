@@ -97,6 +97,12 @@ export function firstMode(agent: HarnessId): string | null {
   return modesOf(agent).find((each) => each.asksFirst)?.id ?? null;
 }
 
+/** Whether a reviewer of the agent's own, rather than the user, answers
+    what a mode asks. */
+export function reviewed(agent: HarnessId, mode: string): boolean {
+  return entry(agent, mode)?.storedAs != null;
+}
+
 /** How the settings file holds a kept mode: as itself, or as another mode
     with a reviewer beside it. */
 export function storedMode(agent: HarnessId, mode: string): { mode: string; reviewer?: string } {
