@@ -194,6 +194,11 @@ longer runs, with no run, as a window lists a session that ended. It looks
 every two seconds whether that changed while a device is connected. No session there is unread, and a terminal's mode
 and what it waits on are not known.
 
+A session that no longer runs is started again from its conversation with
+`sessions_held_resume` and its token, as its row says it: the same harness,
+account, folder, model and mode. It starts only a session the machine holds
+that has a conversation and no run, never a new one.
+
 Read marks are shared. A device that read a session marks it read with
 `sessions_held_read` and its token, and every window that holds the session
 marks it read, as if it had been looked at. A session read in a window is

@@ -1377,6 +1377,10 @@ fn run(
         }
         "running" => Ok(json!(core.running())),
         "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
+        "sessions_held_resume" => {
+            let p: TokenParams = parse(params)?;
+            value(core.sessions_held_resume(&p.token)?)
+        }
         "sessions_held_read" => {
             let p: TokenParams = parse(params)?;
             core.sessions_held_read(&p.token)?;
@@ -3581,6 +3585,37 @@ mod tests {
             .filter(|(event, _)| event == crate::sessions_held::SESSIONS_HELD)
             .count();
         assert_eq!(told_again, 4, "the report's unread row, then read again");
+    }
+
+    #[test]
+    fn sessions_held_resume_starts_no_session_that_runs_lacks_a_conversation_or_is_not_held() {
+        let home = crate::scratch::Scratch::new("protocol-sessions-held-resume");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        let row = |token: &str, run: Option<&str>, conversation: Option<&str>| {
+            serde_json::from_value::<crate::sessions_held::HeldRow>(json!({
+                "token": token, "project": "/work/chord", "title": null,
+                "harness": "claude-code", "conversation": conversation,
+                "harnessAccount": null, "started": null, "lastTurn": null,
+                "running": false, "cwd": null, "run": run
+            }))
+            .unwrap()
+        };
+        core.sessions_held_here(vec![
+            row("t-runs", Some("int-1"), Some("c-1")),
+            row("t-fresh", None, None),
+        ]);
+        let resume = |token: &str| {
+            dispatch(
+                &core,
+                "sessions_held_resume",
+                json!({ "token": token }),
+                no_output,
+            )
+            .unwrap_err()
+        };
+        assert!(resume("t-runs").contains("runs already"));
+        assert!(resume("t-fresh").contains("no conversation"));
+        assert!(resume("t-gone").contains("no session held"));
     }
 
     #[test]

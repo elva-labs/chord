@@ -4438,6 +4438,87 @@ impl Core {
         Ok(())
     }
 
+    /// Starts the held session `token` again from its conversation, where
+    /// it no longer runs: its harness takes the conversation up under the
+    /// account the row names, in the folder it worked in, and every client
+    /// is told of the start as of one a window made. Refuses a session that
+    /// runs, one with no conversation, and one not held here, so it starts
+    /// no new conversation.
+    pub fn sessions_held_resume(&self, token: &str) -> Result<crate::integrated::Started, String> {
+        let row = self
+            .sessions_held()
+            .into_iter()
+            .find(|row| row.token == token)
+            .ok_or_else(|| format!("no session held here has the token {token}"))?;
+        if row.run.is_some() {
+            return Err(format!("the session {token} runs already"));
+        }
+        let conversation = row
+            .conversation
+            .clone()
+            .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
+        let account = match row.harness_account.as_deref() {
+            Some(name) => Some(
+                self.settings_get()?
+                    .settings
+                    .accounts
+                    .list
+                    .get(name)
+                    .map(|account| account.directories.clone())
+                    .ok_or_else(|| format!("no account here is named {name}"))?,
+            ),
+            None => None,
+        };
+        let started = self.integrated_start(
+            &row.harness,
+            Path::new(&row.project),
+            row.cwd.as_deref().map(Path::new),
+            Some(conversation.clone()),
+            Some(token),
+            row.model.as_deref(),
+            row.mode.as_deref(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            row.title.as_deref(),
+            None,
+            false,
+            false,
+            LastChosen::default(),
+            None,
+            None,
+            account,
+            None,
+            None,
+            Default::default(),
+        )?;
+        self.started(
+            "integrated",
+            &started.id,
+            serde_json::json!({
+                "kind": "integrated",
+                "agent": row.harness,
+                "id": conversation,
+                "token": token,
+                "project": row.project,
+                "startIn": row.cwd,
+                "model": row.model,
+                "account": row.harness_account,
+            }),
+        );
+        Ok(started)
+    }
+
     /// Tells other devices of the rows held that changed since they were
     /// last told, and the tokens of those that went. A machine with no window calls it every
     /// [`crate::sessions_held::CHECK_EVERY_MS`].

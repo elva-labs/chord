@@ -135,19 +135,27 @@ pub fn unknown_method(error: &str) -> bool {
 }
 
 /// The methods a phone calls on a machine it follows: to list the
-/// sessions the machine holds and mark one read, read a conversation,
-/// send to it, answer what it asks and stop its turn. A machine that
-/// answers `sessions_held` with [`NO_SUCH_METHOD`] runs a build from
-/// before the phone, and the phone shows it as needing an update.
+/// sessions the machine holds and mark one read, start one that ended
+/// again from its conversation, read a conversation and the images in it,
+/// send to it, send a queued message now or take one back, change its
+/// settings, answer what it asks and stop its turn. A machine answers any
+/// client every method; the phone app keeps itself to these, so it can
+/// start no new session. A machine that answers `sessions_held` with
+/// [`NO_SUCH_METHOD`] runs a build from before it.
 pub const PHONE_METHODS: &[&str] = &[
     "hello",
     "ping",
     "running",
     "sessions_held",
     "sessions_held_read",
+    "sessions_held_resume",
     "integrated_snapshot",
     "integrated_history",
+    "history_images",
     "integrated_send",
+    "integrated_send_now",
+    "integrated_withdraw",
+    "integrated_configure",
     "integrated_answer",
     "integrated_reply",
     "integrated_interrupt",
