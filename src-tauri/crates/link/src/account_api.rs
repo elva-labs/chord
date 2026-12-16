@@ -3,9 +3,10 @@
 //! the wire crate's types, and the presigned uploads and downloads of
 //! transcript segments and assets.
 //!
-//! Every call carries the access token the sign-in hands out and the
-//! `Chord-Version` of this build. A token the API refuses with `401
-//! unauthorized` (or a 401 it does not explain) is renewed through the
+//! Every call carries the `Chord-Version` of this build and, but for the
+//! phone's side of a phone pairing and a phone's device ticket request,
+//! the access token the sign-in hands out. A token the API refuses with
+//! `401 unauthorized` (or a 401 it does not explain) is renewed through the
 //! sign-in once and the call made again; a second refusal is
 //! [`Error::Unauthorized`]. Each refusal the API can give is a variant of
 //! [`Error`] the caller can act on, read from the error's code, or from its
@@ -60,6 +61,8 @@ pub const ANSWER_LIMIT: u64 = 1024 * 1024;
 pub const PAGE_LIMIT: u64 = 6 * 1024 * 1024;
 /// The largest request body the API takes.
 pub const REQUEST_LIMIT: usize = 1024 * 1024;
+/// The largest request body the API takes on a route that takes no token.
+pub const NO_TOKEN_REQUEST_LIMIT: usize = 16 * 1024;
 /// The largest object a presigned transfer moves: a segment's largest size.
 /// An asset is smaller. A larger transfer is refused before anything is
 /// sent, so what is read and how long it may take stay bounded.
@@ -362,6 +365,13 @@ impl<'a> ApiClient<'a> {
         Api::new(&issuer, http, client)
     }
 
+    /// A client of the API at the origin of `address` for a device that
+    /// holds no token: a phone before it has paired. It makes only the
+    /// calls that take no token; any other is [`Error::NotSignedIn`].
+    pub fn without_sign_in(address: &str, http: impl Http + 'static) -> Result<Self, Error> {
+        ApiClient::new(address, http, NoToken)
+    }
+
     /// The same client, pausing for nothing between attempts.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pausing_for_nothing(mut self) -> Self {
@@ -389,11 +399,12 @@ impl<'a> ApiClient<'a> {
     /// Sends a call, renewing the token once and repeating what is safe to
     /// repeat, and returns a success or the refusal it maps to.
     fn exchange(&self, call: &Call) -> Result<Response, Error> {
-        if call
-            .body
-            .as_ref()
-            .is_some_and(|body| body.len() > REQUEST_LIMIT)
-        {
+        let limit = if call.anonymous {
+            NO_TOKEN_REQUEST_LIMIT
+        } else {
+            REQUEST_LIMIT
+        };
+        if call.body.as_ref().is_some_and(|body| body.len() > limit) {
             return Err(Error::TooLarge);
         }
         let url = self.url(call);
@@ -601,6 +612,19 @@ impl Call {
     fn repeatable(mut self) -> Self {
         self.repeatable = true;
         self
+    }
+}
+
+/// The token source of a client without a sign-in, which has none.
+struct NoToken;
+
+impl TokenSource for NoToken {
+    fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
+        Err(signin::Error::NotSignedIn)
+    }
+
+    fn renew_access_token(&self, _stale: &str) -> Result<Zeroizing<String>, signin::Error> {
+        Err(signin::Error::NotSignedIn)
     }
 }
 

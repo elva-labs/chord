@@ -52,6 +52,14 @@ pub mod account_keys;
     target_os = "android",
     target_os = "ios"
 ))]
+pub mod account_phone;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+))]
 pub mod account_signin;
 pub mod account_store;
 pub mod account_sync;

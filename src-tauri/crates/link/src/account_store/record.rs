@@ -19,13 +19,17 @@
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::account::{Account, PendingKeys, PendingRotation, Profile, RetiredKeys, Tokens};
+use super::account::{
+    Account, PendingKeys, PendingRotation, PhoneFinish, Profile, RetiredKeys, Tokens,
+};
 use super::pairings::{Approvals, StartedPairings};
 use crate::account_crypto::device::{DeviceKeys, DeviceSecrets};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
-use crate::account_crypto::wire::{Fixed, Id, SigningPublicKey};
+use crate::account_crypto::wire::{
+    DeviceCertificate, Fixed, HybridSignature, Id, SigningPublicKey,
+};
 
 /// The version of the list of accounts and of a pointer to parts.
 pub(super) const VERSION: u8 = 1;
@@ -93,6 +97,11 @@ mod tag {
     /// The last time (u64) the device signed a device ticket request with.
     /// Absent for none.
     pub const TICKET_TIME: u8 = 21;
+    /// A phone's pairing it holds the answer to and has not finished: the
+    /// pairing id, the poll secret, and the certificate the answer held,
+    /// its account id, device id, DSK, DXK, time (u64) and both halves of
+    /// its signature. Absent for none.
+    pub const PHONE_FINISH: u8 = 22;
 }
 
 /// An account signing public key: the Ed25519 key and then the ML-DSA-65
@@ -105,6 +114,10 @@ const DEVICE_SECRETS_LENGTH: usize = 32 + 32 + 32;
 
 /// The length of a retired entry before its epoch keys.
 const RETIRED_HEAD: usize = 1 + 16 + 4 + ASPK_LENGTH + 4 + 4;
+
+/// The length of a phone's unfinished pairing: the pairing id, the poll
+/// secret and the certificate.
+const PHONE_FINISH_LENGTH: usize = 16 + 32 + 16 + 16 + ASPK_LENGTH + 1216 + 8 + 64 + 3309;
 
 /// The length of the pending keys' field.
 const PENDING_LENGTH: usize = 16 + 4 + 32 + DEVICE_SECRETS_LENGTH + 16;
@@ -146,6 +159,51 @@ fn take_device_keys(bytes: &mut &[u8], build: &mut Build) -> Result<DeviceKeys, 
 fn push_aspk(value: &mut Vec<u8>, aspk: &SigningPublicKey) {
     value.extend_from_slice(aspk.ed25519.as_bytes());
     value.extend_from_slice(aspk.ml_dsa_65.as_bytes());
+}
+
+fn encode_phone_finish(finish: &PhoneFinish) -> Zeroizing<Vec<u8>> {
+    let certificate = &finish.certificate;
+    let mut value = Zeroizing::new(Vec::with_capacity(PHONE_FINISH_LENGTH));
+    value.extend_from_slice(finish.pairing.as_bytes());
+    value.extend_from_slice(&finish.poll_secret[..]);
+    value.extend_from_slice(certificate.account_id.as_bytes());
+    value.extend_from_slice(certificate.device_id.as_bytes());
+    push_aspk(&mut value, &certificate.dsk);
+    value.extend_from_slice(certificate.dxk.as_bytes());
+    value.extend_from_slice(&certificate.created.to_be_bytes());
+    value.extend_from_slice(certificate.signature.ed25519.as_bytes());
+    value.extend_from_slice(certificate.signature.ml_dsa_65.as_bytes());
+    value
+}
+
+fn decode_phone_finish(value: &[u8]) -> Result<PhoneFinish, Unreadable> {
+    if value.len() != PHONE_FINISH_LENGTH {
+        return Err(Unreadable::Corrupt);
+    }
+    let mut rest = value;
+    let pairing = id(take(&mut rest, 16)?)?;
+    let poll_secret = Zeroizing::new(array::<32>(take(&mut rest, 32)?)?);
+    let account_id = id(take(&mut rest, 16)?)?;
+    let device_id = id(take(&mut rest, 16)?)?;
+    let dsk = take_aspk(&mut rest)?;
+    let dxk = Fixed::from(array::<1216>(take(&mut rest, 1216)?)?);
+    let created = u64::from_be_bytes(array(take(&mut rest, 8)?)?);
+    let signature = HybridSignature {
+        ed25519: Fixed::from(array::<64>(take(&mut rest, 64)?)?),
+        ml_dsa_65: Fixed::from(array::<3309>(take(&mut rest, 3309)?)?),
+    };
+    Ok(PhoneFinish {
+        pairing,
+        poll_secret,
+        certificate: DeviceCertificate {
+            account_id,
+            device_id,
+            dsk,
+            dxk,
+            created,
+            signature,
+        },
+    })
 }
 
 fn take_aspk(bytes: &mut &[u8]) -> Result<SigningPublicKey, Unreadable> {
@@ -408,6 +466,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
             .collect();
         fields.push((tag::SUPERSEDED, Zeroizing::new(ids)));
     }
+    if let Some(finish) = &account.phone_finish {
+        fields.push((tag::PHONE_FINISH, encode_phone_finish(finish)));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -590,6 +651,7 @@ pub(super) fn decode_account_with(
                 }
                 account.superseded = ids.iter().map(|id| Id::from(*id)).collect();
             }
+            tag::PHONE_FINISH => account.phone_finish = Some(decode_phone_finish(value)?),
             other => account.unknown.push((other, secret(value))),
         }
     }

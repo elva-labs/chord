@@ -10,7 +10,7 @@ use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
-use crate::account_crypto::wire::Id;
+use crate::account_crypto::wire::{DeviceCertificate, Id};
 
 use super::pairings::{Approvals, StartedPairings};
 
@@ -61,6 +61,25 @@ pub struct Profile {
     pub picture: Option<String>,
     /// The user's display name, when the issuer gives one.
     pub name: Option<String>,
+}
+
+/// A phone's pairing whose answer it opened and kept, and has not yet
+/// finished: what calling finish again after a restart takes.
+pub struct PhoneFinish {
+    pub pairing: Id,
+    pub poll_secret: Zeroizing<[u8; 32]>,
+    /// The certificate the answer held, which the device finish creates
+    /// must carry.
+    pub certificate: DeviceCertificate,
+}
+
+impl fmt::Debug for PhoneFinish {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PhoneFinish")
+            .field("pairing", &self.pairing)
+            .field("device", &self.certificate.device_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Keys this machine made for an account that had none, kept before they are
@@ -170,6 +189,8 @@ pub struct Account {
     /// have registered with its answer lost, so each is deleted once the
     /// device that replaced it is registered.
     pub(crate) superseded: Vec<Id>,
+    /// A phone's pairing it holds the answer to and has not finished.
+    pub(super) phone_finish: Option<PhoneFinish>,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -198,6 +219,7 @@ impl Account {
             ticket_time: None,
             retired: Vec::new(),
             superseded: Vec::new(),
+            phone_finish: None,
         }
     }
 
@@ -328,6 +350,19 @@ impl Account {
         &mut self.approvals
     }
 
+    /// The phone's pairing it holds the answer to and has not finished.
+    pub fn phone_finish(&self) -> Option<&PhoneFinish> {
+        self.phone_finish.as_ref()
+    }
+
+    pub fn set_phone_finish(&mut self, finish: PhoneFinish) {
+        self.phone_finish = Some(finish);
+    }
+
+    pub fn take_phone_finish(&mut self) -> Option<PhoneFinish> {
+        self.phone_finish.take()
+    }
+
     pub fn set_key(&mut self, key: AccountKey) {
         self.key = Some(key);
     }
@@ -351,12 +386,37 @@ impl Account {
     }
 
     /// Trusts the end of a verified chain and keeps the epoch keys opened
-    /// at it, which also makes its epoch the highest seen. Refused are keys
-    /// whose newest is another epoch, an epoch below the highest seen, and
-    /// another signing key at the epoch already trusted.
+    /// at it, which also makes its epoch the highest seen. Refused as
+    /// [`Account::trust`] refuses, and when the keys' newest epoch is
+    /// another.
     pub fn set_chain(&mut self, end: ChainEnd, keys: EpochKeys) -> Result<(), Error> {
-        let newest = keys.latest().epoch();
-        if newest != end.epoch {
+        self.check_end(&end, Some(keys.latest().epoch()))?;
+        self.highest_seen = end.epoch;
+        self.trusted = Some(end);
+        self.epoch_keys = Some(keys);
+        Ok(())
+    }
+
+    /// Trusts a chain end before any epoch keys are opened at it, as a
+    /// phone does from the answer that paired it, which also makes its
+    /// epoch the highest seen. Refused are epoch 0, an epoch below the
+    /// highest seen, another signing key at the epoch already trusted, and
+    /// an epoch other than that of the epoch keys already kept.
+    pub fn trust(&mut self, end: ChainEnd) -> Result<(), Error> {
+        let kept = self.epoch_keys.as_ref().map(|keys| keys.latest().epoch());
+        self.check_end(&end, kept)?;
+        self.highest_seen = end.epoch;
+        self.trusted = Some(end);
+        Ok(())
+    }
+
+    /// What both ways of trusting a chain end refuse. `keys` is the newest
+    /// epoch of the epoch keys that would be kept beside it.
+    fn check_end(&self, end: &ChainEnd, keys: Option<u32>) -> Result<(), Error> {
+        if end.epoch == 0 {
+            return Err(Error::NoEpoch);
+        }
+        if let Some(newest) = keys.filter(|newest| *newest != end.epoch) {
             return Err(Error::Mismatch {
                 trusted: end.epoch,
                 keys: newest,
@@ -375,9 +435,6 @@ impl Account {
         {
             return Err(Error::OtherKey { epoch: end.epoch });
         }
-        self.highest_seen = end.epoch;
-        self.trusted = Some(end);
-        self.epoch_keys = Some(keys);
         Ok(())
     }
 

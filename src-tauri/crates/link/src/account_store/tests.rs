@@ -12,7 +12,7 @@ use crate::account_crypto::device::{DeviceKeys, DeviceSecrets};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
-use crate::account_crypto::wire::{Fixed, SigningPublicKey};
+use crate::account_crypto::wire::{DeviceCertificate, Fixed, HybridSignature, SigningPublicKey};
 
 /// Windows' limit, and one small enough that any record takes many parts.
 const LIMITS: [usize; 3] = [usize::MAX, 2560, 128];
@@ -1756,4 +1756,140 @@ mod remote_choice {
         );
         assert_eq!(missing.unwrap(), Place::Files);
     }
+}
+
+fn phone_finish() -> PhoneFinish {
+    PhoneFinish {
+        pairing: id(61),
+        poll_secret: Zeroizing::new([0x62; 32]),
+        certificate: DeviceCertificate {
+            account_id: id(1),
+            device_id: id(63),
+            dsk: SigningPublicKey {
+                ed25519: Fixed::from([0x64; 32]),
+                ml_dsa_65: Fixed::from([0x65; 1952]),
+            },
+            dxk: Fixed::from([0x66; 1216]),
+            created: 0x0102_0304_0506_0708,
+            signature: HybridSignature {
+                ed25519: Fixed::from([0x67; 64]),
+                ml_dsa_65: Fixed::from([0x68; 3309]),
+            },
+        },
+    }
+}
+
+#[test]
+fn a_phones_unfinished_pairing_comes_back_after_a_restart_and_goes_when_taken() {
+    for limit in LIMITS {
+        let keychain = MemoryKeychain::with_limit(limit);
+        let store = open(keychain.clone());
+        store.enter(&id(1)).unwrap();
+        store
+            .update(&id(1), |a| {
+                a.set_phone_finish(phone_finish());
+                Ok(())
+            })
+            .unwrap();
+        let account = reopen(&keychain).unwrap().unwrap();
+        let kept = account.phone_finish().unwrap();
+        let want = phone_finish();
+        assert_eq!(kept.pairing, want.pairing);
+        assert_eq!(*kept.poll_secret, *want.poll_secret);
+        let (got, want) = (&kept.certificate, &want.certificate);
+        assert_eq!(got.account_id, want.account_id);
+        assert_eq!(got.device_id, want.device_id);
+        assert_eq!(got.dsk.ed25519.as_bytes(), want.dsk.ed25519.as_bytes());
+        assert_eq!(got.dsk.ml_dsa_65.as_bytes(), want.dsk.ml_dsa_65.as_bytes());
+        assert_eq!(got.dxk.as_bytes(), want.dxk.as_bytes());
+        assert_eq!(got.created, want.created);
+        assert_eq!(
+            got.signature.ed25519.as_bytes(),
+            want.signature.ed25519.as_bytes()
+        );
+        assert_eq!(
+            got.signature.ml_dsa_65.as_bytes(),
+            want.signature.ml_dsa_65.as_bytes()
+        );
+        let bytes = state(&account);
+        let fields = record::fields(&bytes);
+        assert_eq!(fields.iter().filter(|(tag, _)| *tag == 22).count(), 1);
+
+        store
+            .update(&id(1), |a| {
+                a.take_phone_finish();
+                Ok(())
+            })
+            .unwrap();
+        let account = reopen(&keychain).unwrap().unwrap();
+        assert!(account.phone_finish().is_none());
+        assert!(record::fields(&state(&account))
+            .iter()
+            .all(|(tag, _)| *tag != 22));
+        for value in keychain.items().values() {
+            assert!(!value.windows(32).any(|w| w == [0x62; 32]));
+        }
+    }
+}
+
+#[test]
+fn a_phones_unfinished_pairing_reads_in_the_build_before_and_a_malformed_one_is_refused() {
+    let mut account =
+        record::decode_account(&id(1), &framed(&[(1, id(1).as_bytes()), (6, &[0; 4])])).unwrap();
+    account.set_phone_finish(phone_finish());
+    let bytes = state(&account);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 20);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.phone_finish().is_none());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let read = record::decode_account(&id(1), &state(&previous)).unwrap();
+    assert_eq!(read.phone_finish().unwrap().pairing, id(61));
+
+    let value = fields.iter().find(|(tag, _)| *tag == 22).unwrap().1;
+    for bad in [&value[..value.len() - 1], &[value, &[0]].concat()[..]] {
+        let bytes = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (22, bad)]);
+        assert!(record::decode_account(&id(1), &bytes).is_err());
+    }
+}
+
+#[test]
+fn trusting_a_chain_end_without_keys_refuses_what_set_chain_refuses() {
+    let mut account = Account::empty(id(1));
+    assert_eq!(account.trust(chain(0, 0x33)), Err(Error::NoEpoch));
+    account.trust(chain(2, 0x33)).unwrap();
+    assert_eq!(account.trusted(), Some(&chain(2, 0x33)));
+    assert_eq!(account.highest_seen(), 2);
+    assert!(account.epoch_keys().is_none());
+    assert_eq!(
+        account.trust(chain(1, 0x33)),
+        Err(Error::Rollback { epoch: 1, seen: 2 })
+    );
+    assert_eq!(
+        account.trust(chain(2, 0x44)),
+        Err(Error::OtherKey { epoch: 2 })
+    );
+    account.trust(chain(2, 0x33)).unwrap();
+    // The keys opened at it later go beside it; a later end must match them.
+    account.set_chain(chain(2, 0x33), epoch_keys(2)).unwrap();
+    assert_eq!(
+        account.trust(chain(3, 0x55)),
+        Err(Error::Mismatch {
+            trusted: 3,
+            keys: 2
+        })
+    );
+    assert_eq!(account.trusted(), Some(&chain(2, 0x33)));
+    // What is trusted without keys reads back the same after a restart.
+    let mut bare = Account::empty(id(1));
+    bare.set_device(id(5), DeviceKeys::generate());
+    bare.trust(chain(4, 0x66)).unwrap();
+    let read = record::decode_account(&id(1), &state(&bare)).unwrap();
+    assert_eq!(read.trusted(), Some(&chain(4, 0x66)));
+    assert_eq!(read.highest_seen(), 4);
+    assert!(read.epoch_keys().is_none());
 }

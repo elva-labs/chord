@@ -25,7 +25,7 @@ use super::discovery::Endpoints;
 use super::http::Http;
 use super::oauth::{self, Refusal};
 use super::{copy, device::Clock, Change, Client, Error, Refreshed};
-use crate::account_api::{self as api, ApiClient, TokenSource};
+use crate::account_api as api;
 use crate::account_crypto::wire::{DeviceTicket, RequestDeviceTicket};
 use crate::account_store::{Account, Tokens};
 
@@ -79,19 +79,6 @@ impl Phone {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) =
             difference.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
-    }
-}
-
-/// Stands in for the token source of calls that carry no token.
-struct NoToken;
-
-impl TokenSource for NoToken {
-    fn access_token(&self) -> Result<Zeroizing<String>, Error> {
-        Err(Error::NotSignedIn)
-    }
-
-    fn renew_access_token(&self, _stale: &str) -> Result<Zeroizing<String>, Error> {
-        Err(Error::NotSignedIn)
     }
 }
 
@@ -153,7 +140,7 @@ impl Client {
         else {
             return Ok(Change::Leave(Refreshed::Gone));
         };
-        let api = ApiClient::new(&self.issuer, self.http.clone(), NoToken)
+        let api = api::Api::without_sign_in(&self.issuer, self.http.clone())
             .expect("the sign-in issuer is checked");
 
         let mut skewed = false;
@@ -212,6 +199,12 @@ impl Client {
             };
             let ticket = match asked {
                 Asked::Ticket(ticket) => ticket,
+                // A phone whose finish is pending is not yet a device, and
+                // the API cannot tell it from a removed one: its keys stay,
+                // and the pairing's settle decides.
+                Asked::Removed(refusal) if account.phone_finish().is_some() => {
+                    return Ok(Change::Save(Refreshed::Failed(ticket_error(refusal))));
+                }
                 Asked::Removed(refusal) => {
                     self.drop_session_of(account);
                     self.dropped(Some(&refusal));
@@ -280,6 +273,8 @@ fn ticket_error(error: api::Error) -> Error {
         api::Error::TimeReused => Error::Refused("time_reused".into()),
         api::Error::RateLimited { .. } => Error::Refused("rate_limited".into()),
         api::Error::UpgradeRequired { .. } => Error::Refused("upgrade_required".into()),
+        api::Error::DeviceRemoved => Error::Refused("device_revoked".into()),
+        api::Error::SignedOutEverywhere => Error::Refused("signed_out".into()),
         _ => Error::Invalid("an unexpected answer to a device ticket request"),
     }
 }

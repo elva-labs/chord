@@ -56,7 +56,9 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub(crate) use account::PendingDevice;
-pub use account::{Account, PendingKeys, PendingRotation, Profile, RetiredKeys, Tokens};
+pub use account::{
+    Account, PendingKeys, PendingRotation, PhoneFinish, Profile, RetiredKeys, Tokens,
+};
 pub use keychain::{Keychain, KeychainError};
 
 use crate::account_crypto::rotation::ChainEnd;
@@ -110,6 +112,8 @@ pub enum Error {
     Mismatch { trusted: u32, keys: u32 },
     /// A signing key other than the one trusted at the same epoch.
     OtherKey { epoch: u32 },
+    /// A chain end at epoch 0, which no account's keys are at.
+    NoEpoch,
     /// The lock that keeps calls apart could not be taken.
     Lock(String),
     /// A wipe found the list of accounts damaged and removed it. The records
@@ -142,6 +146,7 @@ impl fmt::Display for Error {
                 f,
                 "a different signing key is already trusted at epoch {epoch}"
             ),
+            Error::NoEpoch => f.write_str("no account's keys are at epoch 0"),
             Error::Lock(why) => write!(f, "the account could not be locked for use: {why}"),
             Error::RecordsMayRemain => f.write_str(
                 "the list of accounts in the keychain was damaged and has been removed, \

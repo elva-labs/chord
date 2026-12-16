@@ -1,8 +1,8 @@
 //! The cryptography of Chord's optional account, as the account design sets
 //! it out: the account key and what is derived from it, the keyring of epoch
 //! keys, the envelope every piece of content travels in, device certificates,
-//! a new account key, pairing a new machine, and the relay's handshake and
-//! sealing.
+//! a new account key, pairing a new machine or a phone, and the relay's
+//! handshake and sealing.
 //!
 //! Nothing here does I/O. Every function takes bytes and the wire types of
 //! `chord-account-wire` and returns them; the network, the keychain and the
@@ -17,6 +17,7 @@ pub mod envelope;
 pub mod key;
 pub mod keyring;
 pub mod pairing;
+pub mod phone_pairing;
 pub mod relay;
 pub mod removals;
 pub mod rotation;
