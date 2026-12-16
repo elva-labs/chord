@@ -816,6 +816,8 @@ Something a gate is for was done when:
   there does, whoever changed them: the lead, a member or the user. A gate on
   the plan holds in every folder of the run. A folder that joined the run
   since counts when it holds any change;
+- a gate that is open was given a verdict, such as a reviewer asking for
+  changes;
 - a plan was written, while a gate on the plan is open;
 - Chord refused the lead a push or a pull request.
 

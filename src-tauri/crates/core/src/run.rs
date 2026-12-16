@@ -4283,6 +4283,8 @@ pub struct Stood {
     run: i64,
     /// The plan's latest version.
     plan: Option<i64>,
+    /// The newest verdict given in the run, by its id.
+    verdict: Option<i64>,
     /// Each folder the work is in, with the commit it was on and its tree,
     /// none where that could not be read.
     folders: Vec<(PathBuf, Option<String>, Option<String>)>,
@@ -4333,6 +4335,7 @@ fn stood_in(runs: &Runs, run: &Run) -> Result<Stood, String> {
     Ok(Stood {
         run: run.at,
         plan: runs.latest_plan(&run.lead)?.map(|plan| plan.version),
+        verdict: runs.verdicts(&run.lead)?.last().map(|given| given.id),
         folders: work_folders(run, &members)
             .0
             .into_iter()
@@ -4423,6 +4426,12 @@ impl Stood {
         Stood {
             run: state.run.at,
             plan: state.plan.as_ref().map(|plan| plan.version),
+            verdict: state
+                .gates
+                .iter()
+                .filter_map(|gate| gate.verdict.as_ref())
+                .map(|given| given.id)
+                .max(),
             folders: state
                 .places
                 .iter()
@@ -4439,8 +4448,9 @@ impl Stood {
 
     /// Whether something a gate that is open is for was done between this
     /// and `now`, how `state` stands: files or the commit checked out
-    /// changed in a folder the gate holds in, or, for a gate on the plan,
-    /// which holds in every folder, a plan was written.
+    /// changed in a folder the gate holds in, the gate was given a verdict,
+    /// such as one that asks for changes, or, for a gate on the plan, which
+    /// holds in every folder, a plan was written.
     fn did(&self, state: &State, now: &Stood) -> bool {
         state
             .gates
@@ -4449,7 +4459,9 @@ impl Stood {
             .any(|gate| {
                 let everywhere = gate.gate.when == When::Plan || gate.folders.is_empty();
                 let planned = gate.gate.when == When::Plan && now.plan != self.plan;
+                let judged = gate.verdict.as_ref().map(|given| given.id) > self.verdict;
                 planned
+                    || judged
                     || state
                         .places
                         .iter()

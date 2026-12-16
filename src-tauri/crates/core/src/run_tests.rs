@@ -933,6 +933,23 @@ fn a_later_turn_counts_from_where_the_lead_was_last_let_stop() {
 }
 
 #[test]
+fn a_turn_is_held_once_for_a_verdict_that_asks_for_changes() {
+    let (home, dir) = started("turn-verdict", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let home = home.path();
+    write(&dir, "src/main.rs", "fn main() { before() }\n");
+    turn_began(home, "lead");
+    assert!(!turn_ends_held(home));
+    for _ in 0..2 {
+        given(home, "rev", When::Change, false, "Fix it.", None).unwrap();
+        assert!(turn_ends_held(home), "no file changed, the verdict is new");
+        stops_again(home);
+        assert!(!turn_ends_held(home));
+    }
+    given(home, "rev", When::Change, true, "", None).unwrap();
+    assert!(!turn_ends_held(home), "an approval leaves no gate open");
+}
+
+#[test]
 fn a_turn_is_held_for_a_change_in_a_members_folder_the_gate_holds_in() {
     let (home, dir) = started("turn-member", QUICK_FIX, &[("rev", "Reviewer", true)]);
     let home = home.path();
