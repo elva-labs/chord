@@ -1688,7 +1688,7 @@ export async function installFakeCore(
           osVersion: "27.2",
           run: fakeRun,
           // The run before this one that ended in order, as a test says.
-          endedRun: localStorage.getItem("fake.endedRun"),
+          updateRun: localStorage.getItem("fake.updateRun"),
         }),
         pickProject: async () => null,
         // What the file picker hands back: what a test put in `__picked`,

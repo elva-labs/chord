@@ -60,8 +60,8 @@ const snapshots = vi.hoisted(() => ({
 }));
 
 /** The version the core says the app is, its run, and the run that last
-    ended in order. */
-const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1", endedRun: null as string | null }));
+    ended for an update. */
+const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1", updateRun: null as string | null }));
 
 const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
@@ -96,7 +96,7 @@ vi.mock("$lib/core", () => ({
       }
       return { path, name: path, repository: path, isGit: true };
     },
-    aboutInfo: async () => ({ version: app.version, os: "macOS", arch: "arm64", run: app.run, endedRun: app.endedRun }),
+    aboutInfo: async () => ({ version: app.version, os: "macOS", arch: "arm64", run: app.run, updateRun: app.updateRun }),
     transcripts: async () => [],
     transcriptsMany: async (projects: string[]) => projects.map(() => []),
   }),
@@ -1208,7 +1208,7 @@ describe("after the app restarts", () => {
     resetReconnect();
     app.version = "0.9.4";
     app.run = "run-now";
-    app.endedRun = "run-before";
+    app.updateRun = "run-before";
   });
 
   it("records which turns go on by themselves after an update: one at work, not one that asks", () => {
@@ -1298,7 +1298,7 @@ describe("after the app restarts", () => {
     // A crash, or a plain quit, with the newer version installed later.
     app.version = "0.9.5";
     for (const run of ["run-earlier", null]) {
-      app.endedRun = run;
+      app.updateRun = run;
       const waits = await promptAfter();
       expect(waits.prompt).toBeNull();
       expect(updateNote(waits.key)).toBe("Stopped for the update");
@@ -1306,7 +1306,7 @@ describe("after the app restarts", () => {
       resetSessions();
     }
     // A turn that waited on the user.
-    app.endedRun = "run-before";
+    app.updateRun = "run-before";
     expect((await promptAfter({ ran: true, cut: true })).prompt).toBeNull();
   });
 

@@ -70,7 +70,7 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
             return;
         };
         let core = std::sync::Arc::clone(&*core);
-        crate::welcome::run_ends(&core);
+        crate::welcome::run_ends(app, &core);
         let stopping = std::sync::Arc::clone(&core);
         let app = app.clone();
         let code = code.unwrap_or(0);
@@ -97,7 +97,7 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
             relay.quit();
         }
         if let Some(core) = app.try_state::<std::sync::Arc<chord_core::Core>>() {
-            crate::welcome::run_ends(&core);
+            crate::welcome::run_ends(app, &core);
             crate::power::ending(&core);
             core.sign_in_cancel_all();
             core.integrated_stop_all();

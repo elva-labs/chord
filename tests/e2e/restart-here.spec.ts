@@ -47,7 +47,7 @@ function transcript(at: number, words: string) {
 
 /** The record the app kept as it quit: two conversations that ran, on a
     turn, the first on screen, and one at rest. `goes`: the agent was at
-    work on both turns, and the app ended in order. */
+    work on both turns, and the app ended for an update. */
 async function quitWith(page: Page, version = "1.0.0-test", goes = false) {
   const at = Date.now() - 3_600_000;
   const said = { auth: "Fix the token refresh", docs: "Tidy the docs", rest: "Rename the counter" };
@@ -84,7 +84,7 @@ async function quitWith(page: Page, version = "1.0.0-test", goes = false) {
           run,
         }),
       );
-      if (goes) localStorage.setItem("fake.endedRun", run);
+      if (goes) localStorage.setItem("fake.updateRun", run);
       const fake = (window as unknown as { __integrated: { transcript(id: string, items: unknown[]): void } }).__integrated;
       for (const [id, laid] of Object.entries(items)) fake.transcript(id, laid);
     },
@@ -132,6 +132,18 @@ test.describe("after Chord restarts here", () => {
     await page.goto("/");
     await expect(thread(page).getByTestId("read-again")).toHaveText("Stopped for the update · restarted with Chord 1.0.0-test");
     await expect(page.getByTestId("session-away")).toHaveText(["Stopped for the update", "Stopped for the update"]);
+  });
+
+  test("leaves the turns to the user where Chord was quit first and updated later", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+    await quitWith(page, "0.9.9", true);
+    // The run ended with no newer version in place.
+    await page.addInitScript(() => localStorage.removeItem("fake.updateRun"));
+    await page.goto("/");
+    await expect.poll(async () => (await resumed(page)).sort()).toEqual(["auth", "docs"]);
+    await expect(page.getByTestId("session-away")).toHaveText(["Stopped for the update", "Stopped for the update"]);
+    await expect(page.getByTestId("composer-input").filter({ visible: true })).toBeEditable();
+    expect(await sent(page)).toEqual([]);
   });
 
   test("has the turns an update cut go on by themselves, each asked once, and the rows say so", async ({ page }) => {

@@ -62,10 +62,10 @@ import {
  * row left at rest waits to be selected: the one on screen first, then the
  * rest a few at a time. Its thread says it stopped for the restart, or for
  * the update where the app came back on a newer version, and a row whose
- * turn the quit cut short says so until it is opened. Where Chord ended in
- * order and came back on a newer version, a turn the agent was at work on
- * goes on by itself; one cut by a crash, or by a quit and a start of the
- * same version, waits for the user. Its shells are not
+ * turn the quit cut short says so until it is opened. Where Chord ended for
+ * an update and came back on the newer version, a turn the agent was at
+ * work on goes on by itself; one cut by a crash, or by a quit with no
+ * update waiting, waits for the user. Its shells are not
  * started again. A window reloaded while the app runs takes up what the
  * core still runs instead, and starts nothing.
  * While the app ends, the record stays as it was when the end began, as
@@ -487,12 +487,12 @@ export function reopen(
   const about = Promise.resolve()
     .then(() => core().aboutInfo())
     .then(
-      ({ version, run, endedRun }) => {
+      ({ version, run, updateRun }) => {
         app.version = version;
         app.run = run === "" ? null : run;
         const to = newerVersion(was, version);
-        // A run that stopped without a word was cut by no update.
-        const forUpdate = to !== null && wrote !== null && endedRun === wrote;
+        // The run says as it ends whether it ends for an update.
+        const forUpdate = to !== null && wrote !== null && updateRun === wrote;
         return { to, forUpdate, starting: app.run !== null && app.run !== wrote };
       },
       () => ({ to: null, forUpdate: false, starting: false }),
