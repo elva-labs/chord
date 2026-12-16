@@ -12,6 +12,7 @@ use crate::account_crypto::{
     keyring,
     wire::{AccountKeys, Device, DeviceList, Platform, RegisterDevice, RemovalPage},
 };
+use crate::account_phone::tests::{paired_phone, rotate};
 use crate::account_signin::{http::Method, Client, UnkeptKey};
 use crate::account_store::AccountStore;
 use serde_json::json;
@@ -766,5 +767,46 @@ fn a_rename_to_nothing_sends_nothing() {
         rename(&w.client, " \t"),
         Err(Error::Api(account_api::Error::NotSent(_)))
     ));
+    assert!(w.fake.sent().is_empty());
+}
+
+#[test]
+fn a_phone_renamed_before_its_first_read_takes_up_the_keys() {
+    // The account may have had a new key since the phone was paired.
+    for rotated in [false, true] {
+        let (desk, phone, client, device) = paired_phone();
+        if rotated {
+            rotate(&desk, &[]);
+        }
+        assert!(phone.store.load().unwrap().unwrap().epoch_keys().is_none());
+        assert_eq!(rename(&client, "Pixel 10").unwrap().as_str(), "Pixel 10");
+        let listed = list(&desk.world.client).unwrap();
+        let this = listed.devices.iter().find(|one| one.id == device).unwrap();
+        assert_eq!(this.label.as_ref().unwrap().as_str(), "Pixel 10");
+    }
+}
+
+#[test]
+fn a_phone_renamed_after_it_was_removed_says_so() {
+    let (desk, phone, client, device) = paired_phone();
+    rotate(&desk, &[device]);
+    assert_eq!(
+        rename(&client, "Pixel 10"),
+        Err(Error::Phone(keys::Error::Removed))
+    );
+    assert!(phone.store.load().unwrap().unwrap().key().is_none());
+    assert_eq!(
+        rename(&client, "Pixel 10"),
+        Err(Error::Phone(keys::Error::Removed)),
+        "and goes on saying so"
+    );
+}
+
+#[test]
+fn a_computer_without_the_keys_is_not_renamed() {
+    let w = World::new();
+    let trusted = w.record().trusted().unwrap().clone();
+    w.store.retire_keys(&id(1), &trusted).unwrap();
+    assert_eq!(rename(&w.client, "Studio"), Err(Error::KeysNotHeld));
     assert!(w.fake.sent().is_empty());
 }
