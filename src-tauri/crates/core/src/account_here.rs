@@ -1561,9 +1561,11 @@ impl Inner {
         if had_refused && held.is_some() && self.slot().seen.is_none() {
             // The machine was signed in all along, and can now tell.
             self.slot().signing_in = None;
-            self.resume()?;
+            let resumed = self.resume();
+            // The window hears that the sign-in ended however it did: the
+            // system may ask again partway through, and the user refuse.
             self.poke();
-            return Ok(self.overview());
+            return resumed.map(|()| self.overview());
         }
         let options = SignInOptions {
             max_age: None,

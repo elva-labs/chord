@@ -11,12 +11,13 @@
 //! takes its name only once it is whole. The web view's own processes may
 //! outlive the earlier app for a moment, holding its files or still writing
 //! them, so a copy that could not read a file, or whose files changed while
-//! it was made, is thrown away and made again for up to [`PATIENCE`]. The
-//! copy holds a marker, [`DONE`], and a
-//! folder with the marker is never copied over again: what an older build
-//! writes later stays with the older build. A folder that is there without
-//! the marker was made by a build that does not move anything, a
-//! development one, and is set aside beside the new one, not removed.
+//! it was made, is thrown away and made again for up to [`PATIENCE`], and
+//! at least once however long the first took. The copy holds a marker,
+//! [`DONE`], and a folder with the marker is never copied over again: what
+//! an older build writes later stays with the older build. A folder that is
+//! there without the marker was made by a build that does not move
+//! anything, a development one, and is set aside beside the new one, not
+//! removed.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -53,7 +54,8 @@ const LEFT_BEHIND: [&str; 12] = [
     "lockfile",
 ];
 
-/// How long a copy is tried again for, and how long after one the next is.
+/// How long a copy is tried again for, past the second try, which is always
+/// made, and how long after one the next is.
 const PATIENCE: Duration = Duration::from_secs(5);
 const BETWEEN: Duration = Duration::from_millis(200);
 
@@ -97,11 +99,14 @@ fn run_for(
     }
     let partial = beside(new, "moving")?;
     let started = Instant::now();
+    let mut tried_again = false;
     while let Err(failed) = copy_whole(old, &partial, copied) {
         let _ = std::fs::remove_dir_all(&partial);
-        if failed.lasting || started.elapsed() >= patience {
+        // A large folder can take longer than the patience to copy once.
+        if failed.lasting || (tried_again && started.elapsed() >= patience) {
             return Err(failed.why);
         }
+        tried_again = true;
         std::thread::sleep(BETWEEN);
     }
     if let Err(error) = settle(&partial) {
@@ -321,8 +326,9 @@ mod tests {
             run(&self.home, &self.old, &self.new)
         }
 
-        /// A run that gives up after its first copy fails.
-        fn run_once(&self, copied: &mut dyn FnMut()) -> Result<bool, String> {
+        /// A run whose first copy takes all its patience, so that it gives
+        /// up after the second.
+        fn run_out(&self, copied: &mut dyn FnMut()) -> Result<bool, String> {
             run_for(Duration::ZERO, &self.home, &self.old, &self.new, copied)
         }
 
@@ -400,7 +406,7 @@ mod tests {
         let place = empty("window-data-fails");
         std::fs::write(&place.old, "not a folder").unwrap();
         write(&place.new.join(STORAGE), "here already");
-        assert!(place.run_once(&mut || {}).is_err());
+        assert!(place.run_out(&mut || {}).is_err());
         assert!(needed(&place.new));
         assert_eq!(read(&place.new.join(STORAGE)), "here already");
         assert_eq!(place.names(), [EARLIER_IDENTIFIER, "com.elvalabs.chord"]);
@@ -443,13 +449,33 @@ mod tests {
     fn a_copy_still_written_into_at_the_end_is_not_taken() {
         let place = with_old("window-data-torn");
         let storage = place.old.join(STORAGE);
+        let mut copies = 0;
         let error = place
-            .run_once(&mut || write(&storage, "projects and more"))
+            .run_out(&mut || {
+                copies += 1;
+                write(&storage, "projects and more");
+            })
             .unwrap_err();
+        assert_eq!(copies, 2);
         assert!(error.contains("was still being written"), "{error}");
         assert!(needed(&place.new));
         assert_eq!(place.names(), [EARLIER_IDENTIFIER]);
         assert_eq!(place.run(), Ok(true));
+        assert_eq!(read(&place.new.join(STORAGE)), "projects and more");
+    }
+
+    #[test]
+    fn a_first_copy_slower_than_the_patience_is_made_again() {
+        let place = with_old("window-data-slow");
+        let storage = place.old.join(STORAGE);
+        let mut copies = 0;
+        let ran = place.run_out(&mut || {
+            copies += 1;
+            if copies == 1 {
+                write(&storage, "projects and more");
+            }
+        });
+        assert_eq!((ran, copies), (Ok(true), 2));
         assert_eq!(read(&place.new.join(STORAGE)), "projects and more");
     }
 
@@ -458,7 +484,7 @@ mod tests {
     fn a_cache_written_meanwhile_does_not_matter() {
         let place = with_old("window-data-cache");
         let cache = place.old.join("WebsiteData/NetworkCache/blob");
-        let ran = place.run_once(&mut || write(&cache, "cached and more"));
+        let ran = place.run_out(&mut || write(&cache, "cached and more"));
         assert_eq!(ran, Ok(true));
     }
 

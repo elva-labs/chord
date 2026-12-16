@@ -433,7 +433,10 @@ mod memory {
         refused: BTreeMap<String, KeychainError>,
         /// How many times an item was asked for.
         reads: usize,
+        on_read: Option<OnRead>,
     }
+
+    type OnRead = Arc<dyn Fn(usize) + Send + Sync>;
 
     impl Default for MemoryKeychain {
         fn default() -> Self {
@@ -450,6 +453,7 @@ mod memory {
                 refusal: None,
                 refused: BTreeMap::new(),
                 reads: 0,
+                on_read: None,
             })))
         }
 
@@ -494,6 +498,12 @@ mod memory {
             self.state().reads
         }
 
+        /// Calls `told` as each item is asked for, before it is answered,
+        /// with how many have been, this one included.
+        pub fn on_read(&self, told: impl Fn(usize) + Send + Sync + 'static) {
+            self.state().on_read = Some(Arc::new(told));
+        }
+
         /// Fails every read of one item with this error.
         pub fn refuse_item(&self, name: &str, error: Option<KeychainError>) {
             let mut state = self.state();
@@ -519,8 +529,15 @@ mod memory {
 
     impl Keychain for MemoryKeychain {
         fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
-            let mut state = self.state();
-            state.reads += 1;
+            let (read, told) = {
+                let mut state = self.state();
+                state.reads += 1;
+                (state.reads, state.on_read.clone())
+            };
+            if let Some(told) = told {
+                told(read);
+            }
+            let state = self.state();
             if let Some(error) = &state.refusal {
                 return Err(error.clone());
             }
