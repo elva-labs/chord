@@ -235,11 +235,13 @@ impl Inner {
     /// signed by this one when it holds the keys it is registered with.
     fn ask_everywhere(&self, wiring: &Wiring, api: &Api) -> Result<(), account_api::Error> {
         let this = wiring.client.device()?;
-        let signer = wiring
+        let record = wiring
             .store
             .load()?
-            .and_then(|record| Signer::of(&record, &this, wiring.store.folder()));
-        account_removals::sign_out_everywhere(api, signer.as_ref())
+            .ok_or(account_api::Error::NotSignedIn)?;
+        let signer = Signer::of(&record, &this, wiring.store.folder());
+        let ledger = (&wiring.store, *record.id());
+        account_removals::sign_out_everywhere(api, signer.as_ref(), &ledger)
     }
 
     fn delete_account(&self, login: &str, open: impl FnOnce(&str)) -> Result<Deleted, String> {

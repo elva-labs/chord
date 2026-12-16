@@ -13,6 +13,7 @@ use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
 use crate::account_crypto::wire::{DeviceCertificate, Id};
 
 use super::pairings::{Approvals, StartedPairings};
+use super::signed::SignedRemovals;
 
 /// The tokens of a signed-in device. The two are saved together.
 #[derive(Clone)]
@@ -191,6 +192,8 @@ pub struct Account {
     pub(crate) superseded: Vec<Id>,
     /// A phone's pairing it holds the answer to and has not finished.
     pub(super) phone_finish: Option<PhoneFinish>,
+    /// The removals this machine signed.
+    pub(super) signed_removals: SignedRemovals,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -220,6 +223,7 @@ impl Account {
             retired: Vec::new(),
             superseded: Vec::new(),
             phone_finish: None,
+            signed_removals: SignedRemovals::default(),
         }
     }
 
@@ -363,6 +367,16 @@ impl Account {
         self.phone_finish.take()
     }
 
+    /// The removals this machine signed. A reset empties the account's log,
+    /// so confirming one drops them.
+    pub fn signed_removals(&self) -> &SignedRemovals {
+        &self.signed_removals
+    }
+
+    pub fn signed_removals_mut(&mut self) -> &mut SignedRemovals {
+        &mut self.signed_removals
+    }
+
     pub fn set_key(&mut self, key: AccountKey) {
         self.key = Some(key);
     }
@@ -491,6 +505,7 @@ impl Account {
         self.device_keys = None;
         self.pending_rotation = None;
         self.rewrite = None;
+        self.signed_removals = SignedRemovals::default();
         self.supersede_pending();
     }
 

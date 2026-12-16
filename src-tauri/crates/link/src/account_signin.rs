@@ -670,9 +670,10 @@ impl Client {
     /// repeated request), each bounded by 30 seconds. A removal is the
     /// device list, the log past what this machine holds, the rotation
     /// statements where the account key changed since, and the removal, made
-    /// again at most twice when another device's removal comes in between. The first call that
-    /// gets no answer ends it. Callbacks here do not make repeatable reads
-    /// with backoff.
+    /// again at most twice when another device's removal comes in between or
+    /// an earlier one of this machine's is still to be made. The first call
+    /// that gets no answer ends it. Callbacks here do not make repeatable
+    /// reads with backoff.
     pub(crate) fn with_account_api<T, E>(
         &self,
         action: impl FnOnce(
@@ -779,8 +780,8 @@ impl Client {
         }
     }
 
-    /// Removes this device with a signed removal, revokes its refresh
-    /// token, then wipes every account record. Network failures never
+    /// Removes this device, with a signed removal where one may be signed,
+    /// revokes its refresh token, then wipes every account record. Network failures never
     /// prevent the wipe. A device already removed counts as removed; an
     /// unreachable API does not.
     /// A failed revocation leaves the issuer's token to expire there.
@@ -808,7 +809,8 @@ impl Client {
                     let this = self.device_of(record).ok()?;
                     crate::account_removals::Signer::of(record, &this, self.store.folder())
                 });
-                let removed = crate::account_removals::remove_this(&api, signer.as_ref());
+                let removed =
+                    crate::account_removals::remove_this(&api, signer.as_ref(), &*session);
                 answer.removed = matches!(
                     removed,
                     Ok(())

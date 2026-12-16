@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 
 use crate::account_crypto::device::{verify_certificate, DeviceKeys};
 use crate::account_crypto::hybrid::verify_hybrid;
-use crate::account_crypto::removals::RemovalLog;
+use crate::account_crypto::removals::{statement_hash, RemovalLog};
 use crate::account_crypto::wire::{
-    CloseReason, DeviceCertificate, DeviceList, Id, RemovalHead, RemovalPage, RotationStatement,
-    Sha256, SigningPublicKey,
+    CloseReason, DeviceCertificate, DeviceList, Id, RemovalHead, RemovalPage, RemovalStatement,
+    RotationStatement, Sha256, SigningPublicKey,
 };
 
 use super::HostAccount;
@@ -112,11 +112,52 @@ pub fn read_log<E>(
     }
 }
 
+/// [`read_log`], with `own`, the last removal this machine signed that the
+/// account took, held whatever the server gives: it is added where it
+/// continues the log, with the certificate `list` gives `device`, this
+/// machine. Says whether the log holds it. A log that does not is short of
+/// it or went another way, so the server withholds it.
+pub fn read_log_with_own<E>(
+    page: impl FnMut(u32) -> Result<RemovalPage, E>,
+    (account, device): (&Id, &Id),
+    aspks: &[SigningPublicKey],
+    log: &mut RemovalLog,
+    list: &DeviceList,
+    own: Option<RemovalStatement>,
+) -> Result<bool, E> {
+    let Some(mut own) = own else {
+        read_log(page, account, aspks, log)?;
+        return Ok(true);
+    };
+    own.by_certificate = list
+        .devices
+        .iter()
+        .find(|listed| listed.id == *device)
+        .map(|listed| listed.certificate.clone())
+        .filter(|certificate| {
+            aspks
+                .iter()
+                .any(|aspk| verify_certificate(aspk, account, device, certificate).is_ok())
+        });
+    let head = own.head(statement_hash(account, &own));
+    let own = [own];
+    if own[0].follows(&log.head()) {
+        log.take(account, aspks, &own);
+    }
+    read_log(page, account, aspks, log)?;
+    if own[0].follows(&log.head()) {
+        log.take(account, aspks, &own);
+    }
+    Ok(log.holds(&head))
+}
+
 /// Reads the device list, and the removal log past what `log` holds, and
 /// says whether a removal is withheld. `wanted` holds the heads other
 /// devices said they hold, each by the device that said it; a head counts
-/// as [`Peers::counted`] says and is dropped once the log holds it. A removal is withheld while any head is left: the log the server
-/// gives does not reach it, or forks from it.
+/// as [`Peers::counted`] says and is dropped once the log holds it. A
+/// removal is withheld while any head is left, or the log does not hold the
+/// last removal this machine signed: the log the server gives does not
+/// reach it, or forks from it.
 pub fn read_peers(
     account: &dyn HostAccount,
     me: &Identity,
@@ -124,11 +165,13 @@ pub fn read_peers(
     wanted: &mut HashMap<Id, RemovalHead>,
 ) -> Result<(Peers, bool), Unready> {
     let list = account.devices()?;
-    read_log(
+    let holds_own = read_log_with_own(
         |after| account.removals(after),
-        &me.account,
+        (&me.account, &me.device),
         &me.aspks,
         &mut log,
+        &list,
+        account.signed_here(&me.device),
     )?;
     let aspk = me
         .aspks
@@ -136,7 +179,7 @@ pub fn read_peers(
         .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
     let peers = Peers::new(&me.account, aspk, &list, log, account.removed_here());
     wanted.retain(|from, head| peers.counted(from).is_some() && !peers.removals().holds(head));
-    let withheld = !wanted.is_empty();
+    let withheld = !holds_own || !wanted.is_empty();
     Ok((peers, withheld))
 }
 

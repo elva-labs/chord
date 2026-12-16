@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::account_api::fake::machine::{id, World};
@@ -51,6 +52,7 @@ fn account(w: &World) -> (Server, Signer) {
             device: id(4),
             aspk: secrets.aspk(),
             removed_here: Default::default(),
+            own: None,
         },
         folder: w.store.folder().to_path_buf(),
     };
@@ -227,7 +229,7 @@ fn signing_out_everywhere_signs_a_removal_of_each_device_its_own_last() {
     let w = World::new();
     let (server, _) = account(&w);
     let signer = Signer::of(&w.record(), &id(2), w.store.folder()).unwrap();
-    sign_out_everywhere(&w.api(), Some(&signer)).unwrap();
+    sign_out_everywhere(&w.api(), Some(&signer), &(&w.store, id(1))).unwrap();
     assert_eq!(
         verified(&w, &server),
         [(id(2), id(3)), (id(2), id(4)), (id(2), id(2))]
@@ -236,7 +238,7 @@ fn signing_out_everywhere_signs_a_removal_of_each_device_its_own_last() {
 }
 
 #[test]
-fn signing_out_everywhere_reads_the_devices_again_when_one_came_in_between() {
+fn signing_out_everywhere_signs_no_second_set_when_a_device_came_in_between() {
     let w = World::new();
     let (server, _) = account(&w);
     let (hooked, fifth) = (server.clone(), w.device(5, "fifth"));
@@ -246,10 +248,24 @@ fn signing_out_everywhere_reads_the_devices_again_when_one_came_in_between() {
         }
     });
     let signer = Signer::of(&w.record(), &id(2), w.store.folder()).unwrap();
-    sign_out_everywhere(&w.api(), Some(&signer)).unwrap();
-    assert!(verified(&w, &server).contains(&(id(2), id(5))));
+    sign_out_everywhere(&w.api(), Some(&signer), &(&w.store, id(1))).unwrap();
+    // The statement of this machine's own removal has the last place, which
+    // the fifth device's would need.
+    assert!(server.state().signed_out);
+    assert!(server.state().removals.is_empty());
     let path = "account/sign-out-everywhere";
     assert_eq!(asked(&server, Method::Post, path), 2);
+}
+
+#[test]
+fn what_a_device_says_it_holds_does_not_count_once_all_are_signed_out() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    let theirs = by_fourth(&server, &fourth, &RemovalHead::EMPTY, &id(9));
+    keep(&w, &[], &[(id(4), head_after(&id(1), &theirs))]);
+    let signer = Signer::of(&w.record(), &id(2), w.store.folder()).unwrap();
+    sign_out_everywhere(&w.api(), Some(&signer), &(&w.store, id(1))).unwrap();
+    assert_eq!(server.state().removals.len(), 3);
 }
 
 #[test]
@@ -336,21 +352,171 @@ fn a_removal_continues_a_log_whose_start_does_not_verify_here() {
 }
 
 #[test]
-fn no_second_statement_is_signed_where_the_server_leaves_out_one_held() {
+fn no_second_statement_is_signed_where_the_server_dropped_the_first() {
     let w = World::new();
     let (server, fourth) = account(&w);
-    let held = by_fourth(&server, &fourth, &RemovalHead::EMPTY, &id(9));
-    keep(&w, &[held], &[]);
+    let third = server.state().devices[&id(3)].clone();
+    assert!(account_devices::remove(&w.client, &id(3)).unwrap());
+    let first = server.state().removals.clone();
 
     // The server shows a log without it, and then one that forks from it.
-    account_devices::remove(&w.client, &id(3)).unwrap();
+    server.state().removals.clear();
+    assert!(!account_devices::remove(&w.client, &id(4)).unwrap());
     assert!(server.state().removals.is_empty());
-    assert!(!server.state().devices.contains_key(&id(3)));
-
-    remove_by(&server, &fourth, &id(8));
-    account_devices::remove(&w.client, &id(4)).unwrap();
-    assert_eq!(server.state().removals.len(), 1);
     assert!(!server.state().devices.contains_key(&id(4)));
+    list_again(&server, third.clone());
+    list_again(&server, w.device(5, "fifth"));
+    let mut forked = fourth.sign(&RemovalHead::EMPTY, &id(8));
+    forked.by_certificate = Some(third.certificate.clone());
+    server.state().removals = vec![forked];
+    assert!(!account_devices::remove(&w.client, &id(5)).unwrap());
+    assert_eq!(server.state().removals.len(), 1);
+
+    // Given again, it is signed after.
+    server.state().removals = first;
+    list_again(&server, w.device(6, "sixth"));
+    assert!(account_devices::remove(&w.client, &id(6)).unwrap());
+    assert_eq!(verified(&w, &server), [(id(2), id(3)), (id(2), id(6))]);
+}
+
+/// What this machine reads, with nothing kept and no word of its own
+/// record's removed devices, so that only its log speaks.
+fn own_peers(w: &World) -> (Peers, bool) {
+    struct Own(ClientAccount, Other);
+    impl HostAccount for Own {
+        fn identity(&self) -> Result<Identity, Unready> {
+            self.1.identity()
+        }
+        fn token(&self, stale: Option<&str>) -> Result<Token, Unready> {
+            self.1.token(stale)
+        }
+        fn relay(&self) -> Result<RelayConfig, Unready> {
+            self.1.relay()
+        }
+        fn devices(&self) -> Result<DeviceList, Unready> {
+            self.1.devices()
+        }
+        fn removals(&self, after: u32) -> Result<RemovalPage, Unready> {
+            self.1.removals(after)
+        }
+        fn removed_here(&self) -> Vec<Id> {
+            Vec::new()
+        }
+        fn signed_here(&self, device: &Id) -> Option<RemovalStatement> {
+            self.0.signed_here(device)
+        }
+        fn follow_keys(
+            &self,
+            from: &SigningPublicKey,
+        ) -> Result<Option<Vec<SigningPublicKey>>, Unready> {
+            self.1.follow_keys(from)
+        }
+    }
+    let account = || ClientAccount::new(w.client.clone());
+    let own = Own(account(), Other(account()));
+    let me = own.identity().unwrap();
+    read_peers(&own, &me, RemovalLog::default(), &mut Default::default()).unwrap()
+}
+
+#[test]
+fn the_relay_holds_a_removal_signed_here_though_the_server_drops_it() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    let third = server.state().devices[&id(3)].clone();
+    account_devices::remove(&w.client, &id(3)).unwrap();
+    let first = server.state().removals.remove(0);
+    list_again(&server, third);
+
+    // This machine's log holds it, so the head it tells the others is the
+    // one they then find withheld.
+    let (peers, withheld) = own_peers(&w);
+    assert!(!withheld);
+    assert_eq!(peers.removals().head(), head_after(&id(1), &first));
+    assert_eq!(peers.allowed(&id(3)).unwrap_err(), CloseReason::Removed);
+
+    // Where an earlier one is missing too, it is waited for.
+    let mut later = fourth.sign(&head_after(&id(1), &first), &id(9));
+    later.by = id(2);
+    w.store
+        .update(&id(1), |record| {
+            record.signed_removals_mut().took(&[later]);
+            Ok(())
+        })
+        .unwrap();
+    let (_, withheld) = own_peers(&w);
+    assert!(withheld);
+
+    // Another device's, as before a new sign-in, is not.
+    w.store
+        .update(&id(1), |record| {
+            let other = fourth.sign(&RemovalHead::EMPTY, &id(9));
+            record.signed_removals_mut().took(&[other]);
+            Ok(())
+        })
+        .unwrap();
+    let (peers, withheld) = own_peers(&w);
+    assert!(!withheld);
+    assert_eq!(peers.removals().head(), RemovalHead::EMPTY);
+}
+
+#[test]
+fn a_removal_whose_answer_was_lost_is_sent_again_as_it_was() {
+    let w = World::new();
+    let (server, _) = account(&w);
+    let sent: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+    let seen = sent.clone();
+    server.hook(move |request| {
+        if request.method == Method::Delete {
+            seen.lock().unwrap().push(request.json());
+        }
+    });
+    let third = format!("devices/{}", id(3));
+    server.state().unreachable.insert(third.clone());
+    assert!(account_devices::remove(&w.client, &id(3)).is_err());
+    assert_eq!(w.record().signed_removals().sent(&id(2)).len(), 1);
+    assert!(account_devices::remove(&w.client, &id(3)).is_err());
+    // Another device's removal does not take its place either: the first is
+    // asked for again before it, and it goes unsigned while that fails.
+    assert!(!account_devices::remove(&w.client, &id(4)).unwrap());
+    {
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 4);
+        assert!(sent[0]["removal"].is_object());
+        assert!(sent[1] == sent[0] && sent[2] == sent[0]);
+        assert!(sent[3]["removal"].is_null());
+    }
+
+    server.state().unreachable.remove(&third);
+    list_again(&server, w.device(5, "fifth"));
+    assert!(account_devices::remove(&w.client, &id(5)).unwrap());
+    assert_eq!(verified(&w, &server), [(id(2), id(3)), (id(2), id(5))]);
+    assert!(w.record().signed_removals().sent(&id(2)).is_empty());
+}
+
+#[test]
+fn a_removal_the_account_took_with_its_answer_lost_is_settled_from_the_log() {
+    let w = World::new();
+    let (server, _) = account(&w);
+    let third = format!("devices/{}", id(3));
+    server.state().unreachable.insert(third.clone());
+    assert!(account_devices::remove(&w.client, &id(3)).is_err());
+    server.state().unreachable.remove(&third);
+    // It went through, and only its answer was lost.
+    let mut taken = w.record().signed_removals().sent(&id(2))[0].clone();
+    taken.by_certificate = Some(server.state().devices[&id(2)].certificate.clone());
+    server.state().removals.push(taken.clone());
+    server.state().devices.remove(&id(3));
+    assert!(account_devices::remove(&w.client, &id(3)).unwrap());
+    let record = w.record();
+    assert!(record.signed_removals().sent(&id(2)).is_empty());
+    assert_eq!(
+        record.signed_removals().taken(&id(2)).map(|s| s.removed),
+        Some(id(3))
+    );
+
+    // Dropped again by the server, the removal is not called signed.
+    server.state().removals.clear();
+    assert!(!account_devices::remove(&w.client, &id(4)).unwrap());
 }
 
 #[test]
@@ -369,7 +535,7 @@ fn a_removal_another_device_holds_is_waited_for_unless_that_device_is_removed() 
     let w = World::new();
     let (server, fourth) = account(&w);
     let theirs = by_fourth(&server, &fourth, &RemovalHead::EMPTY, &id(9));
-    let head = theirs.head(statement_hash(&id(1), &theirs));
+    let head = head_after(&id(1), &theirs);
     keep(&w, &[], &[(id(4), head)]);
     account_devices::remove(&w.client, &id(3)).unwrap();
     assert!(!server.state().devices.contains_key(&id(3)));

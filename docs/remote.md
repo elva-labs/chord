@@ -225,10 +225,12 @@ different one at the same place in the log, the machine accepts no session
 until the log it reads holds what that device holds, also after a restart.
 
 A device that removes another, or signs itself out, signs a removal that
-continues the log it holds. When the server's log is not that one, or leaves
-out a removal another device holds, the device is removed at the server
-without a signed removal, and the other devices learn of it from the device
-list.
+continues the log it holds. It keeps the signed removal before sending it,
+sends the same one again while the log stands where it did, and holds one the
+account took whatever the server's log says later. When the server's log is
+not the one the device holds, or leaves out a removal another device holds,
+the device is removed at the server without a signed removal, and the other
+devices learn of it from the device list.
 
 A machine that joined after the account rotated its signing key cannot verify
 the removals signed under the keys before it. Until it has read one it can

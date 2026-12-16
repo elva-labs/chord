@@ -237,7 +237,7 @@ pub struct NotMe {
 }
 
 /// "Not me": declines `pairing`, which also has the server mark the joining
-/// device removed, with a signed removal of it, and remembers that device as
+/// device removed, with a signed removal of it where one may be signed, and remembers that device as
 /// one this machine removed, before the decline is sent and whatever its
 /// answer. A pairing naming a device already in the account is
 /// [`Error::KnownJoiner`]: declining it would have the server remove that
@@ -262,11 +262,26 @@ pub fn not_me(client: &Client, pairing: &Pairing) -> Result<NotMe, Error> {
         Ok::<_, Error>(Change::Save(answered))
     })?;
     let answered_before = answered_here || pairing.state != PairingState::Pending;
-    let declined = account_removals::with_removal(&api, &signer, &joiner, |removal| {
-        api.decline_pairing(&pairing.id, &DeclinePairing { removal })
-    });
+    // A joiner that was not answered holds no certificate, and one that was
+    // may hold the account key, for which a new one is suggested: whether
+    // the removal was signed changes neither.
+    let declined = account_removals::with_removal(
+        &api,
+        &signer,
+        &(client.store(), account),
+        &joiner,
+        |_| match api.pairing(&pairing.id) {
+            Ok(read) => Ok(matches!(
+                read.state,
+                PairingState::Pending | PairingState::Answered
+            )),
+            Err(account_api::Error::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        },
+        |removal| api.decline_pairing(&pairing.id, &DeclinePairing { removal }),
+    );
     match declined {
-        Ok(declined) => Ok(NotMe {
+        Ok((declined, _)) => Ok(NotMe {
             suggest_new_key: answered_before || declined.approver_device_id.is_some(),
         }),
         // Over already, perhaps joined: the key may have gone.

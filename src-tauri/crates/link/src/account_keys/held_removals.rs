@@ -15,10 +15,10 @@ use super::{not_held, Error};
 use crate::account_api::{self as api, Api, ApiClient};
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::rotation::RemovedDevices;
-use crate::account_crypto::wire::{DeviceList, Id, SigningPublicKey};
+use crate::account_crypto::wire::{DeviceList, Id, RemovalStatement, SigningPublicKey};
 use crate::account_store::{self as store, AccountStore};
 use crate::relay_client::{
-    carried, chain_between, host_removals_path, load_removals, read_log, removals_path,
+    carried, chain_between, host_removals_path, load_removals, read_log_with_own, removals_path,
     KeptRemovals, Peers,
 };
 
@@ -44,6 +44,8 @@ pub(crate) struct Reader {
     /// The devices this machine removed itself, whose word on the log does
     /// not count.
     pub removed_here: BTreeSet<Id>,
+    /// The last removal this machine signed that the account took.
+    pub own: Option<RemovalStatement>,
 }
 
 /// Every device a new account key leaves out whatever `list` says: those
@@ -61,11 +63,13 @@ pub(super) fn removed(
     let record = store
         .account(account)?
         .ok_or(store::Error::UnknownAccount)?;
+    let device = *record.device().ok_or_else(not_held)?;
     let reader = Reader {
         account: *account,
-        device: *record.device().ok_or_else(not_held)?,
+        device,
         aspk: record.trusted().ok_or_else(not_held)?.aspk.clone(),
         removed_here: record.removed().iter().copied().collect(),
+        own: record.signed_removals().taken(&device).cloned(),
     };
     let log = read(api, store.folder(), &reader, list)?.ok_or(Error::RemovalWithheld)?;
     let here = record.removed();
@@ -82,8 +86,8 @@ pub(super) fn removed(
 
 /// The account's log read past what this machine holds of it under
 /// `folder`, or `None` while a removal is withheld: the log the server
-/// gives does not reach a head this machine kept, or one that a device of
-/// `list` said it holds.
+/// gives does not reach a head this machine kept, the last removal it
+/// signed, or a head that a device of `list` said it holds.
 pub(crate) fn read(
     api: &ApiClient<'_>,
     folder: &Path,
@@ -103,11 +107,13 @@ pub(crate) fn read(
         .max_by_key(|log| log.head().seq)
         .cloned()
         .unwrap_or_else(RemovalLog::default);
-    read_log(
+    let holds_own = read_log_with_own(
         |after| api.removals(after, Some(PAGE)),
-        &reader.account,
+        (&reader.account, &reader.device),
         &aspks,
         &mut log,
+        list,
+        reader.own.clone(),
     )?;
 
     let peers = Peers::new(
@@ -118,13 +124,14 @@ pub(crate) fn read(
         reader.removed_here.iter().copied(),
     );
     let log = peers.removals();
-    let withheld = kept.iter().any(|kept| {
-        !log.holds(&kept.log.head())
-            || kept
-                .wanted
-                .iter()
-                .any(|(from, head)| peers.counted(from).is_some() && !log.holds(head))
-    });
+    let withheld = !holds_own
+        || kept.iter().any(|kept| {
+            !log.holds(&kept.log.head())
+                || kept
+                    .wanted
+                    .iter()
+                    .any(|(from, head)| peers.counted(from).is_some() && !log.holds(head))
+        });
     Ok((!withheld).then(|| log.clone()))
 }
 

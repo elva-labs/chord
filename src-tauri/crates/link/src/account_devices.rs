@@ -2,8 +2,8 @@
 //! hold the keychain lock across each bounded call and its interpretation. Nothing here starts pairing,
 //! syncing, or account key rotation; those remain caller-owned steps.
 //!
-//! Every removal goes with a statement signed by this machine, which the
-//! account's other devices verify (see [`crate::account_removals`]).
+//! Every removal goes with a statement signed by this machine, where one may
+//! be signed, which the account's other devices verify (see [`crate::account_removals`]).
 //!
 //! Removal intent is saved even if the request fails or its answer is lost.
 //! Rotation must exclude every id in that set, whatever the server lists.
@@ -146,7 +146,9 @@ pub fn announce_version(client: &Client) -> Result<bool, Error> {
 /// Removes another machine and remembers the intent, even on an uncertain
 /// network outcome. A missing target is already removed. The caller may
 /// offer a new account key for a lost machine; no rotation starts here.
-pub fn remove(client: &Client, device: &Id) -> Result<(), Error> {
+/// Says whether the removal is signed: one that is not reaches the other
+/// machines through the device list alone.
+pub fn remove(client: &Client, device: &Id) -> Result<bool, Error> {
     client.with_account_api(|api, session, this| {
         let signer = session.with_record(|record, save| {
             if *device == this || record.device() == Some(device) {
@@ -158,10 +160,7 @@ pub fn remove(client: &Client, device: &Id) -> Result<(), Error> {
             save(record)?;
             Signer::of(record, &this, client.store().folder()).ok_or(Error::KeysNotHeld)
         })?;
-        match account_removals::remove(api, &signer, device) {
-            Ok(()) | Err(account_api::Error::NotFound) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(account_removals::remove(api, &signer, session, device)?)
     })
 }
 
@@ -255,10 +254,7 @@ pub fn register_again(
             });
             let signer = signer.ok_or(Error::Overtaken)?;
             for gone in old.iter().chain(&superseded).filter(|gone| **gone != this) {
-                match account_removals::remove(api, &signer, gone) {
-                    Ok(()) | Err(account_api::Error::NotFound) => {}
-                    Err(e) => return Err(e.into()),
-                }
+                account_removals::remove(api, &signer, session, gone)?;
             }
             Ok(())
         };

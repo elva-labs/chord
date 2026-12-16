@@ -245,6 +245,8 @@ fn lost_registration_answers_reuse_durable_device_keys() {
                 added_by: None,
             };
             Ok((201, serde_json::to_vec(&device).unwrap()))
+        } else if sent.method == Method::Get {
+            Ok((200, empty_read(sent.path())))
         } else {
             Ok((
                 404,

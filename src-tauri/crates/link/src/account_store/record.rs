@@ -102,6 +102,9 @@ mod tag {
     /// its account id, device id, DSK, DXK, time (u64) and both halves of
     /// its signature. Absent for none.
     pub const PHONE_FINISH: u8 = 22;
+    /// The removals this machine signed, as JSON: the last one the account
+    /// took and those not known to be taken. Absent for none.
+    pub const SIGNED_REMOVALS: u8 = 23;
 }
 
 /// An account signing public key: the Ed25519 key and then the ML-DSA-65
@@ -469,6 +472,10 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
     if let Some(finish) = &account.phone_finish {
         fields.push((tag::PHONE_FINISH, encode_phone_finish(finish)));
     }
+    if !account.signed_removals.is_empty() {
+        let value = serde_json::to_vec(&account.signed_removals).expect("statements serialize");
+        fields.push((tag::SIGNED_REMOVALS, Zeroizing::new(value)));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -652,6 +659,10 @@ pub(super) fn decode_account_with(
                 account.superseded = ids.iter().map(|id| Id::from(*id)).collect();
             }
             tag::PHONE_FINISH => account.phone_finish = Some(decode_phone_finish(value)?),
+            tag::SIGNED_REMOVALS => {
+                account.signed_removals =
+                    serde_json::from_slice(value).map_err(|_| Unreadable::Corrupt)?;
+            }
             other => account.unknown.push((other, secret(value))),
         }
     }

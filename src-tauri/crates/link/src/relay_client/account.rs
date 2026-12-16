@@ -7,7 +7,9 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::account_api::Error as ApiError;
-use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalPage, SigningPublicKey};
+use crate::account_crypto::wire::{
+    DeviceList, Id, RelayConfig, RemovalPage, RemovalStatement, SigningPublicKey,
+};
 use crate::account_keys::{self, Keys};
 use crate::account_signin::{Client, Error as SignInError};
 
@@ -44,6 +46,11 @@ pub trait HostAccount: Send + Sync {
     fn removals(&self, after: u32) -> Result<RemovalPage, Unready>;
     /// The devices this machine removed itself.
     fn removed_here(&self) -> Vec<Id>;
+    /// The last removal this machine signed as `device` that the account
+    /// took. Its log holds it from then on, whatever the server gives.
+    fn signed_here(&self, _device: &Id) -> Option<RemovalStatement> {
+        None
+    }
     /// Reads the account's keys and takes up a new account key that a chain
     /// of rotation statements leads to from the ASPK this machine trusts,
     /// so that [`identity`](Self::identity) trusts the new ASPK. Says which
@@ -177,6 +184,11 @@ impl HostAccount for ClientAccount {
             .flatten()
             .map(|record| record.removed().iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    fn signed_here(&self, device: &Id) -> Option<RemovalStatement> {
+        let record = self.client.store().load().ok().flatten()?;
+        record.signed_removals().taken(device).cloned()
     }
 }
 
