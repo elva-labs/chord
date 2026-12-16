@@ -37,6 +37,11 @@ const RELEASED: &[(&Store, &str, &str)] = &[
         include_str!("fixtures/runs-v1.0.0-beta.22.sql"),
     ),
     (
+        &RUNS,
+        "v1.0.0-beta.26",
+        include_str!("fixtures/runs-v1.0.0-beta.26.sql"),
+    ),
+    (
         &NOTES,
         "v1.0.0-beta.6",
         include_str!("fixtures/notes-v1.0.0-beta.6.sql"),

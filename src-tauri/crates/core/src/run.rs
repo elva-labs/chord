@@ -52,11 +52,12 @@
 //! pull request is held by a gate on the plan, and by a gate on the change
 //! only in the places it is judged in. A push and a pull request send
 //! commits alone, so they are held too while a place they may send from
-//! holds work that is not committed. The lead's stop is held only at the
-//! end of a turn that did something an open gate is for; see
-//! [`Stood`]. A gate that asked for changes as many times as its
-//! rounds waits for the user, who may allow it another round or waive it
-//! with a reason. A waiver records what the gate judged when it was
+//! holds work that is not committed. The lead's stop is held only when
+//! something an open gate is for was done since the lead was last let
+//! stop, or since its first turn began, in whichever turn or between
+//! turns; see [`Stood`]. A gate that asked for changes as many times as
+//! its rounds waits for the user, who may allow it another round or waive
+//! it with a reason. A waiver records what the gate judged when it was
 //! given: the plan's hash, or the change in each place a gate on the
 //! change is judged in, as a verdict records it. It passes the gate while
 //! that is what the gate judges, and once the plan or a change it
