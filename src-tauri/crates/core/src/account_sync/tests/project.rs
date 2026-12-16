@@ -760,6 +760,51 @@ fn two_records_of_a_project_made_under_two_account_keys_are_one_project() {
 }
 
 #[test]
+fn patterns_stay_when_another_machine_makes_a_second_record_of_the_project() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    let identity = pid("github.com/elva-labs/chord");
+    a.engine
+        .set_project_sync(&identity, "chord", true, T0 + 100)
+        .unwrap();
+    a.engine
+        .set_project_never(&identity, &["*.secret".to_string()], T0 + 150)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    let first = a.engine.project_id(&identity).unwrap();
+
+    // B switches the project on under the new key before it has read the
+    // record already there.
+    world.rotate();
+    takes_rotated_key(&world, &a, &mut SECOND.clone());
+    takes_rotated_key(&world, &b, &mut SECOND.clone());
+    let made = b
+        .engine
+        .set_project_sync(&identity, "chord", true, T0 + 6_000)
+        .unwrap()
+        .unwrap();
+    let second = drawn(&SECOND, &identity);
+    assert_eq!(made.id, second);
+    assert!(made.never.is_empty());
+    b.engine.flush(T0 + 11_000, false).unwrap();
+    assert_eq!(
+        value_of(&world.held_named("project", &second).unwrap(), "never"),
+        json!([])
+    );
+
+    a.engine.pull(T0 + 12_000).unwrap();
+    b.engine.pull(T0 + 12_000).unwrap();
+    for machine in [&a, &b] {
+        for id in [&first, &second] {
+            assert!(machine.state().mirror("project", id).is_some());
+        }
+        let projects = machine.engine.projects().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].never, vec!["*.secret"]);
+    }
+}
+
+#[test]
 fn patterns_cleared_in_one_record_of_a_project_stay_cleared() {
     let world = World::new();
     let (a, _, _, second) = switched_on_again(&world);

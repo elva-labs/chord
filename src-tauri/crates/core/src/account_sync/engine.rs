@@ -1536,6 +1536,9 @@ impl Engine {
                 mirror.pending.insert(field.to_string());
                 stamped_here = true;
             };
+            // `projects::never_unset` tells the empty `never` a record is made
+            // with by this order: `never` takes its time after `identity`,
+            // with at most `name` between them.
             if need_identity {
                 stamp_field("identity", identity_value.clone());
             }
