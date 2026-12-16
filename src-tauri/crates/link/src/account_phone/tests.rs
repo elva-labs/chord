@@ -527,6 +527,22 @@ fn a_reveal_and_an_answer_whose_replies_were_lost_are_sent_again_byte_for_byte()
 }
 
 #[test]
+fn a_reveal_and_an_answer_read_in_one_poll_still_show_the_digits_first() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = phone.joined(&link_of(&pairing));
+    let request = desk.poll(&mut pairing).unwrap();
+    pairing.add(&desk.world.client).unwrap();
+    let shown = phone.poll(&mut joining).unwrap();
+    assert_eq!(digits_of_desktop(&request), digits_of_phone(&shown));
+    assert!(phone.store.load().unwrap().is_none());
+    assert!(bodies(&desk, "/finish").is_empty());
+    let paired = paired(phone.poll(&mut joining).unwrap());
+    assert_phone_is_a_device(&desk, &phone, &paired);
+}
+
+#[test]
 fn the_code_runs_out_after_five_minutes() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);

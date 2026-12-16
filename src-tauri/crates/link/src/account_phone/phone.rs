@@ -178,8 +178,8 @@ impl Joining {
     }
 
     /// Polls the pairing: waits for the reveal, which gives the digits, and
-    /// for the answer, which is opened, checked, kept in `store` and
-    /// finished. A join not yet known to have arrived is sent first.
+    /// on a later poll for the answer, which is opened, checked, kept in
+    /// `store` and finished. A join not yet known to have arrived is sent first.
     pub fn poll(&mut self, api: &Api, store: &AccountStore) -> Result<Status, Error> {
         if self.kept {
             return resume(api, store)?
@@ -203,6 +203,8 @@ impl Joining {
             .reveal
             .as_ref()
             .ok_or(account_api::Error::Invalid("a pairing without its reveal"))?;
+        // The first poll that reads the reveal shows the digits, even when
+        // the answer came with it: the answer is taken on a later poll.
         let reveal = match &self.reveal {
             Some(reveal) if reveal.sealed() != sealed.as_slice() => {
                 return Err(Error::Message(
@@ -210,15 +212,15 @@ impl Joining {
                 ))
             }
             Some(reveal) => reveal,
-            None => self
-                .reveal
-                .insert(self.joiner.open_reveal(sealed.as_slice())?),
+            None => {
+                let reveal = self
+                    .reveal
+                    .insert(self.joiner.open_reveal(sealed.as_slice())?);
+                return Ok(compare(reveal));
+            }
         };
         let Some(answer) = status.answer.as_ref() else {
-            return Ok(Status::Compare {
-                digits: reveal.digits.display(),
-                desktop: reveal.desktop_name.clone(),
-            });
+            return Ok(compare(reveal));
         };
         let answered = self.joiner.open_answer(reveal, answer)?;
         let account = reveal.account;
@@ -230,6 +232,13 @@ impl Joining {
             certificate: answered.certificate.clone(),
         };
         finish_kept(api, store, &account, &finish, &answered.profile).map(Status::Paired)
+    }
+}
+
+fn compare(reveal: &Reveal) -> Status {
+    Status::Compare {
+        digits: reveal.digits.display(),
+        desktop: reveal.desktop_name.clone(),
     }
 }
 
