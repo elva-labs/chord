@@ -97,7 +97,9 @@ pub enum Error {
     /// saved.
     FinishUnsettled,
     /// Asking for a device ticket to settle a finish failed other than by
-    /// the device being removed, so the finish is still unsettled.
+    /// the API saying the device is not there, so the finish is still
+    /// unsettled. A phone that had already finished and was removed gets
+    /// this too, as the issuer signed it out instead.
     Ticket(crate::account_signin::Error),
 }
 
