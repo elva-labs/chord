@@ -140,6 +140,10 @@ pub struct Refreshed {
 pub struct Project {
     /// The id of its record, of the first made when it has several.
     pub id: String,
+    /// The id of every record of it, `id` among them, and of a deleted one
+    /// known to have been of it. Another device may name the project by any
+    /// of these.
+    pub ids: Vec<String>,
     pub name: String,
     /// The git remote that says which project it is, and the folder in the
     /// repository when it is not the whole of it.
@@ -573,6 +577,7 @@ fn values(body: &Body) -> Map<String, Value> {
 struct Group {
     /// When the record its id is from was made, and the id.
     first: (Stamp, String),
+    ids: Vec<String>,
     body: Body,
 }
 
@@ -600,13 +605,15 @@ fn opened(kept: &Kept, keys: &EpochKeys, ids: Option<&Ids>) -> Synced {
                     match groups.get_mut(&identity) {
                         Some(group) => {
                             group.body.merge(&body);
+                            group.ids.push(record.id.clone());
                             if made < group.first {
                                 group.first = made;
                             }
                         }
                         None => {
+                            let ids = vec![record.id.clone()];
                             let first = made;
-                            groups.insert(identity, Group { first, body });
+                            groups.insert(identity, Group { first, ids, body });
                         }
                     }
                 }
@@ -638,6 +645,21 @@ fn opened(kept: &Kept, keys: &EpochKeys, ids: Option<&Ids>) -> Synced {
                 version: record.version,
                 why,
             });
+        }
+    }
+    // A deleted record no longer says what it was of. One under the id the
+    // account key draws for a project held here was of that project.
+    for (identity, group) in &mut groups {
+        let Some(id) = ids.map(|ids| ids.project_id(identity)) else {
+            continue;
+        };
+        let deleted = kept
+            .records
+            .get(&(PROJECT.to_string(), id.clone()))
+            .is_some_and(|record| record.deleted);
+        if deleted {
+            of_record.insert(id.clone(), identity.clone());
+            group.ids.push(id);
         }
     }
     let projects: BTreeMap<ProjectIdentity, Project> = groups
@@ -689,6 +711,7 @@ fn project(identity: ProjectIdentity, group: Group) -> Project {
             .map_or_else(|| identity.default_name(), str::to_string),
         sync: value("sync").and_then(Value::as_bool).unwrap_or(false),
         id: group.first.1,
+        ids: group.ids,
         remote: identity.remote().to_string(),
         subpath: identity.subpath().map(str::to_string),
     }

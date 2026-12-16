@@ -223,6 +223,7 @@ fn the_first_refresh_lists_what_the_account_holds() {
             [
                 Project {
                     id: web.clone(),
+                    ids: vec![web.clone()],
                     name: "Web".into(),
                     remote: "github.com/elva/chord".into(),
                     subpath: Some("apps/web".into()),
@@ -230,6 +231,7 @@ fn the_first_refresh_lists_what_the_account_holds() {
                 },
                 Project {
                     id: api.clone(),
+                    ids: vec![api.clone()],
                     name: "api".into(),
                     remote: "github.com/elva/api".into(),
                     subpath: None,
@@ -451,9 +453,20 @@ fn several_records_of_one_project_are_read_as_one() {
     assert_eq!(synced.projects.len(), 1);
     let project = &synced.projects[0];
     assert_eq!(project.id, first);
+    let mut ids = vec![first.clone(), second.clone()];
+    ids.sort();
+    assert_eq!(project.ids, ids);
     assert!(project.sync);
     assert_eq!(tokens(&synced), ["two", "one"]);
     assert!(synced.sessions.iter().all(|one| one.project == first));
+
+    // One of them deleted: what names it is of the project all the same.
+    bench.put(bench.deleted(PROJECT, &second, 2));
+    bench.put(bench.sealed_bytes(PROJECT, &first, 3, &body.to_json()));
+    bench.reader.refresh().unwrap();
+    let synced = bench.reader.read().unwrap();
+    assert_eq!(synced.projects[0].ids, [first.clone(), second]);
+    assert_eq!(tokens(&synced), ["two", "one"]);
 }
 
 #[test]
@@ -475,6 +488,7 @@ fn a_record_under_an_id_not_drawn_from_what_it_is_of_is_left_out() {
     };
     let synced = bench.reader.read().unwrap();
     assert_eq!(synced.projects.len(), 1);
+    assert_eq!(synced.projects[0].ids, [project.as_str()]);
     assert_eq!((synced.sessions.len(), synced.themes.len()), (1, 1));
     let left_out = |kind: &str, id: &str| (kind.to_string(), id.to_string(), Why::Malformed);
     assert_eq!(
@@ -492,7 +506,7 @@ fn a_record_under_an_id_not_drawn_from_what_it_is_of_is_left_out() {
     bench.put(bench.sealed(PROJECT, "short", 1, 1, identity));
     bench.reader.refresh().unwrap();
     let synced = bench.reader.read().unwrap();
-    assert_eq!(synced.projects.len(), 1);
+    assert_eq!(synced.projects[0].ids.len(), 2);
     assert_eq!(
         skipped(&synced),
         [
