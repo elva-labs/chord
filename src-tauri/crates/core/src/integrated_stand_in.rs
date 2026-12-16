@@ -3768,13 +3768,22 @@ fn a_permission_waited_on_live_is_declined_and_withdrawn_once_its_conversation_w
     });
     let late = serde_json::to_value(snapshot(&sessions, &id).unwrap()).unwrap();
     assert_eq!(late["requests"], json!([]));
-    // The harness is told no, with why, and stops waiting.
-    let stdin = std::fs::read_to_string(dir.join("stdin")).unwrap();
-    let declined = stdin
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|line| line["response"]["request_id"] == "p1")
-        .expect("the harness is answered");
+    // The harness is told no, with why, and stops waiting. The writer
+    // thread sends the deny and the stand-in logs it after the withdrawal
+    // is heard, so the log is read until it holds the deny.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let declined = loop {
+        let answered = std::fs::read_to_string(dir.join("stdin"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|line| line["response"]["request_id"] == "p1");
+        if let Some(line) = answered {
+            break line;
+        }
+        assert!(Instant::now() < deadline, "the harness is answered");
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(declined["response"]["response"]["behavior"], "deny");
     assert!(declined.to_string().contains("another machine"));
     stop(&sessions, &id).unwrap();
