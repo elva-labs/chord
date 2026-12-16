@@ -115,11 +115,13 @@ pub struct RunHere {
 }
 
 /// A conversation the session store keeps, as its harness's records say
-/// it: which harness holds it, when it last had a turn, in milliseconds,
-/// and the folder it ran in when that is not the project's.
+/// it: which harness holds it, the account whose directory it is under
+/// where that is not the harness's own, when it last had a turn, in
+/// milliseconds, and the folder it ran in when that is not the project's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoredConversation {
     pub harness: String,
+    pub account: Option<String>,
     pub last_turn: Option<u64>,
     pub cwd: Option<String>,
 }
@@ -210,7 +212,7 @@ pub fn headless(
                 title: store.names.get(id).cloned(),
                 harness: conversation.harness.clone(),
                 conversation: Some(id.clone()),
-                harness_account: None,
+                harness_account: conversation.account.clone(),
                 started: None,
                 last_turn: conversation.last_turn,
                 running: Some(false),
@@ -283,8 +285,8 @@ fn newest_with_token(store: &SessionData, token: &str) -> Option<String> {
 }
 
 /// What a machine with no window looks at to tell whether what it holds
-/// may have changed: whether anything runs, and when its session store was
-/// last written.
+/// may have changed: whether anything runs, and when its session store or
+/// settings were last written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Recheck {
     ran: bool,
@@ -293,9 +295,9 @@ pub struct Recheck {
 
 impl Recheck {
     /// Whether to look again, as `runs` says whether anything runs now and
-    /// `stamp` when the store was last written: while anything runs or ran
-    /// at the last look, and when the store changed. Nothing changes the
-    /// sessions held when nothing runs and the store stands still.
+    /// `stamp` when the store or settings were last written: while anything
+    /// runs or ran at the last look, and when either changed. Nothing
+    /// changes the sessions held when nothing runs and both stand still.
     pub fn due(&mut self, runs: bool, stamp: Option<SystemTime>) -> bool {
         let due = runs || self.ran || self.stamp != Some(stamp);
         self.ran = runs;
@@ -337,8 +339,8 @@ impl Drop for Resuming<'_> {
     }
 }
 
-/// When the session store was last written, and the ids of what ran, as a
-/// read of it was made.
+/// When the session store or settings were last written, and the ids of
+/// what ran, as a read of the store was made.
 pub type StoredKey = (Option<SystemTime>, Vec<String>);
 
 impl Kept {
@@ -551,6 +553,7 @@ mod tests {
             .map(|id| {
                 let conversation = StoredConversation {
                     harness: "claude".into(),
+                    account: (id == "conv-2").then(|| "Work".into()),
                     last_turn: Some(9_000),
                     cwd: None,
                 };
@@ -572,6 +575,7 @@ mod tests {
         assert_eq!(ended.conversation.as_deref(), Some("conv-2"));
         assert_eq!(ended.title.as_deref(), Some("Ended one"));
         assert_eq!(ended.harness, "claude");
+        assert_eq!(ended.harness_account.as_deref(), Some("Work"));
         assert_eq!(ended.last_turn, Some(9_000));
         let running = rows.iter().find(|row| row.token == "tok-1").unwrap();
         assert_eq!(running.run.as_deref(), Some("int-1"));

@@ -190,12 +190,14 @@ machines to them. With the window closed it holds none. A machine with no
 window, such as one running `chord-remote`, answers from the agents it runs,
 with the token, project and title its session store keeps for each where its
 start did not say them, and from each conversation its store keeps that no
-longer runs, with no run, as a window lists a session that ended. A terminal
+longer runs, with no run, as a window lists a session that ended, under the
+account whose directory holds it. A terminal
 that did not say its conversation takes the newest its store keeps under its
 token. No session there is unread, and whether a terminal's turn runs, its
 mode and what it waits on are not known. While a device is connected it
 looks every two seconds whether what it holds changed, as long as something
-runs, ran at the last look, or its session store was written since.
+runs, ran at the last look, or its session store or settings were written
+since.
 
 A session that no longer runs is started again from its conversation with
 `sessions_held_resume` and its token, as its row says it: the same harness,

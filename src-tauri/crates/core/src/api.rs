@@ -4683,18 +4683,29 @@ impl Core {
         crate::sessions_held::headless(runs, &store, &found)
     }
 
-    /// When this machine's session store was last written, where it is
-    /// kept.
+    /// When what a machine with no window reads its held sessions from was
+    /// last written: its session store, or its settings, which name the
+    /// accounts whose directories hold conversations. None where neither
+    /// is kept.
     pub fn sessions_held_store_stamp(&self) -> Option<std::time::SystemTime> {
         let home = self.home.as_deref()?;
-        std::fs::metadata(crate::session_store::store_path(home))
-            .and_then(|meta| meta.modified())
-            .ok()
+        let written = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+        };
+        let store = written(&crate::session_store::store_path(home));
+        let settings = self
+            .settings
+            .as_ref()
+            .and_then(|settings| written(settings.path()));
+        store.max(settings)
     }
 
     /// Each conversation the session store keeps for a project, as the
     /// records of the harness that holds it say it, under the harness's
-    /// own account directory.
+    /// own directory or that of an account settings name, which the
+    /// conversation is then held under.
     fn stored_conversations(
         &self,
         store: &crate::session_store::SessionData,
@@ -4704,22 +4715,33 @@ impl Core {
             return found;
         }
         let projects: Vec<PathBuf> = store.mine.keys().map(PathBuf::from).collect();
+        let accounts = self
+            .settings_get()
+            .map(|stored| stored.settings.accounts.list)
+            .unwrap_or_default();
         for agent in self.registry.agent_ids() {
-            let Some((records, ctx)) = self.records(agent, None) else {
-                continue;
-            };
-            let listed = records.list_many(&ctx, &projects);
-            for (ids, transcripts) in store.mine.values().zip(listed) {
-                for transcript in transcripts.into_iter().filter(|t| ids.contains(&t.id)) {
-                    found.entry(transcript.id).or_insert_with(|| {
-                        crate::sessions_held::StoredConversation {
-                            harness: agent.to_string(),
-                            last_turn: Some(
-                                transcript.active.unwrap_or(transcript.modified) * 1000,
-                            ),
-                            cwd: transcript.cwd,
-                        }
-                    });
+            let named = accounts.iter().filter_map(|(name, account)| {
+                let dir = account.directories.of(agent)?;
+                Some((Some(name.clone()), Some(dir.to_string())))
+            });
+            for (account, dir) in std::iter::once((None, None)).chain(named) {
+                let Some((records, ctx)) = self.records(agent, dir.as_deref()) else {
+                    continue;
+                };
+                let listed = records.list_many(&ctx, &projects);
+                for (ids, transcripts) in store.mine.values().zip(listed) {
+                    for transcript in transcripts.into_iter().filter(|t| ids.contains(&t.id)) {
+                        found.entry(transcript.id).or_insert_with(|| {
+                            crate::sessions_held::StoredConversation {
+                                harness: agent.to_string(),
+                                account: account.clone(),
+                                last_turn: Some(
+                                    transcript.active.unwrap_or(transcript.modified) * 1000,
+                                ),
+                                cwd: transcript.cwd,
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -9800,6 +9822,58 @@ pub(crate) mod tests {
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }
 
+    /// A machine with no window holds a conversation its store keeps under
+    /// a named account's directory, under that account.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_conversation_under_a_named_account_is_held_under_it() {
+        let mut registry = crate::adapter::Registry::default();
+        let home = Scratch::new("api-held-account");
+        registry
+            .register(std::sync::Arc::new(Reforking(&REFORKING_HARNESS)))
+            .unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        let project = home.join("project").to_string_lossy().to_string();
+        core.session_store_hand_over(crate::session_store::SessionData {
+            mine: [(project.clone(), vec!["c-work".to_string()])].into(),
+            tokens: [(
+                "c-work".to_string(),
+                crate::session_store::KeptToken {
+                    token: "t-work".into(),
+                    project: project.clone(),
+                    team: None,
+                    extra: Default::default(),
+                },
+            )]
+            .into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(
+            core.sessions_held().is_empty(),
+            "no account names a directory"
+        );
+
+        core.settings()
+            .unwrap()
+            .set(
+                &serde_json::json!({ "accounts": { "list": { "Work": { "directories": {
+                "reforking": "~/.reforking-work"
+            } } } } }),
+            )
+            .unwrap();
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].token, "t-work");
+        assert_eq!(rows[0].harness, "reforking");
+        assert_eq!(rows[0].harness_account.as_deref(), Some("Work"));
+        assert_eq!(rows[0].run, None);
+    }
+
     /// A held session that no longer runs starts again from its
     /// conversation under the account its row names, in that account's
     /// directory for its harness, at its effort, under its profile and
@@ -10061,12 +10135,25 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     impl crate::records::Records for ReforkRecords {
+        /// Lists `c-work` in each project under an account's own directory
+        /// alone.
         fn list_many(
             &self,
-            _ctx: &crate::records::RecordsCtx,
+            ctx: &crate::records::RecordsCtx,
             projects: &[PathBuf],
         ) -> Vec<Vec<transcripts::Transcript>> {
-            projects.iter().map(|_| Vec::new()).collect()
+            let listed = || transcripts::Transcript {
+                id: "c-work".into(),
+                modified: 7,
+                active: None,
+                size: 0,
+                title: None,
+                cwd: None,
+            };
+            projects
+                .iter()
+                .map(|_| ctx.given.as_ref().map(|_| listed()).into_iter().collect())
+                .collect()
         }
         fn title(&self, _ctx: &crate::records::RecordsCtx, _session: &str) -> Option<String> {
             None

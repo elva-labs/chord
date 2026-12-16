@@ -498,7 +498,8 @@ impl Served {
 
     /// Tells the clients of the sessions this machine holds whenever they
     /// change, looking while any client is connected and something runs,
-    /// ran at the last look, or the session store was written.
+    /// ran at the last look, or the session store or settings were
+    /// written.
     fn keep_telling_sessions_held(&self) {
         let every = Duration::from_millis(crate::sessions_held::CHECK_EVERY_MS);
         let mut recheck = crate::sessions_held::Recheck::default();
