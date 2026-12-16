@@ -251,6 +251,13 @@ pub(crate) fn paired_phone() -> (Desk, Phone, crate::account_signin::Client, Id)
     (desk, phone, client, device)
 }
 
+/// The desktop makes a new account key, leaving out `take_out`.
+pub(crate) fn rotate(desk: &Desk, take_out: &[Id]) {
+    use crate::account_keys::new_key::{make, plan};
+    let plan = plan(&desk.world.client).unwrap();
+    make(&desk.world.client, &plan, take_out, 2_000).unwrap();
+}
+
 #[test]
 fn a_phone_pairs_by_scanning() {
     let desk = Desk::new();

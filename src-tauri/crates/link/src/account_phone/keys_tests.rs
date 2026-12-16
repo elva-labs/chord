@@ -1,14 +1,7 @@
 use super::*;
 use crate::account_api::fake::machine::id;
 use crate::account_crypto::envelope::{epoch_of, open_label};
-use crate::account_keys::new_key::{make, plan};
-use crate::account_phone::tests::{paired_phone, Desk};
-
-/// The desktop makes a new account key, leaving out `take_out`.
-fn rotate(desk: &Desk, take_out: &[crate::account_crypto::wire::Id]) {
-    let plan = plan(&desk.world.client).unwrap();
-    make(&desk.world.client, &plan, take_out, 2_000).unwrap();
-}
+use crate::account_phone::tests::{paired_phone, rotate};
 
 #[test]
 fn a_phone_opens_the_epoch_keys_at_its_first_read() {
