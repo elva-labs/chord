@@ -61,6 +61,14 @@ pub mod account_phone;
     target_os = "android",
     target_os = "ios"
 ))]
+pub mod account_records;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+))]
 pub mod account_removals;
 #[cfg(any(
     target_os = "macos",

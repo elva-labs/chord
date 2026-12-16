@@ -107,7 +107,7 @@ impl Client {
     }
 
     /// Whether this client gets its tokens by device ticket.
-    pub(super) fn is_phone(&self) -> bool {
+    pub(crate) fn is_phone(&self) -> bool {
         self.phone.is_some()
     }
 
