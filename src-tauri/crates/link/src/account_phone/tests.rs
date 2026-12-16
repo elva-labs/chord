@@ -107,7 +107,7 @@ impl Phone {
 
     fn joined(&self, text: &str) -> Joining {
         let entered = phone::read_code(text, BASE).unwrap();
-        let mut joining = phone::look_up(&self.api, entered, &ME).unwrap();
+        let mut joining = phone::look_up(&self.api, &self.store, entered, &ME).unwrap();
         joining.join(&self.api).unwrap();
         joining
     }
@@ -309,11 +309,31 @@ fn a_scanned_code_whose_commitment_was_replaced_is_refused_before_anything_is_se
         kept.open.commitment = [0x55; 32].into();
     }
     let entered = phone::read_code(&link_of(&pairing), BASE).unwrap();
-    assert_eq!(
-        phone::look_up(&phone.api, entered, &ME).unwrap_err(),
-        Error::CommitmentMismatch
-    );
+    let refused = phone::look_up(&phone.api, &phone.store, entered, &ME).unwrap_err();
+    assert_eq!(refused.error, Error::CommitmentMismatch);
+    // The offer was read: the code is used up.
+    assert_eq!(refused.entered, None);
     assert!(bodies(&desk, "/join").is_empty());
+}
+
+#[test]
+fn a_code_is_handed_back_only_when_no_offer_was_read() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let pairing = desk.open();
+    let offer = format!("phone-pairings/{}/offer", pairing.pairing());
+    desk.server.state().unreachable.insert(offer);
+    let entered = phone::read_code(&link_of(&pairing), BASE).unwrap();
+    let failed = phone::look_up(&phone.api, &phone.store, entered, &ME).unwrap_err();
+    assert!(matches!(
+        failed.error,
+        Error::Api(account_api::Error::Unreachable(_))
+    ));
+    let entered = failed.entered.expect("no offer was read");
+    desk.server.state().unreachable.clear();
+    let mut joining = phone::look_up(&phone.api, &phone.store, entered, &ME).unwrap();
+    joining.join(&phone.api).unwrap();
+    assert_eq!(bodies(&desk, "/join").len(), 1);
 }
 
 #[test]
@@ -428,13 +448,15 @@ fn a_second_phone_cannot_join() {
     let link = link_of(&pairing);
     // The second read the offer before the first joined.
     let entered = phone::read_code(&link, BASE).unwrap();
-    let mut late = phone::look_up(&second.api, entered, &ME).unwrap();
+    let mut late = phone::look_up(&second.api, &second.store, entered, &ME).unwrap();
     first.joined(&link);
     assert_eq!(late.join(&second.api).unwrap_err(), Error::AlreadyJoined);
     // One that looks up afterwards is told at once.
     let entered = phone::read_code(&link, BASE).unwrap();
     assert_eq!(
-        phone::look_up(&second.api, entered, &ME).unwrap_err(),
+        phone::look_up(&second.api, &second.store, entered, &ME)
+            .unwrap_err()
+            .error,
         Error::AlreadyJoined
     );
 }
@@ -445,7 +467,7 @@ fn a_join_whose_reply_was_lost_is_sent_again_byte_for_byte() {
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
     let entered = phone::read_code(&link_of(&pairing), BASE).unwrap();
-    let mut joining = phone::look_up(&phone.api, entered, &ME).unwrap();
+    let mut joining = phone::look_up(&phone.api, &phone.store, entered, &ME).unwrap();
     desk.server.state().offline = true;
     assert!(matches!(
         joining.join(&phone.api),
@@ -468,7 +490,7 @@ fn a_join_refused_as_closed_is_settled_by_a_poll() {
     let phone = Phone::new(&desk);
     let pairing = desk.open();
     let entered = phone::read_code(&link_of(&pairing), BASE).unwrap();
-    let mut joining = phone::look_up(&phone.api, entered, &ME).unwrap();
+    let mut joining = phone::look_up(&phone.api, &phone.store, entered, &ME).unwrap();
     // The join arrives and every answer is lost, the poll's too.
     desk.server.state().offline = true;
     assert!(joining.join(&phone.api).is_err());
@@ -550,7 +572,9 @@ fn the_code_runs_out_after_five_minutes() {
     desk.pass(CODE_LIFETIME);
     let entered = phone::read_code(&link_of(&pairing), BASE).unwrap();
     assert_eq!(
-        phone::look_up(&phone.api, entered, &ME).unwrap_err(),
+        phone::look_up(&phone.api, &phone.store, entered, &ME)
+            .unwrap_err()
+            .error,
         Error::UnknownCode
     );
     assert_eq!(desk.poll(&mut pairing).unwrap(), DesktopStatus::Expired);
@@ -675,7 +699,9 @@ fn not_me_before_add_hands_nothing_over() {
     pairing.cancel(&desk.world.client).unwrap();
     let entered = phone::read_code(&code, BASE).unwrap();
     assert_eq!(
-        phone::look_up(&phone.api, entered, &ME).unwrap_err(),
+        phone::look_up(&phone.api, &phone.store, entered, &ME)
+            .unwrap_err()
+            .error,
         Error::UnknownCode
     );
 }
@@ -867,10 +893,40 @@ fn a_phone_in_an_account_does_not_pair_again() {
     pairing.add(&desk.world.client).unwrap();
     paired(phone.poll(&mut joining).unwrap());
 
-    let mut again = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut again);
-    again.add(&desk.world.client).unwrap();
-    assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::AlreadyPaired);
+    // Told before the code is looked up.
+    let again = desk.open();
+    let offers = |desk: &Desk| {
+        desk.world
+            .fake
+            .sent()
+            .iter()
+            .filter(|sent| sent.path().ends_with("/offer"))
+            .count()
+    };
+    let before = offers(&desk);
+    let entered = phone::read_code(&link_of(&again), BASE).unwrap();
+    let refused = phone::look_up(&phone.api, &phone.store, entered, &ME).unwrap_err();
+    assert_eq!(refused.error, Error::AlreadyPaired);
+    assert!(refused.entered.is_some());
+    assert_eq!(offers(&desk), before);
+
+    // A store that took a device meanwhile still refuses to keep the
+    // answer.
+    let other = Phone::new(&desk);
+    let mut third = desk.open();
+    let mut joining = to_digits(&desk, &other, &mut third);
+    third.add(&desk.world.client).unwrap();
+    other
+        .store
+        .enter(&id(1))
+        .and_then(|_| {
+            other.store.update(&id(1), |record| {
+                record.set_device(id(9), DeviceKeys::generate());
+                Ok(())
+            })
+        })
+        .unwrap();
+    assert_eq!(other.poll(&mut joining).unwrap_err(), Error::AlreadyPaired);
 }
 
 #[test]
@@ -904,7 +960,9 @@ fn an_older_app_is_told_so() {
     );
     let entered = phone::read_code(&link_of(&pairing), BASE).unwrap();
     assert_eq!(
-        phone::look_up(&phone.api, entered, &ME).unwrap_err(),
+        phone::look_up(&phone.api, &phone.store, entered, &ME)
+            .unwrap_err()
+            .error,
         Error::TooOld {
             min_version: Some("2.0.0".into())
         }

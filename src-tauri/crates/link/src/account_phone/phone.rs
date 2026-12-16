@@ -17,8 +17,10 @@ use crate::account_crypto::phone_pairing::{
 use crate::account_crypto::wire::{Id, PhonePairingSecret, PhonePairingState, Sha256};
 use crate::account_store::{AccountStore, PhoneFinish, Profile};
 
-/// A code the person scanned or typed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A code the person scanned or typed. It is neither copied nor cloned:
+/// one code gives one look up and one join, and [`look_up`] hands it back
+/// only when it read no offer.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Entered {
     code: PhoneCode,
     /// The commitment a scanned QR code carried.
@@ -117,25 +119,66 @@ impl fmt::Debug for Joining {
     }
 }
 
+/// A look up that made no join.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LookUpError {
+    pub error: Error,
+    /// The code, handed back when no offer was read, so it can be looked
+    /// up again. Once an offer was read it is used up.
+    pub entered: Option<Entered>,
+}
+
+impl fmt::Display for LookUpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for LookUpError {}
+
 /// Reads the offer of the code entered, once, before anything is sent,
-/// and makes the join from it. A scanned code's commitment must be the
-/// offer's. `me` is what the phone says of itself.
-pub fn look_up(api: &Api, entered: Entered, me: &PhoneSelf) -> Result<Joining, Error> {
+/// and makes the join from it. A phone that `store` shows in an account
+/// already is told so before the code is looked up. A scanned code's
+/// commitment must be the offer's. `me` is what the phone says of itself.
+pub fn look_up(
+    api: &Api,
+    store: &AccountStore,
+    entered: Entered,
+    me: &PhoneSelf,
+) -> Result<Joining, LookUpError> {
+    let unread = |error: Error, entered: Entered| LookUpError {
+        error,
+        entered: Some(entered),
+    };
+    match store.load() {
+        Ok(Some(held)) if held.device().is_some() && held.phone_finish().is_none() => {
+            return Err(unread(Error::AlreadyPaired, entered))
+        }
+        Ok(_) => {}
+        Err(error) => return Err(unread(error.into(), entered)),
+    }
     let pairing = entered.code.pairing_id();
     let offer = match api.phone_pairing_offer(&pairing) {
         Ok(offer) => offer,
-        Err(account_api::Error::NotFound) => return Err(Error::UnknownCode),
-        Err(account_api::Error::PairingClosed) => return Err(Error::AlreadyJoined),
-        Err(error) => return Err(error.into()),
+        Err(account_api::Error::NotFound) => return Err(unread(Error::UnknownCode, entered)),
+        Err(account_api::Error::PairingClosed) => {
+            return Err(unread(Error::AlreadyJoined, entered))
+        }
+        Err(error) => return Err(unread(error.into(), entered)),
+    };
+    let used = |error: Error| LookUpError {
+        error,
+        entered: None,
     };
     if entered
         .scanned
         .is_some_and(|commitment| commitment != offer.commitment)
     {
-        return Err(Error::CommitmentMismatch);
+        return Err(used(Error::CommitmentMismatch));
     }
+    let joiner = PhoneJoiner::join(pairing, &offer, me).map_err(|error| used(error.into()))?;
     Ok(Joining {
-        joiner: PhoneJoiner::join(pairing, &offer, me)?,
+        joiner,
         joined: false,
         reveal: None,
         kept: false,
