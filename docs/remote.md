@@ -204,23 +204,27 @@ A session that no longer runs is started again from its conversation with
 account, folder, model, mode, effort and Codex profile, reading only if it
 did. A session that ended on a machine with no window keeps no effort or
 profile, so it starts at its harness's own, and it reads only unless the
-machine kept that it ran writing. It starts only a session the machine holds that has a conversation and
-no run, never a new one, and never one that runs or is being started there
-whatever its row last said, or one that went on on another machine.
+machine kept that it ran writing. It starts only a session the machine holds
+that has a conversation and no run, never a new one, and never one that runs
+or is being started there whatever its row last said, or one that went on on
+another machine.
 
 Read marks are shared, between desktops as well as with any other device. A
 device that read a session marks it read with `sessions_held_read`, its
-token, and when the last turn it saw was, as the session's rows said it:
-the time is the machine's own, so no two clocks are compared. Every window
-that holds the session marks it read, as if it had been looked at, unless
-the session had a turn after that one, which stays unread. A session read
-in a window is told as read with the window's next report. A window that
-reads a session of a project on another machine sends that machine the mark
-the same way, naming the last turn as that machine's `sessions_held` events
-last said it, or none where none said it since the window began listening,
-as no turn ended since. A window that hears from another machine that a
-session it held unread was read there marks it read too; a machine with no
-window holds none unread, so it never does.
+token, and when the last turn it saw was, as the session's rows said it: the
+time is the machine's own, so no two clocks are compared. Every window that
+holds the session marks it read, as if it had been looked at, unless the
+session had a turn after that one, which stays unread. A session read in a
+window is told as read with the window's next report. A window that reads a
+session of a project on another machine sends that machine the mark the same
+way, naming the last turn as that machine's `sessions_held` events last said
+it, or none where none said it since the window began listening or since
+that machine came back unable to send all it said while away, as no turn it
+was not told of is taken for the last. A mark another machine sends of its
+own session is weighed against that session's last turn as that machine told
+it, so every time compared is that machine's. A window that hears from
+another machine that a session it held unread was read there marks it read
+too; a machine with no window holds none unread, so it never does.
 
 A machine that answers `sessions_held` as a method it does not know runs a
 build from before it, and has none of this.

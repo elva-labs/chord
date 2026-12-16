@@ -6,7 +6,7 @@ import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
 import { keepRun } from "$lib/sessionModels";
-import type { SessionHereRow, SessionsHeldChanges } from "$lib/core";
+import type { RemoteState, SessionHereRow, SessionsHeldChanges } from "$lib/core";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 
 const A = "/home/ada/dev/one";
@@ -14,7 +14,8 @@ const B = "chord://box/srv/api";
 
 let fake: FakeIntegrated;
 let stop = () => {};
-let readMark: (event: { token: string; turn?: number | null }) => void = () => {};
+let readMark: (event: { token: string; turn?: number | null; host?: string }) => void = () => {};
+let remoteState: (news: RemoteState) => void = () => {};
 let heldChanged: (event: SessionsHeldChanges) => void = () => {};
 let sent: { project: string; token: string; turn: number | null }[] = [];
 
@@ -57,6 +58,10 @@ beforeEach(async () => {
     },
     onSessionsHeld: async (handler: typeof heldChanged) => {
       heldChanged = handler;
+      return () => {};
+    },
+    onRemoteState: async (handler: typeof remoteState) => {
+      remoteState = handler;
       return () => {};
     },
     projectInfo: async (path: string) => ({ path, name: "one", repository: path, isGit: true }),
@@ -162,7 +167,7 @@ describe("read marks sent to the machine a session runs on", () => {
 
     there.unread = true;
     flushSync();
-    readMark({ token: there.token, turn: null });
+    readMark({ token: there.token, turn: null, host: "chord://box" });
     flushSync();
     expect(there.unread).toBe(false);
     expect(sent).toHaveLength(1);
@@ -201,6 +206,44 @@ describe("read marks sent to the machine a session runs on", () => {
     flushSync();
     await Promise.resolve();
     expect(sent).toEqual([]);
+    stopReads();
+    stopShare();
+  });
+
+  it("weighs a mark from the machine a session runs on against that machine's last turn", async () => {
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopReads = await followReadMarks();
+    heldChanged({ rows: [theirRow(there.token, { lastTurn: 5_000, unread: true })], gone: [], host: "chord://box" });
+    there.unread = true;
+    readMark({ token: there.token, turn: 4_000, host: "chord://box" });
+    expect(there.unread).toBe(true);
+    readMark({ token: there.token, turn: 5_000, host: "chord://other" });
+    expect(there.unread).toBe(true, "another machine's session of that token");
+    readMark({ token: there.token, turn: 5_000, host: "chord://box" });
+    expect(there.unread).toBe(false);
+    stopReads();
+  });
+
+  it("forgets the last turns a machine told once it is back with what it said away lost", async () => {
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopShare = shareReadMarks();
+    const stopReads = await followReadMarks();
+    heldChanged({ rows: [theirRow(there.token, { lastTurn: 1_234, unread: false })], gone: [], host: "chord://box" });
+    remoteState({ host: "chord://box", state: "connected", resumed: true, ended: [] });
+    there.unread = true;
+    flushSync();
+    there.unread = false;
+    flushSync();
+    await Promise.resolve();
+    expect(sent).toEqual([{ project: B, token: there.token, turn: 1_234 }]);
+
+    remoteState({ host: "chord://box", state: "connected", resumed: false, ended: [] });
+    there.unread = true;
+    flushSync();
+    there.unread = false;
+    flushSync();
+    await Promise.resolve();
+    expect(sent[1]).toEqual({ project: B, token: there.token, turn: null });
     stopReads();
     stopShare();
   });

@@ -47,25 +47,47 @@ export function heldRowOf(session: Session): SessionHereRow {
   };
 }
 
-/** Marks read each session another device read, as the core says, unless
-    it had a turn after the one the mark names, and each session of another
-    machine that machine says was read there. Answers the way to stop. */
+/** Marks read each session another device read, as the core of the
+    machine it runs on says, unless it had a turn after the one the mark
+    names by that machine's clock, and each session of another machine
+    that machine says was read there. Answers the way to stop. */
 export async function followReadMarks(): Promise<() => void> {
   const stops: (() => void)[] = [];
   try {
     stops.push(
-      await core().onSessionsHeldRead(({ token, turn }) => {
-        const session = sessions.all.find((candidate) => candidate.token === token);
+      await core().onSessionsHeldRead(({ token, turn, host }) => {
+        const session = sessions.all.find(
+          (candidate) => candidate.token === token && hostOf(candidate.project) === (host ?? null),
+        );
         if (session === undefined) return;
-        if (turn !== null && turn !== undefined && lastActive(session) > turn) return;
+        if (turn !== null && turn !== undefined && (lastTurnOf(session, host) ?? turn) > turn) return;
         readHere(session);
       }),
     );
     stops.push(await core().onSessionsHeld(heardFrom));
+    stops.push(
+      await core().onRemoteState((news) => {
+        if (news.state === "connected" && !news.resumed) forget(news.host);
+      }),
+    );
   } catch {
     // A core that cannot tell leaves the marks unshared.
   }
   return () => stops.forEach((stop) => stop());
+}
+
+/** When a session last had a turn, by the clock of the machine it runs on:
+    this one's, or as `host` last told it, null where it did not. */
+function lastTurnOf(session: Session, host: string | undefined): number | null {
+  if (host === undefined) return lastActive(session);
+  return theirs.get(theirKey(host, session.token))?.lastTurn ?? null;
+}
+
+/** Drops what `host` told of its sessions, where what it said while this
+    window was away was not all sent, so a turn it did not tell is never
+    taken for the last. */
+function forget(host: string) {
+  for (const key of theirs.keys()) if (key.startsWith(theirKey(host, ""))) theirs.delete(key);
 }
 
 /** Takes what another machine says of the sessions it holds: when each
