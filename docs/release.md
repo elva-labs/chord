@@ -350,10 +350,11 @@ The packaging keeps an update from going in beside the earlier app:
   gives the shortcuts it finds the new identifier, since Windows shows an
   app's notifications only where its Start menu shortcut carries it.
 - On Linux the package's name has nothing of the identifier. The polkit
-  action is `com.elvalabs.chord.show-account-key`, in a file of the
-  identifier's name, and the package manager removes the earlier file as it
-  upgrades the package. A polkit rule an administrator wrote for the
-  earlier action has to name the new one.
+  actions are `com.elvalabs.chord.show-account-key` and
+  `com.elvalabs.chord.add-phone`, in a file of the identifier's name, and
+  the package manager removes the earlier file as it upgrades the package. A
+  polkit rule an administrator wrote for an earlier action has to name the
+  new one.
 - On macOS the casks' `zap` deletes what both identifiers kept.
 
 The names of the keychain items and of the background service that
