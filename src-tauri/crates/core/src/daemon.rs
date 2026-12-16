@@ -492,6 +492,19 @@ impl Served {
     pub fn watch(self: &Arc<Self>, empty: Duration) {
         let served = Arc::clone(self);
         std::thread::spawn(move || served.keep_idle_limit(empty));
+        let served = Arc::clone(self);
+        std::thread::spawn(move || served.keep_telling_sessions_held());
+    }
+
+    /// Tells the clients of the sessions this machine holds whenever they
+    /// change, looking while any client is connected.
+    fn keep_telling_sessions_held(&self) {
+        let every = Duration::from_millis(crate::sessions_held::CHECK_EVERY_MS);
+        while !self.ended_within(every) {
+            if self.hub.empty_since().is_none() {
+                self.core.tell_sessions_held();
+            }
+        }
     }
 
     fn keep_idle_limit(&self, empty: Duration) {

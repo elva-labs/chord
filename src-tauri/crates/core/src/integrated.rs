@@ -4729,6 +4729,42 @@ pub fn activity(sessions: &Sessions, id: &str) -> Result<u64, String> {
     Ok(machine.tracker.activity)
 }
 
+/// What another device is told of an integrated session it follows: the
+/// model and mode it runs in, and what it waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Followed {
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub waits: Option<crate::sessions_held::Waits>,
+}
+
+/// The session `id` as another device is told of it. A question waiting
+/// is said over a permission request waiting.
+pub fn followed(sessions: &Sessions, id: &str) -> Result<Followed, String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    let tracker = &machine.tracker;
+    let asked = |question: bool| {
+        tracker.asking.iter().any(|event| match event {
+            Event::QuestionAsked { .. } => question,
+            Event::PermissionAsked { .. } => !question,
+            _ => false,
+        })
+    };
+    let waits = if asked(true) {
+        Some(crate::sessions_held::Waits::Question)
+    } else if asked(false) {
+        Some(crate::sessions_held::Waits::Permission)
+    } else {
+        None
+    };
+    Ok(Followed {
+        model: tracker.settings.model.clone(),
+        mode: tracker.settings.mode.clone(),
+        waits,
+    })
+}
+
 /// What the idle limit reads of an integrated session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
@@ -8317,6 +8353,12 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) fn ready(sessions: &Sessions, id: &str, session: &str) {
         sessions.get(id).unwrap().take(&format!("ready {session}"));
+    }
+
+    /// Has a session started on [`Minting`] read `line` from its agent.
+    #[cfg(unix)]
+    pub(crate) fn says(sessions: &Sessions, id: &str, line: &str) {
+        sessions.get(id).unwrap().take(line);
     }
 
     #[cfg(unix)]

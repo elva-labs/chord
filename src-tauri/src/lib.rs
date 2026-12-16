@@ -3687,10 +3687,15 @@ async fn account_storage_evict(
 #[tauri::command]
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
-    rows: Vec<chord_core::account_here::SessionRow>,
+    rows: Vec<chord_core::sessions_held::HeldRow>,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
-    blocking(move || core.account()?.sessions_here(rows)).await
+    blocking(move || {
+        let synced = rows.iter().map(Into::into).collect();
+        core.sessions_held_here(rows);
+        core.account()?.sessions_here(synced)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4935,6 +4940,7 @@ pub fn run() {
             // The main window gone holds no sessions.
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
                 if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
+                    core.sessions_held_here(Vec::new());
                     if let Ok(account) = core.account() {
                         account.window_closed();
                     }

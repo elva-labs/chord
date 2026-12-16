@@ -171,6 +171,8 @@ pub struct Core {
     /// The tokens of the leads whose start is under way, whose runs no end
     /// asked meanwhile ends.
     leading: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The sessions held, as other devices are told of them.
+    sessions_held: Arc<crate::sessions_held::Kept>,
 }
 
 /// One start in the chats folder the user let go: of the agent, under the
@@ -652,6 +654,7 @@ impl Core {
             running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
+            sessions_held: Arc::default(),
             home,
         }
     }
@@ -4403,6 +4406,140 @@ impl Core {
         self.running.get(id)
     }
 
+    /// Takes every session row the window holds, and tells other devices
+    /// of this machine's when they changed.
+    pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
+        self.sessions_held.window(rows);
+        self.tell_sessions_held();
+    }
+
+    /// The sessions this machine holds, as other devices are told of them:
+    /// the rows of its own projects the window last told, or with no
+    /// window, what runs here.
+    pub fn sessions_held(&self) -> Vec<crate::sessions_held::HeldRow> {
+        match self.sessions_held.told_by_window() {
+            Some(rows) => rows,
+            None => self.sessions_held_headless(),
+        }
+    }
+
+    /// Another device read the session `token`: every window that holds it
+    /// is told to mark it read, and the rows say so at once.
+    pub fn sessions_held_read(&self, token: &str) -> Result<(), String> {
+        if !self.sessions_held().iter().any(|row| row.token == token) {
+            return Err(format!("no session held here has the token {token}"));
+        }
+        self.sessions_held.mark_read(token);
+        self.sink.emit(
+            crate::sessions_held::SESSIONS_HELD_READ,
+            serde_json::json!({ "token": token }),
+        );
+        self.tell_sessions_held();
+        Ok(())
+    }
+
+    /// Tells other devices of the sessions held, where they changed since
+    /// they were last told. A machine with no window calls it every
+    /// [`crate::sessions_held::CHECK_EVERY_MS`].
+    pub fn tell_sessions_held(&self) {
+        let rows = self.sessions_held();
+        if self.sessions_held.to_tell(&rows) {
+            self.sink.emit(
+                crate::sessions_held::SESSIONS_HELD,
+                serde_json::json!({ "rows": rows }),
+            );
+        }
+    }
+
+    /// The sessions held on a machine with no window: each agent that runs,
+    /// as its start and the session store say it.
+    fn sessions_held_headless(&self) -> Vec<crate::sessions_held::HeldRow> {
+        use crate::sessions_held::RunHere;
+        let said = |about: &serde_json::Value, key: &str| {
+            about
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        let mut runs = Vec::new();
+        let starts = self.runs.lock().expect("runs lock").clone();
+        for session in self.integrated_standings() {
+            let entry = self.running.get(&session.id);
+            let about = entry
+                .as_ref()
+                .map(|entry| entry.about.clone())
+                .unwrap_or_default();
+            let start = starts.get(&session.id);
+            let held = crate::integrated::followed(&self.integrated, &session.id).ok();
+            let working = matches!(
+                crate::integrated::standing(&self.integrated, &session.id),
+                Ok((state, _)) if state != crate::integrated::SessionState::Idle
+            );
+            runs.push(RunHere {
+                id: session.id.clone(),
+                terminal: false,
+                harness: start.map(|run| run.agent.clone()).or(said(&about, "agent")),
+                project: start
+                    .map(|run| run.project.to_string_lossy().to_string())
+                    .or(said(&about, "project")),
+                token: start
+                    .and_then(|run| run.token.clone())
+                    .or(said(&about, "token")),
+                conversation: session
+                    .conversation
+                    .clone()
+                    .or_else(|| start.and_then(|run| run.session.clone())),
+                cwd: start.and_then(|run| {
+                    run.cwd
+                        .as_ref()
+                        .map(|cwd| cwd.to_string_lossy().to_string())
+                }),
+                model: held
+                    .as_ref()
+                    .and_then(|held| held.model.clone())
+                    .or_else(|| start.and_then(|run| run.model.clone())),
+                mode: held
+                    .as_ref()
+                    .and_then(|held| held.mode.clone())
+                    .or_else(|| start.and_then(|run| run.mode.clone())),
+                account: said(&about, "account"),
+                started: entry.as_ref().map(|entry| entry.started_at),
+                working,
+                waits: held.and_then(|held| held.waits),
+            });
+        }
+        for pty in self.pty_standings().into_iter().filter(|pty| !pty.shell) {
+            let entry = self.running.get(&pty.id);
+            let about = entry
+                .as_ref()
+                .map(|entry| entry.about.clone())
+                .unwrap_or_default();
+            if said(&about, "kind").as_deref() == Some("shell") {
+                continue;
+            }
+            runs.push(RunHere {
+                id: pty.id.clone(),
+                terminal: true,
+                harness: said(&about, "agent"),
+                project: said(&about, "project"),
+                token: said(&about, "token"),
+                conversation: said(&about, "id"),
+                cwd: said(&about, "startIn"),
+                model: said(&about, "model"),
+                mode: None,
+                account: said(&about, "account"),
+                started: entry.as_ref().map(|entry| entry.started_at),
+                working: false,
+                waits: None,
+            });
+        }
+        let store = self
+            .session_store_get()
+            .map(|stored| stored.data)
+            .unwrap_or_default();
+        crate::sessions_held::headless(runs, &store)
+    }
+
     /// Every integrated session and pty that runs, each with what its
     /// start said of it: the id, the kind, `about`, `startedBy` and
     /// `startedAt`, and for a session its conversation and state.
@@ -5555,6 +5692,7 @@ pub(crate) mod tests {
             running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
+            sessions_held: Arc::default(),
         }
     }
 
@@ -9387,6 +9525,91 @@ pub(crate) mod tests {
             "Fixed cannot fork a conversation"
         );
         assert_eq!(core.integrated.ids(), vec![started.id.clone()]);
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    /// A machine with no window tells of each agent that runs: its token,
+    /// project and harness as it was started, its title from the session
+    /// store, and what it waits on.
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_with_no_window_holds_what_runs_with_its_kept_title() {
+        let home = Scratch::new("api-held-headless");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        let vars = HashMap::new();
+        let started = crate::integrated::start(
+            Arc::new(Recorder::default()),
+            Arc::clone(&core.integrated),
+            &crate::integrated::tests::Minting,
+            &crate::integrated::tests::bare(&vars),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        crate::integrated::tests::ready(&core.integrated, &started.id, "s-held");
+        core.runs.lock().unwrap().insert(
+            started.id.clone(),
+            Run {
+                harness_agent: None,
+                agent: "claude".into(),
+                project: PathBuf::from("/work/chord"),
+                cwd: None,
+                session: Some("s-held".into()),
+                token: Some("t-held".into()),
+                model: None,
+                mode: Some("plan".into()),
+                effort: None,
+                config_dir: None,
+                profile: None,
+                instructions: None,
+                start_only: false,
+                afresh: false,
+                compact_at: None,
+                cache_ttl: None,
+                reads_only: false,
+                starter: None,
+                made_worktree: false,
+                account: None,
+                plugin_start: None,
+                continues: None,
+                name: None,
+                team: None,
+                again: false,
+                from_here: false,
+                last_chosen: LastChosen::default(),
+                joining: None,
+                wrap_up_at: None,
+                undo: None,
+                compaction: None,
+                fork: None,
+                unsaid_fork: None,
+                agent_settings: Default::default(),
+            },
+        );
+        core.session_store_hand_over(crate::session_store::SessionData {
+            names: [("s-held".to_string(), "Fix the relay".to_string())].into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.token, "t-held");
+        assert_eq!(row.project, "/work/chord");
+        assert_eq!(row.harness, "claude");
+        assert_eq!(row.conversation.as_deref(), Some("s-held"));
+        assert_eq!(row.title.as_deref(), Some("Fix the relay"));
+        assert_eq!(row.run.as_deref(), Some(started.id.as_str()));
+        assert_eq!(row.mode.as_deref(), Some("plan"));
+        assert!(!row.terminal && !row.running);
+        assert_eq!(row.waits, None);
+
+        crate::integrated::tests::says(&core.integrated, &started.id, "question q-1");
+        let rows = core.sessions_held();
+        assert_eq!(rows[0].waits, Some(crate::sessions_held::Waits::Question));
+        assert!(rows[0].running, "a session asking is mid-turn");
+        core.sessions_held_read("t-held").unwrap();
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
     }
 
