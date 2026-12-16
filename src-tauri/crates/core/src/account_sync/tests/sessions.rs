@@ -696,3 +696,97 @@ fn a_dropped_lease_frees_its_stripe_while_a_forked_child_still_has_the_file_open
     assert!(claimed.is_some());
     drop(forked);
 }
+
+/// Puts a `project` record of `chord` made under another account key on the
+/// server, with a new epoch every machine of `machines` holds.
+fn second_record(world: &World, machines: &[&Machine], other: &str) {
+    world.rotate();
+    for machine in machines {
+        world.learn(machine);
+    }
+    let at = stamp(T0 + 6_000);
+    world.server.state().put_raw(world.record(
+        "project",
+        other,
+        1,
+        2,
+        &[
+            ("identity", json!({ "remote": chord().remote() }), at),
+            ("name", json!("chord"), at),
+            ("sync", json!(true), at),
+        ],
+    ));
+}
+
+#[test]
+fn sessions_naming_a_project_by_either_of_its_ids_are_shown_under_one() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let other = "0123456789abcdef0123456789abcdef";
+    let work_id = a.engine.work_id("/w").unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    second_record(&world, &[&a, &b], other);
+    a.engine.pull(T0 + 7_000).unwrap();
+
+    // The session and its notes name the one id, its work the other.
+    a.engine
+        .sessions_here(
+            &[session(other, &work_id, false)],
+            &[(TOKEN.to_string(), notes())],
+            &[work(&work_id, &project)],
+            T0 + 7_100,
+        )
+        .unwrap();
+    a.engine.flush(T0 + 12_200, false).unwrap();
+    b.engine.pull(T0 + 13_000).unwrap();
+
+    let shown = b.engine.elsewhere().unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].project, project);
+    assert_eq!(shown[0].project, b.engine.projects().unwrap()[0].id);
+    assert!(shown[0].work.is_some());
+    assert_eq!(shown[0].notes, notes());
+    let carrying = b.engine.carrying(TOKEN).unwrap().unwrap();
+    assert_eq!(carrying.project, project);
+}
+
+#[test]
+fn a_project_with_a_live_record_is_not_off_when_another_record_of_it_is_gone() {
+    let world = World::new();
+    let (a, b, project, _) = written(&world);
+    let other = "0123456789abcdef0123456789abcdef";
+    second_record(&world, &[&a, &b], other);
+    a.engine.pull(T0 + 7_000).unwrap();
+
+    // The record the sessions name goes, first with its copy kept and then
+    // without one.
+    for keeps_copy in [true, false] {
+        {
+            let mut locked = a.engine.folder().lock().unwrap();
+            let mirror = locked.state.mirror_mut("project", &project);
+            mirror.gone = true;
+            mirror.kept = keeps_copy;
+            if !keeps_copy {
+                mirror.body = Default::default();
+            }
+            locked.save().unwrap();
+        }
+        assert!(!a.engine.forget_switched_off(T0 + 8_000).unwrap());
+        assert!(a.engine.project_syncs(&project).unwrap());
+    }
+
+    // With the other gone too, the project is off.
+    a.engine
+        .folder()
+        .lock()
+        .map(|mut locked| {
+            locked.state.mirror_mut("project", other).gone = true;
+            locked.save().unwrap();
+        })
+        .unwrap();
+    assert!(a.engine.forget_switched_off(T0 + 9_000).unwrap());
+}

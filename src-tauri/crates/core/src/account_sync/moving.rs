@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 use super::engine::{held_newer, switched_on, Engine, Error, ATTEMPTS};
 use super::items;
 use super::kinds::{self, SCHEMA};
+use super::projects;
 use super::sessions::project_syncs;
 use crate::account_api;
 use crate::account_crypto::envelope::{seal_record, RecordPlace};
@@ -171,7 +172,7 @@ impl Engine {
             });
         Ok(Some(Carrying {
             token: token.to_string(),
-            project,
+            project: projects::id_now(&state, &ids, &project),
             harness: text("harness"),
             harness_account: text("harness_account"),
             conversation: read("conversation").and_then(|v| serde_json::from_value(v).ok()),
@@ -379,7 +380,8 @@ impl Engine {
                     let item = items::winning(&kinds::WORK, &work, &mirror.body, &ids)?;
                     let of = |field: &str| item.get(field).and_then(Value::as_str);
                     if of("device") != Some(home.to_string().as_str())
-                        || of("project") != Some(project.as_str())
+                        || !of("project")
+                            .is_some_and(|held| projects::same(&state, &ids, held, &project))
                     {
                         return None;
                     }
@@ -402,7 +404,7 @@ impl Engine {
                 .unwrap_or((None, None));
             found.push(MovedAway {
                 token,
-                project,
+                project: projects::id_now(&state, &ids, &project),
                 to: home,
                 at,
                 ours,

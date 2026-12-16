@@ -27,13 +27,21 @@
 //! A named thing's record id is drawn from its kind and its name, keyed
 //! with the account's epoch 1 key, which every machine of the account
 //! holds for as long as the account has keys: 16 bytes of HKDF-SHA256,
-//! in hex. A machine that does not hold epoch 1 draws no ids. So a name has the same record on every machine, two machines
-//! that create the same name write the one record and merge by field, and
-//! the server, which sees ids, cannot tell names apart from them. A rename
-//! is the old name's record deleted and the new name's created. Names are
-//! taken as the settings compare them: an agent's title, a team's name and
-//! a workflow's name without ASCII case or the space around them, a
-//! theme's name as it is.
+//! in hex. A machine that does not hold epoch 1 draws no ids. So a name has
+//! the same record on every machine, two machines that create the same name
+//! write the one record and merge by field, and the server, which sees ids,
+//! cannot tell names apart from them. A rename is the old name's record
+//! deleted and the new name's created. Names are taken as the settings
+//! compare them: an agent's title, a team's name and a workflow's name
+//! without ASCII case or the space around them, a theme's name as it is.
+//!
+//! The ids of `session`, `note` and `work` records are drawn the same way,
+//! from the session's token and the checkout. A `project` record's id is
+//! drawn from its identity with the account key, which a new account key
+//! replaces, and stays the record's id from then on. Once the account has
+//! had a new key, an id no longer tells which identity it was drawn from,
+//! so a `project` record is known by the identity in its sealed body; see
+//! [`projects`](super::projects).
 
 use std::collections::BTreeMap;
 
@@ -111,7 +119,8 @@ pub struct Here {
 /// A synced project record, read from its mirror.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRecord {
-    /// The record id, a keyed hash of `identity`.
+    /// The record id, a keyed hash of `identity` under the account key the
+    /// record was made with.
     pub id: String,
     /// The structured normalised remote and optional subfolder path.
     pub identity: ProjectIdentity,
@@ -129,6 +138,10 @@ pub struct ProjectRecord {
 pub struct Ids {
     key: [u8; 32],
     project: Option<ProjectIdKey>,
+    /// Whether the account has had a new account key since its first, so
+    /// that its `project` records can be under ids this machine's key does
+    /// not draw.
+    rekeyed: bool,
 }
 
 impl Ids {
@@ -140,7 +153,11 @@ impl Ids {
         Hkdf::<Sha256>::new(Some(account.as_bytes()), first.as_bytes())
             .expand(ID_INFO, &mut key)
             .expect("32 bytes is a valid HKDF-SHA256 length");
-        Some(Ids { key, project: None })
+        Some(Ids {
+            key,
+            project: None,
+            rekeyed: keys.latest().epoch() > 1,
+        })
     }
 
     /// Named ids together with the project id key derived from `account_key`.
@@ -154,8 +171,8 @@ impl Ids {
         Some(ids)
     }
 
-    /// The `project` record id for a structured project identity, derived from
-    /// the account key over a length-delimited encoding of its parts.
+    /// The id a new `project` record for `identity` is made under, derived
+    /// from the account key over a length-delimited encoding of its parts.
     pub fn project_id(&self, identity: &ProjectIdentity) -> String {
         self.project
             .as_ref()
@@ -355,16 +372,26 @@ pub fn harness_held_back(here: &Here, ids: &Ids, id: &str) -> bool {
         .is_some_and(|(name, file)| file.text.is_none() || built_in(here, name))
 }
 
-/// Whether a `project` record body carries a valid structured identity whose
-/// keyed hash matches `id`.
-pub fn valid_project_body(id: &str, body: &Body, ids: &Ids) -> bool {
-    let Some(entry) = body.fields.get("identity") else {
-        return false;
-    };
-    let Some(identity) = ProjectIdentity::from_value(&entry.value) else {
-        return false;
-    };
-    ids.project_id(&identity) == id
+/// The valid structured identity a `project` record body carries.
+pub fn identity_in(body: &Body) -> Option<ProjectIdentity> {
+    ProjectIdentity::from_value(&body.fields.get("identity")?.value)
+}
+
+/// Whether `id` can be the id of a `project` record of `identity`: the one
+/// the account key draws or, once the account has had a new key, any well
+/// formed one, since an earlier key may have drawn it.
+pub fn draws(id: &str, identity: &ProjectIdentity, ids: &Ids) -> bool {
+    if ids.rekeyed {
+        is_project_id(id)
+    } else {
+        ids.project_id(identity) == id
+    }
+}
+
+/// The identity of the `project` record `id` with `body`, when it carries a
+/// valid one that [`draws`] its id.
+pub fn project_identity(id: &str, body: &Body, ids: &Ids) -> Option<ProjectIdentity> {
+    identity_in(body).filter(|identity| draws(id, identity, ids))
 }
 
 /// The fields of a `session` record, as the sessions design names them.
@@ -415,11 +442,11 @@ pub fn is_project_id(id: &str) -> bool {
 }
 
 /// Whether a record of a kind kept in the mirror alone reads as one: a
-/// `project` record's identity draws its id, and a `session`, `note` or
+/// `project` record's identity [`draws`] its id, and a `session`, `note` or
 /// `work` record names a project by a well formed id.
 pub fn valid_mirrored_body(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> bool {
     match kind.shape {
-        Shape::Project => valid_project_body(id, body, ids),
+        Shape::Project => project_identity(id, body, ids).is_some(),
         Shape::Session | Shape::Note | Shape::Work => body
             .fields
             .get("project")

@@ -113,6 +113,7 @@ use super::body::{Body, Entry, Stamp};
 use super::clock::Clock;
 use super::items::{self, Fields, Harnesses, Here, Ids, Lay, Plugin, ProjectRecord};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN, SCHEMA};
+use super::projects;
 use super::run::stops;
 use super::state::{self, Folder, Mirror, Setup, State};
 use crate::account_api::{self, Api};
@@ -335,7 +336,8 @@ pub enum Why {
     NotABody,
     /// Its body is over [`MOST_BODY`].
     TooLarge,
-    /// A single kind's record with another id than `main`.
+    /// A single kind's record with another id than `main`, or a record kept
+    /// in the mirror alone whose body does not read as one of its id.
     WrongId,
     /// A schema newer than this build reads.
     NewerSchema,
@@ -1436,27 +1438,30 @@ impl Engine {
         Ids::with_account_key(&keys, &account_key, &self.account).ok_or(Error::NoFirstKey)
     }
 
-    /// The `project` record id for `identity`, derived from the account key.
+    /// The `project` record id `identity` goes by: its record's, or the one
+    /// a record made now is given when it has none.
     pub fn project_id(&self, identity: &ProjectIdentity) -> Result<String, Error> {
-        Ok(self.ids()?.project_id(identity))
+        let ids = self.ids()?;
+        Ok(projects::id_for(&*self.folder.peek()?, &ids, identity))
     }
 
-    /// The live `project` records mirrored on this machine, sorted by name
-    /// then identity. Records whose identity does not hash to their id are
-    /// ignored.
+    /// The projects with a live `project` record mirrored on this machine,
+    /// one for each identity, sorted by name then identity. Records whose
+    /// identity cannot have drawn their id are ignored.
     pub fn projects(&self) -> Result<Vec<ProjectRecord>, Error> {
         let state = self.folder.peek()?;
         let ids = self.ids()?;
-        let mut projects: Vec<ProjectRecord> = state
+        let identities: BTreeSet<ProjectIdentity> = state
             .records
             .get(kinds::PROJECT.kind)
             .into_iter()
             .flatten()
-            .filter(|(_, mirror)| !mirror.gone && !mirror.deleting && !mirror.held_newer())
-            .filter_map(|(id, mirror)| {
-                let item = items::winning(&kinds::PROJECT, id, &mirror.body, &ids)?;
-                items::project_record(id, &item)
-            })
+            .filter(|(_, mirror)| !mirror.gone && !mirror.deleting)
+            .filter_map(|(id, mirror)| items::project_identity(id, &mirror.body, &ids))
+            .collect();
+        let mut projects: Vec<ProjectRecord> = identities
+            .iter()
+            .filter_map(|identity| project_in(&state, &ids, identity))
             .collect();
         projects.sort_by(|a, b| {
             a.name
@@ -1482,18 +1487,19 @@ impl Engine {
         }
         let device = self.this_device()?;
         let ids = self.ids()?;
-        let id = ids.project_id(identity);
         let mut locked = self.folder.lock()?;
         if held_newer(&locked.state, kinds::PROJECT.kind) {
             return Err(Error::SchemaNewer(kinds::PROJECT.kind));
         }
-        let has_live = locked
-            .state
-            .mirror(kinds::PROJECT.kind, &id)
-            .is_some_and(|mirror| !mirror.gone || !mirror.pending.is_empty());
-        if !sync && !has_live {
-            return Ok(None);
+        let mut record_ids = projects::written_to(&locked.state, &ids, identity);
+        if record_ids.is_empty() {
+            if !sync {
+                return Ok(None);
+            }
+            record_ids.push(ids.project_id(identity));
         }
+        let never =
+            projects::fields_for(&locked.state, &ids, identity).and_then(|mut f| f.remove("never"));
         let display_name = {
             let trimmed = name.trim();
             if trimmed.is_empty() {
@@ -1503,58 +1509,61 @@ impl Engine {
             }
         };
         let identity_value = serde_json::to_value(identity).expect("ProjectIdentity serializes");
-        let State { clock, records, .. } = &mut *locked.state;
-        let mirror = records
-            .entry(kinds::PROJECT.kind.to_string())
-            .or_default()
-            .entry(id.clone())
-            .or_default();
-        let need_identity =
-            mirror.body.fields.get("identity").map(|e| &e.value) != Some(&identity_value);
-        let need_name = !mirror.body.fields.contains_key("name");
-        let need_never = !mirror.body.fields.contains_key("never");
-        let need_sync = mirror.gone
-            || mirror
-                .body
-                .fields
-                .get("sync")
-                .and_then(|e| e.value.as_bool())
-                != Some(sync);
         let mut stamped = false;
-        let mut stamp_field = |field: &str, value: Value| {
-            let stamp = clock.stamp_over(mirror.body.fields.get(field), now);
-            mirror.body.set(field, Entry::new(value, stamp, device));
-            mirror.pending.insert(field.to_string());
-            stamped = true;
-        };
-        if need_identity {
-            stamp_field("identity", identity_value);
-        }
-        if need_name {
-            stamp_field("name", Value::String(display_name));
-        }
-        if need_never {
-            stamp_field("never", Value::Array(Vec::new()));
-        }
-        if need_sync {
-            stamp_field("sync", Value::Bool(sync));
-        }
-        if stamped {
-            mirror.gone = false;
-            mirror.deleting = false;
-            mirror.too_large = false;
-            mirror.changed_at = now;
+        for id in record_ids {
+            let State { clock, records, .. } = &mut *locked.state;
+            let mirror = records
+                .entry(kinds::PROJECT.kind.to_string())
+                .or_default()
+                .entry(id)
+                .or_default();
+            let need_identity =
+                mirror.body.fields.get("identity").map(|e| &e.value) != Some(&identity_value);
+            let need_name = !mirror.body.fields.contains_key("name");
+            let need_never =
+                !mirror.body.fields.contains_key("never") && (need_identity || never.is_some());
+            let need_sync = mirror.gone
+                || mirror
+                    .body
+                    .fields
+                    .get("sync")
+                    .and_then(|e| e.value.as_bool())
+                    != Some(sync);
+            let mut stamped_here = false;
+            let mut stamp_field = |field: &str, value: Value| {
+                let stamp = clock.stamp_over(mirror.body.fields.get(field), now);
+                mirror.body.set(field, Entry::new(value, stamp, device));
+                mirror.pending.insert(field.to_string());
+                stamped_here = true;
+            };
+            if need_identity {
+                stamp_field("identity", identity_value.clone());
+            }
+            if need_name {
+                stamp_field("name", Value::String(display_name.clone()));
+            }
+            if need_never {
+                stamp_field(
+                    "never",
+                    never.clone().unwrap_or_else(|| Value::Array(Vec::new())),
+                );
+            }
+            if need_sync {
+                stamp_field("sync", Value::Bool(sync));
+            }
+            if stamped_here {
+                stamped = true;
+                mirror.gone = false;
+                mirror.deleting = false;
+                mirror.too_large = false;
+                mirror.changed_at = now;
+            }
         }
         let forgot = !sync && self.forget_unsynced(&mut locked.state, &ids, now)?;
         if stamped || forgot {
             locked.save()?;
         }
-        let record = locked
-            .state
-            .mirror(kinds::PROJECT.kind, &id)
-            .and_then(|mirror| items::winning(&kinds::PROJECT, &id, &mirror.body, &ids))
-            .and_then(|item| items::project_record(&id, &item));
-        Ok(record)
+        Ok(project_in(&locked.state, &ids, identity))
     }
 
     /// Updates the `never` patterns for an existing `project` record.
@@ -1570,39 +1579,40 @@ impl Engine {
         }
         let device = self.this_device()?;
         let ids = self.ids()?;
-        let id = ids.project_id(identity);
         let mut locked = self.folder.lock()?;
         if held_newer(&locked.state, kinds::PROJECT.kind) {
             return Err(Error::SchemaNewer(kinds::PROJECT.kind));
         }
-        let has_live = locked
-            .state
-            .mirror(kinds::PROJECT.kind, &id)
-            .is_some_and(|mirror| !mirror.gone);
-        if !has_live {
+        if project_in(&locked.state, &ids, identity).is_none() {
             return Ok(None);
         }
+        let record_ids = projects::written_to(&locked.state, &ids, identity);
         let wanted = Value::Array(never.iter().map(|p| Value::String(p.clone())).collect());
-        let State { clock, records, .. } = &mut *locked.state;
-        let mirror = records
-            .entry(kinds::PROJECT.kind.to_string())
-            .or_default()
-            .entry(id.clone())
-            .or_default();
-        if mirror.body.fields.get("never").map(|e| &e.value) != Some(&wanted) {
-            let stamp = clock.stamp_over(mirror.body.fields.get("never"), now);
-            mirror.body.set("never", Entry::new(wanted, stamp, device));
+        let mut stamped = false;
+        for id in record_ids {
+            let State { clock, records, .. } = &mut *locked.state;
+            let mirror = records
+                .entry(kinds::PROJECT.kind.to_string())
+                .or_default()
+                .entry(id)
+                .or_default();
+            let held = mirror.body.fields.get("never");
+            if held.map(|entry| &entry.value) == Some(&wanted) {
+                continue;
+            }
+            let stamp = clock.stamp_over(held, now);
+            mirror
+                .body
+                .set("never", Entry::new(wanted.clone(), stamp, device));
             mirror.pending.insert("never".to_string());
             mirror.too_large = false;
             mirror.changed_at = now;
+            stamped = true;
+        }
+        if stamped {
             locked.save()?;
         }
-        let record = locked
-            .state
-            .mirror(kinds::PROJECT.kind, &id)
-            .and_then(|mirror| items::winning(&kinds::PROJECT, &id, &mirror.body, &ids))
-            .and_then(|item| items::project_record(&id, &item));
-        Ok(record)
+        Ok(project_in(&locked.state, &ids, identity))
     }
 
     /// The record id of the thing of `kind` called `name`.
@@ -2246,7 +2256,7 @@ impl Engine {
         };
         if kind.mirrored() {
             let ids = self.ids()?;
-            if !items::valid_mirrored_body(kind, &record.id, &body, &ids) {
+            if !projects::takes(&*self.folder.peek()?, kind, &record.id, &body, &ids) {
                 if current {
                     // Keep transport-version bookkeeping separate from
                     // accepted content so a valid local write can advance past
@@ -2751,7 +2761,7 @@ impl Engine {
         };
         if kind.mirrored() {
             let ids = self.ids()?;
-            if !items::valid_mirrored_body(kind, &record.id, &body, &ids) {
+            if !projects::takes(&*self.folder.peek()?, kind, &record.id, &body, &ids) {
                 return Ok(Opened::Skip(Why::WrongId));
             }
         }
@@ -3175,6 +3185,12 @@ pub(super) fn parts_on(state: &State) -> Vec<Part> {
         .collect()
 }
 
+/// The project `identity` as its records in `state` hold it together.
+fn project_in(state: &State, ids: &Ids, identity: &ProjectIdentity) -> Option<ProjectRecord> {
+    let item = projects::fields_for(state, ids, identity)?;
+    items::project_record(&projects::id_for(state, ids, identity), &item)
+}
+
 /// What a record listed comes to.
 enum Opened {
     Live(Body),
@@ -3199,7 +3215,7 @@ fn merge_mirrored(
 ) -> (bool, bool) {
     match incoming {
         Incoming::Body(body) => {
-            if !items::valid_mirrored_body(kind, id, body, ids) {
+            if !projects::takes(state, kind, id, body, ids) {
                 if matches!(at, At::Current(_)) {
                     if let Some(mirror) = state
                         .records

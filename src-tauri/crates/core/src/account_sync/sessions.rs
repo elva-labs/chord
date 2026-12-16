@@ -32,6 +32,7 @@ use super::body::Entry;
 use super::engine::{held_newer, switched_on, Engine, Error};
 use super::items::{self, Fields, Ids};
 use super::kinds::{self, Kind};
+use super::projects;
 use super::run::{FEED_EVERY_MS, MOST_BACKOFF_MS};
 use super::state::State;
 use crate::account_crypto::wire::{is_valid_record_id, Id};
@@ -201,13 +202,7 @@ impl Engine {
     pub fn project_never(&self, id: &str) -> Result<Vec<String>, Error> {
         let ids = self.ids()?;
         let state = self.folder.peek()?;
-        if !items::is_project_id(id) {
-            return Ok(Vec::new());
-        }
-        Ok(state
-            .mirror(kinds::PROJECT.kind, id)
-            .filter(|mirror| !mirror.gone && !mirror.held_newer())
-            .and_then(|mirror| items::winning(&kinds::PROJECT, id, &mirror.body, &ids))
+        Ok(projects::fields_of(&state, &ids, id)
             .and_then(|item| items::project_record(id, &item))
             .map(|project| project.never)
             .unwrap_or_default())
@@ -615,7 +610,9 @@ impl Engine {
                 if one.home == device || !project_syncs(&state, &ids, &one.project) {
                     return None;
                 }
-                Some(one.with_records(work.as_deref(), &state, &ids))
+                let mut one = one.with_records(work.as_deref(), &state, &ids);
+                one.project = projects::id_now(&state, &ids, &one.project);
+                Some(one)
             })
             .collect();
         found.sort_by(|a, b| {
@@ -649,7 +646,7 @@ impl Engine {
     ) -> Result<bool, Error> {
         let device = self.this_device()?.to_string();
         let off = |item: &Fields| {
-            text(item, "project").is_some_and(|project| project_off(state, ids, &project))
+            text(item, "project").is_some_and(|project| projects::off(state, ids, &project))
         };
         let mut marked: Vec<(&Kind, String)> = Vec::new();
         for (key, item) in ours(state, ids, &kinds::SESSION, "home", &device, off) {
@@ -827,7 +824,8 @@ impl Elsewhere {
         if let Some((item, at)) = work_id.and_then(|work| {
             let mirror = live(&kinds::WORK, work)?;
             let item = items::winning(&kinds::WORK, work, &mirror.body, ids)?;
-            let same = text(&item, "project").as_deref() == Some(self.project.as_str())
+            let same = text(&item, "project")
+                .is_some_and(|project| projects::same(state, ids, &project, &self.project))
                 && text(&item, "device").as_deref() == Some(self.home.to_string().as_str());
             let at = mirror
                 .body
@@ -854,7 +852,10 @@ impl Elsewhere {
         let note_id = ids.id(&kinds::NOTE, &self.token);
         self.notes = live(&kinds::NOTE, &note_id)
             .and_then(|mirror| items::winning(&kinds::NOTE, &note_id, &mirror.body, ids))
-            .filter(|note| text(note, "project").as_deref() == Some(self.project.as_str()))
+            .filter(|note| {
+                text(note, "project")
+                    .is_some_and(|project| projects::same(state, ids, &project, &self.project))
+            })
             .and_then(|note| notes_of(&note))
             .unwrap_or_default();
         self
@@ -943,35 +944,9 @@ fn mark_deleting(state: &mut State, marked: Vec<(&Kind, String)>, now: u64) -> b
     any
 }
 
-/// Whether the project `id` has a `project` record that this machine
-/// reads and that does not sync: switched off, or deleted. A project with
-/// no record here, or one written by a newer Chord, is not known to be off.
-fn project_off(state: &State, ids: &Ids, id: &str) -> bool {
-    let Some(mirror) = state.mirror(kinds::PROJECT.kind, id) else {
-        return false;
-    };
-    if mirror.held_newer() {
-        return false;
-    }
-    if mirror.gone {
-        return true;
-    }
-    items::winning(&kinds::PROJECT, id, &mirror.body, ids)
-        .and_then(|item| item.get("sync").and_then(Value::as_bool))
-        .is_some_and(|sync| !sync)
-}
-
 /// Whether the project `id` has a `project` record with `sync` on.
 pub(super) fn project_syncs(state: &State, ids: &Ids, id: &str) -> bool {
-    if !items::is_project_id(id) {
-        return false;
-    }
-    state
-        .mirror(kinds::PROJECT.kind, id)
-        .filter(|mirror| !mirror.gone && !mirror.held_newer())
-        .and_then(|mirror| items::winning(&kinds::PROJECT, id, &mirror.body, ids))
-        .and_then(|item| item.get("sync").and_then(Value::as_bool))
-        .unwrap_or(false)
+    projects::sync_of(state, ids, id) == Some(true)
 }
 
 /// Stamps each of `fields` whose value differs from the one the record
