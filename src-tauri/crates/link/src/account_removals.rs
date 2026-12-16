@@ -72,11 +72,9 @@ impl Signer {
         })
     }
 
-    /// The log this machine holds, when the server's as `list` gives it is
-    /// the same. `None` when they differ, while a removal is withheld, and
-    /// when a removal names this machine, whose statements do not count
-    /// then.
-    fn log(
+    /// The log this machine holds, read on from what it kept, while it
+    /// removes `removing`. `None` while a removal is withheld.
+    fn held(
         &self,
         api: &ApiClient<'_>,
         ledger: &dyn Ledger,
@@ -89,8 +87,35 @@ impl Signer {
             reader.own = signed.taken(&reader.device).cloned();
             false
         })?;
-        let log = held_removals::read(api, &self.folder, &reader, list)?;
-        Ok(log.filter(|log| log.head() == list.removals && !log.removes(&reader.device)))
+        held_removals::read(api, &self.folder, &reader, list)
+    }
+
+    /// The log this machine holds, when the server's as `list` gives it is
+    /// the same. `None` when they differ, while a removal is withheld, and
+    /// when a removal names this machine, whose statements do not count
+    /// then.
+    fn log(
+        &self,
+        api: &ApiClient<'_>,
+        ledger: &dyn Ledger,
+        list: &DeviceList,
+        removing: &[Id],
+    ) -> Result<Option<RemovalLog>, Error> {
+        let log = self.held(api, ledger, list, removing)?;
+        Ok(log.filter(|log| log.head() == list.removals && !log.removes(&self.reader.device)))
+    }
+
+    /// Whether the log this machine holds has a verified removal of
+    /// `device`.
+    fn holds_removal(
+        &self,
+        api: &ApiClient<'_>,
+        ledger: &dyn Ledger,
+        device: &Id,
+    ) -> Result<bool, Error> {
+        let list = api.devices()?;
+        let log = self.held(api, ledger, &list, &[*device])?;
+        Ok(log.is_some_and(|log| log.removes_verified(device)))
     }
 
     fn sign(&self, head: &RemovalHead, removed: &Id) -> RemovalStatement {
@@ -349,8 +374,9 @@ pub fn with_removal<T>(
 
 /// Removes `device`, another than the signer's, with a signed removal where
 /// one may be signed. Says whether the removal is signed. A device that is
-/// gone already counts as removed, and as signed unless a statement this
-/// machine sent for it is missing from the log.
+/// not listed counts as removed, and as signed only when the log this
+/// machine holds has a verified removal of it: the server may hide the
+/// device, or have removed it unsigned with the answer lost.
 pub fn remove(
     api: &ApiClient<'_>,
     signer: &Signer,
@@ -367,15 +393,12 @@ pub fn remove(
     );
     match answer {
         Ok(((), signed)) => Ok(signed),
-        Err(Error::NotFound) => {
-            let mut missing = false;
-            ledger.with(&mut |signed| {
-                let sent = signed.sent(&signer.reader.device);
-                missing = sent.iter().any(|signed| signed.removed == *device);
+        Err(Error::NotFound) => Ok(signer
+            .holds_removal(&api.asking_once(), ledger, device)
+            .unwrap_or_else(|error| {
+                eprintln!("reading whether a removal is signed: {error}");
                 false
-            })?;
-            Ok(!missing)
-        }
+            })),
         Err(error) => Err(error),
     }
 }

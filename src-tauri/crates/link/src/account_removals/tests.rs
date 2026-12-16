@@ -562,7 +562,7 @@ fn removing_a_device_another_machine_removed_adds_nothing() {
     let (server, fourth) = account(&w);
     remove_by(&server, &fourth, &id(3));
     let third = server.state().devices.remove(&id(3)).unwrap();
-    account_devices::remove(&w.client, &id(3)).unwrap();
+    assert!(account_devices::remove(&w.client, &id(3)).unwrap());
     assert_eq!(verified(&w, &server), [(id(4), id(3))]);
 
     // Listed again by the server, it is removed again and the log still
@@ -570,4 +570,22 @@ fn removing_a_device_another_machine_removed_adds_nothing() {
     list_again(&server, third);
     account_devices::remove(&w.client, &id(3)).unwrap();
     assert_eq!(verified(&w, &server), [(id(4), id(3)), (id(2), id(3))]);
+}
+
+#[test]
+fn a_device_gone_with_no_verified_removal_is_not_called_signed() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    // Removed unsigned with the answer lost, or hidden by the server.
+    server.state().devices.remove(&id(3));
+    assert!(!account_devices::remove(&w.client, &id(3)).unwrap());
+    assert!(server.state().removals.is_empty());
+
+    // A removal that does not verify here does not count either.
+    server.state().removals = vec![forged(&id(3))];
+    assert!(!account_devices::remove(&w.client, &id(3)).unwrap());
+
+    server.state().removals.clear();
+    remove_by(&server, &fourth, &id(3));
+    assert!(account_devices::remove(&w.client, &id(3)).unwrap());
 }
