@@ -4,7 +4,8 @@
 //! A desktop's window tells its core every session row it holds, for the
 //! account's sync and for this. The core answers `sessions_held` with the
 //! rows of this machine's own projects, as the window last told them, and
-//! sends [`SESSIONS_HELD`] with them each time they change. A machine with
+//! sends [`SESSIONS_HELD`] each time they change, with the rows that
+//! changed and the tokens of those that went. A machine with
 //! no window, such as `chord-remote`, has no rows told: it answers from
 //! what runs there and the conversations its session store keeps, those
 //! that no longer run with no run, and sends the event when that changes,
@@ -23,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::session_store::SessionData;
 
-/// Sent with `{ rows }` each time the sessions held change.
+/// Sent with [`Changes`] each time the sessions held change.
 pub const SESSIONS_HELD: &str = "sessions_held";
 
 /// Sent with `{ token }` when another device marked the session read.
@@ -210,6 +211,36 @@ pub fn headless(
     rows
 }
 
+/// What changed among the sessions held since other devices were last
+/// told: each row that is new or differs, and the tokens of the rows that
+/// went.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Changes {
+    pub rows: Vec<HeldRow>,
+    pub gone: Vec<String>,
+}
+
+impl Changes {
+    /// What changed from `before`, the rows last told, to `now`.
+    pub fn between(before: &[HeldRow], now: &[HeldRow]) -> Self {
+        let rows = now
+            .iter()
+            .filter(|row| !before.contains(row))
+            .cloned()
+            .collect();
+        let gone = before
+            .iter()
+            .filter(|was| !now.iter().any(|row| row.token == was.token))
+            .map(|was| was.token.clone())
+            .collect();
+        Changes { rows, gone }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.gone.is_empty()
+    }
+}
+
 /// What the core keeps of the sessions held: the rows the window last
 /// told, none where no window told any, and the rows last sent to other
 /// devices.
@@ -240,15 +271,17 @@ impl Kept {
         }
     }
 
-    /// Keeps `rows` as the last sent. Answers whether they differ from
-    /// those, and so are to be sent.
-    pub fn to_tell(&self, rows: &[HeldRow]) -> bool {
+    /// Builds the rows held with `build`, and has `send` send what changed
+    /// since they were last sent, if anything did. Both run under one
+    /// lock, so changes go out in the order they were found.
+    pub fn tell(&self, build: impl FnOnce() -> Vec<HeldRow>, send: impl FnOnce(&Changes)) {
         let mut told = self.told.lock().expect("held lock");
-        if told.as_deref() == Some(rows) {
-            return false;
+        let rows = build();
+        let changes = Changes::between(told.as_deref().unwrap_or_default(), &rows);
+        if !changes.is_empty() {
+            send(&changes);
         }
-        *told = Some(rows.to_vec());
-        true
+        *told = Some(rows);
     }
 }
 
@@ -409,19 +442,42 @@ mod tests {
         assert!(unknown.is_empty(), "no harness found, none could start it");
     }
 
+    /// What `kept` sends of the rows the window told, if anything.
+    fn told(kept: &Kept) -> Option<Changes> {
+        let mut sent = None;
+        kept.tell(
+            || kept.told_by_window().unwrap_or_default(),
+            |changes| sent = Some(changes.clone()),
+        );
+        sent
+    }
+
     #[test]
     fn rows_are_told_once_until_they_change_and_a_read_mark_changes_them() {
         let kept = Kept::default();
         assert_eq!(kept.told_by_window(), None);
+        assert_eq!(told(&kept), None, "nothing held, nothing to tell");
         let mut unread = row("a", "/p");
         unread.unread = true;
-        kept.window(vec![unread]);
-        let rows = kept.told_by_window().unwrap();
-        assert!(kept.to_tell(&rows));
-        assert!(!kept.to_tell(&rows));
+        kept.window(vec![unread, row("b", "/p")]);
+        assert_eq!(told(&kept).unwrap().rows.len(), 2);
+        assert_eq!(told(&kept), None);
         kept.mark_read("a");
-        let rows = kept.told_by_window().unwrap();
-        assert!(!rows[0].unread);
-        assert!(kept.to_tell(&rows));
+        let changes = told(&kept).unwrap();
+        assert_eq!(changes.rows.len(), 1, "only the row read");
+        assert_eq!(changes.rows[0].token, "a");
+        assert!(!changes.rows[0].unread);
+        assert!(changes.gone.is_empty());
+    }
+
+    #[test]
+    fn a_row_that_went_is_told_by_its_token() {
+        let kept = Kept::default();
+        kept.window(vec![row("a", "/p"), row("b", "/p")]);
+        told(&kept).unwrap();
+        kept.window(vec![row("b", "/p")]);
+        let changes = told(&kept).unwrap();
+        assert!(changes.rows.is_empty());
+        assert_eq!(changes.gone, vec!["a".to_string()]);
     }
 }

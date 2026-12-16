@@ -4438,17 +4438,19 @@ impl Core {
         Ok(())
     }
 
-    /// Tells other devices of the sessions held, where they changed since
-    /// they were last told. A machine with no window calls it every
+    /// Tells other devices of the rows held that changed since they were
+    /// last told, and the tokens of those that went. A machine with no window calls it every
     /// [`crate::sessions_held::CHECK_EVERY_MS`].
     pub fn tell_sessions_held(&self) {
-        let rows = self.sessions_held();
-        if self.sessions_held.to_tell(&rows) {
-            self.sink.emit(
-                crate::sessions_held::SESSIONS_HELD,
-                serde_json::json!({ "rows": rows }),
-            );
-        }
+        self.sessions_held.tell(
+            || self.sessions_held(),
+            |changes| {
+                self.sink.emit(
+                    crate::sessions_held::SESSIONS_HELD,
+                    serde_json::json!(changes),
+                )
+            },
+        );
     }
 
     /// The sessions held on a machine with no window: each agent that runs,

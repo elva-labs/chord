@@ -173,7 +173,9 @@ machine](reference/sessions.md#opening-a-session-on-its-machine) says.
 ### The sessions a machine holds
 
 A device that follows a machine's sessions, such as a phone, asks it for
-`sessions_held` and hears a `sessions_held` event each time they change.
+`sessions_held`, which answers every session, and hears a `sessions_held`
+event each time they change, with the sessions that changed and the tokens
+of those that went.
 Each session comes with its token, project, title, harness, conversation,
 harness account, when it started and last had a turn, whether a turn runs,
 where it works, the id of its run while one is up, its model, the mode it
