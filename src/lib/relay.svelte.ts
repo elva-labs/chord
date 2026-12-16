@@ -11,7 +11,7 @@
  */
 
 import { core, type RelayMachine, type RelayStanding } from "$lib/core";
-import { PLATFORM_NAMES, isPhone, seenWords } from "$lib/chordAccount.svelte";
+import { PLATFORM_NAMES, chordAccount, isPhone, seenWords } from "$lib/chordAccount.svelte";
 
 export const relay = $state({
   standing: { state: "starting" } as RelayStanding,
@@ -70,9 +70,30 @@ export async function lookAgain() {
   }
 }
 
-/** The name of the machine with this id, as the device list has it. */
+/** The name of the machine with this id, as the device list has it and
+    as the window shows it: see `apart`. */
 export function relayName(machine: string): string | null {
-  return relay.names[machine] ?? null;
+  const name = relay.names[machine];
+  return name === undefined ? null : apart(name);
+}
+
+/** Whether another machine's name is the same as this machine's, so the
+    two cannot be told apart by name. */
+export function sameAsThis(name: string): boolean {
+  const here = chordAccount.overview.machineName.trim().toLowerCase();
+  return here !== "" && name.trim().toLowerCase() === here;
+}
+
+/** Another machine's name as the window shows it everywhere: one the same
+    as this machine's reads "the other <name>". */
+export function apart(name: string): string {
+  return sameAsThis(name) ? `the other ${name}` : name;
+}
+
+/** `apart`, for the start of a sentence. */
+export function apartAtStart(name: string): string {
+  const shown = apart(name);
+  return shown.charAt(0).toUpperCase() + shown.slice(1);
 }
 
 /** The listed machine with this machine id, where the relay lists it. */

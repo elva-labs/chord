@@ -113,6 +113,7 @@
   } from "$lib/conductor.svelte";
   import { isInstalled } from "$lib/hook.svelte";
   import { hostOf, openRemote, pathOn } from "$lib/remote.svelte";
+  import { apart } from "$lib/relay.svelte";
   import {
     actOnReach,
     askStopSessions,
@@ -3246,7 +3247,7 @@
         {#if last !== null}<span class="when">{one.turn === "running" ? "now" : since(last, now)}</span>{/if}
       </span>
       <span class="second">
-        {#if one.machine !== null}<MachineTag name={one.machine} testid="elsewhere-row-machine" />{/if}
+        {#if one.machine !== null}<MachineTag name={apart(one.machine)} testid="elsewhere-row-machine" />{/if}
         <span class="note" data-testid="elsewhere-row-state"
           >{#each rowParts(one) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
               class:warm={part.tone === "warm"}

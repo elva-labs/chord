@@ -15,7 +15,7 @@
 import { adoptFrom } from "$lib/clients.svelte";
 import { core, type ElsewhereSession, type RelayMachine, type RelayStanding } from "$lib/core";
 import { closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
-import { lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
+import { apart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { ensureSessionStore } from "$lib/sessionStore";
 import { resumePast } from "$lib/palette.svelte";
@@ -58,7 +58,8 @@ export function openOnFor(
 ): OpenOn | null {
   if (one.machineId === "") return null;
   const machine = machines.find((listed) => listed.machine === one.machineId) ?? null;
-  const name = one.machine ?? machine?.name ?? "another machine";
+  const named = one.machine ?? machine?.name ?? null;
+  const name = named === null ? "another machine" : apart(named);
   const off = (line: string): OpenOn => ({ kind: "off", name, line });
   switch (standing.state) {
     case "connected":
