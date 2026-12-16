@@ -598,8 +598,9 @@ impl Engine {
 
     /// The sessions of the user's other machines in projects whose
     /// `project` record has `sync` on, newest turn first. A session another
-    /// session started is left out while its starter is among them: the
-    /// starter's row stands for the sessions it started.
+    /// session started is left out while its starter is among them from
+    /// the same machine and in the same project: the starter's row stands
+    /// for the sessions it started.
     pub fn elsewhere(&self) -> Result<Vec<Elsewhere>, Error> {
         let device = self.this_device()?;
         let ids = self.ids()?;
@@ -624,15 +625,15 @@ impl Engine {
                 Some(one)
             })
             .collect();
-        let starters: Vec<(String, Id)> = found
+        let starters: Vec<(String, Id, String)> = found
             .iter()
-            .map(|one| (one.token.clone(), one.home))
+            .map(|one| (one.token.clone(), one.home, one.project.clone()))
             .collect();
         found.retain(|one| {
             one.starter.as_ref().is_none_or(|starter| {
-                !starters
-                    .iter()
-                    .any(|(token, home)| token == starter && *home == one.home)
+                !starters.iter().any(|(token, home, project)| {
+                    token == starter && *home == one.home && *project == one.project
+                })
             })
         });
         found.sort_by(|a, b| {
