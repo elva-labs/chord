@@ -1257,19 +1257,54 @@ describe("after the app restarts", () => {
     expect(spawned[before].prompt).toContain(GO_ON);
   });
 
+  it("has a terminal woken before its turn in the queue go on too, at once", async () => {
+    app.version = "0.9.5";
+    const goes = { ran: true, cut: true, goes: true };
+    onRecord(["one", "two", "three", "four", "five"].map((id) => entry(A, id, goes)), null);
+    stop = reopen();
+    const rows = forProject(A);
+    await decided();
+    // The first ones are on their way up, and the rest wait their turn.
+    expect(rows.map((row) => row.status)).toEqual(["starting", "starting", "starting", "dormant", "dormant"]);
+    wake(rows[3].key);
+    const before = spawned.length;
+    await launch(rows[3].key, 80, 24, () => {});
+    expect(spawned).toHaveLength(before + 1);
+    expect(spawned[before].prompt).toContain(GO_ON);
+    rows[3].working = true;
+    flushSync();
+    expect(updateNote(rows[3].key)).toBe("Went on after the update");
+    expect(rows[4].status).toBe("dormant");
+  });
+
+  it("lets a terminal that waits for its turn start where the window stops bringing rows back", async () => {
+    app.version = "0.9.5";
+    const goes = { ran: true, cut: true, goes: true };
+    onRecord(["one", "two", "three", "four"].map((id) => entry(A, id, goes)), null);
+    stop = reopen();
+    const last = forProject(A)[3];
+    await decided();
+    stop();
+    wake(last.key);
+    await launch(last.key, 80, 24, () => {});
+    expect(last.status).toBe("running");
+  });
+
   it("sends nothing after an end that was no update's, or for a turn that does not go on", async () => {
     // The same version again.
     expect((await promptAfter()).prompt).toBeNull();
     stop();
     resetSessions();
-    // A crash, then a newer version.
+    // A crash, or a plain quit, with the newer version installed later.
     app.version = "0.9.5";
-    app.endedRun = "run-earlier";
-    const crashed = await promptAfter();
-    expect(crashed.prompt).toBeNull();
-    expect(updateNote(crashed.key)).toBe("Stopped for the update");
-    stop();
-    resetSessions();
+    for (const run of ["run-earlier", null]) {
+      app.endedRun = run;
+      const waits = await promptAfter();
+      expect(waits.prompt).toBeNull();
+      expect(updateNote(waits.key)).toBe("Stopped for the update");
+      stop();
+      resetSessions();
+    }
     // A turn that waited on the user.
     app.endedRun = "run-before";
     expect((await promptAfter({ ran: true, cut: true })).prompt).toBeNull();

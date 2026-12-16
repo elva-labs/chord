@@ -19,7 +19,7 @@ import { tick, untrack } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
 import { linkOf, sendAsWorkbench, userWaiting } from "$lib/integrated.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
-import { byKey, isLive, leftToStart, statusMessage, wake, type Session } from "$lib/sessions.svelte";
+import { byKey, isLive, leftToStart, startedWith, statusMessage, wake, type Session } from "$lib/sessions.svelte";
 
 /** What the agent is sent to go on. One line, as a terminal takes it. */
 export const GO_ON =
@@ -101,7 +101,9 @@ export function goOnWithTurn(key: string, told: (going: Going) => void, since = 
       });
     if (session.status !== "running") return finish(taken ? null : { on: false, why: statusMessage(session) });
     if (session.kind === "terminal") {
-      // Its process was started with the prompt. The turn is heard later.
+      if (startedWith(key)?.includes(GO_ON) !== true)
+        return finish({ on: false, why: "The session had started before it was asked to." });
+      // The turn is heard later.
       untrack(() => due.delete(key));
       if (session.working || session.needs !== null) finish({ on: true });
       return;

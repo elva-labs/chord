@@ -219,6 +219,17 @@ describe("a terminal going on with its turn", () => {
     expect(heard).toEqual([{ on: true }]);
   });
 
+  it("does not say it went on where its process was started without the line", async () => {
+    const row = create(PROJECT, "t-1");
+    await launchTerminal(row.key, 80, 24, () => {});
+    expect(byKey(row.key)!.status).toBe("running");
+    const { heard, told } = hearing();
+    goOnWithTurn(row.key, told);
+    byKey(row.key)!.working = true;
+    flushSync();
+    expect(heard).toEqual([{ on: false, why: "The session had started before it was asked to." }]);
+  });
+
   it("leaves one that still runs alone", async () => {
     const row = create(PROJECT, "t-1");
     started(row.key, "pty-1", "t-1");

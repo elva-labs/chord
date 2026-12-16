@@ -3249,6 +3249,15 @@ export function startAfter(key: string, decided: Promise<unknown>) {
   heldStarts.set(key, held);
 }
 
+/** What each terminal row's last process was started with to say. */
+const startPrompts = new Map<string, string | null>();
+
+/** What the terminal row's last process was started with to say, or null
+    for nothing. */
+export function startedWith(key: string): string | null {
+  return startPrompts.get(key) ?? null;
+}
+
 /**
  * Starts the process behind a row. The terminal supplies its grid and takes
  * the bytes; everything about what the process is lives here.
@@ -3316,6 +3325,7 @@ export async function launch(
     // A session that works as an installed agent that runs as itself on its
     // harness is started as it.
     const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
+    startPrompts.set(key, prompt ?? null);
     const { ptyId, sessionId } = await core().spawn(
       {
         ...(back ? { bringBack: true } : {}),
@@ -3858,6 +3868,7 @@ export function close(key: string, keepShells = false, pruned = false) {
   runUp(key);
   endings.delete(key);
   bringingBack.delete(key);
+  startPrompts.delete(key);
   onStart.delete(key);
   // A lead's run is ended only once the core has its stop, since the core
   // keeps the run of a lead it still runs.

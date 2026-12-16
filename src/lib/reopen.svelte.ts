@@ -501,8 +501,20 @@ export function reopen(
   // does not wait its turn.
   type Owed = { key: string; to: string | null; cut: boolean; goes: boolean };
   const queue: Owed[] = [];
+  // The rows in the queue, for hearing that one is woken before its turn.
+  const queued = new SvelteSet<string>();
   const up = new SvelteSet<string>();
+  // What lets a terminal start that waits for what it goes on with.
+  const holds = new Map<string, () => void>();
+  const letStart = (key: string) => {
+    holds.get(key)?.();
+    holds.delete(key);
+  };
   const begin = (one: Owed) => {
+    takeUpRow(one);
+    letStart(one.key);
+  };
+  const takeUpRow = (one: Owed) => {
     owed.delete(one.key);
     const row = byKey(one.key);
     // The row on screen may have started meanwhile, as it would have
@@ -516,7 +528,19 @@ export function reopen(
     timers.push(setTimeout(() => done(one.key), HOLD_MS));
   };
   const next = () => {
-    while (!stopped && up.size < AT_ONCE && queue.length > 0) begin(queue.shift()!);
+    while (!stopped && up.size < AT_ONCE && queue.length > 0) {
+      const one = queue.shift()!;
+      queued.delete(one.key);
+      begin(one);
+    }
+  };
+  // One woken before its turn does not wait for it.
+  const beginNow = (key: string) => {
+    const at = queue.findIndex((one) => one.key === key);
+    if (stopped || at < 0) return;
+    const [one] = queue.splice(at, 1);
+    queued.delete(key);
+    begin(one);
   };
   const done = (key: string) => {
     if (up.delete(key)) next();
@@ -544,13 +568,19 @@ export function reopen(
       if (activeSession()?.key === row.key) begin(one);
       else {
         queue.push(one);
+        queued.add(one.key);
         next();
       }
     });
     deciding.push(decision);
-    // The one on screen starts by itself, and its terminal is started with
-    // what it goes on with.
-    if (entry.goes === true) startAfter(row.key, decision);
+    // A terminal is started with what it goes on with, so one that starts
+    // by itself, or is woken, waits until it is taken up or let be.
+    if (entry.goes !== true) return;
+    startAfter(row.key, new Promise<void>((resolve) => holds.set(row.key, resolve)));
+    const settled = () => {
+      if (!queued.has(row.key)) letStart(row.key);
+    };
+    void decision.then(settled, settled);
   };
   // What an earlier version kept of an open session's starts under the
   // folder it called from is that session's from here.
@@ -669,6 +699,10 @@ export function reopen(
       if (settled.length > 0) queueMicrotask(() => settled.forEach(done));
     });
     $effect(() => {
+      const woken = [...queued].filter((key) => byKey(key)?.status !== "dormant");
+      if (woken.length > 0) queueMicrotask(() => woken.forEach(beginNow));
+    });
+    $effect(() => {
       // Until the core says its run, the record keeps the run it was
       // written under, so a reload meanwhile is not taken for a start.
       const writer = { version: app.version, run: app.run ?? wrote };
@@ -714,6 +748,7 @@ export function reopen(
   return () => {
     stopped = true;
     for (const timer of timers) clearTimeout(timer);
+    for (const key of [...holds.keys()]) letStart(key);
     stop();
   };
 }
