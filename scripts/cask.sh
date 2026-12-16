@@ -4,8 +4,9 @@
 # put in the organisation's tap. The channel is stable, which is
 # Casks/chord.rb, or beta, which is Casks/chord@beta.rb. Both install the
 # same app, so each names the other as a conflict, and the cask the app had
-# under its earlier name on the other channel, which installs it under the
-# same bundle identifier: chord names agent-workbench@beta and chord@beta
+# under its earlier name on the other channel, which installs an app that
+# uses the same sessions and settings:
+# chord names agent-workbench@beta and chord@beta
 # names agent-workbench. Neither names the old cask the tap renames to it,
 # which Homebrew would load as itself and refuse every upgrade over; an
 # installed old cask is moved onto the new token before anything is
@@ -84,6 +85,7 @@ RUBY
     # It stays at the version it holds: the latest release is Chord's.
     livecheck=""
     helper="awb" # the helper that release's bundle holds
+    identifiers="com.elva-labs.agent-workbench" # the one that release has
     ;;
   *)
     echo "a channel is stable, beta or earlier, not $channel" >&2
@@ -94,6 +96,7 @@ esac
 helper="${helper:-chord}"
 product="${product:-Chord}"
 asset="${asset:-Chord}"
+identifiers="${identifiers:-com.elva-labs.agent-workbench com.elvalabs.chord}"
 base="https://github.com/elva-labs/chord/releases/download/v$version"
 
 sum() {
@@ -102,6 +105,18 @@ sum() {
 
 arm=$(sum "${asset}_${version}_aarch64.dmg")
 intel=$(sum "${asset}_${version}_x64.dmg")
+
+# What the app keeps in the Library under each of its identifiers. An
+# earlier identifier's stays after Chord has brought it over, so a zap
+# takes it too.
+zap=$(for id in $identifiers; do
+  cat <<PATHS
+    "~/Library/Application Support/$id",
+    "~/Library/Caches/$id",
+    "~/Library/Preferences/$id.plist",
+    "~/Library/WebKit/$id",
+PATHS
+done)
 
 cat <<CASK
 cask "$token" do
@@ -132,10 +147,7 @@ $livecheck
 $previous}
 
   zap trash: [
-    "~/Library/Application Support/com.elva-labs.agent-workbench",
-    "~/Library/Caches/com.elva-labs.agent-workbench",
-    "~/Library/Preferences/com.elva-labs.agent-workbench.plist",
-    "~/Library/WebKit/com.elva-labs.agent-workbench",
+$zap
   ]
 end
 CASK

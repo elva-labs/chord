@@ -41,10 +41,10 @@ use super::Purpose;
 use zeroize::Zeroizing;
 
 /// The polkit action that guards the account key.
-const KEY_ACTION_ID: &str = "com.elva-labs.agent-workbench.show-account-key";
+const KEY_ACTION_ID: &str = "com.elvalabs.chord.show-account-key";
 
 /// The polkit action that guards adding a phone to the account.
-const PHONE_ACTION_ID: &str = "com.elva-labs.agent-workbench.add-phone";
+const PHONE_ACTION_ID: &str = "com.elvalabs.chord.add-phone";
 
 fn action_id(purpose: Purpose) -> &'static str {
     match purpose {
@@ -55,7 +55,7 @@ fn action_id(purpose: Purpose) -> &'static str {
 
 /// Where a package install puts the action.
 #[cfg(target_os = "linux")]
-const ACTION_FILE: &str = "/usr/share/polkit-1/actions/com.elva-labs.agent-workbench.policy";
+const ACTION_FILE: &str = "/usr/share/polkit-1/actions/com.elvalabs.chord.policy";
 
 /// Where every distribution's polkit package puts `pkcheck`, named in full
 /// so that nothing earlier on PATH stands in for it.
@@ -971,7 +971,7 @@ mod tests {
 
     #[test]
     fn the_shipped_actions_ask_every_time() {
-        let policy = include_str!("../../linux/com.elva-labs.agent-workbench.policy");
+        let policy = include_str!("../../linux/com.elvalabs.chord.policy");
         for purpose in [Purpose::ShowKey, Purpose::AddPhone] {
             let id = action_id(purpose);
             let (_, action) = policy

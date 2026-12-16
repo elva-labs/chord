@@ -6,11 +6,16 @@
 //! machine with no keychain of its own.
 
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
 /// Names the account's items in the keychain. It stays as it is, whatever
 /// the app's identifier is, since items kept under it are found by it alone.
+/// macOS also keeps with each item which apps may read it, known by their
+/// signature and identifier, and asks the user before another reads it. A
+/// user who says no leaves the item as it was, and the read fails with
+/// [`KeychainError::Refused`].
 const SERVICE: &str = "com.elva-labs.chord.account";
 
 /// The service the account's items are kept under. A debug build takes a name
@@ -67,6 +72,9 @@ pub enum KeychainError {
     Unavailable(String),
     /// The keychain is locked, or access to it was refused.
     Locked(String),
+    /// The user said no when the system asked whether the app may use an
+    /// item, so asking again would show them the question again.
+    Refused(String),
     /// Anything else the platform reports.
     Failed(String),
     /// The folder `chord-remote` keeps its items in where it has no system
@@ -87,7 +95,7 @@ impl fmt::Display for KeychainError {
             KeychainError::Unavailable(why) => {
                 write!(f, "the system keychain is not available: {why}")
             }
-            KeychainError::Locked(why) => {
+            KeychainError::Locked(why) | KeychainError::Refused(why) => {
                 write!(f, "the system keychain is locked or refused access: {why}")
             }
             KeychainError::Failed(why) => write!(f, "the system keychain failed: {why}"),
@@ -97,6 +105,66 @@ impl fmt::Display for KeychainError {
 }
 
 impl std::error::Error for KeychainError {}
+
+/// The last time the user refused the keychain, for as long as it stands.
+/// Clones are the same memory.
+#[derive(Clone, Default)]
+pub(super) struct Refusal(Arc<Mutex<Option<KeychainError>>>);
+
+impl Refusal {
+    fn kept(&self) -> MutexGuard<'_, Option<KeychainError>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Forgets the refusal, and says whether there was one.
+    pub(super) fn forget(&self) -> bool {
+        self.kept().take().is_some()
+    }
+}
+
+/// A keychain that is not asked again once the user has refused it: every
+/// call after that fails with the same refusal until it is forgotten. The
+/// account is read again and again in the background, and each read would
+/// otherwise put the system's question back on the screen.
+pub(super) struct Remembering<K> {
+    pub(super) keychain: K,
+    pub(super) refusal: Refusal,
+}
+
+impl<K: Keychain> Remembering<K> {
+    fn call<T>(
+        &self,
+        call: impl FnOnce(&K) -> Result<T, KeychainError>,
+    ) -> Result<T, KeychainError> {
+        if let Some(refused) = &*self.refusal.kept() {
+            return Err(refused.clone());
+        }
+        // The memory is not held while the system may be asking the user.
+        let answer = call(&self.keychain);
+        if let Err(refused @ KeychainError::Refused(_)) = &answer {
+            *self.refusal.kept() = Some(refused.clone());
+        }
+        answer
+    }
+}
+
+impl<K: Keychain> Keychain for Remembering<K> {
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+        self.call(|keychain| keychain.get(name))
+    }
+
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError> {
+        self.call(|keychain| keychain.set(name, value))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), KeychainError> {
+        self.call(|keychain| keychain.delete(name))
+    }
+
+    fn item_limit(&self) -> usize {
+        self.keychain.item_limit()
+    }
+}
 
 #[cfg(unix)]
 mod file;
@@ -199,24 +267,34 @@ mod system {
     fn unavailable(error: Error) -> KeychainError {
         let (KeychainError::Unavailable(why)
         | KeychainError::Locked(why)
+        | KeychainError::Refused(why)
         | KeychainError::Failed(why)
         | KeychainError::Files(why)) = explain(error);
         KeychainError::Unavailable(why)
+    }
+
+    /// The Security framework's code for an error.
+    #[cfg(target_os = "macos")]
+    fn status(why: &(dyn std::error::Error + Send + Sync + 'static)) -> Option<i32> {
+        why.downcast_ref::<security_framework::base::Error>()
+            .map(|why| why.code())
     }
 
     /// The error in words. Only the platform's own failures are quoted: the
     /// other variants can carry an item's bytes.
     fn explain(error: Error) -> KeychainError {
         match error {
-            // `errSecInteractionNotAllowed`, `errSecAuthFailed` and
-            // `errSecUserCanceled`.
+            // `errSecInteractionNotAllowed`: the keychain is locked and the
+            // system could not ask the user.
             #[cfg(target_os = "macos")]
-            Error::PlatformFailure(why)
-                if why
-                    .downcast_ref::<security_framework::base::Error>()
-                    .is_some_and(|why| matches!(why.code(), -25308 | -25293 | -128)) =>
-            {
+            Error::PlatformFailure(why) if status(&*why) == Some(-25308) => {
                 KeychainError::Locked(why.to_string())
+            }
+            // `errSecAuthFailed` and `errSecUserCanceled`: the user was
+            // asked and said no.
+            #[cfg(target_os = "macos")]
+            Error::PlatformFailure(why) if matches!(status(&*why), Some(-25293 | -128)) => {
+                KeychainError::Refused(why.to_string())
             }
             // The Secret Service has no default collection to keep items in.
             #[cfg(target_os = "linux")]
@@ -291,10 +369,12 @@ mod system {
                 (Error::BadEncoding(b"secret".to_vec()), failed),
             ];
             #[cfg(target_os = "macos")]
+            let refused: Kind = KeychainError::Refused;
+            #[cfg(target_os = "macos")]
             for (code, kind) in [
                 (-25308, locked),
-                (-25293, locked),
-                (-128, locked),
+                (-25293, refused),
+                (-128, refused),
                 (-50, failed),
             ] {
                 let why = security_framework::base::Error::from_code(code);
@@ -348,7 +428,15 @@ mod memory {
         /// How many more changes succeed before every one fails.
         changes_left: Option<usize>,
         refusal: Option<KeychainError>,
+        /// Items that cannot be read, as when access to each is asked for
+        /// on its own.
+        refused: BTreeMap<String, KeychainError>,
+        /// How many times an item was asked for.
+        reads: usize,
+        on_read: Option<OnRead>,
     }
+
+    type OnRead = Arc<dyn Fn(usize) + Send + Sync>;
 
     impl Default for MemoryKeychain {
         fn default() -> Self {
@@ -363,6 +451,9 @@ mod memory {
                 limit,
                 changes_left: None,
                 refusal: None,
+                refused: BTreeMap::new(),
+                reads: 0,
+                on_read: None,
             })))
         }
 
@@ -402,6 +493,26 @@ mod memory {
             self.state().refusal = error;
         }
 
+        /// How many times an item was asked for, given or not.
+        pub fn reads(&self) -> usize {
+            self.state().reads
+        }
+
+        /// Calls `told` as each item is asked for, before it is answered,
+        /// with how many have been, this one included.
+        pub fn on_read(&self, told: impl Fn(usize) + Send + Sync + 'static) {
+            self.state().on_read = Some(Arc::new(told));
+        }
+
+        /// Fails every read of one item with this error.
+        pub fn refuse_item(&self, name: &str, error: Option<KeychainError>) {
+            let mut state = self.state();
+            match error {
+                Some(error) => state.refused.insert(name.to_string(), error),
+                None => state.refused.remove(name),
+            };
+        }
+
         fn change(&self) -> Result<MutexGuard<'_, State>, KeychainError> {
             let mut state = self.state();
             if let Some(error) = &state.refusal {
@@ -418,8 +529,19 @@ mod memory {
 
     impl Keychain for MemoryKeychain {
         fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+            let (read, told) = {
+                let mut state = self.state();
+                state.reads += 1;
+                (state.reads, state.on_read.clone())
+            };
+            if let Some(told) = told {
+                told(read);
+            }
             let state = self.state();
             if let Some(error) = &state.refusal {
+                return Err(error.clone());
+            }
+            if let Some(error) = state.refused.get(name) {
                 return Err(error.clone());
             }
             Ok(state.items.get(name).cloned().map(Zeroizing::new))

@@ -13,6 +13,7 @@ use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
 use crate::account_crypto::wire::{DeviceCertificate, Fixed, HybridSignature, SigningPublicKey};
+use crate::scratch::Scratch;
 
 /// Windows' limit, and one small enough that any record takes many parts.
 const LIMITS: [usize; 3] = [usize::MAX, 2560, 128];
@@ -338,6 +339,72 @@ fn a_keychain_that_cannot_be_used_is_its_own_error() {
     keychain.refuse(Some(refusal.clone()));
     assert_eq!(store.load().unwrap_err(), Error::Keychain(refusal.clone()));
     assert_eq!(store.wipe().unwrap_err(), Error::Keychain(refusal));
+    keychain.refuse(None);
+    assert!(store.load().unwrap().is_some());
+}
+
+/// macOS asks for each item on its own, so the list of accounts may be
+/// given and the record refused. Nothing done then writes over the record
+/// or deletes it, and once it is given the account is as it was.
+#[test]
+fn a_record_the_keychain_refuses_to_give_is_never_lost() {
+    let (keychain, store) = filled(usize::MAX);
+    let before = keychain.items();
+    let name = head_name(&id(1));
+    let refusal = KeychainError::Locked("refused".into());
+    keychain.refuse_item(&name, Some(refusal.clone()));
+    let refused = Error::Keychain(refusal);
+    assert_eq!(store.load().unwrap_err(), refused);
+    assert_eq!(store.enter(&id(1)).unwrap_err(), refused);
+    assert_eq!(
+        store.update(&id(1), |a| fill(a, 3, 'b')).unwrap_err(),
+        refused
+    );
+    assert_eq!(store.wipe().unwrap_err(), refused);
+    assert_eq!(keychain.items(), before);
+    keychain.refuse_item(&name, None);
+    assert_eq!(store.load().unwrap().unwrap().highest_seen(), 2);
+}
+
+/// The account is read in the background for as long as the app runs, and
+/// each read of a refused item would have the system ask again.
+#[test]
+fn a_refusal_stands_until_the_user_asks_for_the_keychain() {
+    let (keychain, _) = filled(usize::MAX);
+    let folder = Scratch::new("account-refused");
+    let store = AccountStore::remembering_a_refusal(keychain.clone(), &folder);
+    assert!(!store.ask_again());
+    let refusal = KeychainError::Refused("no".into());
+    keychain.refuse_item(&head_name(&id(1)), Some(refusal.clone()));
+    let refused = Error::Keychain(refusal);
+    assert_eq!(store.load().unwrap_err(), refused);
+    let asked = keychain.reads();
+    let before = keychain.items();
+    assert_eq!(store.clone().load().unwrap_err(), refused);
+    assert_eq!(store.accounts().unwrap_err(), refused);
+    assert_eq!(store.enter(&id(2)).unwrap_err(), refused);
+    assert_eq!(store.wipe().unwrap_err(), refused);
+    assert_eq!(keychain.reads(), asked);
+    assert_eq!(keychain.items(), before);
+
+    assert!(store.ask_again());
+    assert_eq!(store.load().unwrap_err(), refused);
+    assert!(keychain.reads() > asked);
+
+    keychain.refuse_item(&head_name(&id(1)), None);
+    assert_eq!(store.load().unwrap_err(), refused);
+    assert!(store.ask_again());
+    assert_eq!(store.load().unwrap().unwrap().highest_seen(), 2);
+}
+
+/// A locked keychain asks the user nothing, so it is tried again.
+#[test]
+fn a_locked_keychain_is_read_again() {
+    let (keychain, _) = filled(usize::MAX);
+    let folder = Scratch::new("account-locked");
+    let store = AccountStore::remembering_a_refusal(keychain.clone(), &folder);
+    keychain.refuse(Some(KeychainError::Locked("locked".into())));
+    assert!(store.load().is_err());
     keychain.refuse(None);
     assert!(store.load().unwrap().is_some());
 }

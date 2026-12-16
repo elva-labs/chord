@@ -15,6 +15,7 @@ mod browser;
 mod browser_keys;
 mod browser_page;
 mod chrome;
+mod earlier;
 mod ending;
 #[cfg(target_os = "macos")]
 mod frame_ipc;
@@ -4745,9 +4746,11 @@ fn clear_ssh() {
     }
 }
 
-/// Says a move of the earlier install that did not go through, in a
-/// dialog, once the window is there.
-fn tell_move_failed(app: &tauri::AppHandle, error: &str) {
+/// The dialog that says a move of the earlier install did not go through.
+fn move_failed(
+    app: &tauri::AppHandle,
+    error: &str,
+) -> tauri_plugin_dialog::MessageDialogBuilder<tauri::Wry> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     let mut message = error.to_string();
     if let Some(first) = message.get(..1) {
@@ -4757,15 +4760,21 @@ fn tell_move_failed(app: &tauri::AppHandle, error: &str) {
         .message(format!("{message}."))
         .title("Moving to Chord's names")
         .kind(MessageDialogKind::Warning)
-        .show(|_| {});
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context: tauri::Context = tauri::generate_context!();
+    if let Some(halt) = earlier::still_open() {
+        return earlier::say(halt, None, context);
+    }
     let registry =
         chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let moved = migrate(&registry);
     clear_ssh();
+    if let Some(halt) = earlier::bring_window_data(&context.config().identifier) {
+        return earlier::say(halt, moved, context);
+    }
     let builder = tauri::Builder::default();
     // The single instance plugin has to be the first one registered. A
     // debug build goes without: it has the installed app's identifier, and
@@ -4829,7 +4838,7 @@ pub fn run() {
                 );
                 std::thread::spawn(move || ensure_daemon_here(&handle, &core, &daemon));
                 if let Err(error) = moved {
-                    tell_move_failed(app.handle(), error);
+                    move_failed(app.handle(), error).show(|_| {});
                 }
             }
             let relay = Arc::new(relay::Relay::new(served, keep_awake::power()));
@@ -5153,7 +5162,7 @@ pub fn run() {
             browser_page::browser_type,
             browser_page::browser_screenshot
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(launch::on_event);
 }
