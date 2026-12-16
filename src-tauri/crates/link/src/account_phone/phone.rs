@@ -393,6 +393,12 @@ pub fn resume(api: &Api, store: &AccountStore) -> Result<Option<Paired>, Error> 
     let Some(finish) = record.phone_finish() else {
         return Ok(None);
     };
+    // Without its device keys the phone could not use the device a finish
+    // would create: it starts again with a new code.
+    if record.device_keys().is_none() {
+        store.wipe()?;
+        return Err(Error::Refused);
+    }
     let profile = record.profile().cloned().unwrap_or_default();
     let handed = HandedProfile {
         login: profile.login.unwrap_or_default(),

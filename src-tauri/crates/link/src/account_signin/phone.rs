@@ -212,6 +212,12 @@ impl Client {
             };
             let ticket = match asked {
                 Asked::Ticket(ticket) => ticket,
+                // A phone whose finish is pending is not yet a device, and
+                // the API cannot tell it from a removed one: its keys stay,
+                // and the pairing's settle decides.
+                Asked::Removed(refusal) if account.phone_finish().is_some() => {
+                    return Ok(Change::Save(Refreshed::Failed(ticket_error(refusal))));
+                }
                 Asked::Removed(refusal) => {
                     self.drop_session_of(account);
                     self.dropped(Some(&refusal));
@@ -280,6 +286,8 @@ fn ticket_error(error: api::Error) -> Error {
         api::Error::TimeReused => Error::Refused("time_reused".into()),
         api::Error::RateLimited { .. } => Error::Refused("rate_limited".into()),
         api::Error::UpgradeRequired { .. } => Error::Refused("upgrade_required".into()),
+        api::Error::DeviceRemoved => Error::Refused("device_revoked".into()),
+        api::Error::SignedOutEverywhere => Error::Refused("signed_out".into()),
         _ => Error::Invalid("an unexpected answer to a device ticket request"),
     }
 }

@@ -706,6 +706,74 @@ fn a_finish_whose_reply_was_lost_is_settled_by_a_ticket() {
 }
 
 #[test]
+fn a_ticket_asked_for_while_the_finish_is_pending_keeps_the_keys() {
+    use crate::account_api::fake::clock::FakeClock;
+    use crate::account_signin::Error as SigninError;
+
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let finish = format!("phone-pairings/{}/finish", pairing.pairing());
+    desk.server.state().unreachable.insert(finish);
+    assert!(phone.poll(&mut joining).is_err());
+
+    // The finish never reached the API, so it answers that this is no
+    // device; the phone keeps everything and the finish goes on.
+    let clock = FakeClock::at(desk.server.state().now);
+    let client = crate::account_signin::Client::phone(
+        BASE,
+        desk.world.fake.clone(),
+        phone.store.clone(),
+        clock,
+    )
+    .unwrap();
+    assert_eq!(
+        client.access_token().unwrap_err(),
+        SigninError::Refused("device_revoked".into())
+    );
+    let kept = phone.restarted().load().unwrap().unwrap();
+    assert!(kept.device_keys().is_some() && kept.key().is_some());
+    assert!(kept.phone_finish().is_some());
+
+    desk.server.state().unreachable.clear();
+    let paired = phone::resume(&phone.api, &phone.restarted())
+        .unwrap()
+        .unwrap();
+    assert_phone_is_a_device(&desk, &phone, &paired);
+    assert!(client.access_token().is_ok());
+}
+
+#[test]
+fn a_finish_without_device_keys_is_not_made() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let finish = format!("phone-pairings/{}/finish", pairing.pairing());
+    desk.server.state().unreachable.insert(finish);
+    assert!(phone.poll(&mut joining).is_err());
+    desk.server.state().unreachable.clear();
+    phone
+        .store
+        .update(&id(1), |record| {
+            record.drop_phone_session();
+            Ok(())
+        })
+        .unwrap();
+    let devices = desk.server.state().devices.len();
+    assert_eq!(
+        phone::resume(&phone.api, &phone.restarted()).unwrap_err(),
+        Error::Refused
+    );
+    assert_eq!(bodies(&desk, "/finish").len(), 1);
+    assert_eq!(desk.server.state().devices.len(), devices);
+    assert!(phone.restarted().load().unwrap().is_none());
+}
+
+#[test]
 fn not_me_before_add_hands_nothing_over() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
