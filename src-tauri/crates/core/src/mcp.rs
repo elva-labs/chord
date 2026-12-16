@@ -284,13 +284,15 @@ pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
     listed
 }
 
-/// The tools a Codex session runs without asking, by name: each is given
-/// an approval of its own, in a terminal session's entry for the server
-/// and in an integrated session's thread, and the server as a whole is
-/// given none. Only the server's own tools are named here, never a
-/// plugin's. Every other tool of the server asks as the user's approval
-/// policy says, a plugin's tool or one added to the server later among
-/// them, until it is put here.
+/// The tools a session runs without asking, by name. A Codex session gives
+/// each an approval of its own, in a terminal session's entry for the
+/// server and in an integrated session's thread, and the server as a whole
+/// none; a Claude Code session whose server named `chord` is the
+/// workbench's is given an allow rule for each at every start and resume,
+/// in a terminal and in a conversation. Only the server's own tools are
+/// named here, never a plugin's. Every other tool of the server asks as
+/// the user's approval policy says, a plugin's tool or one added to the
+/// server later among them, until it is put here.
 pub const RUN_UNASKED: &[&str] = &[
     // Puts one line of text on the caller's row in the sessions list.
     "notify",

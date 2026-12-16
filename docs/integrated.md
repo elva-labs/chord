@@ -24,6 +24,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   --include-hook-events --permission-prompt-tool stdio
   [--permission-mode <mode>] [--model <model>] [--effort <effort>]
   --session-id <id> | --resume <id> [--resume-session-at <entry>]
+  [--allowedTools <Chord's tools that run without asking>]
   [--disallowedTools <tools>] [--append-system-prompt-file <file>]
   [--system-prompt-snapshot off]
   [--mcp-config <file>]
@@ -38,7 +39,7 @@ instead of being refused. The session id is chosen by Chord, as for
 a terminal session. Chord's own tool server is attached to each
 session when it is installed, through a configuration file written for the
 session and removed when it ends, so it needs no entry in the account's
-configuration. `--bare` is never used: it would skip the hooks, the
+configuration. With the tool server attached, its tools that run without asking, as [the hooks](hooks.md#the-agents-tools) list, are given as allow rules, `mcp__chord__notify` and the rest, as a terminal session's are. `--bare` is never used: it would skip the hooks, the
 instructions and the MCP servers, and refuse the user's login.
 
 The harness is also asked, through its environment, to say when its session

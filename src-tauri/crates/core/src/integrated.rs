@@ -9097,6 +9097,32 @@ pub(crate) mod tests {
         assert_eq!(failed["error"], "not a command this agent runs");
     }
 
+    /// Each integrated start and resume of Claude Code with the workbench's
+    /// tool server attached lets the tools of [`crate::mcp::RUN_UNASKED`]
+    /// run without asking, as a terminal one does. One without it is given
+    /// no rule, since a server named `chord` is then the project's own, and
+    /// Codex is given no such flag.
+    #[cfg(unix)]
+    #[test]
+    fn an_integrated_claude_code_runs_the_listed_tools_of_the_workbench_unasked() {
+        let rules: String = crate::adapter::claude_unasked(true)
+            .iter()
+            .map(|rule| format!("arg {rule}\n"))
+            .collect();
+        let commands = integrated_commands();
+        let blocks: Vec<&str> = commands.split("== ").skip(1).collect();
+        assert_eq!(blocks.len(), 8);
+        for block in blocks {
+            let claude = block.starts_with("claude-code");
+            let every = block.lines().next().unwrap().ends_with("every extra");
+            let attached = claude && every;
+            assert_eq!(block.contains("arg --mcp-config"), attached, "{block}");
+            let given = block.matches(rules.as_str()).count();
+            assert_eq!(given, usize::from(attached), "{block}");
+            assert_eq!(block.contains("--allowedTools"), attached, "{block}");
+        }
+    }
+
     /// Each integrated start and resume of both harnesses, with no extra
     /// and with every one, as the command its protocol makes: its program,
     /// its arguments, its environment and the files of its own it is given.
