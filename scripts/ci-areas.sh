@@ -10,7 +10,11 @@
 #   rust      the core and the app's Rust, and what its tests read
 #   frontend  the Svelte app, its unit and browser tests, and what they read
 #   words     the naming check, which reads text in src, src-tauri, docs and README
-#   docs_only neither rust nor frontend applies; only the naming check runs
+#   phone     the phone app's page: its types, units and browser tests, which
+#             take the desktop's style sheets and shared components too
+#   apk       the phone app's Android build, of its page, its crate and the
+#             chord-link it builds on
+#   docs_only neither rust, frontend nor phone applies; only the naming check runs
 #
 # A path the script does not recognise sets every flag, so a new kind of file
 # is tested until someone says what it affects.
@@ -20,17 +24,21 @@ set -euo pipefail
 rust=false
 frontend=false
 words=false
+phone=false
+apk=false
 
 everything() {
   rust=true
   frontend=true
   words=true
+  phone=true
+  apk=true
 }
 
 # Paths that change nothing a test can see.
 inert() {
   case "$1" in
-    src/* | src-tauri/* | tests/* | static/* | docs/app-icon.png) return 1 ;;
+    src/* | src-tauri/* | tests/* | static/* | phone/* | docs/app-icon.png) return 1 ;;
     .claude/* | .codex/* | .vscode/* | .gitignore | .gitattributes | LICENSE) return 0 ;;
     docs/* | *.md) return 0 ;;
   esac
@@ -83,10 +91,21 @@ classify() {
   if frontend_reads "$path"; then
     frontend=true
   fi
+  # The phone app takes the desktop's style sheets and components, and
+  # builds on chord-link and the workspace's lock file.
+  case "$path" in
+    src/lib/*) phone=true ;;
+    src-tauri/crates/link/* | src-tauri/Cargo.toml | src-tauri/Cargo.lock) apk=true ;;
+    package.json | package-lock.json | dev-port.js | playwright.config.*) phone=true apk=true ;;
+  esac
   if inert "$path"; then
     return
   fi
   case "$path" in
+    phone/src-tauri/gen/*) apk=true ;;
+    phone/src-tauri/*) rust=true apk=true ;;
+    phone/tests/*) phone=true ;;
+    phone/*) phone=true apk=true ;;
     src-tauri/*) rust=true ;;
     Cargo.toml | Cargo.lock | rust-toolchain | rust-toolchain.toml) rust=true ;;
     src/* | tests/* | static/*) frontend=true ;;
@@ -111,7 +130,7 @@ else
 fi
 
 docs_only=false
-if ! $rust && ! $frontend; then
+if ! $rust && ! $frontend && ! $phone && ! $apk; then
   docs_only=true
 fi
 
@@ -122,11 +141,15 @@ if [ "$mode" = "jobs" ]; then
   $frontend && echo "Browser tests (chromium 1 to 4 of 4, webkit 1 and 2 of 2)"
   $rust && echo "Core (Linux, macOS)"
   $rust && echo "Daemon (musl)"
+  $phone && echo "Phone"
+  $apk && echo "Phone APK (arm64)"
   if $rust || $frontend; then echo "Real app (Linux)"; fi
   echo "CI passed"
 else
   echo "rust=$rust"
   echo "frontend=$frontend"
   echo "words=$words"
+  echo "phone=$phone"
+  echo "apk=$apk"
   echo "docs_only=$docs_only"
 fi

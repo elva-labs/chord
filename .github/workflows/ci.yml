@@ -2,10 +2,11 @@ name: CI
 
 # The merge queue runs the frontend and the real app on Linux, the core on
 # Linux and macOS and on Windows (split over two runners), and builds the
-# remote daemon against musl and the phone's crate for Android and iOS. A
-# pull request runs a lighter set: the same checks and builds and the
-# core's tests on Linux, and of the core on macOS and Windows only the
-# lint, so what only those platforms reject still fails on the pull request.
+# remote daemon against musl, chord-link for Android and iOS, and the phone
+# app for Android, whose page it checks as well. A pull request runs a
+# lighter set: the same checks and builds and the core's tests on Linux,
+# and of the core on macOS and Windows only the lint, so what only those
+# platforms reject still fails on the pull request.
 # The core's tests on macOS and Windows and the real app on Linux run in the
 # queue and the release only. The real app's Windows job takes far longer,
 # so it runs when the release workflow calls this one before it builds,
@@ -63,6 +64,8 @@ jobs:
       rust: ${{ steps.areas.outputs.rust }}
       frontend: ${{ steps.areas.outputs.frontend }}
       words: ${{ steps.areas.outputs.words }}
+      phone: ${{ steps.areas.outputs.phone }}
+      apk: ${{ steps.areas.outputs.apk }}
       stress_rust: ${{ steps.tests.outputs.rust_filter }}
       stress_rust_tests: ${{ steps.tests.outputs.rust_tests }}
       stress_unit: ${{ steps.tests.outputs.unit_files }}
@@ -233,6 +236,39 @@ jobs:
         if: failure()
         with:
           name: playwright-report-${{ matrix.project }}-${{ matrix.part }}
+          path: playwright-report
+          retention-days: 7
+
+  # The phone app's page: its types, its units, and its browser tests in
+  # Chromium at a phone's size, which is the engine of Android's WebView.
+  # The page takes the desktop's style sheets and shared components, so a
+  # change to those runs this too. It runs in the Playwright image, as the
+  # browser tests do, and a warming run skips it.
+  phone:
+    name: Phone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: gate
+    if: needs.gate.outputs.phone == 'true' && needs.gate.outputs.warm != 'true'
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --init --ipc=host
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run phone:check
+      - run: npm run phone:test:unit
+      - run: npm run test:e2e -- --project=phone
+        env:
+          CI: true
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report-phone
           path: playwright-report
           retention-days: 7
 
@@ -540,6 +576,51 @@ jobs:
         run: cargo test -p chord-link --no-run
         working-directory: src-tauri
 
+  # The phone app built for Android as the release builds it, an arm64 APK
+  # in the release profile, unsigned, which talks to production. It runs
+  # when the phone, chord-link or the workspace's lock file changes. The
+  # NDK is the one the app is built with, installed where the runner's
+  # image does not carry it. A warming run builds it too, saving the caches.
+  phone-apk:
+    name: Phone APK (arm64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.apk == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: phone-apk
+      - name: NDK 30
+        run: |
+          ndk="$ANDROID_HOME/ndk/30.0.16248370"
+          if [ ! -d "$ndk" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
+          fi
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run phone:tauri -- android build --apk --target aarch64 --ci
+      - uses: actions/upload-artifact@v7
+        if: needs.gate.outputs.warm != 'true'
+        with:
+          name: phone-apk
+          path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          retention-days: 7
+
   # The real binary under WebKitGTK, driven over WebDriver: the pty, the
   # environment capture, git2 and the watcher, with fake agents on PATH.
   # Linux is where the renderer differs most from the browser tier. A pull
@@ -653,7 +734,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, phone, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, phone-apk, driver, driver-windows]
     if: always()
     steps:
       - env:
@@ -670,7 +751,7 @@ jobs:
             exit 1
           fi
           if [ "$EVENT" != "pull_request" ] && [ "$WARM" != "true" ]; then
-            required="gate signing frontend words browser core core-windows account-contract daemon link-mobile driver"
+            required="gate signing frontend words browser phone core core-windows account-contract daemon link-mobile phone-apk driver"
             [ "$OTHER" = "true" ] && required="$required driver-windows"
             for job in $required; do
               if ! grep -qx "$job success" <<< "$results"; then

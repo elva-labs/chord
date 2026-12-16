@@ -32,6 +32,7 @@ const CRATES = [
   ["src-tauri/crates/link/", "chord-link"],
   ["src-tauri/src/", "chord"],
   ["src-tauri/tests/", "chord"],
+  ["phone/src-tauri/src/", "chord-phone"],
 ];
 
 function git(...args) {
