@@ -2211,13 +2211,14 @@ function settleNotes(key: string, link: Link | undefined) {
 }
 
 /** Whether a message from the user to this session waits for its agent to
-    take it. */
-export function userWaiting(key: string): boolean {
+    take it, of those sent from `since` on where that is given. */
+export function userWaiting(key: string, since: number | null = null): boolean {
   const conversation = links.get(key)?.conversation;
   if (conversation === undefined) return false;
   return Object.values(conversation.messages).some(
     (message) =>
       (message.state === "sending" || message.state === "queued" || message.state === "sent") &&
+      (since === null || (message.at !== null && message.at >= since)) &&
       senderOf(message) === null,
   );
 }

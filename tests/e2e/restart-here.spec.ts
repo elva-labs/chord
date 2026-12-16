@@ -17,6 +17,17 @@ async function resumed(page: Page): Promise<string[]> {
   return calls.flatMap((call) => (call.method === "start" && call.options?.session ? [call.options.session] : []));
 }
 
+/** What was sent to the agents in the window's sessions, in order. */
+async function sent(page: Page): Promise<{ id: string; text: string }[]> {
+  const calls = await page.evaluate(
+    () => (window as unknown as { __integrated: { calls: { method: string; id: string; text: string }[] } }).__integrated.calls,
+  );
+  return calls.flatMap((call) => (call.method === "send" ? [{ id: call.id, text: call.text }] : []));
+}
+
+/** The run the app was on as it quit. */
+const RUN = "run-before";
+
 /** A conversation as its transcript reads back, an hour ago: a question
     answered, then one whose turn the quit cut short in the middle of a
     command. */
@@ -35,13 +46,14 @@ function transcript(at: number, words: string) {
 }
 
 /** The record the app kept as it quit: two conversations that ran, on a
-    turn, the first on screen, and one at rest. */
-async function quitWith(page: Page, version = "1.0.0-test") {
+    turn, the first on screen, and one at rest. `goes`: the agent was at
+    work on both turns, and the app ended in order. */
+async function quitWith(page: Page, version = "1.0.0-test", goes = false) {
   const at = Date.now() - 3_600_000;
   const said = { auth: "Fix the token refresh", docs: "Tidy the docs", rest: "Rename the counter" };
   const items = Object.fromEntries(Object.entries(said).map(([id, words]) => [id, transcript(at, words)]));
   await page.addInitScript(
-    ({ project, version, items }) => {
+    ({ project, version, items, goes, run }) => {
       // The record as the app left it, before this run of it: a reload
       // reads what this run wrote since.
       if (sessionStorage.getItem("test.quit") !== null) return;
@@ -61,16 +73,22 @@ async function quitWith(page: Page, version = "1.0.0-test") {
       localStorage.setItem(
         "chord.open",
         JSON.stringify({
-          open: [row("auth", { ran: true, cut: true }), row("docs", { ran: true, cut: true }), row("rest", {})],
+          open: [
+            row("auth", { ran: true, cut: true, ...(goes ? { goes } : {}) }),
+            row("docs", { ran: true, cut: true, ...(goes ? { goes } : {}) }),
+            row("rest", {}),
+          ],
           active: "auth",
           waiting: true,
           version,
+          run,
         }),
       );
+      if (goes) localStorage.setItem("fake.endedRun", run);
       const fake = (window as unknown as { __integrated: { transcript(id: string, items: unknown[]): void } }).__integrated;
       for (const [id, laid] of Object.entries(items)) fake.transcript(id, laid);
     },
-    { project: PROJECT, version, items },
+    { project: PROJECT, version, items, goes, run: RUN },
   );
 }
 
@@ -114,6 +132,60 @@ test.describe("after Chord restarts here", () => {
     await page.goto("/");
     await expect(thread(page).getByTestId("read-again")).toHaveText("Stopped for the update · restarted with Chord 1.0.0-test");
     await expect(page.getByTestId("session-away")).toHaveText(["Stopped for the update", "Stopped for the update"]);
+  });
+
+  test("has the turns an update cut go on by themselves, each asked once, and the rows say so", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+    await quitWith(page, "0.9.9", true);
+    await page.goto("/");
+
+    await expect.poll(async () => (await sent(page)).length).toBe(2);
+    const asked = await sent(page);
+    expect(new Set(asked.map((one) => one.id)).size).toBe(2);
+    for (const one of asked) expect(one.text).toContain("Chord restarted for an update");
+    await page.evaluate(
+      (ids) => {
+        const fake = (window as unknown as { __integrated: { startTurn(id: string): void } }).__integrated;
+        for (const id of ids) fake.startTurn(id);
+      },
+      asked.map((one) => one.id),
+    );
+
+    // The thread: the line of the update, then what Chord asked, as its
+    // own message and not the user's.
+    const shown = thread(page);
+    const line = shown.getByTestId("read-again");
+    await expect(line).toHaveText("Stopped for the update · restarted with Chord 1.0.0-test");
+    const request = shown.locator("[data-testid='user-message'][data-from='workbench']");
+    await expect(request).toContainText("Chord restarted for an update");
+    expect((await line.boundingBox())!.y).toBeLessThan((await request.boundingBox())!.y);
+    await expect(page.getByTestId("session-away")).toHaveText(["Went on after the update", "Went on after the update"]);
+
+    // Once: the turns end, and nothing more is sent.
+    await page.evaluate(
+      (ids) => {
+        const fake = (window as unknown as { __integrated: { endTurn(id: string): void } }).__integrated;
+        for (const id of ids) fake.endTurn(id);
+      },
+      asked.map((one) => one.id),
+    );
+    await expect(shown.getByTestId("now")).toHaveCount(0);
+    expect(await sent(page)).toHaveLength(2);
+  });
+
+  test("says in the row and the thread why a turn an update cut could not go on", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+    await quitWith(page, "0.9.9", true);
+    await page.addInitScript(() => {
+      const fake = (window as unknown as { __integrated: { send: () => void } }).__integrated;
+      fake.send = () => {
+        throw new Error("the agent has ended");
+      };
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("session-away").first()).toContainText("Stopped for the update. ");
+    await expect(page.getByTestId("session-away").first()).toContainText("the agent has ended");
+    await expect(thread(page).getByTestId("read-again").last()).toContainText("The turn did not go on by itself.");
   });
 
   test("a reload of the window starts nothing again", async ({ page }) => {

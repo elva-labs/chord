@@ -56,6 +56,22 @@ vi.mock("$lib/integrated.svelte", () => ({
   retakeConversations: (host: string) => void calls.push(`retake ${host}`),
 }));
 
+/** What hears how each row's turn went on, by the row's key. */
+const going: Record<string, (how: { on: true } | { on: false; why: string }) => void> = {};
+
+vi.mock("$lib/cutTurn.svelte", () => ({
+  turnGoesOn: (session: { working: boolean; needs: string | null }) => session.working && session.needs === null,
+  turnDone: (session: { working: boolean; turnEnd?: string }) => !session.working && session.turnEnd === "done",
+  goOnWithTurn: (key: string, told: (typeof going)[string]) => {
+    calls.push(`go on ${key}`);
+    going[key] = told;
+  },
+  goOnInTerminal: async (key: string, told: (typeof going)[string]) => {
+    calls.push(`go on in terminal ${key}`);
+    going[key] = told;
+  },
+}));
+
 import {
   answerRestart,
   askRestart,
@@ -68,6 +84,7 @@ import {
   RESTART_HOLD,
   shellClosedNote,
   updateNote,
+  updatingThere,
   whatRuns,
   awayFoot,
   awayNote,
@@ -113,6 +130,7 @@ function row(key: string, extra: Partial<Session> = {}): Session {
     working: false,
     needs: null,
     ptyId: null,
+    note: null,
     ...extra,
   } as unknown as Session;
 }
@@ -628,7 +646,7 @@ describe("restarting a machine for an update", () => {
     expect(whatRuns(HOST)).toBe("3 sessions and 1 shell in api and web");
     expect(restartQuestion(HOST)).toEqual({
       title: "Restart Chord on box for the update?",
-      fact: "This stops 3 sessions and 1 shell there, in api and web. 1 is working and 1 is waiting on you; a running turn stops where it is.",
+      fact: "This stops 3 sessions and 1 shell there, in api and web. 1 is working and 1 is waiting on you; a running turn stops, and goes on once Chord is back.",
       after: "The sessions come back on 0.9.4 with their conversations and what they ask of you. The shells close.",
     });
   });
@@ -691,6 +709,7 @@ describe("restarting a machine for an update", () => {
       "ended a",
       `line a ${line}`,
       "resume a",
+      "go on a",
       "ended b",
       `line b ${line}`,
       "resume b",
@@ -701,6 +720,80 @@ describe("restarting a machine for an update", () => {
     expect(updateNote("b")).toBeNull();
     expect(awayNote("t")).toBe("Stopped for the update");
     expect(shellClosedNote(shell.key, PROJECT)).toBe("Closed for the update on box.");
+  });
+
+  /** Back after a restart on 0.9.4, nothing running there. */
+  function backOn(version: string, restarted: boolean, gone: string[] = []) {
+    heard({ version, restarted });
+    heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: gone });
+  }
+
+  it("has each turn the restart cut go on, in a terminal too, and not one that waited on the user", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [
+      row("a", { working: true }),
+      row("asks", { working: true, needs: "permission" }),
+      row("t", { kind: "terminal", ptyId: `${HOST}#pty-4`, working: true }),
+      row("idle", { kind: "terminal", ptyId: `${HOST}#pty-5` }),
+    ];
+    handles.a = `${HOST}#int-1`;
+    handles.asks = `${HOST}#int-2`;
+    askRestart(HOST);
+    await answerRestart(true);
+    backOn("0.9.4", true, [`${HOST}#pty-4`, `${HOST}#pty-5`]);
+    expect(calls.filter((call) => call.startsWith("go on"))).toEqual(["go on in terminal t", "go on a"]);
+    expect(updateNote("a")).toBe("Stopped for the update");
+    going.a({ on: true });
+    going.t({ on: true });
+    expect(updateNote("a")).toBe("Went on after the update");
+    expect(awayNote("a")).toBeNull();
+    expect(updateNote("t")).toBe("Went on after the update");
+    expect(updateNote("asks")).toBe("Stopped for the update");
+  });
+
+  it("says why a turn did not go on, in its row and its thread", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [row("a", { working: true })];
+    handles.a = `${HOST}#int-1`;
+    askRestart(HOST);
+    await answerRestart(true);
+    backOn("0.9.4", true);
+    going.a({ on: false, why: "The agent is not signed in." });
+    expect(updateNote("a")).toBe("Stopped for the update. The agent is not signed in.");
+    expect(calls.at(-1)).toBe("line a The turn did not go on by itself. The agent is not signed in.");
+  });
+
+  it("leaves a turn that ended before the machine went away", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [row("a", { working: true })];
+    handles.a = `${HOST}#int-1`;
+    askRestart(HOST);
+    await answerRestart(true);
+    Object.assign(sessions.all[0], { working: false, turnEnd: "done" });
+    backOn("0.9.4", true);
+    expect(calls).toContain("resume a");
+    expect(calls).not.toContain("go on a");
+  });
+
+  it("takes a machine that updated itself from Settings as restarted once it is back on that build", () => {
+    heard({ version: "0.9.3" });
+    sessions.all = [row("a", { working: true })];
+    handles.a = `${HOST}#int-1`;
+    updatingThere(HOST)("0.9.4");
+    dropped();
+    backOn("0.9.4", false);
+    expect(calls).toContain("go on a");
+    expect(machines.restarting[HOST]).toBeUndefined();
+  });
+
+  it("takes nothing as restarted where it is back on the build it had", () => {
+    heard({ version: "0.9.3" });
+    sessions.all = [row("a", { working: true })];
+    handles.a = `${HOST}#int-1`;
+    updatingThere(HOST)("0.9.4");
+    dropped();
+    backOn("0.9.3", false);
+    expect(calls).not.toContain("go on a");
   });
 
   it("takes up the rows kept while the machine refused this app, too, once a restart brings it back", async () => {

@@ -8,7 +8,8 @@ import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/fo
 import { appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
 import { conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
-import { updateNote } from "$lib/reconnect.svelte";
+import { GO_ON, resetCutTurns } from "$lib/cutTurn.svelte";
+import { resetReconnect, updateNote } from "$lib/reconnect.svelte";
 import {
   activeSession,
   byKey,
@@ -58,8 +59,9 @@ const snapshots = vi.hoisted(() => ({
   answer: (): Promise<never> => Promise.reject(new Error("no such session")),
 }));
 
-/** The version the core says the app is. */
-const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1" }));
+/** The version the core says the app is, its run, and the run that last
+    ended in order. */
+const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1", endedRun: null as string | null }));
 
 const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
@@ -94,7 +96,7 @@ vi.mock("$lib/core", () => ({
       }
       return { path, name: path, repository: path, isGit: true };
     },
-    aboutInfo: async () => ({ version: app.version, os: "macOS", arch: "arm64", run: app.run }),
+    aboutInfo: async () => ({ version: app.version, os: "macOS", arch: "arm64", run: app.run, endedRun: app.endedRun }),
     transcripts: async () => [],
     transcriptsMany: async (projects: string[]) => projects.map(() => []),
   }),
@@ -1202,8 +1204,75 @@ describe("after the app restarts", () => {
 
   beforeEach(() => {
     resetIntegrated();
+    resetCutTurns();
+    resetReconnect();
     app.version = "0.9.4";
     app.run = "run-now";
+    app.endedRun = "run-before";
+  });
+
+  it("records which turns go on by themselves after an update: one at work, not one that asks", () => {
+    stop = reopen();
+    live(A, "idle");
+    live(A, "busy").working = true;
+    const asking = live(B, "asking");
+    asking.working = true;
+    asking.needs = "permission";
+    flushSync();
+    const goes = (record().open as unknown as { id: string; goes?: boolean }[]).map((one) => [one.id, one.goes]);
+    expect(Object.fromEntries(goes)).toEqual({ idle: undefined, busy: true, asking: undefined });
+  });
+
+  /** Starts the terminal of a row on record whose turn was at work, and
+      gives what it was started with to say. */
+  async function promptAfter(more: object = { ran: true, cut: true, goes: true }) {
+    onRecord([entry(A, "busy", more)], "busy");
+    stop = reopen();
+    const [busy] = forProject(A);
+    const before = spawned.length;
+    await decided();
+    await launch(busy.key, 80, 24, () => {});
+    expect(spawned).toHaveLength(before + 1);
+    return { key: busy.key, prompt: spawned[before].prompt ?? null };
+  }
+
+  it("has a turn an update cut go on by itself, and the row says so", async () => {
+    app.version = "0.9.5";
+    const { key, prompt } = await promptAfter();
+    expect(prompt).toContain(GO_ON);
+    byKey(key)!.working = true;
+    flushSync();
+    expect(updateNote(key)).toBe("Went on after the update");
+  });
+
+  it("holds the terminal on screen until it is known what it goes on with", async () => {
+    app.version = "0.9.5";
+    onRecord([entry(A, "busy", { ran: true, cut: true, goes: true })], "busy");
+    stop = reopen();
+    const [busy] = forProject(A);
+    wake(busy.key);
+    const before = spawned.length;
+    await launch(busy.key, 80, 24, () => {});
+    expect(spawned).toHaveLength(before + 1);
+    expect(spawned[before].prompt).toContain(GO_ON);
+  });
+
+  it("sends nothing after an end that was no update's, or for a turn that does not go on", async () => {
+    // The same version again.
+    expect((await promptAfter()).prompt).toBeNull();
+    stop();
+    resetSessions();
+    // A crash, then a newer version.
+    app.version = "0.9.5";
+    app.endedRun = "run-earlier";
+    const crashed = await promptAfter();
+    expect(crashed.prompt).toBeNull();
+    expect(updateNote(crashed.key)).toBe("Stopped for the update");
+    stop();
+    resetSessions();
+    // A turn that waited on the user.
+    app.endedRun = "run-before";
+    expect((await promptAfter({ ran: true, cut: true })).prompt).toBeNull();
   });
 
   it("records which sessions here ran and which were on a turn, and not those at rest or on another machine", () => {

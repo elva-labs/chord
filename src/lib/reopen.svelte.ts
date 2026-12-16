@@ -7,7 +7,8 @@ import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { cameBackOver, carryOver, workOver } from "$lib/conductor.svelte";
 import { handleOf, keptHandle, reattach } from "$lib/integrated.svelte";
-import { stoppedForRestart } from "$lib/reconnect.svelte";
+import { turnGoesOn } from "$lib/cutTurn.svelte";
+import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
 import { pluginStarted, pluginStartOf, type PluginStart } from "$lib/pluginStarts.svelte";
 import {
   activeSession,
@@ -18,6 +19,7 @@ import {
   reopened,
   restoredOnScreen,
   sessions,
+  startAfter,
   takeUpTerminal,
   takingUpPty,
   unprompted,
@@ -60,7 +62,10 @@ import {
  * row left at rest waits to be selected: the one on screen first, then the
  * rest a few at a time. Its thread says it stopped for the restart, or for
  * the update where the app came back on a newer version, and a row whose
- * turn the quit cut short says so until it is opened. Its shells are not
+ * turn the quit cut short says so until it is opened. Where Chord ended in
+ * order and came back on a newer version, a turn the agent was at work on
+ * goes on by itself; one cut by a crash, or by a quit and a start of the
+ * same version, waits for the user. Its shells are not
  * started again. A window reloaded while the app runs takes up what the
  * core still runs instead, and starts nothing.
  * While the app ends, the record stays as it was when the end began, as
@@ -151,6 +156,10 @@ interface Open {
   ran?: boolean;
   /** Its turn was under way, which the app's end cuts short. */
   cut?: boolean;
+  /** That turn goes on by itself where an update cut it: the agent was at
+      work on it, and neither asked the user nor was being stopped. A record
+      from before says nothing, which reads as not. */
+  goes?: boolean;
 }
 
 const isPluginStart = (start: unknown): start is PluginStart => {
@@ -291,6 +300,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     pty,
     ran,
     cut,
+    goes,
   } = entry as Record<string, unknown>;
   return (
     typeof project === "string" &&
@@ -314,6 +324,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (pty === undefined || (typeof pty === "string" && isRemote(pty))) &&
     (ran === undefined || typeof ran === "boolean") &&
     (cut === undefined || typeof cut === "boolean") &&
+    (goes === undefined || typeof goes === "boolean") &&
     (plugin === undefined || (isPluginStart(plugin) && plugin.project === project))
   );
 }
@@ -384,17 +395,25 @@ export function appEnding() {
 /** The app's version and run, once the core says them. */
 const app = $state<{ version: string | null; run: string | null }>({ version: null, run: null });
 
+/** What the record says of a row that ran. */
+interface Ran {
+  ran?: true;
+  cut?: true;
+  goes?: true;
+}
+
 /** What the record said ran of the rows this start takes up and has not
     yet: they stay on record as running until each is started or let be,
     so an app that ends again meanwhile takes them up on its next start. */
-const owed = new SvelteMap<string, { ran?: true; cut?: true }>();
+const owed = new SvelteMap<string, Ran>();
 
 /** Whether a row on record ran here, so the next start takes it up. One
     with no id has nothing to resume. */
-function ranHere(session: Session): { ran?: true; cut?: true } {
+function ranHere(session: Session): Ran {
   if (hostOf(session.project) !== null || session.id === null) return {};
   if (session.status === "dormant") return owed.get(session.key) ?? {};
   if (session.status !== "starting" && session.status !== "running") return {};
+  if (turnGoesOn(session)) return { ran: true, cut: true, goes: true };
   return midTurn(session) ? { ran: true, cut: true } : { ran: true };
 }
 
@@ -460,22 +479,27 @@ export function reopen(
   ending = false;
   owed.clear();
   deciding = [];
+  // A message of the user's from here on comes before a turn going on.
+  const since = Date.now();
   // The app started since the record was written where the core's run is
   // another; a reload of the window finds its own. Where the core does not
   // say, nothing is started.
   const about = Promise.resolve()
     .then(() => core().aboutInfo())
     .then(
-      ({ version, run }) => {
+      ({ version, run, endedRun }) => {
         app.version = version;
         app.run = run === "" ? null : run;
-        return { to: newerVersion(was, version), starting: app.run !== null && app.run !== wrote };
+        const to = newerVersion(was, version);
+        // A run that stopped without a word was cut by no update.
+        const forUpdate = to !== null && wrote !== null && endedRun === wrote;
+        return { to, forUpdate, starting: app.run !== null && app.run !== wrote };
       },
-      () => ({ to: null, starting: false }),
+      () => ({ to: null, forUpdate: false, starting: false }),
     );
   // Taken up a few at a time, the next as one is up. The one on screen
   // does not wait its turn.
-  type Owed = { key: string; to: string | null; cut: boolean };
+  type Owed = { key: string; to: string | null; cut: boolean; goes: boolean };
   const queue: Owed[] = [];
   const up = new SvelteSet<string>();
   const begin = (one: Owed) => {
@@ -486,6 +510,7 @@ export function reopen(
     if (row === null || (row.status !== "dormant" && row.status !== "starting" && row.status !== "running")) return;
     stoppedForRestart(row.key, one.to, one.cut, row.kind === "integrated");
     wake(row.key);
+    if (one.goes) goOnAfterUpdate(row.key, since);
     if (byKey(one.key)?.status !== "starting") return;
     up.add(one.key);
     timers.push(setTimeout(() => done(one.key), HOLD_MS));
@@ -502,8 +527,12 @@ export function reopen(
   // still runs is taken up instead, and nothing is started.
   const takeUp = (row: Session, entry: Open, attached: Promise<unknown> | null) => {
     if (entry.ran !== true || entry.id === null || hostOf(entry.project) !== null) return;
-    owed.set(row.key, entry.cut === true ? { ran: true, cut: true } : { ran: true });
-    const decision = Promise.all([attached, about]).then(([how, { to, starting }]) => {
+    owed.set(row.key, {
+      ran: true,
+      ...(entry.cut === true ? { cut: true } : {}),
+      ...(entry.goes === true ? { goes: true } : {}),
+    });
+    const decision = Promise.all([attached, about]).then(([how, { to, forUpdate, starting }]) => {
       if (stopped) return;
       // The core could not say: the row stays owed, for the next start.
       if (how === "failed") return;
@@ -511,7 +540,7 @@ export function reopen(
         owed.delete(row.key);
         return;
       }
-      const one = { key: row.key, to, cut: entry.cut === true };
+      const one = { key: row.key, to, cut: entry.cut === true, goes: forUpdate && entry.goes === true };
       if (activeSession()?.key === row.key) begin(one);
       else {
         queue.push(one);
@@ -519,6 +548,9 @@ export function reopen(
       }
     });
     deciding.push(decision);
+    // The one on screen starts by itself, and its terminal is started with
+    // what it goes on with.
+    if (entry.goes === true) startAfter(row.key, decision);
   };
   // What an earlier version kept of an open session's starts under the
   // folder it called from is that session's from here.

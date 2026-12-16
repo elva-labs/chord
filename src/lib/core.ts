@@ -390,6 +390,10 @@ export interface AboutInfo {
   osVersion: string | null;
   /** This run of the app, the same for every call until it quits. */
   run: string;
+  /** The run of the app that last ended in order, by a quit or a close;
+      null where none is known. A run that crashed or was killed is never
+      it. */
+  endedRun: string | null;
 }
 
 /** What the app found on the machine, in the order it is shown. */
@@ -6016,7 +6020,7 @@ const detachedCore: Core = {
   async welcomeShow() {},
   async aboutOpen() {},
   async aboutInfo() {
-    return { version: "", os: "", arch: "", commit: null, osVersion: null, run: "" };
+    return { version: "", os: "", arch: "", commit: null, osVersion: null, run: "", endedRun: null };
   },
   async pickProject() {
     return null;

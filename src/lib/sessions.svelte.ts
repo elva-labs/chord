@@ -3236,6 +3236,19 @@ function terminalEffort(session: Session, carried: Carried | null): string | nul
   );
 }
 
+/** What the start of a terminal row waits for, by its key. */
+const heldStarts = new Map<string, Promise<unknown>>();
+
+/** Has a terminal row brought back start only once `decided` settles: what
+    it starts with is not known before. */
+export function startAfter(key: string, decided: Promise<unknown>) {
+  const done = () => {
+    if (heldStarts.get(key) === held) heldStarts.delete(key);
+  };
+  const held = decided.then(done, done);
+  heldStarts.set(key, held);
+}
+
 /**
  * Starts the process behind a row. The terminal supplies its grid and takes
  * the bytes; everything about what the process is lives here.
@@ -3252,6 +3265,7 @@ export async function launch(
     const shown = await tookUp(key, kept.ptyId, kept.woken, cols, rows, onOutput);
     if (shown !== null) return shown;
   }
+  await heldStarts.get(key);
   const told = await toldAtStart(key);
   const session = byKey(key);
   // A row refused before it started has no process to start.
@@ -3690,6 +3704,27 @@ export async function resumeWholeTerminal(key: string, from: string): Promise<bo
   const stopped = await stopRun(session, restart);
   if (!stopped) runUp(key);
   return stopped;
+}
+
+/** Makes a terminal row whose run has ended a row left to start, on the
+    conversation it had, in its place and under its name. False for a row
+    that has none, or whose run goes on. */
+export function leftToStart(key: string): boolean {
+  const row = byKey(key);
+  if (row === null || row.kind !== "terminal" || row.id === null) return false;
+  if (row.status !== "exited" && row.status !== "crashed") return false;
+  row.title ??= knownName(row);
+  row.resumedFrom = row.id;
+  row.prompt = null;
+  row.ptyId = null;
+  row.working = false;
+  row.needs = null;
+  row.background = [];
+  row.startedAt = null;
+  row.error = null;
+  row.exitCode = null;
+  row.status = "dormant";
+  return true;
 }
 
 /** Turns a row left from the last quit the way it is to start, as its
