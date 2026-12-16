@@ -1018,6 +1018,23 @@ impl AccountHere {
         })
     }
 
+    /// Gives this machine a new name in the account, which every machine
+    /// of the account reads, and lists the machines again. The name is
+    /// taken without the space around it; one that is empty, longer than a
+    /// label holds or has a control character in it is refused with
+    /// nothing sent. Only this machine can be renamed from here: the
+    /// account takes a new name from a machine for itself alone.
+    pub fn rename_machine(&self, name: &str) -> Result<Vec<MachineView>, String> {
+        let name = name.trim();
+        if let Some(why) = name_refused(name) {
+            return Err(why.to_string());
+        }
+        self.inner.ask_keychain_again();
+        let wiring = self.inner.wiring()?;
+        account_devices::rename(&wiring.client, name).map_err(|error| error.to_string())?;
+        self.inner.machines()
+    }
+
     /// Turns a part of what syncs on or off.
     pub fn switch(&self, part: SyncPart, on: bool) -> Result<Overview, String> {
         self.inner
@@ -2238,6 +2255,20 @@ fn platform_name(platform: Platform) -> String {
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// Why a machine's name, without the space around it, is refused, where
+/// it is: an account label holds a name of up to 63 bytes.
+pub fn name_refused(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("a machine needs a name")
+    } else if name.len() >= crate::account_crypto::envelope::LABEL_SIZE {
+        Some("that name is too long")
+    } else if name.chars().any(char::is_control) {
+        Some("a name can't hold line breaks or tabs")
+    } else {
+        None
+    }
 }
 
 /// The machine's name as the operating system gives it, read once.
