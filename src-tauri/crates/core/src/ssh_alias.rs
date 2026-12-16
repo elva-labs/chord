@@ -38,7 +38,7 @@ pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> Str
         || remote.host.starts_with('-')
         || remote.host.starts_with('[')
         || crate::project::canonical_forge_host(
-            &remote.host,
+            &remote.host.to_ascii_lowercase(),
             remote.port.filter(|port| *port != 22),
             true,
         )
@@ -46,14 +46,14 @@ pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> Str
     {
         return url.to_string();
     }
-    let Some(endpoint) = resolve(&remote.host) else {
+    let Some(endpoint) = resolve(remote.host) else {
         return url.to_string();
     };
     // Git hands a port written in the URL to ssh as `-p`, which wins over
     // the configuration.
     let port = remote.port.unwrap_or(endpoint.port);
     if endpoint.hostname.is_empty()
-        || (endpoint.hostname.eq_ignore_ascii_case(&remote.host)
+        || (endpoint.hostname.eq_ignore_ascii_case(remote.host)
             && port == remote.port.unwrap_or(22))
     {
         return url.to_string();
@@ -165,7 +165,8 @@ enum Path<'a> {
 /// The parts of an SSH remote that ssh reads: user, host and port.
 struct SshRemote<'a> {
     user: Option<&'a str>,
-    host: String,
+    /// As written: ssh matches `Host` patterns case-sensitively.
+    host: &'a str,
     port: Option<u16>,
     path: Path<'a>,
 }
@@ -197,7 +198,7 @@ impl<'a> SshRemote<'a> {
             };
             Some(Self {
                 user,
-                host: host.to_ascii_lowercase(),
+                host,
                 port,
                 path: Path::Url(path),
             })
@@ -214,7 +215,7 @@ impl<'a> SshRemote<'a> {
             }
             Some(Self {
                 user,
-                host: host.to_ascii_lowercase(),
+                host,
                 port: None,
                 path: Path::Scp(path),
             })
@@ -248,7 +249,7 @@ mod tests {
             "git@github.com-chord:elva-labs/chord.git",
             "github.com-chord:elva-labs/chord.git",
             "ssh://git@github.com-chord/elva-labs/chord.git",
-            "ssh://GitHub.com-Chord:22/elva-labs/chord.git",
+            "ssh://github.com-chord:22/elva-labs/chord.git",
         ] {
             let resolved = unalias(url, github);
             assert_eq!(
@@ -317,6 +318,34 @@ mod tests {
             unalias("ssh://git@box:22/team/repo.git", |_| to("box", 2200, "git")),
             "ssh://git@box:22/team/repo.git"
         );
+    }
+
+    #[test]
+    fn asks_about_the_host_as_written() {
+        let resolve = |host: &str| {
+            if host == "Work" {
+                to("github.com", 22, "git")
+            } else {
+                None
+            }
+        };
+        for url in ["git@Work:team/repo.git", "ssh://git@Work/team/repo.git"] {
+            assert_eq!(
+                crate::project::normalise_remote_url(&unalias(url, resolve)).as_deref(),
+                Some("github.com/team/repo"),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            unalias("git@work:team/repo.git", resolve),
+            "git@work:team/repo.git"
+        );
+        let asked = std::cell::Cell::new(false);
+        unalias("git@GitHub.com:team/repo.git", |_| {
+            asked.set(true);
+            None
+        });
+        assert!(!asked.get(), "a forge host in any case is never looked up");
     }
 
     #[test]
