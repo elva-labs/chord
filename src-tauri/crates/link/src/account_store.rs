@@ -56,7 +56,9 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub(crate) use account::PendingDevice;
-pub use account::{Account, PendingKeys, PendingRotation, Profile, RetiredKeys, Tokens};
+pub use account::{
+    Account, PendingKeys, PendingRotation, PhoneFinish, Profile, RetiredKeys, Tokens,
+};
 pub use keychain::{Keychain, KeychainError};
 
 use crate::account_crypto::rotation::ChainEnd;

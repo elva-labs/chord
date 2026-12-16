@@ -235,6 +235,12 @@ pub fn read_link(text: &str, origin: &str) -> Result<Scanned, LinkError> {
     })
 }
 
+/// A device id for the phone, which the desktop draws at Add, from the
+/// operating system's generator.
+pub fn new_device_id() -> Id {
+    Id::from(rng::bytes::<16>(&mut rng::os()))
+}
+
 /// `H(ASPK)`: the SHA-256 of the ASPK's Ed25519 key followed by its
 /// ML-DSA-65 key.
 pub fn aspk_hash(aspk: &SigningPublicKey) -> [u8; 32] {
@@ -761,6 +767,13 @@ pub struct Reveal {
     pub desktop_name: String,
     pub digits: Digits,
     sealed: Vec<u8>,
+}
+
+impl Reveal {
+    /// The reveal's seal as it was read.
+    pub fn sealed(&self) -> &[u8] {
+        &self.sealed
+    }
 }
 
 impl fmt::Debug for Reveal {

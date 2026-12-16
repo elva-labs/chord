@@ -23,6 +23,12 @@ use crate::account_crypto::wire::{
 };
 use crate::account_signin::http::Method;
 
+#[path = "phone.rs"]
+mod phone;
+pub use phone::{
+    FakePhonePairing, ANSWER_LIFETIME, CODE_LIFETIME, DEVICE_LIMIT, JOIN_LIFETIME, OPENS_AN_HOUR,
+};
+
 /// How long a pairing lives, in seconds.
 pub const PAIRING_LIFETIME: u64 = 600;
 
@@ -35,6 +41,11 @@ pub struct State {
     pub devices: BTreeMap<Id, Device>,
     pub removed: BTreeSet<Id>,
     pub pairings: BTreeMap<Id, Pairing>,
+    /// Phone pairings, kept until a finish deletes one.
+    pub phone_pairings: BTreeMap<Id, FakePhonePairing>,
+    /// Phone pairings opened, by the hour of [`State::now`] they were
+    /// opened in.
+    pub phone_opens: BTreeMap<u64, u64>,
     /// Seconds since the Unix epoch, as the server's clock reads.
     pub now: u64,
     pub resets: u32,
@@ -46,6 +57,9 @@ pub struct State {
     pub lose: BTreeSet<String>,
     /// While true, every request is applied and its answer lost.
     pub offline: bool,
+    /// Paths whose requests never reach the server: nothing is applied
+    /// and no answer comes.
+    pub unreachable: BTreeSet<String>,
     /// Records by kind and id.
     pub records: BTreeMap<(String, String), Record>,
     /// The kind each page of records was listed for, in order, `None`
@@ -407,6 +421,9 @@ impl Server {
         let (path, query) = sent.path().split_once('?').unwrap_or((sent.path(), ""));
         let path = path.trim_start_matches("/v1/").to_string();
         state.calls.push((sent.method, path.clone()));
+        if state.unreachable.contains(&path) {
+            return Err(crate::account_signin::http::Failure("unreachable".into()));
+        }
         let answer = state.route(sent, &path, query);
         if state.lose.remove(&path) || state.offline {
             return Err(crate::account_signin::http::Failure("answer lost".into()));
@@ -427,6 +444,9 @@ impl State {
         if (sent.method, path) == (Method::Post, "device-tickets") {
             return self.device_ticket(sent);
         }
+        if let Some(answer) = self.phone_side(sent, &parts) {
+            return answer;
+        }
         let Some(did) = did(sent) else {
             return refuse(ErrorCode::Unauthorized);
         };
@@ -438,6 +458,9 @@ impl State {
         }
         if self.removed.contains(&did) {
             return refuse(ErrorCode::DeviceRevoked);
+        }
+        if let Some(answer) = self.desktop_side(sent, did, &parts) {
+            return answer;
         }
         match (sent.method, parts.as_slice()) {
             (Method::Get, ["account", "keys"]) => match &self.keys {

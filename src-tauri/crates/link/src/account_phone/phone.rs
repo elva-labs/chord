@@ -1,0 +1,358 @@
+//! The phone's half: read a code, look it up, join, wait for the reveal and
+//! the answer, finish, and finish again after a restart.
+//!
+//! Every call here takes no token: the client is
+//! [`Api::without_sign_in`]. The phone reads one offer and makes one join
+//! per code entered; a code entered again is a new [`Entered`] and a new
+//! join. Until the answer is kept, everything is in memory.
+
+use std::fmt;
+
+use super::{unanswered, Error};
+use crate::account_api::{self, Api};
+use crate::account_crypto::key::AccountKey;
+use crate::account_crypto::phone_pairing::{
+    read_link, Answered, HandedProfile, LinkError, PhoneCode, PhoneJoiner, PhoneSelf, Reveal,
+};
+use crate::account_crypto::wire::{Id, PhonePairingSecret, PhonePairingState, Sha256};
+use crate::account_store::{AccountStore, PhoneFinish, Profile};
+
+/// A code the person scanned or typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entered {
+    code: PhoneCode,
+    /// The commitment a scanned QR code carried.
+    scanned: Option<Sha256>,
+}
+
+impl Entered {
+    pub fn code(&self) -> &PhoneCode {
+        &self.code
+    }
+
+    pub fn scanned(&self) -> bool {
+        self.scanned.is_some()
+    }
+}
+
+/// Reads what the camera saw or the person typed: a link, which must be on
+/// `origin`, the account's this Chord was built for, or a code.
+pub fn read_code(text: &str, origin: &str) -> Result<Entered, Error> {
+    if text.contains("://") {
+        return match read_link(text, origin) {
+            Ok(scanned) => Ok(Entered {
+                code: scanned.code,
+                scanned: Some(scanned.commitment),
+            }),
+            Err(LinkError::OtherIssuer) => Err(Error::OtherIssuer),
+            Err(LinkError::Malformed) => Err(Error::BadCode),
+        };
+    }
+    let code = PhoneCode::parse(text).ok_or(Error::BadCode)?;
+    Ok(Entered {
+        code,
+        scanned: None,
+    })
+}
+
+/// What the phone shows while it waits.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Status {
+    /// Joined; the computer has not revealed yet.
+    Waiting,
+    /// The digits to compare with the computer's, and its name, while the
+    /// person presses Add there.
+    Compare { digits: String, desktop: String },
+    /// The phone is a device of the account.
+    Paired(Paired),
+}
+
+impl fmt::Debug for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Status::Waiting => f.write_str("Waiting"),
+            Status::Compare { .. } => f.write_str("Compare(..)"),
+            Status::Paired(paired) => write!(f, "Paired({paired:?})"),
+        }
+    }
+}
+
+/// A finished pairing.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Paired {
+    pub account: Id,
+    pub device: Id,
+    /// The account's login and picture, for naming it before the first
+    /// sync. Empty when the computer had none.
+    pub login: String,
+    pub avatar: String,
+}
+
+impl fmt::Debug for Paired {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Paired")
+            .field("account", &self.account)
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A phone's pairing from its join until it has finished.
+pub struct Joining {
+    joiner: PhoneJoiner,
+    /// Whether the API is known to hold this join.
+    joined: bool,
+    /// The first reveal read, opened.
+    reveal: Option<Reveal>,
+    /// The answer is kept in the store, so what is left is to finish.
+    kept: bool,
+}
+
+impl fmt::Debug for Joining {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Joining")
+            .field("pairing", self.joiner.pairing())
+            .field("joined", &self.joined)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads the offer of the code entered, once, before anything is sent,
+/// and makes the join from it. A scanned code's commitment must be the
+/// offer's. `me` is what the phone says of itself.
+pub fn look_up(api: &Api, entered: Entered, me: &PhoneSelf) -> Result<Joining, Error> {
+    let pairing = entered.code.pairing_id();
+    let offer = match api.phone_pairing_offer(&pairing) {
+        Ok(offer) => offer,
+        Err(account_api::Error::NotFound) => return Err(Error::UnknownCode),
+        Err(account_api::Error::PairingClosed) => return Err(Error::AlreadyJoined),
+        Err(error) => return Err(error.into()),
+    };
+    if entered
+        .scanned
+        .is_some_and(|commitment| commitment != offer.commitment)
+    {
+        return Err(Error::CommitmentMismatch);
+    }
+    Ok(Joining {
+        joiner: PhoneJoiner::join(pairing, &offer, me)?,
+        joined: false,
+        reveal: None,
+        kept: false,
+    })
+}
+
+impl Joining {
+    pub fn pairing(&self) -> &Id {
+        self.joiner.pairing()
+    }
+
+    /// Sends the join, the same bytes on every call. A join refused as
+    /// closed, or one whose answer never came, is settled by a poll, which
+    /// reads the pairing only when this join is the one the API took.
+    pub fn join(&mut self, api: &Api) -> Result<(), Error> {
+        if self.joined {
+            return Ok(());
+        }
+        let pairing = *self.joiner.pairing();
+        let refusal = match api.join_phone_pairing(&pairing, self.joiner.request()) {
+            Ok(()) => {
+                self.joined = true;
+                return Ok(());
+            }
+            Err(account_api::Error::NotFound) => return Err(Error::UnknownCode),
+            Err(error @ account_api::Error::PairingClosed) => error,
+            Err(error) if unanswered(&error) => error,
+            Err(error) => return Err(error.into()),
+        };
+        match api.poll_phone_pairing(&pairing, &self.joiner.secret()) {
+            Ok(_) => {
+                self.joined = true;
+                Ok(())
+            }
+            Err(account_api::Error::NotFound) if refusal == account_api::Error::PairingClosed => {
+                Err(Error::AlreadyJoined)
+            }
+            Err(_) => Err(refusal.into()),
+        }
+    }
+
+    /// Polls the pairing: waits for the reveal, which gives the digits, and
+    /// for the answer, which is opened, checked, kept in `store` and
+    /// finished. A join not yet known to have arrived is sent first.
+    pub fn poll(&mut self, api: &Api, store: &AccountStore) -> Result<Status, Error> {
+        if self.kept {
+            return resume(api, store)?
+                .map(Status::Paired)
+                .ok_or(Error::Store(crate::account_store::Error::UnknownAccount));
+        }
+        self.join(api)?;
+        let pairing = *self.joiner.pairing();
+        let status = match api.poll_phone_pairing(&pairing, &self.joiner.secret()) {
+            Ok(status) => status,
+            Err(account_api::Error::NotFound) => return Err(Error::Expired),
+            Err(error) => return Err(error.into()),
+        };
+        match status.state {
+            PhonePairingState::Open | PhonePairingState::Joined => return Ok(Status::Waiting),
+            PhonePairingState::Revealed | PhonePairingState::Answered => {}
+            PhonePairingState::Cancelled => return Err(Error::Cancelled),
+            PhonePairingState::Expired | PhonePairingState::Unknown => return Err(Error::Expired),
+        }
+        let sealed = status
+            .reveal
+            .as_ref()
+            .ok_or(account_api::Error::Invalid("a pairing without its reveal"))?;
+        let reveal = match &self.reveal {
+            Some(reveal) if reveal.sealed() != sealed.as_slice() => {
+                return Err(Error::Message(
+                    crate::account_crypto::phone_pairing::Error::Open,
+                ))
+            }
+            Some(reveal) => reveal,
+            None => self
+                .reveal
+                .insert(self.joiner.open_reveal(sealed.as_slice())?),
+        };
+        let Some(answer) = status.answer.as_ref() else {
+            return Ok(Status::Compare {
+                digits: reveal.digits.display(),
+                desktop: reveal.desktop_name.clone(),
+            });
+        };
+        let answered = self.joiner.open_answer(reveal, answer)?;
+        let account = reveal.account;
+        keep(store, &account, &self.joiner, &answered)?;
+        self.kept = true;
+        let finish = PhoneFinish {
+            pairing,
+            poll_secret: zeroize::Zeroizing::new(*self.joiner.secret().poll_secret.as_bytes()),
+            certificate: answered.certificate.clone(),
+        };
+        finish_kept(api, store, &account, &finish, &answered.profile).map(Status::Paired)
+    }
+}
+
+/// Keeps what finishing takes, before it is called: the account key, the
+/// device id and keys, the profile, and the pairing with its poll secret
+/// and certificate.
+fn keep(
+    store: &AccountStore,
+    account: &Id,
+    joiner: &PhoneJoiner,
+    answered: &Answered,
+) -> Result<(), Error> {
+    if let Some(held) = store.load()? {
+        if held.device().is_some() && held.phone_finish().is_none() {
+            return Err(Error::AlreadyPaired);
+        }
+    }
+    store.enter(account)?;
+    let device = answered.certificate.device_id;
+    store.update(account, |record| {
+        record.set_key(AccountKey::from_bytes(
+            &mut answered.account_key.as_bytes().to_owned(),
+        ));
+        record.set_device(device, joiner.device_keys().clone());
+        record.set_profile(Profile {
+            login: Some(answered.profile.login.clone()).filter(|login| !login.is_empty()),
+            picture: Some(answered.profile.avatar.clone()).filter(|url| !url.is_empty()),
+            name: None,
+        });
+        record.set_phone_finish(PhoneFinish {
+            pairing: *joiner.pairing(),
+            poll_secret: zeroize::Zeroizing::new(*joiner.secret().poll_secret.as_bytes()),
+            certificate: answered.certificate.clone(),
+        });
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Calls finish for a pairing whose answer is kept. The device it creates
+/// must carry the certificate the answer held. A refusal ends the attempt
+/// and drops what was kept; a pairing not found may have been finished by
+/// an earlier call, and is [`Error::FinishUnsettled`].
+fn finish_kept(
+    api: &Api,
+    store: &AccountStore,
+    account: &Id,
+    finish: &PhoneFinish,
+    profile: &HandedProfile,
+) -> Result<Paired, Error> {
+    let secret = PhonePairingSecret {
+        poll_secret: (*finish.poll_secret).into(),
+    };
+    match api.finish_phone_pairing(&finish.pairing, &secret) {
+        Ok(device) => {
+            if device.id != finish.certificate.device_id || device.certificate != finish.certificate
+            {
+                return Err(
+                    account_api::Error::Invalid("a device other than the one answered").into(),
+                );
+            }
+            store.update(account, |record| {
+                record.take_phone_finish();
+                Ok(())
+            })?;
+            Ok(Paired {
+                account: *account,
+                device: device.id,
+                login: profile.login.clone(),
+                avatar: profile.avatar.clone(),
+            })
+        }
+        Err(account_api::Error::NotFound) => Err(Error::FinishUnsettled),
+        Err(account_api::Error::QuotaExceeded) => {
+            store.wipe()?;
+            Err(Error::DeviceLimit)
+        }
+        Err(account_api::Error::PairingClosed) => {
+            let ended = match api.poll_phone_pairing(&finish.pairing, &secret) {
+                Ok(status) if status.state == PhonePairingState::Cancelled => Error::Cancelled,
+                Ok(status) if status.state == PhonePairingState::Expired => Error::Expired,
+                Ok(_) => Error::Refused,
+                Err(account_api::Error::NotFound) => return Err(Error::FinishUnsettled),
+                Err(error) => return Err(error.into()),
+            };
+            store.wipe()?;
+            Err(ended)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Finishes again a pairing whose answer the store keeps, as after a
+/// restart or a finish whose reply was lost. `None` when there is none.
+pub fn resume(api: &Api, store: &AccountStore) -> Result<Option<Paired>, Error> {
+    let Some(record) = store.load()? else {
+        return Ok(None);
+    };
+    let Some(finish) = record.phone_finish() else {
+        return Ok(None);
+    };
+    let profile = record.profile().cloned().unwrap_or_default();
+    let handed = HandedProfile {
+        login: profile.login.unwrap_or_default(),
+        avatar: profile.picture.unwrap_or_default(),
+    };
+    finish_kept(api, store, record.id(), finish, &handed).map(Some)
+}
+
+/// Settles an [`Error::FinishUnsettled`] once a device ticket has told
+/// whether this phone is a device of the account: keeps what was saved,
+/// without the pairing, or drops it all.
+pub fn settle(store: &AccountStore, is_device: bool) -> Result<(), Error> {
+    let Some(record) = store.load()? else {
+        return Ok(());
+    };
+    if is_device {
+        store.update(record.id(), |record| {
+            record.take_phone_finish();
+            Ok(())
+        })?;
+    } else if record.phone_finish().is_some() {
+        store.wipe()?;
+    }
+    Ok(())
+}

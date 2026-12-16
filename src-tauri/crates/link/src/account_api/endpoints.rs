@@ -2,11 +2,13 @@
 
 use super::{check_kind, check_record_id, record_path, ApiClient, Call, Error};
 use crate::account_crypto::wire::{
-    Account, AccountKeys, AccountSettings, AnswerPairing, Asset, AssetList, BeginAsset,
-    BeginSegment, Changes, CommitResult, CreateKeys, Device, DeviceList, DeviceTicket, Download,
-    EvictResult, EvictTranscripts, FinishPairing, HistoryList, Id, Pairing, PairingList, PutRecord,
-    Record, RecordPage, RegisterDevice, RelayConfig, RemovalPage, RequestDeviceTicket, RotateKeys,
-    SealedAccountKey, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
+    Account, AccountKeys, AccountSettings, AnswerPairing, AnswerPhonePairing, Asset, AssetList,
+    BeginAsset, BeginSegment, Changes, CommitResult, CreateKeys, Device, DeviceList, DeviceTicket,
+    Download, EvictResult, EvictTranscripts, FinishPairing, HistoryList, Id, JoinPhonePairing,
+    OpenPhonePairing, Pairing, PairingList, PhonePairing, PhonePairingOffer, PhonePairingSecret,
+    PhonePairingStatus, PutRecord, Record, RecordPage, RegisterDevice, RelayConfig, RemovalPage,
+    RequestDeviceTicket, RevealPhonePairing, RotateKeys, SealedAccountKey, StartPairing,
+    Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -202,6 +204,94 @@ impl ApiClient<'_> {
                 .query("limit", limit)
                 .listing(),
         )
+    }
+}
+
+/// The phone pairings, the desktop's side. The reveal and the answer are
+/// made again only with the same bytes, which the API answers as it
+/// answered the first.
+impl ApiClient<'_> {
+    /// `POST /v1/phone-pairings`. An id in use is [`Error::PairingClosed`].
+    pub fn open_phone_pairing(&self, open: &OpenPhonePairing) -> Result<PhonePairing, Error> {
+        self.call(Call::change(Method::Post, "phone-pairings".into()).json(open)?)
+    }
+
+    /// `GET /v1/phone-pairings/<id>`, with the join once there is one.
+    pub fn phone_pairing(&self, pairing: &Id) -> Result<PhonePairing, Error> {
+        self.call(Call::get(format!("phone-pairings/{pairing}")))
+    }
+
+    /// `POST /v1/phone-pairings/<id>/reveal`.
+    pub fn reveal_phone_pairing(
+        &self,
+        pairing: &Id,
+        reveal: &RevealPhonePairing,
+    ) -> Result<PhonePairing, Error> {
+        let path = format!("phone-pairings/{pairing}/reveal");
+        self.call(Call::change(Method::Post, path).json(reveal)?.repeatable())
+    }
+
+    /// `POST /v1/phone-pairings/<id>/answer`.
+    pub fn answer_phone_pairing(
+        &self,
+        pairing: &Id,
+        answer: &AnswerPhonePairing,
+    ) -> Result<PhonePairing, Error> {
+        let path = format!("phone-pairings/{pairing}/answer");
+        self.call(Call::change(Method::Post, path).json(answer)?.repeatable())
+    }
+
+    /// `POST /v1/phone-pairings/<id>/cancel`.
+    pub fn cancel_phone_pairing(&self, pairing: &Id) -> Result<PhonePairing, Error> {
+        let path = format!("phone-pairings/{pairing}/cancel");
+        self.call(Call::change(Method::Post, path))
+    }
+}
+
+/// The phone pairings, the phone's side, which takes no token. The join is
+/// made again only with the same bytes, which the API answers as it
+/// answered the first.
+impl ApiClient<'_> {
+    /// `GET /v1/phone-pairings/<id>/offer`.
+    pub fn phone_pairing_offer(&self, pairing: &Id) -> Result<PhonePairingOffer, Error> {
+        self.call(Call::get(format!("phone-pairings/{pairing}/offer")).anonymous())
+    }
+
+    /// `POST /v1/phone-pairings/<id>/join`.
+    pub fn join_phone_pairing(&self, pairing: &Id, join: &JoinPhonePairing) -> Result<(), Error> {
+        let path = format!("phone-pairings/{pairing}/join");
+        self.call_empty(
+            Call::change(Method::Post, path)
+                .json(join)?
+                .repeatable()
+                .anonymous(),
+        )
+    }
+
+    /// `POST /v1/phone-pairings/<id>/poll`, a read.
+    pub fn poll_phone_pairing(
+        &self,
+        pairing: &Id,
+        secret: &PhonePairingSecret,
+    ) -> Result<PhonePairingStatus, Error> {
+        let path = format!("phone-pairings/{pairing}/poll");
+        self.call(
+            Call::change(Method::Post, path)
+                .json(secret)?
+                .repeatable()
+                .anonymous(),
+        )
+    }
+
+    /// `POST /v1/phone-pairings/<id>/finish`. It deletes the pairing, so a
+    /// second call finds none and is not made here.
+    pub fn finish_phone_pairing(
+        &self,
+        pairing: &Id,
+        secret: &PhonePairingSecret,
+    ) -> Result<Device, Error> {
+        let path = format!("phone-pairings/{pairing}/finish");
+        self.call(Call::change(Method::Post, path).json(secret)?.anonymous())
     }
 }
 
