@@ -10,7 +10,8 @@
 //! thread of its own. Every call that reaches the account holds the
 //! pairing's own lock and never the slot's, so a read, Add and Not me
 //! follow one another, and each lays what it learned only while the view is
-//! still of the same pairing.
+//! still of the same pairing. A read whose turn comes after the pairing
+//! ended reads nothing, so how it ended stays.
 //!
 //! The account's times are moved to this machine's clock by the difference
 //! between them when the pairing was opened.
@@ -594,6 +595,13 @@ impl Inner {
             return;
         };
         let mut desktop = locked(pairing);
+        if self
+            .phone_view()
+            .is_none_or(|view| view.pairing != id || !view.status.live())
+        {
+            // It ended while this read waited, and how it ended stays.
+            return;
+        }
         let error = match desktop.poll(&wiring.client) {
             Ok(status) => return self.lay_phone(id, status),
             Err(error) => error,

@@ -272,6 +272,33 @@ fn not_me_ends_the_request_with_nothing_handed_over() {
     assert_eq!(desk.here.machines().unwrap().len(), 1);
 }
 
+/// The pairing `desk` shows, as a read that waits for its turn holds it.
+fn waiting(desk: &World) -> Pairing {
+    let slot = desk.here.inner().slot();
+    slot.phone.pairing.clone().expect("a pairing goes on")
+}
+
+#[test]
+fn a_read_that_waited_for_not_me_leaves_how_it_ended() {
+    let (desk, _phone, asks) = asked();
+    let read = waiting(&desk);
+    desk.here.phone_not_me(&asks.pairing).unwrap();
+    desk.here.inner().poll_phone(&asks.pairing, &read);
+    assert_eq!(shown(&desk).status, S::NotMe);
+}
+
+#[test]
+fn a_read_that_waited_for_a_failed_add_leaves_why_it_failed() {
+    let (desk, _phone, asks) = asked();
+    let read = waiting(&desk);
+    fill(&desk);
+    desk.here.phone_add(&asks.pairing).unwrap();
+    desk.here.inner().poll_phone(&asks.pairing, &read);
+    let failed = shown(&desk);
+    assert_eq!(failed.status, S::Failed);
+    assert!(failed.error.unwrap().contains("remove one first"));
+}
+
 #[test]
 fn not_me_after_add_removes_a_phone_that_finished() {
     let (desk, mut phone, asks) = asked();
@@ -308,21 +335,24 @@ fn an_answer_whose_reply_was_lost_is_sent_again() {
     until_shown(&desk, S::Added);
 }
 
+/// Gives the account all the devices it may have.
+fn fill(desk: &World) {
+    let mut state = desk.server.state();
+    let device = state.devices.values().next().unwrap().clone();
+    for n in 0..DEVICE_LIMIT as u8 {
+        let id = crate::account_api::fake::machine::id(100 + n);
+        let device = crate::account_crypto::wire::Device {
+            id,
+            ..device.clone()
+        };
+        state.devices.insert(id, device);
+    }
+}
+
 #[test]
 fn an_account_with_all_its_devices_says_so() {
     let (desk, _phone, asks) = asked();
-    {
-        let mut state = desk.server.state();
-        let device = state.devices.values().next().unwrap().clone();
-        for n in 0..DEVICE_LIMIT as u8 {
-            let id = crate::account_api::fake::machine::id(100 + n);
-            let device = crate::account_crypto::wire::Device {
-                id,
-                ..device.clone()
-            };
-            state.devices.insert(id, device);
-        }
-    }
+    fill(&desk);
     let failed = desk.here.phone_add(&asks.pairing).unwrap().phone.unwrap();
     assert_eq!(failed.status, S::Failed);
     assert!(failed.error.unwrap().contains("remove one first"));
