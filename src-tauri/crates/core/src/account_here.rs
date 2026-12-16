@@ -66,7 +66,7 @@
 //!
 //! A build against musl, which is the daemon's, has none of this.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
@@ -190,7 +190,7 @@ pub struct HarnessSync {
     /// The harnesses of `offered` a deletion from the account removed
     /// here, by id, with the machine's name where it is known.
     pub removed: BTreeMap<String, Option<String>>,
-    /// How many other machines the account has.
+    /// How many other machines the account has, phones left out.
     pub others: usize,
 }
 
@@ -462,6 +462,9 @@ pub struct Overview {
     pub requests: Vec<RequestView>,
     /// The answers given here to machines asking to join, until dismissed.
     pub answers: Vec<AnswerView>,
+    /// The phone this machine adds to the account, and how adding the last
+    /// one ended until dismissed.
+    pub phone: Option<PhoneView>,
     pub waiting: Vec<WaitingView>,
     pub met: Vec<MetView>,
     /// Things kept here whose records are gone from the account.
@@ -517,6 +520,7 @@ impl Overview {
             pairing_blocked_until: None,
             requests: Vec::new(),
             answers: Vec::new(),
+            phone: None,
             waiting: Vec::new(),
             met: Vec::new(),
             kept: Vec::new(),
@@ -548,7 +552,7 @@ pub struct MachineView {
     pub id: String,
     /// Its name, none when its label does not open.
     pub label: Option<String>,
-    /// `macos`, `linux`, `windows` or `unknown`.
+    /// `macos`, `linux`, `windows`, `android`, `ios` or `unknown`.
     pub platform: String,
     pub version: String,
     /// When it was registered and last seen, in seconds.
@@ -556,6 +560,8 @@ pub struct MachineView {
     pub last_seen: u64,
     /// Whether it is this machine.
     pub current: bool,
+    /// The device that added it, for a phone.
+    pub added_by: Option<String>,
 }
 
 /// How a sign-out went.
@@ -790,6 +796,10 @@ struct Slot {
     /// The account's keys, when it has keys this machine does not hold.
     not_held: Option<Box<AccountKeys>>,
     pairs: setup::Pairs,
+    /// The phone this machine adds.
+    phone: phones::Adding,
+    /// The devices that are phones, from the last listing.
+    phones: HashSet<Id>,
     /// This machine signed every machine out in this run.
     everywhere_here: bool,
     /// A sign-in made to delete the account.
@@ -1116,9 +1126,13 @@ impl AccountHere {
     /// and syncs agents and preferences; `offered` are the ids of the
     /// harnesses this core offers from a manifest.
     pub fn harness_sync(&self, offered: &[String]) -> Option<HarnessSync> {
-        let (engine, labels) = {
+        let (engine, labels, phones) = {
             let slot = self.inner.slot();
-            (slot.engine.clone()?, slot.labels.clone())
+            (
+                slot.engine.clone()?,
+                slot.labels.clone(),
+                slot.phones.clone(),
+            )
         };
         self.inner.runner()?;
         if !engine.switched_on(Part::AgentsAndPreferences).ok()? {
@@ -1153,7 +1167,10 @@ impl AccountHere {
         Some(HarnessSync {
             from,
             removed,
-            others: labels.keys().filter(|device| **device != this).count(),
+            others: labels
+                .keys()
+                .filter(|device| **device != this && !phones.contains(device))
+                .count(),
         })
     }
 
@@ -1543,6 +1560,8 @@ impl Inner {
             slot.answered.clear();
             slot.not_held = None;
             slot.pairs = setup::Pairs::default();
+            slot.phone = phones::Adding::default();
+            slot.phones.clear();
             slot.everywhere_here = false;
             slot.runner.take()
         };
@@ -1620,6 +1639,7 @@ impl Inner {
                 registered: machine.registered,
                 last_seen: machine.last_seen,
                 current: machine.current,
+                added_by: machine.added_by.map(|id| id.to_string()),
             })
             .collect();
         let mut slot = self.slot();
@@ -1630,6 +1650,12 @@ impl Inner {
                 let label = machine.label.as_ref().ok()?;
                 Some((machine.id, label.to_string()))
             })
+            .collect();
+        slot.phones = listed
+            .devices
+            .iter()
+            .filter(|machine| phones::is_phone(machine.platform))
+            .map(|machine| machine.id)
             .collect();
         slot.this_label = machines
             .iter()
@@ -1800,6 +1826,7 @@ impl Inner {
         }
         self.retry_keys(false);
         self.look_at_pairs();
+        self.look_at_phone();
         if !changed {
             return;
         }
@@ -1951,6 +1978,7 @@ impl Inner {
                 .is_some_and(|mirrors| mirrors.values().any(|mirror| mirror.too_large))
         });
         let (joining, requests, answers) = self.pairs_view();
+        let phone = self.phone_view();
         let mut overview = Overview {
             seq: 0,
             loaded,
@@ -1975,6 +2003,7 @@ impl Inner {
             pairing_blocked_until: seen.pairing_blocked_until,
             requests,
             answers,
+            phone,
             waiting: Vec::new(),
             met: Vec::new(),
             kept: Vec::new(),
@@ -2191,6 +2220,8 @@ mod elsewhere;
 mod export;
 #[path = "account_here/leaving.rs"]
 mod leaving;
+#[path = "account_here/phones.rs"]
+mod phones;
 #[path = "account_here/setup.rs"]
 mod setup;
 #[path = "account_here/snapshots.rs"]
@@ -2207,6 +2238,7 @@ pub use continuing::{
 pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
+pub use phones::{PhoneStatus, PhoneView, Qr, PHONE_EVERY_MS};
 pub use setup::{
     AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,
     NewKeyMade, PlanMachineView, RequestView, JOINING_TRIES, PAIRS_EVERY_MS,
