@@ -98,3 +98,5 @@ In `settings.json` under `~/.chord`. An edit to the file reaches an open window 
 ## An install from before Chord
 
 Chord was called Agent Workbench before 1.0. On its first start it moves the earlier name's `~/.agent-workbench` folder to `~/.chord`, and renames what it had written under the earlier name, and lists every file it changed in `~/.chord/migration.md`. See [an install from before Chord](reference/settings.md#an-install-from-before-chord).
+
+The first start after an update from 1.0.0-beta.26 or older also brings over what the window kept, since the app's identifier is another one. On macOS the system then asks again for some of what it had allowed. See [an install from before the identifier com.elvalabs.chord](reference/settings.md#an-install-from-before-the-identifier-comelvalabschord).
