@@ -2679,15 +2679,6 @@
   {/if}
 {/snippet}
 
-<!-- The sessions a session started, hanging under it on a rail from its
-     dot, one line each: the state, the name, the account it runs under
-     when that is not its project's, the project it runs in when that is
-     another, the model, or its step and round, or, in the accent, that it
-     is asking for a permission, and when it was last active. Short of room,
-     the project is cut first, then the model goes whole and the project
-     with it, then the account, and the name gives way last; the time, the
-     step and round, and asking always stand. Delete does nothing on these
-     rows; their own × stops them. -->
 <!-- A session on another machine: a quiet laptop after its name, the
      machine's name in its hover. A session here has none. -->
 {#snippet onMachine(session: Session)}
@@ -2697,6 +2688,15 @@
   {/if}
 {/snippet}
 
+<!-- The sessions a session started, hanging under it on a rail from its
+     dot, one line each: the state, the name, the account it runs under
+     when that is not its project's, the project it runs in when that is
+     another, the model, or its step and round, or, in the accent, that it
+     is asking for a permission, and when it was last active. Short of room,
+     the project is cut first, then the model goes whole and the project
+     with it, then the account, and the name gives way last; the time, the
+     step and round, and asking always stand. Delete does nothing on these
+     rows; their own × stops them. -->
 {#snippet rail(parent: Session)}
   {@const kids = childrenOf(parent)}
   {@const run = leadRunOf(parent)}
