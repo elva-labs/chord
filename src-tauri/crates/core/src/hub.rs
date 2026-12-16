@@ -146,9 +146,8 @@ pub struct Joined {
     pub clients: Vec<Present>,
 }
 
-/// The event that says which clients are there, whenever that changes:
-/// `{ clients }`, each a [`Present`].
-pub const CLIENTS: &str = "clients";
+/// Each client it names is a [`Present`].
+pub use chord_link::protocol::CLIENTS;
 
 /// The calls an agent makes that one window carries out: a conductor's,
 /// a browser's and a settings call. Each goes to every client with the
