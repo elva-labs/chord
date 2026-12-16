@@ -407,6 +407,24 @@ pub fn resume(api: &Api, store: &AccountStore) -> Result<Option<Paired>, Error> 
     finish_kept(api, store, record.id(), finish, &handed).map(Some)
 }
 
+/// Settles an [`Error::FinishUnsettled`] by asking for an access token with
+/// a device ticket through `client`, which must be a phone's client of the
+/// same store. A token means this phone is a device; the API's answer that
+/// the device is removed means it is not, which it cannot tell from a
+/// device never made. Any other failure leaves the phone unsettled, with
+/// everything it kept, and is returned as [`Error::Ticket`].
+pub fn settle_by_ticket(
+    store: &AccountStore,
+    client: &crate::account_signin::Client,
+) -> Result<(), Error> {
+    use crate::account_signin::Error as Signin;
+    match client.access_token() {
+        Ok(_) => settle(store, true),
+        Err(Signin::Refused(code)) if code == "device_revoked" => settle(store, false),
+        Err(error) => Err(Error::Ticket(error)),
+    }
+}
+
 /// Settles an [`Error::FinishUnsettled`] once a device ticket has told
 /// whether this phone is a device of the account: keeps what was saved,
 /// without the pairing, or drops it all.

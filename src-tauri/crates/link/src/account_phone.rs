@@ -24,7 +24,9 @@
 //! try. [`phone::Joining::poll`] then waits for the reveal, which gives the
 //! digits, and for the answer, which it checks, keeps in the store and
 //! finishes. A finish whose reply was lost, or one cut short by a restart,
-//! is called again by [`phone::resume`].
+//! is called again by [`phone::resume`]. A finish that finds no pairing is
+//! [`Error::FinishUnsettled`], which [`phone::settle_by_ticket`] settles by
+//! asking for a device ticket.
 //!
 //! Before Add both sides hold the pairing in memory only, and quitting
 //! either ends it. Nothing here starts a loop or a timer, and neither side
@@ -94,6 +96,9 @@ pub enum Error {
     /// phone is a device; [`phone::settle`] then keeps or drops what it
     /// saved.
     FinishUnsettled,
+    /// Asking for a device ticket to settle a finish failed other than by
+    /// the device being removed, so the finish is still unsettled.
+    Ticket(crate::account_signin::Error),
 }
 
 impl fmt::Display for Error {
@@ -126,6 +131,7 @@ impl fmt::Display for Error {
             Error::TooOld { min_version: None } => f.write_str("the account needs a later Chord"),
             Error::Refused => f.write_str("the account refused the pairing; start again"),
             Error::FinishUnsettled => f.write_str("whether the pairing finished is not known yet"),
+            Error::Ticket(error) => error.fmt(f),
         }
     }
 }
