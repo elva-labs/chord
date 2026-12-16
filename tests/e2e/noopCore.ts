@@ -189,6 +189,7 @@ export const noopCore = (): Core => {
     onAccountExportProgress: listening,
     accountMachines: nothing,
     accountMachineRemove: nothing,
+    accountMachineRename: nothing,
     accountSwitch: nothing,
     accountProjectSync: nothing,
     accountProjectNever: nothing,

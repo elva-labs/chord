@@ -342,3 +342,84 @@ test.describe("the machines in Settings › Chord account", () => {
     await expect(page.getByTestId("settings-machines")).toBeVisible();
   });
 });
+
+test.describe("this machine's name", () => {
+  const field = (page: Page) => page.getByTestId("machine-name-field");
+  const renames = (page: Page) =>
+    page.evaluate(() =>
+      ((window as unknown as { __accountCalls: unknown[][] }).__accountCalls ?? []).filter(([call]) => call === "machineRename"),
+    );
+
+  test("Rename turns the name into a field, and Return keeps the new one", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    const name = page.getByTestId("this-machine-name");
+    await expect(name).toHaveText("MacBook Air");
+    await expect(page.getByTestId("machine-name-line")).toContainText("Your other machines know this");
+
+    await page.getByTestId("machine-rename").click();
+    await expect(field(page)).toBeFocused();
+    await expect(field(page)).toHaveValue("MacBook Air");
+    await expect(page.getByTestId("machine-name-line")).toHaveText("Return keeps it, Escape leaves it as it was");
+    await expect(page.getByTestId("machine-rename")).toHaveCount(0);
+    // The field sits where the name was, in the row, at the top of the group.
+    const head = (await page.getByTestId("this-machine").locator(".s-title").boundingBox())!;
+    const box = (await field(page).boundingBox())!;
+    expect(box.y).toBeGreaterThan(head.y + head.height);
+    expect(box.y).toBeLessThan((await page.getByTestId("host-open").boundingBox())!.y);
+
+    await field(page).fill("  Home MacBook ");
+    await field(page).press("Enter");
+    await expect(field(page)).toHaveCount(0);
+    await expect(name).toHaveText("Home MacBook");
+    await expect(page.getByTestId("settings-machines")).toBeVisible();
+    expect(await renames(page)).toEqual([["machineRename", "Home MacBook"]]);
+  });
+
+  test("Escape leaves the name as it was and keeps Settings open", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    await page.getByTestId("machine-rename").click();
+    await field(page).fill("Something else");
+    await field(page).press("Escape");
+    await expect(field(page)).toHaveCount(0);
+    await expect(page.getByTestId("this-machine-name")).toHaveText("MacBook Air");
+    await expect(page.getByTestId("settings-machines")).toBeVisible();
+    expect(await renames(page)).toEqual([]);
+  });
+
+  test("says under the field why a name is refused, and why the account did not take one", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    await page.getByTestId("machine-rename").click();
+    const wide = (await field(page).boundingBox())!.width;
+    await field(page).fill("   ");
+    await field(page).press("Enter");
+    const error = page.getByTestId("machine-name-error");
+    await expect(error).toHaveText(/^Give this (Mac|PC|computer) a name\.$/);
+    await expect(error).toBeVisible();
+    await expect(field(page)).toHaveAttribute("aria-invalid", "true");
+    expect(await renames(page)).toEqual([]);
+    // Under the field, not beside it, and the field as wide as it was.
+    const f = (await field(page).boundingBox())!;
+    expect(f.width).toBe(wide);
+    expect((await error.boundingBox())!.y).toBeGreaterThanOrEqual(f.y + f.height - 1);
+
+    await field(page).fill("x".repeat(64));
+    await field(page).press("Enter");
+    await expect(error).toHaveText("That name is too long. Make it shorter.");
+
+    // Typing again clears it.
+    await field(page).fill("Home MacBook");
+    await expect(error).toHaveCount(0);
+
+    await page.evaluate(() =>
+      (window as unknown as { __setRenameFails: (text: string) => void }).__setRenameFails("the account service did not answer"),
+    );
+    await field(page).press("Enter");
+    await expect(error).toHaveText("The name didn't change: the account service did not answer.");
+    await expect(field(page)).toHaveValue("Home MacBook");
+    await field(page).press("Escape");
+    await expect(page.getByTestId("this-machine-name")).toHaveText("MacBook Air");
+  });
+});

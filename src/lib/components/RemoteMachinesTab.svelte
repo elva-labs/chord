@@ -19,7 +19,9 @@
    * refused Update there.
    * The last row opens the machine picker.
    *
-   * At the foot, signed in to the account, this machine: the switch that
+   * At the foot, signed in to the account, this machine: its name in the
+   * account, which Rename turns into a field where Return keeps a new name
+   * and Escape leaves it as it was; the switch that
    * lets the account's other machines open it, which asks first in the
    * row since it lets them run commands here; once on, whether to keep the
    * machine awake while one is attached; and the machines attached now,
@@ -28,7 +30,8 @@
   import { onMount } from "svelte";
   import { core, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
-  import { chordAccount, loadMachines, openSetUp, seenWords } from "$lib/chordAccount.svelte";
+  import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
+  import { cancelRename, keepRename, renaming, startRename } from "$lib/machineRename.svelte";
   import { isDesktop, learnDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updatingThere, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
@@ -43,7 +46,6 @@
     setKeepAwake,
     setOpen,
     thisKind,
-    thisName,
   } from "$lib/hosting.svelte";
   import { closeSettings, openChordAccount } from "$lib/settings.svelte";
   import { workspace, projectLabel } from "$lib/workspace.svelte";
@@ -55,6 +57,8 @@
   onMount(() => {
     // This machine's name in the account, for the group at the foot.
     if (chordAccount.overview.signedIn && chordAccount.machines === null) void loadMachines();
+    // A field left open is closed with the page, leaving the name as it was.
+    return cancelRename;
   });
 
   let now = $state(Date.now());
@@ -227,11 +231,13 @@
   }
 
   /** A machine's line, which says so where its name is the same as this
-      machine's: that is why it reads "the other" before its name. */
+      machine's, that being why it reads "the other" before its name, and
+      that renaming this machine tells them apart: only this machine can
+      be renamed from here. */
   function lineOf(machine: RelayMachine, told: Through): string {
     if (machine.name === null || !sameAsThis(machine.name)) return told.line;
     const parts = told.line.split(" · ");
-    parts.splice(1, 0, `same name as this ${kind}`);
+    parts.splice(1, 0, `same name as this ${kind}, rename this ${kind} below to tell them apart`);
     return parts.join(" · ");
   }
 
@@ -294,6 +300,20 @@
   }
 
   let kind = $derived(thisKind());
+
+  /** Return keeps the name typed and Escape leaves it as it was, without
+      closing Settings. */
+  function onNameKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void keepRename(kind);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelRename();
+    }
+  }
 </script>
 
 <section data-testid="settings-machines">
@@ -500,9 +520,49 @@
     <div class="s-grp" data-testid="this-machine">
       <div class="s-head">
         <h3 class="s-title">This machine</h3>
-        {#if thisName() !== null}<span class="s-hint" data-testid="this-machine-name">{thisName()}</span>{/if}
       </div>
       <div class="s-card">
+        <div class="s-row" data-testid="this-machine-row">
+          <span class="s-name" class:naming={renaming.open}>
+            {#if renaming.open}
+              <!-- svelte-ignore a11y_autofocus -->
+              <input
+                class="s-field name-field"
+                class:refused={renaming.error !== null}
+                type="text"
+                bind:value={renaming.draft}
+                oninput={() => (renaming.error = null)}
+                onkeydown={onNameKey}
+                disabled={renaming.saving}
+                spellcheck="false"
+                autocomplete="off"
+                autofocus
+                aria-label="This {kind}'s name"
+                aria-invalid={renaming.error !== null}
+                aria-describedby="machine-name-line"
+                data-testid="machine-name-field"
+              />
+              {#if renaming.error !== null}
+                <small id="machine-name-line" class="bad" role="alert" data-testid="machine-name-error"
+                  >{renaming.error}</small
+                >
+              {:else}
+                <small id="machine-name-line" data-testid="machine-name-line"
+                  >{renaming.saving ? "Renaming…" : "Return keeps it, Escape leaves it as it was"}</small
+                >
+              {/if}
+            {:else}
+              <span data-testid="this-machine-name">{thisMachineName()}</span><small data-testid="machine-name-line"
+                >Your other machines know this {kind} by this name</small
+              >
+            {/if}
+          </span>
+          {#if !renaming.open}
+            <div class="s-ctl">
+              <button class="s-btn" onclick={startRename} data-testid="machine-rename">Rename</button>
+            </div>
+          {/if}
+        </div>
         <div class="s-row">
           <span class="s-name"
             ><span id="host-open-label">Let your other machines open this one</span><small data-testid="host-open-line"
@@ -640,6 +700,20 @@
 
   .inset code {
     font: 11.5px var(--mono);
+  }
+
+  /* This machine's name, being changed: a field of a steady width,
+     whatever it holds. */
+  .naming {
+    flex: 1;
+  }
+
+  .name-field {
+    width: min(100%, 300px);
+  }
+
+  .name-field.refused {
+    border-color: var(--del);
   }
 
   .grow {
