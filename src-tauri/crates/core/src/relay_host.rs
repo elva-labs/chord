@@ -86,12 +86,13 @@ pub fn start(
     Some(runner.start())
 }
 
-/// Where the host keeps the removals it verified, so that it reads only
-/// past them: the account and the device they were kept for, the ASPK they
-/// were verified under and those before it in the chain, the hash of each
-/// statement and the devices removed, as JSON.
+/// Where the host keeps the removals it took, so that it reads only past
+/// them: the account and the device they were kept for, the ASPK they were
+/// verified under and those before it in the chain, the hash of each
+/// statement, the devices removed, which of those are unverified, and the
+/// heads other devices hold that the log has not reached, as JSON.
 pub fn removals_path(app: &Path) -> PathBuf {
-    app.join("remote").join("removals.json")
+    chord_link::relay_client::host_removals_path(app)
 }
 
 /// What `chord-remote status` and `relay_status` say of the host.

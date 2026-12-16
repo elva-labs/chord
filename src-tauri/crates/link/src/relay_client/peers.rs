@@ -1,6 +1,6 @@
 //! Who a device is in the account and which of its devices may reach it:
 //! the device list read against the ASPK it trusts, the removals it
-//! verified and kept, and the chain of rotation statements that carries
+//! took and kept, and the chain of rotation statements that carries
 //! them over to a new ASPK.
 
 use std::collections::{BTreeSet, HashMap};
@@ -12,8 +12,8 @@ use crate::account_crypto::device::{verify_certificate, DeviceKeys};
 use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
-    CloseReason, DeviceCertificate, DeviceList, Id, RemovalHead, RotationStatement, Sha256,
-    SigningPublicKey,
+    CloseReason, DeviceCertificate, DeviceList, Id, RemovalHead, RemovalPage, RotationStatement,
+    Sha256, SigningPublicKey,
 };
 
 use super::HostAccount;
@@ -31,7 +31,7 @@ pub struct Identity {
 
 /// The devices that may open this host: those the device list shows whose
 /// certificate verifies against the ASPK this machine trusts, less every
-/// device a verified removal names and every device this machine removed.
+/// device a removal it holds names and every device this machine removed.
 #[derive(Debug, Clone, Default)]
 pub struct Peers {
     certificates: HashMap<Id, DeviceCertificate>,
@@ -79,6 +79,24 @@ impl Peers {
     }
 }
 
+/// Reads the account's removals past what `log` holds into it, a page at a
+/// time through `page`, which answers those after a `seq`, up to the first
+/// that is refused.
+pub fn read_log<E>(
+    mut page: impl FnMut(u32) -> Result<RemovalPage, E>,
+    account: &Id,
+    aspks: &[SigningPublicKey],
+    log: &mut RemovalLog,
+) -> Result<(), E> {
+    loop {
+        let page = page(log.head().seq)?;
+        let taken = log.take(account, aspks, &page.removals);
+        if taken.refused.is_some() || page.next.is_none() || taken.added == 0 {
+            return Ok(());
+        }
+    }
+}
+
 /// Reads the device list, and the removal log past what `log` holds, and
 /// says whether a removal is withheld. `wanted` holds the heads other
 /// devices said they hold, each by the device that said it; a head counts
@@ -92,13 +110,12 @@ pub fn read_peers(
     wanted: &mut HashMap<Id, RemovalHead>,
 ) -> Result<(Peers, bool), Unready> {
     let list = account.devices()?;
-    loop {
-        let page = account.removals(log.head().seq)?;
-        let taken = log.take(&me.account, &me.aspks, &page.removals);
-        if taken.refused.is_some() || page.next.is_none() || taken.added == 0 {
-            break;
-        }
-    }
+    read_log(
+        |after| account.removals(after),
+        &me.account,
+        &me.aspks,
+        &mut log,
+    )?;
     let aspk = me
         .aspks
         .first()
@@ -171,7 +188,8 @@ pub fn chain_between(
     None
 }
 
-/// Removals a host verified, as [`load_removals`] reads them.
+/// The removals a device holds, as [`load_removals`] reads them and
+/// [`save_removals`] keeps them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptRemovals {
     pub log: RemovalLog,
@@ -179,6 +197,9 @@ pub struct KeptRemovals {
     pub device: Id,
     /// The ASPKs they were verified under, the latest first.
     pub aspks: Vec<SigningPublicKey>,
+    /// The heads other devices said they hold that the log had not reached,
+    /// each by the device that said it.
+    pub wanted: HashMap<Id, RemovalHead>,
 }
 
 /// The removals kept at `path` for `account`; `None` for a log kept for
@@ -197,32 +218,38 @@ pub fn load_removals(path: &Path, account: &Id) -> Option<KeptRemovals> {
     }
     let hashes: Vec<Sha256> = serde_json::from_value(value["hashes"].clone()).ok()?;
     let removed: Vec<Id> = serde_json::from_value(value["removed"].clone()).ok()?;
+    let unverified: Vec<Id> = match value.get("unverified") {
+        Some(unverified) => serde_json::from_value(unverified.clone()).ok()?,
+        None => Vec::new(),
+    };
+    let wanted = match value.get("wanted") {
+        Some(wanted) => serde_json::from_value(wanted.clone()).ok()?,
+        None => HashMap::new(),
+    };
     Some(KeptRemovals {
-        log: RemovalLog::from_parts(hashes, removed),
+        log: RemovalLog::from_parts(hashes, removed).with_unverified(unverified),
         device,
         aspks,
+        wanted,
     })
 }
 
-/// Keeps `log` for `account` and `device`, verified under `aspks`, the
-/// latest first, at `path`, replacing what was there whole.
-pub fn save_removals(
-    path: &Path,
-    account: &Id,
-    device: &Id,
-    aspks: &[SigningPublicKey],
-    log: &RemovalLog,
-) -> std::io::Result<()> {
-    let (Some(aspk), earlier) = (aspks.first(), aspks.get(1..).unwrap_or_default()) else {
+/// Keeps `kept` for `account` at `path`, replacing what was there whole.
+/// `removed` names every device removed, the unverified removals too, so
+/// that a build that reads no `unverified` refuses them as well.
+pub fn save_removals(path: &Path, account: &Id, kept: &KeptRemovals) -> std::io::Result<()> {
+    let Some((aspk, earlier)) = kept.aspks.split_first() else {
         return Err(std::io::Error::other("no account signing key is trusted"));
     };
     let value = json!({
         "account": account,
-        "device": device,
+        "device": kept.device,
         "aspk": aspk,
         "earlier": earlier,
-        "hashes": log.hashes(),
-        "removed": log.removed().collect::<Vec<_>>(),
+        "hashes": kept.log.hashes(),
+        "removed": kept.log.removed().collect::<Vec<_>>(),
+        "unverified": kept.log.unverified().collect::<Vec<_>>(),
+        "wanted": kept.wanted,
     });
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;

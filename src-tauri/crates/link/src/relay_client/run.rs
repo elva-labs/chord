@@ -369,18 +369,21 @@ impl<H: Hosts> Running<H> {
             .first()
             .cloned()
             .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
-        let (log, aspks) = held
+        let (log, aspks, waited) = held
             .and_then(|held| {
                 let aspks = carried((&held.device, &held.aspks), &me.device, newer.as_deref())?;
-                Some((held.log, aspks))
+                Some((held.log, aspks, held.wanted))
             })
-            .unwrap_or_else(|| (RemovalLog::default(), vec![aspk.clone()]));
+            .unwrap_or_else(|| (RemovalLog::default(), vec![aspk.clone()], HashMap::new()));
         if aspks.first() != Some(&aspk) {
             return Err(Unready::Failed(
                 "the account's keys changed while they were read".into(),
             ));
         }
         me.aspks = aspks;
+        for (from, head) in waited {
+            self.wanted.entry(from).or_insert(head);
+        }
         let (peers, withheld) = read_peers(&*self.account, &me, log, &mut self.wanted)?;
         self.keep_removals(&me, peers.removals());
         self.peers = peers;
@@ -749,6 +752,9 @@ impl<H: Hosts> Running<H> {
             if self.peers_read.elapsed() < REREAD_SOONEST {
                 self.wanted.insert(from, head);
                 self.reread_due = true;
+                if let Some(me) = &self.me {
+                    self.keep_removals(me, self.peers.removals());
+                }
             } else {
                 self.reread(Some((from, head)));
             }
@@ -1033,9 +1039,8 @@ impl<H: Hosts> Running<H> {
         let Some(me) = self.me.take() else { return };
         let log = self.peers.removals().clone();
         let read = read_peers(&*self.account, &me, log, &mut self.wanted);
-        if let Ok((peers, _)) = &read {
-            self.keep_removals(&me, peers.removals());
-        }
+        let held = read.as_ref().map_or(&self.peers, |(peers, _)| peers);
+        self.keep_removals(&me, held.removals());
         self.me = Some(me);
         match read {
             Ok((peers, withheld)) => {
@@ -1136,13 +1141,20 @@ impl<H: Hosts> Running<H> {
                 log: self.peers.removals().clone(),
                 device: was.device,
                 aspks: was.aspks.clone(),
+                wanted: self.wanted.clone(),
             }),
             _ => load_removals(&self.removals, &me.account),
         }
     }
 
     fn keep_removals(&self, me: &Identity, log: &RemovalLog) {
-        if let Err(error) = save_removals(&self.removals, &me.account, &me.device, &me.aspks, log) {
+        let kept = KeptRemovals {
+            log: log.clone(),
+            device: me.device,
+            aspks: me.aspks.clone(),
+            wanted: self.wanted.clone(),
+        };
+        if let Err(error) = save_removals(&self.removals, &me.account, &kept) {
             eprintln!("keeping the relay's removals: {error}");
         }
     }

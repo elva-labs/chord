@@ -4,7 +4,9 @@
 //!
 //! [`plan`] reads the device list and works out which machines keep the
 //! key: every one whose certificate verifies against the ASPK this machine
-//! trusts and that this machine has not removed. It names each machine by
+//! trusts and that neither this machine nor a signed removal it holds
+//! removed. No new key is made while the server withholds a removal (see
+//! [`held_removals`]). It names each machine by
 //! its label and the time in its certificate, which the server cannot
 //! change, for the user to confirm. [`make`] takes out the machines the
 //! user took out, generates the key, the epoch key one higher and the
@@ -55,7 +57,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use super::Error;
+use super::{held_removals, not_held, Error};
 use crate::account_api::{self as api, Api};
 use crate::account_crypto::envelope::{open_label, seal_label};
 use crate::account_crypto::keyring::{self, EpochKeys};
@@ -104,17 +106,9 @@ impl std::fmt::Debug for PlanMachine {
     }
 }
 
-/// The machine is not registered with the keys it holds, so it cannot
-/// make a new key.
-fn not_held() -> Error {
-    Error::Api(api::Error::Invalid(
-        "this machine does not hold the account's keys",
-    ))
-}
-
 /// Steps 1 to 4 of a new key: the device list read, each certificate
-/// verified, the machines this one removed left out. This machine must be
-/// among those kept.
+/// verified, the machines this one removed and those a signed removal names
+/// left out. This machine must be among those kept.
 pub fn plan(client: &Client) -> Result<Plan, Error> {
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
@@ -124,7 +118,8 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
         return Err(not_held());
     }
     let list = api.devices()?;
-    let plan = rotation::plan(&trusted.aspk, &account, &list, record.removed());
+    let removed = held_removals::removed(&api, client.store(), &account, &list)?;
+    let plan = rotation::plan(&trusted.aspk, &account, &list, &removed);
     if !plan.keep().iter().any(|cert| cert.device_id == this) {
         return Err(not_held());
     }
@@ -162,6 +157,9 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
 /// answer, and if not, the answer is [`Error::MadeBefore`], for the plan
 /// to be made again. When the account never took it, it is dropped and
 /// the plan is used.
+///
+/// The removals are read again before the key is made, and a machine of the
+/// plan that one names by now is [`api::Error::DevicesChanged`].
 pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(), Error> {
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
@@ -201,6 +199,14 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
         || record.device() != Some(&this)
     {
         return Err(not_held());
+    }
+    let removed = held_removals::removed(&api, client.store(), &account, &api.devices()?)?;
+    if confirmed
+        .keep()
+        .iter()
+        .any(|cert| removed.contains(&cert.device_id))
+    {
+        return Err(api::Error::DevicesChanged.into());
     }
     let key = record.key().ok_or_else(not_held)?;
     let trusted = record.trusted().ok_or_else(not_held)?.clone();
@@ -421,7 +427,8 @@ fn kept_pending(error: &api::Error) -> bool {
     )
 }
 
-/// Sends the pending rotation again, as kept, and settles it.
+/// Sends the pending rotation again, as kept, and settles it. It stays
+/// pending, unsent, while the server withholds a removal.
 pub(super) fn send_pending(
     api: &Api,
     store: &AccountStore,
@@ -443,6 +450,7 @@ pub(super) fn send_pending(
         })?;
         return Ok(Settled::Dropped);
     };
+    held_removals::removed(api, store, account, &api.devices()?)?;
     send(api, store, account, &request)
 }
 

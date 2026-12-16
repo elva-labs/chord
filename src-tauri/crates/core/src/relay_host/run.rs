@@ -270,6 +270,7 @@ impl Running {
                 log: host.removals().clone(),
                 device: host.identity().device,
                 aspks: host.identity().aspks.clone(),
+                wanted: self.wanted.clone(),
             }),
             None => super::load_removals(&self.runner.removals, &before.account),
         };
@@ -340,12 +341,12 @@ impl Running {
             .first()
             .cloned()
             .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
-        let (log, aspks) = held
+        let (log, aspks, waited) = held
             .and_then(|held| {
                 let aspks = carried((&held.device, &held.aspks), &me.device, newer.as_deref())?;
-                Some((held.log, aspks))
+                Some((held.log, aspks, held.wanted))
             })
-            .unwrap_or_else(|| (RemovalLog::default(), vec![aspk.clone()]));
+            .unwrap_or_else(|| (RemovalLog::default(), vec![aspk.clone()], HashMap::new()));
         if aspks.first() != Some(&aspk) {
             return Err(Unready::Failed(
                 "the account's keys changed while they were read".into(),
@@ -354,6 +355,9 @@ impl Running {
         me.aspks = aspks;
         if let Some(host) = &mut self.host {
             host.set_aspks(me.aspks.clone());
+        }
+        for (from, head) in waited {
+            self.wanted.entry(from).or_insert(head);
         }
         let (peers, withheld) = read_peers(&*account, &me, log, &mut self.wanted)?;
         self.keep_removals(&me.account, &me.device, &me.aspks, peers.removals());
@@ -619,12 +623,12 @@ impl Running {
         let Some(host) = &self.host else { return };
         let me = host.identity();
         let log: RemovalLog = host.removals().clone();
-        let read =
-            followed.and_then(|()| read_peers(&*self.runner.account, me, log, &mut self.wanted));
+        let read = followed
+            .and_then(|()| read_peers(&*self.runner.account, me, log.clone(), &mut self.wanted));
+        let held = read.as_ref().map_or(&log, |(peers, _)| peers.removals());
+        self.keep_removals(&me.account, &me.device, &me.aspks, held);
         match read {
             Ok((peers, withheld)) => {
-                let (account, device, aspks) = (me.account, me.device, me.aspks.clone());
-                self.keep_removals(&account, &device, &aspks, peers.removals());
                 if withheld {
                     eprintln!("the server withholds a removal another device holds: no session is accepted until it gives it");
                     self.runner.status.set(
@@ -701,7 +705,13 @@ impl Running {
         aspks: &[SigningPublicKey],
         log: &RemovalLog,
     ) {
-        if let Err(error) = save_removals(&self.runner.removals, account, device, aspks, log) {
+        let kept = KeptRemovals {
+            log: log.clone(),
+            device: *device,
+            aspks: aspks.to_vec(),
+            wanted: self.wanted.clone(),
+        };
+        if let Err(error) = save_removals(&self.runner.removals, account, &kept) {
             eprintln!("keeping the removals: {error}");
         }
     }

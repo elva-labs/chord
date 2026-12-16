@@ -70,7 +70,8 @@ pub enum LeftOut {
     /// Its certificate does not verify against the ASPK this machine
     /// trusts, or names another device or account.
     Certificate,
-    /// This machine removed it before.
+    /// It was removed before, by this machine or by a signed removal this
+    /// machine holds.
     Removed,
     /// The user took it out of the list.
     ByUser,

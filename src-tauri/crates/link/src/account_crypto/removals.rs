@@ -4,31 +4,38 @@
 //! is bound to the statement before it. A machine acts on the removals it
 //! has verified whatever the device list says, so a server that goes on
 //! listing a removed device cannot let it back in.
+//!
+//! A device that joined after a new account key knows no key the removals
+//! before it verify under. Such a statement is checked only for continuing
+//! the log: the head moves past it and the device it names is refused. A
+//! server can forge one, and with it only deny a device access.
 
 use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256 as Sha256Hash};
 
-use super::device::{unsigned, verify_certificate, DeviceKeys};
+use super::device::{unsigned, DeviceKeys};
 use super::hybrid::verify_hybrid;
 use super::wire::{Fixed, Id, RemovalHead, RemovalStatement, Sha256, SigningPublicKey};
 use super::Error;
 
-/// The statements of an account's log this machine has verified, as the
-/// hash of each statement's signed bytes in order and the devices they
-/// removed. The hashes let another device's head be checked against the
+/// The statements of an account's log this machine has taken, as the hash
+/// of each statement's signed bytes in order and the devices they removed. The hashes let another device's head be checked against the
 /// statement this machine holds at that `seq`, which is how a fork of the
 /// log shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemovalLog {
     hashes: Vec<Sha256>,
     removed: BTreeSet<Id>,
+    /// Those of `removed` that only statements under an account key this
+    /// machine does not know name.
+    unverified: BTreeSet<Id>,
 }
 
 /// How far a page of statements was taken in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taken {
-    /// How many statements were verified and added, from the first.
+    /// How many statements were added, from the first.
     pub added: usize,
     /// Why the statement after them was not, when one was refused. It and
     /// every statement after it are ignored, since the chain breaks there.
@@ -42,10 +49,21 @@ impl RemovalLog {
         RemovalLog {
             hashes,
             removed: removed.into_iter().collect(),
+            unverified: BTreeSet::new(),
         }
     }
 
-    /// The head of what has been verified: its last `seq` and the SHA-256
+    /// The log with the removals of `devices` marked as unverified. A device
+    /// the log does not remove is not marked.
+    pub fn with_unverified(mut self, devices: impl IntoIterator<Item = Id>) -> Self {
+        self.unverified = devices
+            .into_iter()
+            .filter(|device| self.removed.contains(device))
+            .collect();
+        self
+    }
+
+    /// The head of what has been taken: its last `seq` and the SHA-256
     /// of that statement's signed bytes.
     pub fn head(&self) -> RemovalHead {
         match self.hashes.last() {
@@ -57,7 +75,7 @@ impl RemovalLog {
         }
     }
 
-    /// The hash of each verified statement, from `seq` 1.
+    /// The hash of each statement taken, from `seq` 1.
     pub fn hashes(&self) -> &[Sha256] {
         &self.hashes
     }
@@ -72,14 +90,19 @@ impl RemovalLog {
         }
     }
 
-    /// Whether a verified statement removed `device`.
+    /// Whether a statement removed `device`, verified or not.
     pub fn removes(&self, device: &Id) -> bool {
         self.removed.contains(device)
     }
 
-    /// The devices the verified statements removed.
+    /// The devices the statements removed, verified or not.
     pub fn removed(&self) -> impl Iterator<Item = &Id> {
         self.removed.iter()
+    }
+
+    /// The devices only unverified statements removed.
+    pub fn unverified(&self) -> impl Iterator<Item = &Id> {
+        self.unverified.iter()
     }
 
     /// Verifies `statements`, the next ones of the account's log in order,
@@ -87,8 +110,12 @@ impl RemovalLog {
     /// statement verifies when it continues the head, its removing device's
     /// certificate is for that device and verifies against one of `aspks`,
     /// the ASPK this machine trusts and those before it that it verified,
-    /// both signatures verify with that certificate's DSK, and no statement
-    /// before it removed the removing device.
+    /// both signatures verify with that certificate's DSK, and no verified
+    /// statement before it removed the removing device.
+    ///
+    /// A statement whose certificate verifies against none of `aspks` is
+    /// added when it continues the head, and its removal is marked as
+    /// unverified.
     pub fn take(
         &mut self,
         account: &Id,
@@ -96,14 +123,22 @@ impl RemovalLog {
         statements: &[RemovalStatement],
     ) -> Taken {
         for (added, statement) in statements.iter().enumerate() {
-            if let Err(refused) = self.verify(account, aspks, statement) {
-                return Taken {
-                    added,
-                    refused: Some(refused),
-                };
-            }
+            let verified = match self.verify(account, aspks, statement) {
+                Ok(verified) => verified,
+                Err(refused) => {
+                    return Taken {
+                        added,
+                        refused: Some(refused),
+                    }
+                }
+            };
             self.hashes.push(statement_hash(account, statement));
-            self.removed.insert(statement.removed);
+            let new = self.removed.insert(statement.removed);
+            if verified {
+                self.unverified.remove(&statement.removed);
+            } else if new {
+                self.unverified.insert(statement.removed);
+            }
         }
         Taken {
             added: statements.len(),
@@ -111,32 +146,42 @@ impl RemovalLog {
         }
     }
 
+    /// Whether `statement`, which may be added, is verified, or stands under
+    /// an account key that is none of `aspks`.
     fn verify(
         &self,
         account: &Id,
         aspks: &[SigningPublicKey],
         statement: &RemovalStatement,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         if !statement.follows(&self.head()) {
             return Err(Error::Chain("a removal does not continue the log"));
-        }
-        if self.removed.contains(&statement.by) {
-            return Err(Error::Chain("a removal is by a device already removed"));
         }
         let certificate = statement.by_certificate.as_ref().ok_or(Error::Malformed(
             "removal without its remover's certificate",
         ))?;
+        let signed = certificate.signing_bytes();
         if !aspks
             .iter()
-            .any(|aspk| verify_certificate(aspk, account, &statement.by, certificate).is_ok())
+            .any(|aspk| verify_hybrid(aspk, &signed, &certificate.signature).is_ok())
         {
-            return Err(Error::Signature);
+            return Ok(false);
+        }
+        if certificate.account_id != *account {
+            return Err(Error::OtherAccount);
+        }
+        if certificate.device_id != statement.by {
+            return Err(Error::OtherDevice);
+        }
+        if self.removed.contains(&statement.by) && !self.unverified.contains(&statement.by) {
+            return Err(Error::Chain("a removal is by a device already removed"));
         }
         verify_hybrid(
             &certificate.dsk,
             &statement.signing_bytes(account),
             &statement.signature,
-        )
+        )?;
+        Ok(true)
     }
 }
 

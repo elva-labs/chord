@@ -80,6 +80,7 @@
 //! Signing out refuses, unless told to go ahead, while the account key may
 //! exist nowhere but this machine's record.
 
+mod held_removals;
 pub mod new_key;
 pub mod show;
 
@@ -157,6 +158,10 @@ pub enum Error {
     /// account's, and it left out other machines than the ones confirmed.
     /// The plan is to be made again from the list as it now stands.
     MadeBefore,
+    /// The server withholds a removal this machine or another device of the
+    /// account holds, so no new key is made: it could go to the device
+    /// removed.
+    RemovalWithheld,
 }
 
 impl fmt::Display for Error {
@@ -169,6 +174,9 @@ impl fmt::Display for Error {
             Error::MadeBefore => {
                 f.write_str("a new key made before left out other machines than the ones confirmed")
             }
+            Error::RemovalWithheld => f.write_str(
+                "the account's server leaves out a removal one of your machines holds, so no new key is made until it gives it",
+            ),
         }
     }
 }
@@ -191,6 +199,14 @@ impl From<crypto::Error> for Error {
     fn from(error: crypto::Error) -> Self {
         Error::Crypto(error)
     }
+}
+
+/// The machine is not registered with the keys it holds, so it cannot
+/// make a new key.
+fn not_held() -> Error {
+    Error::Api(api::Error::Invalid(
+        "this machine does not hold the account's keys",
+    ))
 }
 
 /// The platform this build runs on.

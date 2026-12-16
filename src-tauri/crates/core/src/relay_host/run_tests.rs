@@ -13,10 +13,12 @@ use super::bridge::{incoming_line, outgoing};
 use super::test_support::{account, ask, id, listed, machine, opening, removal, Machine, UNIX};
 use super::{Handle, HostAccount, Identity, Runner, Status, Token, Unready};
 use crate::account_crypto::device::DeviceKeys;
-use crate::account_crypto::relay::ProtocolRange;
+use crate::account_crypto::relay::{sign_here, Here, ProtocolRange};
+use crate::account_crypto::removals::statement_hash;
 use crate::account_crypto::wire::{
-    CloseReason, DeviceList, FrameHeader, FrameKind, Id, RelayConfig, RelayState, RemovalPage,
-    RemovalStatement, RotationStatement, SigningPublicKey, Topic, MAX_FRAME_BYTES, TOPIC_PREFIX,
+    here_flags, CloseReason, DeviceList, FrameHeader, FrameKind, Id, RelayConfig, RelayState,
+    RemovalHead, RemovalPage, RemovalStatement, RotationStatement, SigningPublicKey, Topic,
+    MAX_FRAME_BYTES, NO_SESSION, TOPIC_PREFIX,
 };
 use crate::daemon::Served;
 use crate::hub::{Hub, Limits};
@@ -150,15 +152,28 @@ fn hosting_beside(
     update: Option<super::UpdateHere>,
     disk: Option<crate::daemon::DiskVersion>,
 ) -> (Hosting, Handle) {
+    hosting_reading(restart, update, disk, |client, remover| {
+        if removed {
+            vec![removal(remover, &client.id)]
+        } else {
+            Vec::new()
+        }
+    })
+}
+
+/// [`hosting_beside`], reading the log of removals `log` makes of the
+/// client and another device of the account.
+fn hosting_reading(
+    restart: Option<Arc<dyn Fn() + Send + Sync>>,
+    update: Option<super::UpdateHere>,
+    disk: Option<crate::daemon::DiskVersion>,
+    log: impl FnOnce(&Machine, &Machine) -> Vec<RemovalStatement>,
+) -> (Hosting, Handle) {
     let ask = ask(1);
     let host = machine(0x40, &ask);
     let client = machine(0xc1, &ask);
     let remover = machine(0x02, &ask);
-    let removals = if removed {
-        vec![removal(&remover, &client.id)]
-    } else {
-        Vec::new()
-    };
+    let removals = log(&client, &remover);
 
     let broker = Broker::start(false);
     broker.allow(account(), host.id, HOST_TOKEN);
@@ -251,6 +266,30 @@ impl Hosting {
                 return (topic, header, body.to_vec());
             }
         }
+    }
+
+    /// Says the client's `here` with `removals` as the head it holds.
+    fn say_here(&self, removals: RemovalHead) {
+        let connection = 1_800_000_000_000;
+        let here = Here {
+            flags: here_flags::ANSWER,
+            frames_oldest: 1,
+            frames_newest: 1,
+            protocol: RANGE,
+            chord_version: "1.0.0".into(),
+            time: unix_now(),
+            removals,
+        };
+        let client = &self.client;
+        let body = sign_here(&client.keys, &account(), &client.id, connection, &here);
+        let frame = FrameHeader {
+            kind: FrameKind::Here,
+            session: NO_SESSION,
+            counter: connection,
+        }
+        .frame(&body)
+        .unwrap();
+        self.connection.publish(None, frame).unwrap();
     }
 
     /// The next frame of `session` from the host to the client.
@@ -686,6 +725,42 @@ fn a_frame_heard_on_a_replaced_connection_while_none_is_up_is_taken() {
     hosting.connection.disconnect();
 }
 
+/// A removal of a device long gone, by one certified under an account key
+/// the account had before the one trusted.
+fn under_an_earlier_key() -> RemovalStatement {
+    removal(&machine(0x0e, &ask(9)), &id(0x77))
+}
+
+#[test]
+fn a_host_that_joined_after_a_new_key_opens_to_a_device_holding_the_removals_before_it() {
+    let (hosting, handle) = hosting_reading(None, None, None, |_, _| vec![under_an_earlier_key()]);
+    let before = under_an_earlier_key();
+    // Signatures are drawn afresh, and no part of what the head hashes.
+    hosting.say_here(before.head(statement_hash(&account(), &before)));
+    let mut session = hosting.opened(id(0x5e));
+    assert_eq!(hosting.hello(&mut session)["result"]["machine"], MACHINE);
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_head_the_server_withholds_is_kept_for_a_restart_and_for_a_new_key() {
+    let (hosting, handle) = hosting(false);
+    let theirs = under_an_earlier_key();
+    let head = theirs.head(statement_hash(&account(), &theirs));
+    hosting.say_here(head);
+    let (_, header, body) = hosting.open(id(0x5e));
+    assert_eq!(header.kind, FrameKind::Close);
+    assert_eq!(CloseReason::from(body[0]), CloseReason::NotAllowed);
+
+    let kept = super::load_removals(&super::removals_path(&hosting._scratch), &account());
+    assert_eq!(kept.unwrap().wanted.get(&hosting.client.id), Some(&head));
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
 /// A fake account that reads no relay, for reading peers alone.
 fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>) -> FakeAccount {
     FakeAccount {
@@ -700,7 +775,7 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
 
 #[test]
 fn a_head_another_device_holds_stays_wanted_until_the_log_reaches_it() {
-    use crate::account_crypto::removals::{statement_hash, RemovalLog};
+    use crate::account_crypto::removals::RemovalLog;
     use std::collections::HashMap;
 
     let ask = ask(1);
@@ -748,6 +823,37 @@ fn a_head_another_device_holds_stays_wanted_until_the_log_reaches_it() {
 }
 
 #[test]
+fn a_device_joining_after_a_new_key_reads_past_the_removals_before_it() {
+    use crate::account_crypto::removals::RemovalLog;
+    use std::collections::HashMap;
+
+    let (one, two) = (ask(1), ask(2));
+    let (host, client, removed) = (
+        machine(0x40, &two),
+        machine(0xc1, &two),
+        machine(0xd1, &two),
+    );
+    let theirs = removal(&machine(0x02, &one), &removed.id);
+    let head = theirs.head(statement_hash(&account(), &theirs));
+    let fake = reading(
+        &host,
+        listed(&[&host, &client, &removed]),
+        vec![theirs.clone()],
+    );
+    // It trusts the new key alone, and knows none before it.
+    *fake.aspks.lock().unwrap() = vec![two.public()];
+    let me = fake.identity().unwrap();
+
+    let mut wanted = HashMap::from([(client.id, head)]);
+    let (peers, withheld) =
+        super::read_peers(&fake, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(!withheld);
+    assert_eq!(peers.removals().head(), head);
+    assert!(peers.allowed(&client.id).is_ok());
+    assert_eq!(peers.allowed(&removed.id), Err(CloseReason::Removed));
+}
+
+#[test]
 fn kept_removals_carry_across_rotations_and_not_to_another_device() {
     use crate::account_crypto::removals::RemovalLog;
 
@@ -759,25 +865,36 @@ fn kept_removals_carry_across_rotations_and_not_to_another_device() {
     );
     let scratch = Scratch::new("relay-host-kept-removals");
     let path = super::removals_path(scratch.path());
-    let log = RemovalLog::from_parts(vec![chord_account_wire::Fixed::from([7u8; 32])], [id(0x77)]);
+    let hash = chord_account_wire::Fixed::from([7u8; 32]);
+    let log = RemovalLog::from_parts(vec![hash], [id(0x77), id(0x78)]);
     let device = id(0x40);
-    super::save_removals(
-        &path,
-        &account(),
-        &device,
-        &[two.clone(), one.clone()],
-        &log,
-    )
-    .unwrap();
+    let kept = super::KeptRemovals {
+        log: log.clone().with_unverified([id(0x78)]),
+        device,
+        aspks: vec![two.clone(), one.clone()],
+        wanted: [(id(0x41), RemovalHead { seq: 2, hash })].into(),
+    };
+    super::save_removals(&path, &account(), &kept).unwrap();
+    assert_eq!(super::load_removals(&path, &account()), Some(kept.clone()));
+    assert_eq!(super::load_removals(&path, &id(0x99)), None);
+
+    // The form without the unverified removals and the heads waited for:
+    // an older build reads every device removed from it, and one it wrote
+    // reads here.
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["removed"], json!([id(0x77), id(0x78)]));
+    let fields = value.as_object_mut().unwrap();
+    fields.remove("unverified").unwrap();
+    fields.remove("wanted").unwrap();
+    std::fs::write(&path, value.to_string()).unwrap();
     assert_eq!(
         super::load_removals(&path, &account()),
         Some(super::KeptRemovals {
             log,
-            device,
-            aspks: vec![two.clone(), one.clone()],
+            wanted: Default::default(),
+            ..kept
         })
     );
-    assert_eq!(super::load_removals(&path, &id(0x99)), None);
 
     let held = [two.clone(), one.clone()];
     // Still trusting the ASPK they were verified under.
