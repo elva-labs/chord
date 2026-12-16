@@ -37,16 +37,24 @@ pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> Str
     if remote.host.is_empty()
         || remote.host.starts_with('-')
         || remote.host.starts_with('[')
-        || crate::project::canonical_forge_host(&remote.host, remote.port, true).is_some()
+        || crate::project::canonical_forge_host(
+            &remote.host,
+            remote.port.filter(|port| *port != 22),
+            true,
+        )
+        .is_some()
     {
         return url.to_string();
     }
     let Some(endpoint) = resolve(&remote.host) else {
         return url.to_string();
     };
+    // Git hands a port written in the URL to ssh as `-p`, which wins over
+    // the configuration.
+    let port = remote.port.unwrap_or(endpoint.port);
     if endpoint.hostname.is_empty()
         || (endpoint.hostname.eq_ignore_ascii_case(&remote.host)
-            && endpoint.port == remote.port.unwrap_or(22))
+            && port == remote.port.unwrap_or(22))
     {
         return url.to_string();
     }
@@ -62,11 +70,11 @@ pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> Str
         endpoint.hostname.clone()
     };
     match remote.path {
-        Path::Scp(path) if endpoint.port == 22 => format!("{user}{host}:{path}"),
+        Path::Scp(path) if port == 22 => format!("{user}{host}:{path}"),
         Path::Scp(path) => {
             let forge = crate::project::canonical_forge_host(
                 &endpoint.hostname.to_ascii_lowercase(),
-                Some(endpoint.port),
+                Some(port),
                 true,
             )
             .is_some();
@@ -77,9 +85,9 @@ pub fn unalias(url: &str, resolve: impl FnOnce(&str) -> Option<Endpoint>) -> Str
             } else {
                 format!("/~/{path}")
             };
-            format!("ssh://{user}{host}:{}{path}", endpoint.port)
+            format!("ssh://{user}{host}:{port}{path}")
         }
-        Path::Url(path) => format!("ssh://{user}{host}:{}{path}", endpoint.port),
+        Path::Url(path) => format!("ssh://{user}{host}:{port}{path}"),
     }
 }
 
@@ -190,7 +198,7 @@ impl<'a> SshRemote<'a> {
             Some(Self {
                 user,
                 host: host.to_ascii_lowercase(),
-                port: port.filter(|port| *port != 22),
+                port,
                 path: Path::Url(path),
             })
         } else {
@@ -283,6 +291,32 @@ mod tests {
             "deploy@git.example.com:team/repo.git"
         );
         assert_eq!(unalias("box:repo", |_| to("::1", 22, "")), "[::1]:repo");
+    }
+
+    #[test]
+    fn a_port_written_in_the_url_wins_over_the_configuration() {
+        let resolve = |_: &str| to("git.example.com", 2200, "git");
+        let normalised = |url| crate::project::normalise_remote_url(&unalias(url, resolve));
+        assert_eq!(
+            normalised("ssh://git@box:2222/team/repo.git").as_deref(),
+            Some("git@git.example.com:2222/team/repo.git")
+        );
+        assert_ne!(
+            normalised("ssh://git@box:2222/team/repo.git"),
+            normalised("ssh://git@box:2223/team/repo.git")
+        );
+        assert_eq!(
+            normalised("ssh://git@box:22/team/repo.git").as_deref(),
+            Some("git@git.example.com/team/repo.git")
+        );
+        assert_eq!(
+            normalised("ssh://git@box/team/repo.git").as_deref(),
+            Some("git@git.example.com:2200/team/repo.git")
+        );
+        assert_eq!(
+            unalias("ssh://git@box:22/team/repo.git", |_| to("box", 2200, "git")),
+            "ssh://git@box:22/team/repo.git"
+        );
     }
 
     #[test]
