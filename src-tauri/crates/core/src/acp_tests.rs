@@ -551,9 +551,11 @@ fn a_mode_the_agent_raises_itself_to_is_not_kept_and_one_it_lowers_to_is() {
 }
 
 fn run_held(label: &str) -> crate::scratch::Scratch {
-    let (home, _folder) =
-        crate::run::tests::started(label, crate::team::QUICK_FIX, &[("rev", "Reviewer", true)]);
-    home
+    run_held_in(label).0
+}
+
+fn run_held_in(label: &str) -> (crate::scratch::Scratch, crate::scratch::Scratch) {
+    crate::run::tests::started(label, crate::team::QUICK_FIX, &[("rev", "Reviewer", true)])
 }
 
 fn said(driver: &mut AcpDriver) -> Reading {
@@ -607,6 +609,59 @@ fn a_lead_whose_run_holds_its_stop_goes_on_once_in_the_same_turn() {
 }
 
 #[test]
+fn a_held_lead_goes_on_only_where_something_the_gate_is_for_was_done() {
+    use crate::run::tests::{commit, write};
+    let (home, folder) = run_held_in("acp-stop-work");
+    write(&folder, "src/main.rs", "// before\n");
+    let answer = |id: u32, outcome: &str| format!(r#"{{"jsonrpc":"2.0",{outcome},"id":{id}}}"#);
+    let done = r#""result":{"stopReason":"end_turn"}"#;
+    let cancelled = r#""result":{"stopReason":"cancelled"}"#;
+    let failed = r#""error":{"code":-32603,"message":"usage limit"}"#;
+    // Whether a turn during which `doing` happens is held at its end, each
+    // in a session started again. The prompt it goes on with is answered
+    // `then`.
+    let held_then = |first: &str, then: &str, doing: &dyn Fn(&mut AcpDriver)| {
+        let mut driver = driver();
+        open(&mut driver);
+        driver.run = Some((home.to_path_buf(), "lead".into()));
+        driver.message("m1", "hello", &[]).unwrap();
+        said(&mut driver);
+        doing(&mut driver);
+        if driver.read(&answer(3, first)).writes.is_empty() {
+            return false;
+        }
+        let out = driver.read(&answer(4, then));
+        assert!(out.writes.is_empty(), "sent back once");
+        true
+    };
+    let held = |doing: &dyn Fn(&mut AcpDriver)| held_then(done, done, doing);
+    assert!(!held(&|_| ()), "a turn that only answered a question ends");
+    assert!(held(&|_| write(&folder, "src/main.rs", "// edited\n")));
+    assert!(!held(&|_| ()), "a question after a stop");
+    assert!(held(&|_| commit(&folder)), "a turn that only committed");
+    assert!(!held(&|_| ()));
+    assert!(held(&|driver| {
+        let out = driver.read(
+            r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c1","name":"run_command","args":{"CommandLine":"git push origin main"},"kind":"execute","title":"git push origin main"},"options":[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]},"id":"1"}"#,
+        );
+        assert_eq!(out.writes.len(), 1, "it is refused");
+    }));
+    assert!(!held(&|_| ()));
+
+    for cut in [cancelled, failed] {
+        let ended = held_then(cut, done, &|_| write(&folder, "src/main.rs", cut));
+        assert!(!ended, "it ends");
+        assert!(held_then(done, cut, &|_| ()), "{cut}");
+        assert!(held(&|_| ()), "the prompt it went on with: {cut}");
+        assert!(!held(&|_| ()));
+    }
+
+    write(&folder, "src/main.rs", "// between turns\n");
+    assert!(held(&|_| ()));
+    assert!(!held(&|_| ()), "held once");
+}
+
+#[test]
 fn a_push_the_run_holds_is_refused_and_the_user_told_why() {
     let home = run_held("acp-push");
     let mut driver = in_turn();
@@ -634,7 +689,7 @@ fn a_push_the_run_holds_is_refused_and_the_user_told_why() {
 
 #[test]
 fn a_mode_that_runs_commands_unasked_while_the_run_holds_a_push_is_warned_of_once() {
-    let home = run_held("acp-unheld");
+    let (home, folder) = run_held_in("acp-unheld");
     let mut driver = driver();
     open(&mut driver);
     driver.config.options(&json!([
@@ -650,6 +705,7 @@ fn a_mode_that_runs_commands_unasked_while_the_run_holds_a_push_is_warned_of_onc
             .count()
     };
     driver.message("m1", "hello", &[]).unwrap();
+    crate::run::tests::write(&folder, "src/main.rs", "// edited\n");
     assert_eq!(warned(&mut driver), 1);
     driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
     // The run went on to hold its stop in the turn; the next is not warned.

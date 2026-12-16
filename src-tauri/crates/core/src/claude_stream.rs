@@ -678,6 +678,9 @@ struct Stream {
     /// The core's home and the session's token, by which the team's run it
     /// leads or is in is read.
     run: Option<(PathBuf, String)>,
+    /// How the run it leads stood as the team hold let the running turn
+    /// stop, kept as what the next counts from once this one completes.
+    stood: Option<crate::run::Stood>,
     /// The core's home, where the running plugins' tools are published.
     home: Option<PathBuf>,
     /// The usage limit the agent said refused the running turn's last
@@ -1385,6 +1388,7 @@ impl Stream {
             wrap_up_told: false,
             attached: false,
             run: None,
+            stood: None,
             home: None,
             refused: None,
             stop_said: StopSaid::default(),
@@ -1756,12 +1760,17 @@ impl Stream {
 
     /// The agent began a turn of the main conversation, if one is not
     /// running yet: the messages it took since the last one are what it
-    /// answers.
+    /// answers. The run it leads is read here as its first turn begins:
+    /// Claude Code asks this side's hook before every tool, so none runs
+    /// until this is done.
     fn begin(&mut self, out: &mut Reading) {
         if self.turn {
             return;
         }
         self.turn = true;
+        if let Some((home, token)) = &self.run {
+            crate::run::turn_began(home, token);
+        }
         self.interrupting = false;
         out.events.push(Event::TurnStarted {
             messages: std::mem::take(&mut self.starting),
@@ -2576,6 +2585,11 @@ impl Stream {
         self.told = false;
         self.wrap_up_told = false;
         self.turn = false;
+        // An interrupted or failed turn leaves what the next counts from.
+        let stood = self.stood.take().filter(|_| outcome == Outcome::Done);
+        if let (Some(stood), Some((home, token))) = (stood, &self.run) {
+            crate::run::let_stop(home, token, &stood);
+        }
         self.forget_turn();
         if let Some(models) = line["modelUsage"].as_object() {
             let window = |entry: &Value| entry["contextWindow"].as_u64();
@@ -2734,7 +2748,7 @@ impl Stream {
     /// a send or a stop there to a member of that run; and any other is put
     /// to the user whatever the mode or the allow rules say. Off, every
     /// other tool is left to the mode.
-    fn hooked(&self, id: &str, input: &Value) -> Value {
+    fn hooked(&mut self, id: &str, input: &Value) -> Value {
         let tool = input["tool_name"].as_str().unwrap_or_default();
         let handing_over = (tool == "Bash")
             .then(|| input["tool_input"]["command"].as_str())
@@ -2753,6 +2767,9 @@ impl Stream {
             })
         };
         let decision = if let Some(held) = handing_over {
+            if let Some((home, token)) = &self.run {
+                crate::run::refused(home, token);
+            }
             decided("deny", &held)
         } else if self.attached && (crate::show::read_only_tool(tool) || self.plugin_reads(tool)) {
             decided("allow", READ_ONLY_ALLOW)
@@ -2802,17 +2819,23 @@ impl Stream {
 
     /// The answer to the team hold for a turn about to end: a lead whose
     /// run's gates hold the hand-over, where something it does can move
-    /// them on, is sent back to work with why. A turn the hook already sent
+    /// them on and something they are for was done since it was last let
+    /// stop, is sent back to work with why. A turn the hook already sent
     /// back ends, so a lead that stops twice in a row, to ask the user or
     /// because it is stuck, is not kept going.
     fn stopping(&mut self, id: &str, input: &Value) -> Value {
-        let held = match &self.run {
+        let stopping = match &self.run {
             Some((home, token)) if input["stop_hook_active"] != true => {
-                crate::run::stop_hold(&self.registry, home, token)
+                crate::run::stopping(&self.registry, home, token)
             }
-            _ => None,
+            Some((home, token)) => crate::run::Stopping {
+                hold: None,
+                stood: crate::run::stood(home, token),
+            },
+            None => crate::run::Stopping::default(),
         };
-        let decision = match held {
+        self.stood = stopping.stood.filter(|_| stopping.hold.is_none());
+        let decision = match stopping.hold {
             Some(hold) => {
                 let reason = hold.told.clone();
                 self.stop_said.held = Some(hold);
@@ -2831,8 +2854,9 @@ impl Stream {
     /// told to bring its notes up to date and end its turn, once until the
     /// context is seen below the figure again or the turn ends. A
     /// subagent's tool use is told nothing, as the subagent is not the one
-    /// to stop, and neither is a lead while its team holds its stop, as it
-    /// would be sent back to work.
+    /// to stop, and neither is a lead while a gate it can move holds the
+    /// hand-over, whatever the turn did so far: it has the gate's verdict to
+    /// ask for before it stops.
     fn wrapping_up(&mut self, id: &str, input: &Value) -> Value {
         let in_subagent = input["agent_id"]
             .as_str()
@@ -2849,7 +2873,7 @@ impl Stream {
             self.wrap_up_told = false;
         }
         let held = || match &self.run {
-            Some((home, token)) => crate::run::stop_hold(&self.registry, home, token).is_some(),
+            Some((home, token)) => crate::run::stop_held(&self.registry, home, token).is_some(),
             None => false,
         };
         let tell = reached && !in_subagent && !self.wrap_up_told && !held();
@@ -5456,6 +5480,74 @@ mod tests {
         assert!(initialize["request"]["hooks"].get("Stop").is_none());
     }
 
+    #[test]
+    fn a_held_lead_is_sent_back_only_where_something_the_gate_is_for_was_done() {
+        use crate::run::tests::{commit, write};
+        let (mut stream, home, folder) = in_a_run("stream-stop-work", "lead");
+        write(&folder, "src/main.rs", "fn main() { before() }\n");
+        let stop = |stream: &mut Stream, active: bool| {
+            let input = json!({ "hook_event_name": "Stop", "stop_hook_active": active });
+            called_back(stream, TEAM_HOLD_HOOK, input)
+        };
+        // A turn's end: sent back once, then let stop, or let stop at once.
+        let ends = |stream: &mut Stream| {
+            let held = stop(stream, false)["decision"] == "block";
+            if held {
+                assert_eq!(stop(stream, true), json!({}), "sent back once");
+            }
+            events(stream, &[result()]);
+            held
+        };
+
+        events(&mut stream, &[init()]);
+        assert!(
+            !ends(&mut stream),
+            "a turn that only answered a question ends"
+        );
+        events(&mut stream, &[init()]);
+        write(&folder, "src/main.rs", "fn main() { edited() }\n");
+        assert!(ends(&mut stream));
+        events(&mut stream, &[init()]);
+        assert!(!ends(&mut stream), "a question after a stop");
+
+        events(&mut stream, &[init()]);
+        commit(&folder);
+        assert!(ends(&mut stream), "a turn that only committed is sent back");
+
+        events(&mut stream, &[init()]);
+        let refused = called_back(&mut stream, READS_ONLY_HOOK, bash("git push origin main"));
+        assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(ends(&mut stream));
+        events(&mut stream, &[init()]);
+        assert!(
+            !ends(&mut stream),
+            "a push refused before the last stop counts no more"
+        );
+
+        // Turns cut short, one even after its stop was let through, leave
+        // their change to the next.
+        let interrupted = json!({"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"terminal_reason":"aborted_streaming"});
+        let limited = json!({"type":"result","subtype":"success","is_error":true,"api_error":USAGE_LIMIT,"result":"limit"});
+        for (at, cut) in [interrupted, limited].into_iter().enumerate() {
+            events(&mut stream, &[init()]);
+            write(&folder, "src/main.rs", &format!("// cut short {at}\n"));
+            assert_eq!(stop(&mut stream, true), json!({}));
+            events(&mut stream, &[cut, init()]);
+            assert!(ends(&mut stream), "continued with no change");
+            events(&mut stream, &[init()]);
+            assert!(!ends(&mut stream));
+        }
+
+        // A change between turns, and a session started again since.
+        write(&folder, "src/main.rs", "fn main() { between() }\n");
+        let mut stream = self::stream();
+        stream.run = Some((home.to_path_buf(), "lead".into()));
+        events(&mut stream, &[init()]);
+        assert!(ends(&mut stream));
+        events(&mut stream, &[init()]);
+        assert!(!ends(&mut stream), "held once");
+    }
+
     fn tool_used(call: &str, agent: Option<&str>) -> Value {
         let mut input =
             json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": call });
@@ -5526,6 +5618,26 @@ mod tests {
             "its stop would be refused"
         );
         assert!(!stream.wrap_up_told, "told once the hold lets it stop");
+    }
+
+    #[test]
+    fn a_lead_woken_with_a_gate_open_is_not_told_to_wrap_up_at_its_first_tool() {
+        let (mut stream, home, folder) = in_a_run("stream-wrap-up-woken", "lead");
+        crate::run::tests::write(&folder, "src/main.rs", "fn main() { before() }\n");
+        stream.wrap_up_at = Some(300_000);
+        events(&mut stream, &[init()]);
+        stream.context.0 = Some(305_000);
+        assert_eq!(
+            called_back(&mut stream, WRAP_UP_HOOK, tool_used("c1", None)),
+            json!({}),
+            "it has the verdict to ask for, though the turn changed nothing"
+        );
+        crate::run::tests::waived(&home, 1, "Checked it myself.").unwrap();
+        assert!(
+            called_back(&mut stream, WRAP_UP_HOOK, tool_used("c2", None))["hookSpecificOutput"]
+                .is_object(),
+            "no gate holds it any more"
+        );
     }
 
     #[test]

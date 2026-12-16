@@ -37,6 +37,11 @@ const RELEASED: &[(&Store, &str, &str)] = &[
         include_str!("fixtures/runs-v1.0.0-beta.22.sql"),
     ),
     (
+        &RUNS,
+        "v1.0.0-beta.26",
+        include_str!("fixtures/runs-v1.0.0-beta.26.sql"),
+    ),
+    (
         &NOTES,
         "v1.0.0-beta.6",
         include_str!("fixtures/notes-v1.0.0-beta.6.sql"),
@@ -75,6 +80,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "followed branch",
         "538aa766615a8fc8",
         "d913c86041374e40",
+    ),
+    (
+        "runs",
+        3,
+        "turn starts",
+        "43001b1ce01ee692",
+        "ff05901f6f95c75e",
     ),
     (
         "notes",
@@ -322,7 +334,7 @@ fn a_store_with_any_one_of_its_tables_or_later_columns_missing_becomes_the_curre
         .unwrap()
         .tables
         .keys()
-        .map(|table| format!("DROP TABLE {table};"))
+        .map(|table| format!("DROP TABLE IF EXISTS {table};"))
         .collect();
     for (table, columns) in [
         ("verdicts", &["base", "follow_ups", "tree", "tree_base"][..]),
