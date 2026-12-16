@@ -1059,6 +1059,43 @@ fn an_unfinished_pairing_left_from_before_a_reset_gives_way_to_a_new_one() {
 }
 
 #[test]
+fn a_removed_phone_pairs_again() {
+    use crate::account_api::fake::clock::FakeClock;
+
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let first = paired(phone.poll(&mut joining).unwrap());
+    desk.poll(&mut pairing).unwrap();
+    assert_eq!(
+        pairing.not_me(&desk.world.client).unwrap().removed,
+        Some(first.device)
+    );
+
+    // Its next ticket request finds it removed, and it drops its keys.
+    let clock = FakeClock::at(desk.server.state().now);
+    let client = crate::account_signin::Client::phone(
+        BASE,
+        desk.world.fake.clone(),
+        phone.store.clone(),
+        clock,
+    )
+    .unwrap();
+    assert!(client.access_token().is_err());
+    let left = phone.restarted().load().unwrap().unwrap();
+    assert!(left.device_keys().is_none() && left.key().is_none());
+
+    let mut again = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut again);
+    again.add(&desk.world.client).unwrap();
+    let second = paired(phone.poll(&mut joining).unwrap());
+    assert_ne!(second.device, first.device);
+    assert_phone_is_a_device(&desk, &phone, &second);
+}
+
+#[test]
 fn a_phone_in_an_account_does_not_pair_again() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);

@@ -138,8 +138,9 @@ impl fmt::Display for LookUpError {
 impl std::error::Error for LookUpError {}
 
 /// Reads the offer of the code entered, once, before anything is sent,
-/// and makes the join from it. A phone that `store` shows in an account
-/// already is told so before the code is looked up. A scanned code's
+/// and makes the join from it. A phone that `store` shows as a device of
+/// an account, holding its device keys, is told so before the code is
+/// looked up; a removed phone, which dropped them, pairs again. A scanned code's
 /// commitment must be the offer's. `me` is what the phone says of itself.
 pub fn look_up(
     api: &Api,
@@ -152,7 +153,7 @@ pub fn look_up(
         entered: Some(entered),
     };
     match store.load() {
-        Ok(Some(held)) if held.device().is_some() && held.phone_finish().is_none() => {
+        Ok(Some(held)) if held.device_keys().is_some() && held.phone_finish().is_none() => {
             return Err(unread(Error::AlreadyPaired, entered))
         }
         Ok(_) => {}
@@ -297,7 +298,7 @@ fn keep(
     answered: &Answered,
 ) -> Result<(), Error> {
     if let Some(held) = store.load()? {
-        if held.device().is_some() && held.phone_finish().is_none() {
+        if held.device_keys().is_some() && held.phone_finish().is_none() {
             return Err(Error::AlreadyPaired);
         }
         // What an earlier pairing that never finished left, which may be
