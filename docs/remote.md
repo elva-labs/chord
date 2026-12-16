@@ -216,8 +216,9 @@ by, a session's title, the end of watching, is asked of every open connection.
 
 A device of the account may open a machine when the device list shows it with
 a certificate under the account signing key the machine trusts and no removal
-the machine holds names it. The machine reads the account's signed removals
-itself, verifying each statement's chain and signatures, keeps what it
+the machine holds names it. A device that removes another, or signs itself
+out, signs a removal. The machine reads the account's signed removals itself,
+verifying each statement's chain and signatures, keeps what it
 read in `~/.chord/remote/removals.json`, and refuses a removed device
 whatever the device list says, closing its sessions at once. When another
 device says it holds a removal the server does not give this machine, or a

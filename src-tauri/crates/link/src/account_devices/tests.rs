@@ -41,19 +41,26 @@ fn listing_opens_labels_and_preserves_metadata_with_one_bad_label() {
     assert!(result.devices[1].label.is_err());
     assert!(!format!("{result:?}").contains("personal-machine-name"));
 }
+/// The answer to a read of the devices that tells only the log's head: a
+/// log with nothing in it.
+fn empty_log() -> Vec<u8> {
+    serde_json::to_vec(&DeviceList::default()).unwrap()
+}
 #[test]
 fn removal_remembers_intent_and_refuses_both_local_ids() {
     let w = World::new();
     assert_eq!(remove(&w.client, &id(2)), Err(Error::ThisMachine));
     assert!(w.fake.sent().is_empty());
-    w.fake.empty(204);
+    w.fake.bytes(200, &empty_log()).empty(204);
     remove(&w.client, &id(3)).unwrap();
     assert!(w.record().removed().contains(&id(3)));
     assert_eq!(w.fake.last().path(), format!("/v1/devices/{}", id(3)));
     w.fake.fail();
     assert!(remove(&w.client, &id(4)).is_err());
     assert!(w.record().removed().contains(&id(4)));
-    w.fake.answer(404, &json!({"error":"not_found"}));
+    w.fake
+        .bytes(200, &empty_log())
+        .answer(404, &json!({"error":"not_found"}));
     remove(&w.client, &id(4)).unwrap();
     w.store
         .update(&id(1), |r| {
@@ -117,6 +124,8 @@ fn two_runs_register_the_token_id_and_retire_the_previous_id() {
                     added_by: None,
                 };
                 Ok((201, serde_json::to_vec(&device).unwrap()))
+            } else if sent.method == Method::Get {
+                Ok((200, empty_log()))
             } else {
                 Ok((204, Vec::new()))
             }
@@ -412,6 +421,8 @@ fn a_replaced_registration_whose_answer_was_lost_is_removed_too() {
                 added_by: None,
             };
             Ok((201, serde_json::to_vec(&device).unwrap()))
+        } else if sent.method == Method::Get {
+            Ok((200, empty_log()))
         } else {
             Ok((204, Vec::new()))
         }
@@ -476,7 +487,7 @@ fn replaced_registrations_left_by_a_registered_machine_are_deleted() {
             Ok(())
         })
         .unwrap();
-    w.fake.empty(204);
+    w.fake.bytes(200, &empty_log()).empty(204);
     register_again(
         &w.client,
         &crate::account_keys::Keys::Held,
@@ -587,6 +598,9 @@ fn a_machine_removed_while_it_registers_is_signed_out_and_both_ids_go_later() {
         assert!(r.removed().contains(&id(2)) && r.removed().contains(&id(3)));
         let state = server.state();
         assert_eq!(state.devices.keys().collect::<Vec<_>>(), vec![&id(4)]);
+        // The new device signs the removal of the one it replaces.
+        let last = state.removals.last().unwrap();
+        assert_eq!((last.by, last.removed), (id(4), id(2)));
         assert_eq!(
             state.devices[&id(4)].certificate.dsk,
             r.device_keys().unwrap().dsk_public()

@@ -1155,6 +1155,21 @@ fn this_machine_is_not_removed_from_the_account() {
 }
 
 #[test]
+fn a_machine_removed_here_is_removed_with_a_signed_removal() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    let listed = world.here.remove_machine(&id(3).to_string()).unwrap();
+    assert_eq!(listed.len(), 1);
+    let aspk = world.store.load().unwrap().unwrap();
+    let aspk = aspk.trusted().unwrap().aspk.clone();
+    let mut log = crate::account_crypto::removals::RemovalLog::default();
+    let taken = log.take(&id(1), &[aspk], &world.server.state().removals);
+    assert_eq!((taken.added, taken.refused), (1, None));
+    assert!(log.removes(&id(3)));
+}
+
+#[test]
 fn an_answer_not_given_here_is_not_taken_back() {
     let world = World::new(true);
     world.running();
@@ -1405,6 +1420,10 @@ fn signing_out_everywhere_drops_the_sign_in_and_keeps_the_key() {
     );
 
     assert!(world.server.state().signed_out);
+    let removed: Vec<_> = (world.server.state().removals.iter())
+        .map(|statement| (statement.by, statement.removed))
+        .collect();
+    assert_eq!(removed, [(id(2), id(2))], "a signed removal of each");
     assert!(world.here.inner().runner().is_none(), "nothing syncs");
     let record = world.store.load().unwrap().unwrap();
     assert!(record.tokens().is_none() && record.device_keys().is_none());

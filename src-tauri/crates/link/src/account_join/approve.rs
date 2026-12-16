@@ -24,8 +24,9 @@ use crate::account_api;
 use crate::account_crypto::device::verify_certificate;
 use crate::account_crypto::pairing::{self, PairingCode, PairingIds};
 use crate::account_crypto::rotation::RemovedDevices;
-use crate::account_crypto::wire::{Id, Pairing, PairingState, Platform};
+use crate::account_crypto::wire::{DeclinePairing, Id, Pairing, PairingState, Platform};
 use crate::account_devices;
+use crate::account_removals::{self, Signer};
 use crate::account_signin::Client;
 use crate::account_store::pairings::Approval;
 use crate::account_store::Change;
@@ -236,15 +237,17 @@ pub struct NotMe {
 }
 
 /// "Not me": declines `pairing`, which also has the server mark the joining
-/// device removed, and remembers that device as one this machine removed,
-/// before the decline is sent and whatever its answer. A pairing naming a
-/// device already in the account is [`Error::KnownJoiner`]: declining it
-/// would have the server remove that device, so nothing is sent.
+/// device removed, with a signed removal of it, and remembers that device as
+/// one this machine removed, before the decline is sent and whatever its
+/// answer. A pairing naming a device already in the account is
+/// [`Error::KnownJoiner`]: declining it would have the server remove that
+/// device, so nothing is sent.
 pub fn not_me(client: &Client, pairing: &Pairing) -> Result<NotMe, Error> {
     let joiner = pairing.joiner_device_id;
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
     check_joiner(&api, &record, &this, &joiner)?;
+    let signer = Signer::of(&record, &this).ok_or(account_devices::Error::KeysNotHeld)?;
     drop(record);
     let (answered_here, _) = client.store().update_waiting(&account, |record| {
         if joiner == this || record.device() == Some(&joiner) {
@@ -258,7 +261,15 @@ pub fn not_me(client: &Client, pairing: &Pairing) -> Result<NotMe, Error> {
         Ok::<_, Error>(Change::Save(answered))
     })?;
     let answered_before = answered_here || pairing.state != PairingState::Pending;
-    match api.decline_pairing(&pairing.id) {
+    let declined = account_removals::with_removal(&api, &signer, &joiner, |removal| {
+        api.decline_pairing(
+            &pairing.id,
+            &DeclinePairing {
+                removal: Some(removal),
+            },
+        )
+    });
+    match declined {
         Ok(declined) => Ok(NotMe {
             suggest_new_key: answered_before || declined.approver_device_id.is_some(),
         }),

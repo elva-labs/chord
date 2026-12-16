@@ -13,13 +13,15 @@ use serde::Serialize;
 use super::{Fake, Scripted, Sent};
 use crate::account_crypto::device::verify_certificate;
 use crate::account_crypto::hybrid::verify_hybrid;
+use crate::account_crypto::removals::statement_hash;
 use crate::account_crypto::wire::{
-    AccountKeys, AccountSettings, AnswerPairing, BeginSegment, CommitResult, CreateKeys, Device,
-    DeviceList, Download, ErrorBody, ErrorCode, EvictResult, EvictTranscripts, FinishPairing, Id,
-    Limits, Pairing, PairingList, PairingOutcome, PairingState, PutRecord, Record, RecordPage,
-    RegisterDevice, RelayConfig, RemovalPage, RemovalStatement, RotateKeys, SealedAccountKey,
-    Segment, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, Usage, WriteResult,
-    TOMBSTONE_BYTES,
+    AccountKeys, AccountSettings, AnswerPairing, BeginSegment, CommitResult, CreateKeys,
+    DeclinePairing, Device, DeviceList, Download, ErrorBody, ErrorCode, EvictResult,
+    EvictTranscripts, FinishPairing, Id, Limits, Pairing, PairingList, PairingOutcome,
+    PairingState, PutRecord, Record, RecordPage, RegisterDevice, RelayConfig, RemovalHead,
+    RemovalPage, RemovalStatement, RemoveDevice, RotateKeys, SealedAccountKey, Segment,
+    SignOutEverywhere, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, Usage,
+    WriteResult, TOMBSTONE_BYTES,
 };
 use crate::account_signin::http::Method;
 
@@ -112,7 +114,8 @@ pub struct State {
     pub fail_delete_transcript: bool,
     /// What `GET /v1/relay` answers; `404` when not set.
     pub relay: Option<RelayConfig>,
-    /// The log of signed removals, from `seq` 1, as a test appends to it.
+    /// The log of signed removals, from `seq` 1: those requests carried,
+    /// and any a test appends.
     pub removals: Vec<RemovalStatement>,
     /// The device tickets, and how a test shapes them.
     pub tickets: super::tickets::Tickets,
@@ -388,6 +391,14 @@ pub(super) fn refuse(code: ErrorCode) -> Scripted {
     json(code.status(), &ErrorBody::new(code, ""))
 }
 
+/// A request's body, or the type's default when it carries none.
+fn or_default<T: serde::de::DeserializeOwned + Default>(sent: &Sent) -> T {
+    sent.body
+        .as_deref()
+        .map(|body| serde_json::from_slice(body).unwrap())
+        .unwrap_or_default()
+}
+
 /// The `did` of the bearer token a request carries.
 fn did(sent: &Sent) -> Option<Id> {
     let token = sent.header("authorization")?.strip_prefix("Bearer ")?;
@@ -590,8 +601,12 @@ impl State {
                 if !self.devices.contains_key(&did) {
                     return refuse(ErrorCode::DeviceRequired);
                 }
-                self.signed_out = true;
                 let ids: Vec<Id> = self.devices.keys().copied().collect();
+                let request: SignOutEverywhere = or_default(sent);
+                if let Err(code) = self.take_removals(did, &ids, &request.removals) {
+                    return refuse(code);
+                }
+                self.signed_out = true;
                 self.removed.extend(ids);
                 self.devices.clear();
                 json(204, &())
@@ -672,11 +687,15 @@ impl State {
                     &DeviceList {
                         devices: self.devices.values().cloned().collect(),
                         version: self.devices_version,
-                        removals: Default::default(),
+                        removals: self.removal_head(),
                     },
                 )
             }
             (Method::Delete, ["devices", "me"]) => {
+                let request: RemoveDevice = or_default(sent);
+                if let Err(code) = self.take_removals(did, &[did], request.removal.as_slice()) {
+                    return refuse(code);
+                }
                 self.devices_version += 1;
                 self.removed.insert(did);
                 self.devices.remove(&did);
@@ -684,12 +703,17 @@ impl State {
             }
             (Method::Delete, ["devices", id]) => {
                 let id: Id = id.parse().unwrap();
+                if !self.devices.contains_key(&id) {
+                    return refuse(ErrorCode::NotFound);
+                }
+                let request: RemoveDevice = or_default(sent);
+                if let Err(code) = self.take_removals(did, &[id], request.removal.as_slice()) {
+                    return refuse(code);
+                }
                 self.devices_version += 1;
                 self.removed.insert(id);
-                match self.devices.remove(&id) {
-                    Some(_) => json(204, &()),
-                    None => refuse(ErrorCode::NotFound),
-                }
+                self.devices.remove(&id);
+                json(204, &())
             }
             (Method::Post, ["pairings"]) => {
                 let start: StartPairing =
@@ -1122,6 +1146,11 @@ impl State {
                 pairing.sealed = Some(answer.sealed);
             }
             ("decline", PairingState::Pending | PairingState::Answered) if registered => {
+                let request: DeclinePairing = or_default(sent);
+                let joiner = [pairing.joiner_device_id];
+                if let Err(code) = self.take_removals(did, &joiner, request.removal.as_slice()) {
+                    return refuse(code);
+                }
                 pairing.state = PairingState::Declined;
                 self.removed.insert(pairing.joiner_device_id);
                 if self.devices.remove(&pairing.joiner_device_id).is_some() {
@@ -1175,6 +1204,62 @@ impl State {
         self.devices.insert(did, device.clone());
         self.devices_version += 1;
         json(201, &device)
+    }
+
+    /// The account the devices' certificates name.
+    fn account(&self) -> Option<Id> {
+        let device = self.devices.values().next()?;
+        Some(device.certificate.account_id)
+    }
+
+    /// The head of the log of signed removals.
+    pub fn removal_head(&self) -> RemovalHead {
+        match (self.removals.last(), self.account()) {
+            (Some(last), Some(account)) => last.head(statement_hash(&account, last)),
+            _ => RemovalHead::EMPTY,
+        }
+    }
+
+    /// Adds the `statements` a request by `by` carries to the log, when it
+    /// carries any, checked as the API checks them: one for each of
+    /// `removing`, made and signed by `by`, each continuing the log.
+    fn take_removals(
+        &mut self,
+        by: Id,
+        removing: &[Id],
+        statements: &[RemovalStatement],
+    ) -> Result<(), ErrorCode> {
+        if statements.is_empty() {
+            return Ok(());
+        }
+        let named: BTreeSet<Id> = statements.iter().map(|s| s.removed).collect();
+        if named != removing.iter().copied().collect() {
+            return Err(ErrorCode::DevicesChanged);
+        }
+        let certificate = match self.devices.get(&by) {
+            Some(device) => device.certificate.clone(),
+            None => return Err(ErrorCode::DeviceRevoked),
+        };
+        let account = certificate.account_id;
+        let mut head = self.removal_head();
+        let mut taken = Vec::new();
+        for statement in statements {
+            if !statement.follows(&head) {
+                return Err(ErrorCode::DevicesChanged);
+            }
+            let bytes = statement.signing_bytes(&account);
+            if statement.by != by
+                || verify_hybrid(&certificate.dsk, &bytes, &statement.signature).is_err()
+            {
+                return Err(ErrorCode::BadRequest);
+            }
+            head = statement.head(statement_hash(&account, statement));
+            let mut kept = statement.clone();
+            kept.by_certificate = Some(certificate.clone());
+            taken.push(kept);
+        }
+        self.removals.extend(taken);
+        Ok(())
     }
 
     fn push_pairing(&mut self, pairing: Id) {

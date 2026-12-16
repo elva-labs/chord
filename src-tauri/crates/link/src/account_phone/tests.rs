@@ -1014,6 +1014,12 @@ fn not_me_after_add_suggests_a_new_key_and_removes_a_finished_phone() {
     let state = desk.server.state();
     assert!(!state.devices.contains_key(&paired.device));
     assert!(state.removed.contains(&paired.device));
+    // The removal is one the account's other devices verify.
+    let mut log = crate::account_crypto::removals::RemovalLog::default();
+    let aspk = desk.world.record().trusted().unwrap().aspk.clone();
+    let taken = log.take(&id(1), &[aspk], &state.removals);
+    assert_eq!((taken.added, taken.refused), (1, None));
+    assert!(log.removes(&paired.device));
     drop(state);
     assert!(desk.world.record().removed().contains(&paired.device));
 }

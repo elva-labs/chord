@@ -582,6 +582,12 @@ impl Call {
         }
     }
 
+    /// A read made once, whatever comes of it.
+    fn once(mut self) -> Self {
+        self.repeatable = false;
+        self
+    }
+
     /// A call that goes without a token, for a device that has none.
     fn anonymous(mut self) -> Self {
         self.anonymous = true;
