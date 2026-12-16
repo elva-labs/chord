@@ -38,7 +38,9 @@ while what most kinds of record hold and keeping a machine's records in
 sync stay in the core. For a phone, which writes no records, the link has a
 reader of the account's projects, sessions, look and themes. It asks the
 account for what changed, keeps the records on the phone sealed as they
-came, and opens them in memory only. A phone can also change its own name,
+came, and opens them in memory only. Which project a record is of, and the
+id a record must be under, are checked by the same code on a phone and in
+the core, so both read the same projects and sessions. A phone can also change its own name,
 and it takes up a new account key from the account as a computer does. One
 that was removed, or left out of a new key, deletes its keys and the
 records with them. The core builds on the link and gives it to the rest

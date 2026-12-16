@@ -30,6 +30,11 @@
 //! are read as one project, each field from the record that wrote it last,
 //! and a session may name it by any of their ids.
 //!
+//! A project's identity, and the id each record is under, are held to the
+//! same rules as on a computer, with the code of
+//! [`account_sync`](crate::account_sync): a record is read only under an id
+//! drawn from what it says it is.
+//!
 //! A record that cannot be used is left out and named in
 //! [`Synced::skipped`]. The values of the look and the themes are given as
 //! they are, and it is for the app to check what it draws with.
@@ -51,6 +56,8 @@ use crate::account_crypto::wire::{Change, Id, Record};
 use crate::account_phone::keys;
 use crate::account_signin::{self, Client, SignedOut, UnkeptKey};
 use crate::account_sync::body::{Body, Stamp};
+use crate::account_sync::ids::Ids;
+use crate::account_sync::project::ProjectIdentity;
 use crate::account_sync::session::Session;
 use crate::account_sync::{open_body, Unopened};
 
@@ -184,8 +191,9 @@ pub enum Why {
     NewerSchema,
     /// It does not open with the account's keys at its place.
     Sealed,
-    /// It opens to something that is not a body, or to one that does not
-    /// hold what its kind must.
+    /// It opens to something that is not a body, to one that does not hold
+    /// what its kind must, or to one whose id is not drawn from what it is
+    /// of.
     Malformed,
 }
 
@@ -315,10 +323,15 @@ impl Reader {
     /// first refresh. It makes no network call.
     pub fn read(&self) -> Result<Synced, Error> {
         let record = keys::held(&self.client)?;
-        Ok(match (self.kept(record.id()), record.epoch_keys()) {
-            (Some(kept), Some(keys)) => opened(&kept, keys),
-            _ => Synced::default(),
-        })
+        Ok(
+            match (self.kept(record.id()), record.epoch_keys(), record.key()) {
+                (Some(kept), Some(keys), Some(key)) => {
+                    let ids = Ids::with_account_key(keys, key, record.id());
+                    opened(&kept, keys, ids.as_ref())
+                }
+                _ => Synced::default(),
+            },
+        )
     }
 
     /// The version held of the record `id` of `kind`, a deleted one's too.
@@ -556,33 +569,6 @@ fn values(body: &Body) -> Map<String, Value> {
         .collect()
 }
 
-/// Which project a `project` record is of: its remote and the folder in
-/// the repository.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-struct Identity {
-    remote: String,
-    #[serde(default)]
-    subpath: Option<String>,
-}
-
-impl Identity {
-    /// The name of a project whose record gives none: the last part of its
-    /// folder or remote.
-    fn name(&self) -> String {
-        let last = |path: &str| {
-            path.rsplit('/')
-                .next()
-                .filter(|last| !last.is_empty())
-                .map(str::to_string)
-        };
-        self.subpath
-            .as_deref()
-            .and_then(last)
-            .or_else(|| last(&self.remote))
-            .unwrap_or_else(|| self.remote.clone())
-    }
-}
-
 /// The records of one project, read as one.
 struct Group {
     /// When the record its id is from was made, and the id.
@@ -590,11 +576,14 @@ struct Group {
     body: Body,
 }
 
-/// Opens the live records of `kept` and reads them.
-fn opened(kept: &Kept, keys: &EpochKeys) -> Synced {
+/// Opens the live records of `kept` and reads them. With no `ids`, which is
+/// with no key of epoch 1, only the look is read: no other record's id can
+/// be checked.
+fn opened(kept: &Kept, keys: &EpochKeys, ids: Option<&Ids>) -> Synced {
     let mut synced = Synced::default();
-    let mut groups: BTreeMap<Identity, Group> = BTreeMap::new();
-    let mut of_record: BTreeMap<&str, Identity> = BTreeMap::new();
+    let mut groups: BTreeMap<ProjectIdentity, Group> = BTreeMap::new();
+    let mut of_record: BTreeMap<String, ProjectIdentity> = BTreeMap::new();
+    let drawn = |kind: &str, name: &str, id: &str| ids.is_some_and(|ids| ids.id(kind, name) == id);
     let mut sessions = Vec::new();
     for record in kept.records.values().filter(|record| !record.deleted) {
         let mut take = || -> Result<(), Why> {
@@ -603,12 +592,11 @@ fn opened(kept: &Kept, keys: &EpochKeys) -> Synced {
             match record.kind.as_str() {
                 PROJECT => {
                     let entry = body.fields.get("identity").ok_or(Why::Malformed)?;
-                    let identity: Identity = serde_json::from_value(entry.value.clone())
-                        .ok()
-                        .filter(|identity: &Identity| !identity.remote.is_empty())
+                    let identity = ProjectIdentity::from_value(&entry.value)
+                        .filter(|of| ids.is_some_and(|ids| ids.draws(&record.id, of)))
                         .ok_or(Why::Malformed)?;
                     let made = (entry.stamp, record.id.clone());
-                    of_record.insert(&record.id, identity.clone());
+                    of_record.insert(record.id.clone(), identity.clone());
                     match groups.get_mut(&identity) {
                         Some(group) => {
                             group.body.merge(&body);
@@ -617,16 +605,25 @@ fn opened(kept: &Kept, keys: &EpochKeys) -> Synced {
                             }
                         }
                         None => {
-                            groups.insert(identity, Group { first: made, body });
+                            let first = made;
+                            groups.insert(identity, Group { first, body });
                         }
                     }
                 }
-                SESSION => sessions.push(Session::read(&item).ok_or(Why::Malformed)?),
+                SESSION => sessions.push(
+                    Session::read(&item)
+                        .filter(|session| drawn(SESSION, &session.token, &record.id))
+                        .ok_or(Why::Malformed)?,
+                ),
                 LOOK if record.id == MAIN => synced.look = Some(item),
                 THEME => {
-                    let name = item.get("name").and_then(Value::as_str);
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| drawn(THEME, name, &record.id))
+                        .ok_or(Why::Malformed)?;
                     synced.themes.push(Theme {
-                        name: name.ok_or(Why::Malformed)?.to_string(),
+                        name: name.to_string(),
                         fields: item,
                     });
                 }
@@ -643,7 +640,7 @@ fn opened(kept: &Kept, keys: &EpochKeys) -> Synced {
             });
         }
     }
-    let projects: BTreeMap<Identity, Project> = groups
+    let projects: BTreeMap<ProjectIdentity, Project> = groups
         .into_iter()
         .map(|(identity, group)| (identity.clone(), project(identity, group)))
         .collect();
@@ -682,18 +679,18 @@ fn open(kept: &Kept, keys: &EpochKeys, record: &Record) -> Result<Body, Why> {
     })
 }
 
-fn project(identity: Identity, group: Group) -> Project {
+fn project(identity: ProjectIdentity, group: Group) -> Project {
     let value = |field: &str| group.body.fields.get(field).map(|entry| &entry.value);
     Project {
         name: value("name")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|name| !name.is_empty())
-            .map_or_else(|| identity.name(), str::to_string),
+            .map_or_else(|| identity.default_name(), str::to_string),
         sync: value("sync").and_then(Value::as_bool).unwrap_or(false),
         id: group.first.1,
-        remote: identity.remote,
-        subpath: identity.subpath,
+        remote: identity.remote().to_string(),
+        subpath: identity.subpath().map(str::to_string),
     }
 }
 
