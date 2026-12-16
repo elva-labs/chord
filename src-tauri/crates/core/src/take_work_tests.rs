@@ -647,3 +647,159 @@ fn refuses_a_folder_for_packs_others_can_reach() {
     std::os::unix::fs::symlink(&open, &link).unwrap();
     assert!(private_folder(&link).unwrap_err().contains("not a folder"));
 }
+
+#[test]
+fn a_part_of_a_pack_is_answered_in_one_frame_of_the_relay() {
+    use crate::relay::records::{Outgoing, Packer};
+    let part = base64::engine::general_purpose::STANDARD.encode(vec![0xa5; PART_BYTES]);
+    let answer = serde_json::json!({ "id": u64::MAX, "result": part }).to_string();
+    let mut packer = Packer::default();
+    packer.push(&Outgoing::Message(answer).encode());
+    assert_eq!(packer.take_all().len(), 1);
+}
+
+/// Which reads fail, by the method, where it reads from and the call's
+/// number, and with what error.
+type Fails = Box<dyn Fn(&str, u64, usize) -> Option<String>>;
+
+/// A machine holding `pack`, answering reads as a Chord with parts does,
+/// or without them, and failing the reads `fails` says to.
+struct Holder {
+    pack: Vec<u8>,
+    parts: bool,
+    calls: std::cell::RefCell<Vec<(String, u64)>>,
+    fails: Fails,
+}
+
+impl Holder {
+    fn new(bytes: usize, parts: bool) -> Self {
+        Holder {
+            pack: (0..bytes).map(|at| (at % 251) as u8).collect(),
+            parts,
+            calls: Default::default(),
+            fails: Box::new(|_, _, _| None),
+        }
+    }
+
+    fn read(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        let from = params["from"].as_u64().unwrap();
+        let mut calls = self.calls.borrow_mut();
+        calls.push((method.to_string(), from));
+        if let Some(error) = (self.fails)(method, from, calls.len()) {
+            return Err(error);
+        }
+        let most = match method {
+            "work_pack_part" if self.parts => PART_BYTES,
+            "work_pack_read" => PIECE_BYTES,
+            other => return Err(format!("{}: {other}", crate::protocol::NO_SUCH_METHOD)),
+        };
+        let from = (from as usize).min(self.pack.len());
+        let to = (from + most).min(self.pack.len());
+        Ok(serde_json::json!(
+            base64::engine::general_purpose::STANDARD.encode(&self.pack[from..to])
+        ))
+    }
+
+    fn carry(&self, again: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, String> {
+        let mut carried = Vec::new();
+        carry(
+            "pack",
+            self.pack.len() as u64,
+            &|method, params| self.read(method, params),
+            again,
+            &mut |piece| {
+                carried.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(piece)
+                        .unwrap(),
+                );
+                Ok(())
+            },
+        )?;
+        Ok(carried)
+    }
+
+    fn methods(&self) -> Vec<String> {
+        let mut methods: Vec<String> = self.calls.borrow().iter().map(|(m, _)| m.clone()).collect();
+        methods.dedup();
+        methods
+    }
+}
+
+const BROKE_OFF: &str = "the connection closed: the session through the relay broke off";
+
+#[test]
+fn carrying_reads_a_pack_part_by_part() {
+    let holder = Holder::new(3 * PART_BYTES + 10, true);
+    assert_eq!(holder.carry(&|_| false).unwrap(), holder.pack);
+    assert_eq!(holder.methods(), ["work_pack_part"]);
+    assert_eq!(
+        holder.calls.borrow().len(),
+        5,
+        "four parts and the empty end"
+    );
+}
+
+#[test]
+fn carrying_reads_a_part_again_once_the_connection_is_back() {
+    let mut holder = Holder::new(3 * PART_BYTES, true);
+    holder.fails = Box::new(|_, from, call| {
+        (from == PART_BYTES as u64 && call <= 3).then(|| BROKE_OFF.to_string())
+    });
+    assert_eq!(
+        holder.carry(&|error| error == BROKE_OFF).unwrap(),
+        holder.pack
+    );
+}
+
+#[test]
+fn carrying_gives_up_when_a_part_keeps_breaking_off() {
+    let mut holder = Holder::new(3 * PART_BYTES, true);
+    holder.fails = Box::new(|_, from, _| (from > 0).then(|| BROKE_OFF.to_string()));
+    assert_eq!(holder.carry(&|_| true).unwrap_err(), BROKE_OFF);
+    assert_eq!(holder.calls.borrow().len(), 2 + CARRY_TRIES as usize);
+}
+
+#[test]
+fn carrying_does_not_read_again_what_the_machine_refused() {
+    let mut holder = Holder::new(PART_BYTES, true);
+    holder.fails = Box::new(|_, _, _| Some("That pack of work is gone".into()));
+    assert_eq!(
+        holder.carry(&|_| false).unwrap_err(),
+        "That pack of work is gone"
+    );
+    assert_eq!(holder.calls.borrow().len(), 1);
+}
+
+#[test]
+fn carrying_from_a_chord_without_parts_reads_it_in_pieces() {
+    let holder = Holder::new(PIECE_BYTES + 10, false);
+    assert_eq!(holder.carry(&|_| false).unwrap(), holder.pack);
+    assert_eq!(holder.methods(), ["work_pack_part", "work_pack_read"]);
+}
+
+#[test]
+fn carrying_a_large_pack_from_a_chord_without_parts_says_to_update_it_when_it_breaks_off() {
+    let mut holder = Holder::new(312 * 1024, false);
+    holder.fails =
+        Box::new(|method, _, _| (method == "work_pack_read").then(|| BROKE_OFF.to_string()));
+    let error = holder.carry(&|_| true).unwrap_err();
+    assert!(
+        error.contains("too old to hand over work of 312 KB; update it there"),
+        "{error}"
+    );
+    assert!(error.contains(BROKE_OFF), "{error}");
+    assert_eq!(holder.calls.borrow().len(), 2, "a piece is not read again");
+}
+
+#[test]
+fn carrying_from_a_chord_without_parts_passes_on_what_it_refused() {
+    let mut holder = Holder::new(312 * 1024, false);
+    holder.fails = Box::new(|method, _, _| {
+        (method == "work_pack_read").then(|| "That pack of work is gone".to_string())
+    });
+    assert_eq!(
+        holder.carry(&|_| false).unwrap_err(),
+        "That pack of work is gone"
+    );
+}

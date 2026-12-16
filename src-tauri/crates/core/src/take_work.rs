@@ -9,8 +9,10 @@
 //! [`crate::work_snapshot`]), with the same files left out and the same
 //! bounds, and its compressed bundle is kept in a file of its own under the
 //! temporary folder. Packing reads the checkout and writes nothing to it.
-//! The pack is read in pieces and written in pieces where the other half
-//! runs on another machine.
+//! The pack is read in parts and written in pieces where the other half
+//! runs on another machine. A part is small enough that its answer is one
+//! frame of the relay, so carrying a pack sends no burst of frames, and a
+//! part whose connection broke off is read again once it is back.
 //!
 //! On the starter's machine the pack is taken: the bundle's objects are
 //! taken into the starter's repository, which writes no ref, and a new
@@ -48,6 +50,15 @@ use crate::work_state::{ChangedPath, Mark};
 
 /// The most bytes of a pack one read answers with.
 pub const PIECE_BYTES: usize = 512 * 1024;
+
+/// The most bytes of a pack one part answers with: few enough that the
+/// answer, the part base64 in one line of Chord's protocol, fits in one
+/// frame of the relay.
+pub const PART_BYTES: usize = 64 * 1024;
+
+/// How many times in a row carrying reads a part again after the
+/// connection to the session's machine broke off.
+pub const CARRY_TRIES: u32 = 3;
 
 /// The most bytes a pack's bundle may come to once uncompressed: what a
 /// snapshot's raw bundle may come to before it is refused as too large.
@@ -322,12 +333,23 @@ fn pack_resolving(checkout: &Path, resolve: &Resolve) -> Result<Packed, String> 
 /// A piece of the pack `id` from byte `from`, base64, at most
 /// [`PIECE_BYTES`] of it; empty past its end.
 pub fn read_piece(id: &str, from: u64) -> Result<String, String> {
+    read_at(id, from, PIECE_BYTES)
+}
+
+/// A part of the pack `id` from byte `from`, base64, at most
+/// [`PART_BYTES`] of it; empty past its end.
+pub fn read_part(id: &str, from: u64) -> Result<String, String> {
+    read_at(id, from, PART_BYTES)
+}
+
+/// At most `most` bytes of the pack `id` from byte `from`, base64.
+fn read_at(id: &str, from: u64, most: usize) -> Result<String, String> {
     let mut file =
         std::fs::File::open(pack_file(id)?).map_err(|_| "That pack of work is gone".to_string())?;
     file.seek(SeekFrom::Start(from))
         .map_err(|e| format!("Could not read the work: {e}"))?;
-    let mut piece = Vec::with_capacity(PIECE_BYTES);
-    file.take(PIECE_BYTES as u64)
+    let mut piece = Vec::with_capacity(most);
+    file.take(most as u64)
         .read_to_end(&mut piece)
         .map_err(|e| format!("Could not read the work: {e}"))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(piece))
@@ -368,6 +390,62 @@ pub fn write_piece(id: Option<&str>, data: &str) -> Result<String, String> {
         .and_then(|mut out| out.write_all(&bytes))
         .map_err(|e| format!("Could not keep the work: {e}"))?;
     Ok(id)
+}
+
+/// Carries the pack `pack`, of `bytes`, from the session's machine part by
+/// part: `read` calls a method on that machine, and `write` takes each
+/// part, base64, in order. After a read fails, `again` says whether to read
+/// the part once more, which is when the connection broke off and is back,
+/// at most [`CARRY_TRIES`] times in a row. A machine whose Chord has no
+/// parts is read in pieces of [`PIECE_BYTES`], which the relay may not
+/// carry: when the connection breaks off on one of those for a pack larger
+/// than a part, the error says to update Chord there.
+pub fn carry(
+    pack: &str,
+    bytes: u64,
+    read: &dyn Fn(&str, serde_json::Value) -> Result<serde_json::Value, String>,
+    again: &dyn Fn(&str) -> bool,
+    write: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut at = 0u64;
+    let mut parts = true;
+    let mut tries = 0;
+    loop {
+        let method = if parts {
+            "work_pack_part"
+        } else {
+            "work_pack_read"
+        };
+        let piece = match read(method, serde_json::json!({ "pack": pack, "from": at })) {
+            Ok(piece) => piece,
+            Err(error) if parts && crate::protocol::unknown_method(&error) => {
+                parts = false;
+                continue;
+            }
+            Err(error) if tries < CARRY_TRIES && again(&error) => {
+                if !parts && bytes > PART_BYTES as u64 {
+                    return Err(format!(
+                        "The Chord on the other machine is too old to hand over work of {} KB; update it there and take the work again ({error})",
+                        bytes.div_ceil(1024)
+                    ));
+                }
+                tries += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        tries = 0;
+        let piece = piece.as_str().unwrap_or_default();
+        if piece.is_empty() {
+            return Ok(());
+        }
+        let size = base64::engine::general_purpose::STANDARD
+            .decode(piece)
+            .map_err(|_| "A piece of the work is not base64".to_string())?
+            .len();
+        at += size as u64;
+        write(piece)?;
+    }
 }
 
 /// Removes the pack `id`, if it is still there.
