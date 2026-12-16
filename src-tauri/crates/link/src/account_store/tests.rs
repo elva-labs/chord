@@ -1856,3 +1856,40 @@ fn a_phones_unfinished_pairing_reads_in_the_build_before_and_a_malformed_one_is_
         assert!(record::decode_account(&id(1), &bytes).is_err());
     }
 }
+
+#[test]
+fn trusting_a_chain_end_without_keys_refuses_what_set_chain_refuses() {
+    let mut account = Account::empty(id(1));
+    assert_eq!(account.trust(chain(0, 0x33)), Err(Error::NoEpoch));
+    account.trust(chain(2, 0x33)).unwrap();
+    assert_eq!(account.trusted(), Some(&chain(2, 0x33)));
+    assert_eq!(account.highest_seen(), 2);
+    assert!(account.epoch_keys().is_none());
+    assert_eq!(
+        account.trust(chain(1, 0x33)),
+        Err(Error::Rollback { epoch: 1, seen: 2 })
+    );
+    assert_eq!(
+        account.trust(chain(2, 0x44)),
+        Err(Error::OtherKey { epoch: 2 })
+    );
+    account.trust(chain(2, 0x33)).unwrap();
+    // The keys opened at it later go beside it; a later end must match them.
+    account.set_chain(chain(2, 0x33), epoch_keys(2)).unwrap();
+    assert_eq!(
+        account.trust(chain(3, 0x55)),
+        Err(Error::Mismatch {
+            trusted: 3,
+            keys: 2
+        })
+    );
+    assert_eq!(account.trusted(), Some(&chain(2, 0x33)));
+    // What is trusted without keys reads back the same after a restart.
+    let mut bare = Account::empty(id(1));
+    bare.set_device(id(5), DeviceKeys::generate());
+    bare.trust(chain(4, 0x66)).unwrap();
+    let read = record::decode_account(&id(1), &state(&bare)).unwrap();
+    assert_eq!(read.trusted(), Some(&chain(4, 0x66)));
+    assert_eq!(read.highest_seen(), 4);
+    assert!(read.epoch_keys().is_none());
+}

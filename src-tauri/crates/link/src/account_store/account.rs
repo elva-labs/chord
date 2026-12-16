@@ -386,12 +386,37 @@ impl Account {
     }
 
     /// Trusts the end of a verified chain and keeps the epoch keys opened
-    /// at it, which also makes its epoch the highest seen. Refused are keys
-    /// whose newest is another epoch, an epoch below the highest seen, and
-    /// another signing key at the epoch already trusted.
+    /// at it, which also makes its epoch the highest seen. Refused as
+    /// [`Account::trust`] refuses, and when the keys' newest epoch is
+    /// another.
     pub fn set_chain(&mut self, end: ChainEnd, keys: EpochKeys) -> Result<(), Error> {
-        let newest = keys.latest().epoch();
-        if newest != end.epoch {
+        self.check_end(&end, Some(keys.latest().epoch()))?;
+        self.highest_seen = end.epoch;
+        self.trusted = Some(end);
+        self.epoch_keys = Some(keys);
+        Ok(())
+    }
+
+    /// Trusts a chain end before any epoch keys are opened at it, as a
+    /// phone does from the answer that paired it, which also makes its
+    /// epoch the highest seen. Refused are epoch 0, an epoch below the
+    /// highest seen, another signing key at the epoch already trusted, and
+    /// an epoch other than that of the epoch keys already kept.
+    pub fn trust(&mut self, end: ChainEnd) -> Result<(), Error> {
+        let kept = self.epoch_keys.as_ref().map(|keys| keys.latest().epoch());
+        self.check_end(&end, kept)?;
+        self.highest_seen = end.epoch;
+        self.trusted = Some(end);
+        Ok(())
+    }
+
+    /// What both ways of trusting a chain end refuse. `keys` is the newest
+    /// epoch of the epoch keys that would be kept beside it.
+    fn check_end(&self, end: &ChainEnd, keys: Option<u32>) -> Result<(), Error> {
+        if end.epoch == 0 {
+            return Err(Error::NoEpoch);
+        }
+        if let Some(newest) = keys.filter(|newest| *newest != end.epoch) {
             return Err(Error::Mismatch {
                 trusted: end.epoch,
                 keys: newest,
@@ -410,40 +435,6 @@ impl Account {
         {
             return Err(Error::OtherKey { epoch: end.epoch });
         }
-        self.highest_seen = end.epoch;
-        self.trusted = Some(end);
-        self.epoch_keys = Some(keys);
-        Ok(())
-    }
-
-    /// Trusts a chain end before any epoch keys are opened at it, as a
-    /// phone does from the answer that paired it, which also makes its
-    /// epoch the highest seen. Refused as [`Account::set_chain`] refuses,
-    /// and when epoch keys are kept at another epoch.
-    pub fn trust(&mut self, end: ChainEnd) -> Result<(), Error> {
-        if let Some(newest) = self.epoch_keys.as_ref().map(|keys| keys.latest().epoch()) {
-            if newest != end.epoch {
-                return Err(Error::Mismatch {
-                    trusted: end.epoch,
-                    keys: newest,
-                });
-            }
-        }
-        if end.epoch < self.highest_seen {
-            return Err(Error::Rollback {
-                epoch: end.epoch,
-                seen: self.highest_seen,
-            });
-        }
-        if self
-            .trusted
-            .as_ref()
-            .is_some_and(|held| held.epoch == end.epoch && held.aspk != end.aspk)
-        {
-            return Err(Error::OtherKey { epoch: end.epoch });
-        }
-        self.highest_seen = end.epoch;
-        self.trusted = Some(end);
         Ok(())
     }
 
