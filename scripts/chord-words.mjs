@@ -8,8 +8,8 @@
 // replaces the shown name, and a line that says what the app was called
 // before ("formerly Agent Workbench") is left as it is. The identifiers
 // that carried the old name are Chord's too, and only what an install or
-// the release still needs names the old one: the bundle identifier, the
-// browser's data store, the migration that moves an install over, the
+// the release still needs names the old one: the bundle identifier it had,
+// the browser's data store, the migration that moves an install over, the
 // old casks, formulas and Linux package the new ones replace. The check
 // lists each line that still holds one, under the reason it stays, and
 // exits with an error if a line holds an old name for no reason it knows.
@@ -48,7 +48,7 @@ const OLD_REPOSITORY = /elva-labs\/agent-workbench(?!-plugins)/i;
 
 /** The migration and its tests, which name the old app on purpose: the
     check lists them, and the rewrite leaves them as they are. */
-const MIGRATION = /(^|\/)migrate(_tests)?\.rs$|(^|\/)migrate(\.test)?\.ts$|tests\/upgrade\.rs$|fixtures\/migrate\//;
+const MIGRATION = /(^|\/)migrate(_tests)?\.rs$|(^|\/)migrate\/window_data\.rs$|(^|\/)migrate(\.test)?\.ts$|tests\/upgrade\.rs$|fixtures\/migrate\//;
 
 /** Files that name the old app on purpose throughout. */
 const SKIP = new Set(["scripts/chord-words.mjs", "src-tauri/windows/hooks.nsh"]);
@@ -65,7 +65,7 @@ const OLD = { test: (/** @type {string} */ line) => OLD_NAME.test(line) || OLD_I
     one.
     @type {Array<[RegExp | { test: (line: string) => boolean }, string, RegExp?]>} */
 const KEPT = [
-  [/com\.elva-labs\.agent-workbench/, "the bundle identifier, which the window's storage, notifications and grants are kept under"],
+  [/com\.elva-labs\.agent-workbench/, "the earlier bundle identifier, whose window storage the migration brings over and the uninstallers delete"],
   [/former = \[.*agent-workbench-plugins|`elva-labs\/agent-workbench-plugins`/, "the plugins repository's former address, which installs that stored it are moved off", /known-plugins\.toml$|release\.md$/],
   [/agent-workbench1/, "the embedded browser's data store, which holds its sign-ins"],
   [OLD, "the migration from the earlier names, the one place that knows them, and its tests", MIGRATION],
