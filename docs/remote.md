@@ -170,6 +170,34 @@ machines opens live from its card there, with Open on the desktop's name,
 as [opening a session on its
 machine](reference/sessions.md#opening-a-session-on-its-machine) says.
 
+### The sessions a machine holds
+
+A device that follows a machine's sessions, such as a phone, asks it for
+`sessions_held` and hears a `sessions_held` event each time they change.
+Each session comes with its token, project, title, harness, conversation,
+harness account, when it started and last had a turn, whether a turn runs,
+where it works, the id of its run while one is up, its model, the mode it
+runs in where that is known, whether it is unread, whether it runs in a
+terminal, and whether it waits on a question, a permission or nothing.
+
+A desktop answers from what its window holds. The window tells its core of
+every session row it holds whenever one changes, the same report the
+account's [sessions sync](sessions.md) writes from, and the core keeps the
+sessions of the projects on this machine, leaving those of projects on other
+machines to them. With the window closed it holds none. A machine with no
+window, such as one running `chord-remote`, answers from the agents it runs,
+with the token, project and title its session store keeps for each where its
+start did not say them, and looks every two seconds whether that changed
+while a device is connected. No session there is unread, and a terminal's mode
+and what it waits on are not known.
+
+Read marks are shared. A device that read a session marks it read with
+`sessions_held_read` and its token, and every window that holds the session
+marks it read, as if it had been looked at. A session read in a window is
+told as read with the window's next report. A machine that does not know
+`sessions_held` runs a build from before it, and a phone shows it as needing
+an update.
+
 ## The pieces
 
 **The core** is everything that does not need a window, as

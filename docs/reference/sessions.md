@@ -501,7 +501,10 @@ focus does, and while the user is in another session. It ends when the
 user comes back to the session after another session, or a project with
 none, has been on screen; when the user writes to the session, typing a
 prompt into its terminal or sending a message in its conversation; and
-with Mark as read in the same menu, which reads it without opening it. A
+with Mark as read in the same menu, which reads it without opening it;
+and when the session is read on another device of the account that
+follows it, such as a phone, as [the sessions a machine
+holds](../remote.md#the-sessions-a-machine-holds) says. A
 message a session sends to a session it started does not end the user's
 mark, and nor does anything the agent does. The first news after a mark
 is said as it would be without one, and with its own line: the line the
