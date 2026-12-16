@@ -39,6 +39,9 @@ use crate::account_crypto::wire::{is_valid_record_id, Id};
 use crate::work_snapshot::{WorkSnapshot, LEFT_OUT_MOST};
 use crate::work_state::{WorkState, NAMED_MOST};
 
+use chord_link::account_sync::session::Session;
+pub use chord_link::account_sync::session::TITLE_MOST;
+
 /// How long since a machine was last seen by the account that a turn it
 /// said was running still reads as running there, in seconds.
 pub const SEEN_MARGIN_SECS: u64 = 12 * 60;
@@ -55,9 +58,6 @@ pub const SEEN_MARGIN_SECS: u64 = 12 * 60;
 /// journal has no cap on how many streams it holds; the account's storage
 /// limit and retention bound their bytes.
 pub const SUPERSEDED_KEPT_MS: u64 = FEED_EVERY_MS + MOST_BACKOFF_MS;
-
-/// The most characters of a session's title that are written and read.
-pub const TITLE_MOST: usize = 200;
 
 /// The most notes of a session that are written and read: the newest.
 pub const NOTES_MOST: usize = 200;
@@ -758,49 +758,21 @@ impl Engine {
 /// project and its machine, its state names that machine, and its fields
 /// have their shapes. With it, the id of the `work` record it names.
 fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<String>)> {
-    let token = text(item, "token")?;
-    if !is_valid_record_id(&token) || ids.id(&kinds::SESSION, &token) != id {
+    let read = Session::read(item)?;
+    if ids.id(&kinds::SESSION, &read.token) != id {
         return None;
     }
-    let project = text(item, "project")?;
-    let home: Id = text(item, "home")?.parse().ok()?;
-    let held_state = item.get("state");
-    if let Some(held) = held_state {
-        let said = held.get("device").and_then(Value::as_str)?;
-        if said != home.to_string() {
-            return None;
-        }
-    }
-    let optional_text = |field: &str| -> Option<Option<String>> {
-        match item.get(field) {
-            None => Some(None),
-            Some(Value::String(text)) => Some(Some(text.clone())),
-            Some(_) => None,
-        }
-    };
-    let optional_number = |field: &str| -> Option<Option<u64>> {
-        match item.get(field) {
-            None => Some(None),
-            Some(value) => value.as_u64().map(Some),
-        }
-    };
-    let work = optional_text("work")?;
     let one = Elsewhere {
-        token,
-        project,
-        title: optional_text("title")?.map(|title| title.chars().take(TITLE_MOST).collect()),
-        harness: optional_text("harness")?,
-        harness_account: optional_text("harness_account")?,
-        started: optional_number("started")?,
-        last_turn: optional_number("last_turn")?,
-        home,
-        running: held_state
-            .and_then(|held| held.get("state"))
-            .and_then(Value::as_str)
-            == Some("running"),
-        state_at: held_state
-            .and_then(|held| held.get("at"))
-            .and_then(Value::as_u64),
+        token: read.token,
+        project: read.project,
+        title: read.title,
+        harness: read.harness,
+        harness_account: read.harness_account,
+        started: read.started,
+        last_turn: read.last_turn,
+        home: read.home,
+        running: read.running,
+        state_at: read.state_at,
         work: None,
         work_at: None,
         worktree: None,
@@ -809,7 +781,7 @@ fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<S
         work_since: None,
         notes: NotesHere::default(),
     };
-    Some((one, work))
+    Some((one, read.work))
 }
 
 impl Elsewhere {

@@ -780,6 +780,21 @@ impl Client {
         }
     }
 
+    /// Drops the session of `device` in `account`, which a new account key
+    /// left out, as when the account refuses it as removed. A record that
+    /// has another device by now, or none, stays as it is.
+    pub(crate) fn left_out(&self, account: &Id, device: &Id) -> Result<(), account_store::Error> {
+        self.store.update_waiting(account, |record| {
+            if record.device() != Some(device) || record.device_keys().is_none() {
+                return Ok::<_, account_store::Error>(Change::Leave(()));
+            }
+            self.drop_session_of(record);
+            self.dropped(Some(&crate::account_api::Error::DeviceRemoved));
+            Ok(Change::Save(()))
+        })?;
+        Ok(())
+    }
+
     /// Removes this device, with a signed removal where one may be signed,
     /// revokes its refresh token, then wipes every account record. Network failures never
     /// prevent the wipe. A device already removed counts as removed; an

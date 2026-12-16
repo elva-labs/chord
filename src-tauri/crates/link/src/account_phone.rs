@@ -33,6 +33,7 @@
 //! reads its own clock to judge the pairing: its times are the API's.
 
 pub mod desktop;
+pub mod keys;
 pub mod phone;
 
 use std::fmt;
@@ -185,4 +186,4 @@ fn unanswered(error: &account_api::Error) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

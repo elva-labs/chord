@@ -10,6 +10,7 @@
 //! Removing this machine is sign-out, which also deletes its account key.
 
 use std::fmt;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
@@ -21,6 +22,7 @@ use crate::account_crypto::{
     rotation::RemovedDevices,
     wire::{Bytes, Id, Platform, RegisterDevice, UpdateDevice},
 };
+use crate::account_phone::keys;
 use crate::account_removals::{self, Signer};
 use crate::account_signin::Client;
 use crate::account_store;
@@ -32,6 +34,8 @@ pub enum Error {
     Crypto(account_crypto::Error),
     /// This operation needs the account key and opened epoch keys.
     KeysNotHeld,
+    /// This phone has no epoch keys, and asking for them gave none.
+    Phone(keys::Error),
     /// Removing the current token's device is signing out.
     ThisMachine,
     /// The registration's keys were no longer pending once it was answered:
@@ -47,6 +51,7 @@ impl fmt::Display for Error {
             Self::Store(e) => e.fmt(f),
             Self::Crypto(e) => e.fmt(f),
             Self::KeysNotHeld => f.write_str("this machine does not hold the account's keys"),
+            Self::Phone(e) => e.fmt(f),
             Self::ThisMachine => f.write_str("sign out to remove this machine"),
             Self::Overtaken => f.write_str("this machine's registration was overtaken"),
         }
@@ -66,6 +71,12 @@ impl From<account_store::Error> for Error {
 impl From<account_crypto::Error> for Error {
     fn from(e: account_crypto::Error) -> Self {
         Self::Crypto(e)
+    }
+}
+
+impl From<keys::Error> for Error {
+    fn from(e: keys::Error) -> Self {
+        Self::Phone(e)
     }
 }
 
@@ -141,6 +152,41 @@ pub fn announce_version(client: &Client) -> Result<bool, Error> {
         label: None,
     })?;
     Ok(true)
+}
+
+/// Held while this device's label is read and written again, so that a new
+/// account key taken up meanwhile does not put back the name a rename
+/// replaced.
+static LABEL: Mutex<()> = Mutex::new(());
+
+pub(crate) fn writing_label() -> MutexGuard<'static, ()> {
+    LABEL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Renames this device, for every device of the account: its label is
+/// sealed again under the newest epoch. Returns the name as the others
+/// read it, without the space around it and cut to what a label holds. A
+/// phone that has no epoch keys yet, as right after its pairing, takes them
+/// up first.
+pub fn rename(client: &Client, name: &str) -> Result<Zeroizing<String>, Error> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(account_api::Error::NotSent("a device without a name").into());
+    }
+    // Before the label is held: taking up a new key writes it too.
+    if client.is_phone() && keys::held(client)?.epoch_keys().is_none() {
+        keys::take_up(client)?;
+    }
+    let _writing = writing_label();
+    let (record, api, this) = client.account_snapshot()?;
+    let keys = record.epoch_keys().ok_or(Error::KeysNotHeld)?;
+    let label = seal_label(keys, record.id(), &this, name);
+    let kept = open_label(keys, record.id(), &this, &label)?;
+    api.update_this_device(&UpdateDevice {
+        chord_version: None,
+        label: Some(Bytes::from(label)),
+    })?;
+    Ok(Zeroizing::new(kept))
 }
 
 /// Removes another machine and remembers the intent, even on an uncertain

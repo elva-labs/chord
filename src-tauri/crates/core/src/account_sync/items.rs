@@ -45,7 +45,8 @@
 
 use std::collections::BTreeMap;
 
-use hkdf::Hkdf;
+use chord_link::account_sync::ids;
+pub use chord_link::account_sync::ids::is_project_id;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -54,15 +55,11 @@ use super::kinds::{Kind, Shape, MAIN};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::wire::Id;
-use crate::account_crypto::ProjectIdKey;
 use crate::project::ProjectIdentity;
 use crate::settings::{self, Settings};
 
 /// A record's fields as this machine holds them.
 pub type Fields = Map<String, Value>;
-
-/// What a record id is drawn with.
-const ID_INFO: &[u8] = b"chord record id v1";
 
 /// The name the one style sheet goes by.
 pub const STYLE_NAME: &str = "user";
@@ -134,30 +131,14 @@ pub struct ProjectRecord {
     pub never: Vec<String>,
 }
 
-/// Draws named records' ids.
-pub struct Ids {
-    key: [u8; 32],
-    project: Option<ProjectIdKey>,
-    /// Whether the account has had a new account key since its first, so
-    /// that its `project` records can be under ids this machine's key does
-    /// not draw.
-    rekeyed: bool,
-}
+/// Draws records' ids, as [`ids::Ids`] does for every device.
+pub struct Ids(ids::Ids);
 
 impl Ids {
     /// None when `keys` do not hold epoch 1, which every settings-named id is
     /// drawn from.
     pub fn new(keys: &EpochKeys, account: &Id) -> Option<Self> {
-        let first = keys.iter().find(|key| key.epoch() == 1)?;
-        let mut key = [0u8; 32];
-        Hkdf::<Sha256>::new(Some(account.as_bytes()), first.as_bytes())
-            .expand(ID_INFO, &mut key)
-            .expect("32 bytes is a valid HKDF-SHA256 length");
-        Some(Ids {
-            key,
-            project: None,
-            rekeyed: keys.latest().epoch() > 1,
-        })
+        ids::Ids::new(keys, account).map(Ids)
     }
 
     /// Named ids together with the project id key derived from `account_key`.
@@ -166,42 +147,18 @@ impl Ids {
         account_key: &AccountKey,
         account: &Id,
     ) -> Option<Self> {
-        let mut ids = Self::new(keys, account)?;
-        ids.project = Some(account_key.project_id_key(account));
-        Some(ids)
+        ids::Ids::with_account_key(keys, account_key, account).map(Ids)
     }
 
-    /// The id a new `project` record for `identity` is made under, derived
-    /// from the account key over a length-delimited encoding of its parts.
+    /// The id a new `project` record for `identity` is made under.
     pub fn project_id(&self, identity: &ProjectIdentity) -> String {
-        self.project
-            .as_ref()
-            .expect("project ids require the account key")
-            .id_bytes(&identity.hash_input())
+        self.0.project_id(identity)
     }
 
     /// The record id of the thing of `kind` called `name`.
     pub fn id(&self, kind: &Kind, name: &str) -> String {
         debug_assert!(kind.shape != Shape::Project);
-        let name = same_name(kind, name);
-        let mut info = Vec::with_capacity(ID_INFO.len() + kind.kind.len() + name.len() + 8);
-        info.extend_from_slice(ID_INFO);
-        for part in [kind.kind.as_bytes(), name.as_bytes()] {
-            info.extend_from_slice(&(part.len() as u32).to_be_bytes());
-            info.extend_from_slice(part);
-        }
-        let mut out = [0u8; 16];
-        Hkdf::<Sha256>::from_prk(&self.key)
-            .expect("32 bytes is a valid HKDF-SHA256 key")
-            .expand(&info, &mut out)
-            .expect("16 bytes is a valid HKDF-SHA256 length");
-        out.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-}
-
-impl Drop for Ids {
-    fn drop(&mut self) {
-        self.key = [0u8; 32];
+        self.0.id(kind.kind, &same_name(kind, name))
     }
 }
 
@@ -377,15 +334,10 @@ pub fn identity_in(body: &Body) -> Option<ProjectIdentity> {
     ProjectIdentity::from_value(&body.fields.get("identity")?.value)
 }
 
-/// Whether `id` can be the id of a `project` record of `identity`: the one
-/// the account key draws or, once the account has had a new key, any well
-/// formed one, since an earlier key may have drawn it.
+/// Whether `id` can be the id of a `project` record of `identity`; see
+/// [`ids::Ids::draws`].
 pub fn draws(id: &str, identity: &ProjectIdentity, ids: &Ids) -> bool {
-    if ids.rekeyed {
-        is_project_id(id)
-    } else {
-        ids.project_id(identity) == id
-    }
+    ids.0.draws(id, identity)
 }
 
 /// The identity of the `project` record `id` with `body`, when it carries a
@@ -435,11 +387,6 @@ pub const WORK_FIELDS: &[&str] = &[
     "since",
     "kept",
 ];
-
-/// Whether a project record id is well formed: 32 lowercase hex digits.
-pub fn is_project_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
 
 /// Whether a record of a kind kept in the mirror alone reads as one: a
 /// `project` record's identity [`draws`] its id, and a `session`, `note` or
