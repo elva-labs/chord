@@ -669,8 +669,9 @@ export function lineage(): Readonly<Record<string, string>> {
 /** The conversation a row's run under `id` takes over from: the id the
     row went by right before it took `id`, whether it went on from notes,
     went back to before the first message, undid that, or resumed whole
-    the conversation it went on from. Null where it takes over from none. `key` is null for a session no row runs, and `id` is null for
-    a fresh run about to start, whose own is not known yet. */
+    the conversation it went on from. Null where it takes over from none.
+    `key` is null for a session no row runs, and `id` is null for a fresh
+    run about to start, whose own is not known yet. */
 export function takesOverFrom(key: string | null, id: string | null): string | null {
   load();
   const back = id === null ? undefined : (going.took[id] ?? going.back[id]);

@@ -314,8 +314,8 @@ starts again under another workflow. The move can go either way: a
 conversation resumed whole names the fresh one it was left for, and a
 session named by `continues` before can name the one that had named it. A
 plugin that keeps something by a session's id can move it to the new one
-when it hears this. That covers the sessions it started and then stopped, which
-are not told again under the new id. It names only the id right before:
+when it hears this. That covers the sessions it started and then stopped,
+which are not told again under the new id. It names only the id right before:
 a row that has moved twice names the second id, not the first. A session
 whose row has only ever had its id has none.
 
