@@ -313,6 +313,9 @@ test.describe("the Chord account page", () => {
     const last = await box(page.getByTestId("machine-row").last());
     const said = await box(line);
     expect(Math.abs(said.y - (last.y + last.height))).toBeLessThanOrEqual(1.5);
+    // The words have as much room under them as above.
+    const words = await box(line.locator("p"));
+    expect(Math.abs(words.y - said.y - (said.y + said.height - words.y - words.height))).toBeLessThanOrEqual(2);
     await page.getByTestId("machine-removed-new-key").click();
     await expect(line).toHaveCount(0);
     await expect(page.getByTestId("new-key-ask")).toBeInViewport();

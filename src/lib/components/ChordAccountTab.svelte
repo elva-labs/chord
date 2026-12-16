@@ -707,7 +707,7 @@
         {#if chordAccount.removedUnsigned.length > 0}
           {@const several = chordAccount.removedUnsigned.length > 1}
           <div class="s-inset" role="status" data-testid="machine-removed-unsigned">
-            <p>
+            <p class="alone">
               <b>{listWords(chordAccount.removedUnsigned.map(machineName))}</b>
               {several ? "were" : "was"} removed without a signed statement: your other machines learn of
               {several ? "them" : "it"} from the account only.
@@ -884,6 +884,10 @@
   .added small {
     font-size: 12px;
     color: var(--ink-3);
+  }
+
+  .s-inset p.alone {
+    margin-bottom: 0;
   }
 
   .inline-link {
