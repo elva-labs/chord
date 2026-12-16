@@ -9100,6 +9100,27 @@ pub(crate) mod tests {
     /// Each integrated start and resume of both harnesses, with no extra
     /// and with every one, as the command its protocol makes: its program,
     /// its arguments, its environment and the files of its own it is given.
+    /// Each integrated start and resume of Claude Code lets the tools of
+    /// [`crate::mcp::RUN_UNASKED`] run without asking, whatever its mode,
+    /// as a terminal one does, and Codex is given no such flag.
+    #[cfg(unix)]
+    #[test]
+    fn an_integrated_claude_code_runs_the_listed_tools_of_the_workbench_unasked() {
+        let rules: String = crate::adapter::claude_unasked()
+            .iter()
+            .map(|rule| format!("arg {rule}\n"))
+            .collect();
+        let commands = integrated_commands();
+        let blocks: Vec<&str> = commands.split("== ").skip(1).collect();
+        assert_eq!(blocks.len(), 8);
+        for block in blocks {
+            let given = block.matches(rules.as_str()).count();
+            let claude = block.starts_with("claude-code");
+            assert_eq!(given, usize::from(claude), "{block}");
+            assert_eq!(block.contains("--allowedTools"), claude, "{block}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_integrated_start_and_resume_are_as_pinned() {

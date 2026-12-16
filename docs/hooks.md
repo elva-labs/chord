@@ -225,6 +225,8 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
   the [team's run](teams.md#the-runs-tools) the caller is in, listed only
   to the run's sessions.
 
+Claude Code's entry has no such setting, so the same tools are given to it as allow rules on its command line, `--allowedTools mcp__chord__notify` and the rest, at each start and resume, in a terminal and in a conversation, on this machine and on another. They run without asking in every mode; a rule of the user's own that asks for or denies one of them still wins, and a conversation that reads only still puts to the user those of them that change something outside it. Every other tool of the server asks as the session's mode and the user's rules say.
+
 It says nothing for the server as a whole, so every other tool asks as
 the user's approval policy says, with Codex's question, or in Auto review
 the answer of Codex's reviewer, the only one before it acts, but for the

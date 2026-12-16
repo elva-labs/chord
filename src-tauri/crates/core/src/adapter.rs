@@ -805,6 +805,23 @@ pub const CLAUDE_SUBAGENT_TOOLS: &[&str] = &[
     "RemoteTrigger",
 ];
 
+/// Claude Code's flag that lets each tool of [`crate::mcp::RUN_UNASKED`]
+/// run without asking, in every permission mode, and the rules it is
+/// given, one for each tool by its full name. No other tool of the server
+/// is named, so the rest ask as the session's mode and the user's rules
+/// say, and a rule of the user's that asks or denies still wins. The list
+/// is ended by the flag that follows it, by `--` before the prompt, or by
+/// the end of the arguments.
+pub fn claude_unasked() -> Vec<String> {
+    std::iter::once("--allowedTools".to_string())
+        .chain(
+            crate::mcp::RUN_UNASKED
+                .iter()
+                .map(|tool| format!("mcp__{SERVER_NAME}__{tool}")),
+        )
+        .collect()
+}
+
 /// The settings that take Codex's own subagent tools away. The second
 /// takes spawn_agent, send_message, wait_agent, list_agents,
 /// interrupt_agent and followup_task from a model on the newer multi-agent
@@ -1789,9 +1806,11 @@ impl Harness for ClaudeCode {
     fn launch(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
         let workflow = claude_workflow(ctx);
         let compaction = claude_compaction(ctx);
+        let unasked = claude_unasked();
         let mut args = vec!["--session-id", session];
         args.extend(workflow.iter().map(String::as_str));
         args.extend(compaction.iter().map(String::as_str));
+        args.extend(unasked.iter().map(String::as_str));
         args.extend(claude_mode(ctx)?);
         self.command(ctx, &with_prompt(ctx, args))
     }
@@ -1799,9 +1818,11 @@ impl Harness for ClaudeCode {
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
         let workflow = claude_workflow(ctx);
         let compaction = claude_compaction(ctx);
+        let unasked = claude_unasked();
         let mut args = vec!["--resume", session];
         args.extend(workflow.iter().map(String::as_str));
         args.extend(compaction.iter().map(String::as_str));
+        args.extend(unasked.iter().map(String::as_str));
         args.extend(claude_mode(ctx)?);
         self.command(ctx, &with_prompt(ctx, args))
     }
@@ -2830,6 +2851,19 @@ mod tests {
             .collect()
     }
 
+    /// A Claude Code command line without the rules that let the server's
+    /// own tools run unasked, which it holds once, in one piece.
+    fn unasked_dropped(args: &[String]) -> Vec<String> {
+        let rules = claude_unasked();
+        let at = args
+            .windows(rules.len())
+            .position(|held| held == rules.as_slice())
+            .unwrap_or_else(|| panic!("no rules in {args:?}"));
+        let rest = [&args[..at], &args[at + rules.len()..]].concat();
+        assert!(!rest.iter().any(|arg| arg == "--allowedTools"), "{args:?}");
+        rest
+    }
+
     fn fake_claude(label: &str) -> Scratch {
         let dir = Scratch::new(label);
         let bin = dir.join("claude");
@@ -3117,7 +3151,7 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().to_string())
                 .collect::<Vec<_>>()
         };
-        let claude = argv(ClaudeCode.launch(&ctx, "abc").unwrap());
+        let claude = unasked_dropped(&argv(ClaudeCode.launch(&ctx, "abc").unwrap()));
         assert_eq!(
             &claude[1..],
             [
@@ -3210,7 +3244,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            &argv(ClaudeCode.launch(&ctx, "abc").unwrap())[1..],
+            &unasked_dropped(&argv(ClaudeCode.launch(&ctx, "abc").unwrap()))[1..],
             [
                 "--session-id",
                 "abc",
@@ -3221,7 +3255,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            &argv(ClaudeCode.resume(&ctx, "abc").unwrap())[1..],
+            &unasked_dropped(&argv(ClaudeCode.resume(&ctx, "abc").unwrap()))[1..],
             [
                 "--resume",
                 "abc",
@@ -3282,7 +3316,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            &argv(ClaudeCode.resume(&with("default"), "abc").unwrap())[1..],
+            &unasked_dropped(&argv(ClaudeCode.resume(&with("default"), "abc").unwrap()))[1..],
             [
                 "--resume",
                 "abc",
@@ -3390,10 +3424,13 @@ mod tests {
             .to_vec()
         };
         let launched = argv(ClaudeCode.launch(&ctx, "abc").unwrap());
-        assert_eq!(launched[1..], claude_after("--session-id"));
+        assert_eq!(
+            unasked_dropped(&launched)[1..],
+            claude_after("--session-id")
+        );
         assert!(launched.iter().all(|arg| !arg.contains(['\n', '"'])));
         assert_eq!(
-            argv(ClaudeCode.resume(&ctx, "abc").unwrap())[1..],
+            unasked_dropped(&argv(ClaudeCode.resume(&ctx, "abc").unwrap()))[1..],
             claude_after("--resume")
         );
         assert_eq!(
@@ -3476,7 +3513,7 @@ mod tests {
             ..ctx
         };
         assert_eq!(
-            argv(ClaudeCode.launch(&ctx, "abc").unwrap())[1..],
+            unasked_dropped(&argv(ClaudeCode.launch(&ctx, "abc").unwrap()))[1..],
             [
                 "--session-id",
                 "abc",
@@ -3497,7 +3534,7 @@ mod tests {
             ..ctx
         };
         assert_eq!(
-            argv(ClaudeCode.resume(&changed, "abc").unwrap())[1..],
+            unasked_dropped(&argv(ClaudeCode.resume(&changed, "abc").unwrap()))[1..],
             [
                 "--resume",
                 "abc",
@@ -3532,7 +3569,7 @@ mod tests {
             ..plain
         };
         assert_eq!(
-            argv(ClaudeCode.resume(&without, "abc").unwrap())[1..],
+            unasked_dropped(&argv(ClaudeCode.resume(&without, "abc").unwrap()))[1..],
             ["--resume", "abc", "--system-prompt-snapshot", "off"]
         );
     }
@@ -3817,6 +3854,73 @@ mod tests {
                 entry["transport"]["env_vars"],
                 serde_json::json!([SESSION_VAR, ROLE_VAR, WAKE_VAR])
             );
+        }
+    }
+
+    /// Claude Code is given an allow rule for each tool of
+    /// [`crate::mcp::RUN_UNASKED`] by its full name, and for no other tool of
+    /// the server, at every terminal start and resume in each mode it starts
+    /// in, and in none. The list is ended before the prompt, so the prompt
+    /// is never read as a rule.
+    #[test]
+    fn claude_code_runs_only_the_listed_tools_of_the_workbench_without_asking() {
+        let rules = claude_unasked();
+        assert_eq!(rules[0], "--allowedTools");
+        let named: Vec<&str> = rules[1..].iter().map(String::as_str).collect();
+        let expected: Vec<String> = crate::mcp::RUN_UNASKED
+            .iter()
+            .map(|tool| format!("mcp__chord__{tool}"))
+            .collect();
+        assert_eq!(named, expected);
+        for tool in crate::mcp::ASK_AS_POLICY_SAYS {
+            let full = format!("mcp__chord__{tool}");
+            assert!(!named.contains(&full.as_str()), "{tool}");
+        }
+        assert!(!named.contains(&"mcp__chord"));
+
+        let dir = fake_claude("adapter-claude-unasked");
+        let vars = vars_with_path(&dir);
+        let modes: Vec<Option<&str>> = std::iter::once(None)
+            .chain(
+                CLAUDE_CODE_HARNESS
+                    .modes
+                    .iter()
+                    .filter(|mode| mode.startable)
+                    .map(|mode| Some(mode.id.as_ref())),
+            )
+            .collect();
+        assert!(modes.contains(&Some("default")) && modes.contains(&Some("plan")));
+        for mode in modes {
+            let ctx = LaunchCtx {
+                project: Path::new("/tmp"),
+                env: &vars,
+                config_dir: None,
+                session: Some("abc"),
+                token: None,
+                prompt: Some("Name this row"),
+                model: None,
+                mode,
+                orchestrator: false,
+                instructions: None,
+                start_only: false,
+                server: None,
+                wakes: false,
+                effort: None,
+                start: &crate::adapter::NO_START,
+            };
+            for surface in [
+                ClaudeCode.launch(&ctx, "abc").unwrap(),
+                ClaudeCode.resume(&ctx, "abc").unwrap(),
+            ] {
+                let Surface::Pty(command) = surface;
+                let argv: Vec<String> = command
+                    .get_argv()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().to_string())
+                    .collect();
+                let rest = unasked_dropped(&argv);
+                assert_eq!(rest[rest.len() - 2..], ["--", "Name this row"], "{mode:?}");
+            }
         }
     }
 
@@ -4240,10 +4344,14 @@ mod tests {
             ..configured
         };
         let Surface::Pty(command) = ClaudeCode.launch(&claude, "abc").unwrap();
-        assert!(command
+        let argv: Vec<String> = command
             .get_argv()
             .iter()
-            .all(|arg| !arg.to_string_lossy().contains("mcp")));
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert!(unasked_dropped(&argv)
+            .iter()
+            .all(|arg| !arg.contains("mcp")));
     }
 
     #[cfg(unix)]
@@ -4438,7 +4546,11 @@ mod tests {
             .iter()
             .map(|arg| arg.to_string_lossy().to_string())
             .collect();
-        assert_eq!(&argv[1..], ["--session-id", "fresh-id"], "{argv:?}");
+        assert_eq!(
+            &unasked_dropped(&argv)[1..],
+            ["--session-id", "fresh-id"],
+            "{argv:?}"
+        );
         assert_eq!(command.get_env("TERM"), Some("xterm-256color".as_ref()));
     }
 
@@ -4478,11 +4590,11 @@ mod tests {
         });
         let with = ctx(&at);
         assert_eq!(
-            argv(ClaudeCode.launch(&with, "abc").unwrap()),
+            unasked_dropped(&argv(ClaudeCode.launch(&with, "abc").unwrap())),
             ["--session-id", "abc", "--autocompact", "150000"]
         );
         assert_eq!(
-            argv(ClaudeCode.resume(&with, "abc").unwrap()),
+            unasked_dropped(&argv(ClaudeCode.resume(&with, "abc").unwrap())),
             ["--resume", "abc", "--autocompact", "150000"]
         );
         let without = ctx(&NO_START);
