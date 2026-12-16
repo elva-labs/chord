@@ -25,6 +25,7 @@ fn one(running: bool, state_at: Option<u64>) -> Elsewhere {
         snapshot_removed: false,
         work_since: None,
         notes: NotesHere::default(),
+        starter: None,
     }
 }
 
@@ -189,6 +190,7 @@ fn row(token: &str, running: bool) -> SessionRow {
         last_turn: None,
         running,
         cwd: None,
+        starter: None,
     }
 }
 

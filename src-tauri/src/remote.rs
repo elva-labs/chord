@@ -1498,13 +1498,12 @@ fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEv
             {
                 relay.slept(&app, machine);
             }
-        } else if event == chord_core::settings::SETTINGS_CHANGED
-            || event == chord_core::settings::SETTINGS_MISSING
-            || event == chord_core::styles::USER_STYLES_CHANGED
-        {
-            // The window follows the settings of the machine it runs on,
-            // never another's. Of its own it tells a machine it reaches
-            // only the notes and agents switches.
+        } else if chord_core::events::of_its_machine(event) {
+            // The window follows the settings, look and Chord account of
+            // the machine it runs on, never another's: the account's
+            // overview there lists this machine's sessions as another's.
+            // Of its own it tells a machine it reaches only the notes and
+            // agents switches.
         } else {
             let _ = app.emit(event, homeward(&host, event, payload));
         }

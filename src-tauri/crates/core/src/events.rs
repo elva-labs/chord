@@ -40,6 +40,19 @@ pub fn emit<T: serde::Serialize>(sink: &Arc<dyn Sink>, event: &str, payload: &T)
     }
 }
 
+/// Whether `event` tells of its machine itself, as its settings, its look
+/// and its Chord account are: a window follows these from the machine it
+/// runs on only, and drops them when a machine it reaches says them.
+pub fn of_its_machine(event: &str) -> bool {
+    [
+        crate::settings::SETTINGS_CHANGED,
+        crate::settings::SETTINGS_MISSING,
+        crate::styles::USER_STYLES_CHANGED,
+        crate::account_here::ACCOUNT_CHANGED,
+    ]
+    .contains(&event)
+}
+
 #[cfg(test)]
 pub mod testing {
     use super::*;
@@ -122,6 +135,21 @@ pub mod testing {
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].0, "session_ended");
             assert_eq!(events[0].1["id"], "p-1");
+        }
+    }
+
+    #[test]
+    fn a_machines_own_settings_look_and_account_stay_on_it() {
+        for event in [
+            "settings_changed",
+            "settings_missing",
+            "user_styles_changed",
+            "account_changed",
+        ] {
+            assert!(of_its_machine(event), "{event}");
+        }
+        for event in ["session_ended", "git_changed", "integrated_event"] {
+            assert!(!of_its_machine(event), "{event}");
         }
     }
 }

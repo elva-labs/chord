@@ -29,6 +29,7 @@ fn session(project: &str) -> SessionHere {
         last_turn: Some(T0 + 10),
         running: false,
         work: None,
+        starter: None,
     }
 }
 

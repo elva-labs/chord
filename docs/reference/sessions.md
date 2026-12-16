@@ -3060,12 +3060,17 @@ bound.
 ### Continuing a session here
 
 A session that ran on another machine, in a project switched on for
-sync, shows in its project under On other machines. The fold stands
-open by itself while one of those sessions runs on its machine or has
-work not pushed, or while its card shows the run of continuing it
-here. Once you open or close it, that project's fold stays as you left
-it, after a restart too. Selecting a session shows its card: the
-machine, the agent and its account, when it last ran, its notes and
+sync, shows in its project under On other machines. A session another
+session started there is not listed while its starter is: the starter's
+row stands for the sessions it started, as it holds them on its own
+machine. One whose starter is no longer in the account is listed on its
+own. The list is this machine's own: a window with another machine's
+project open through the relay does not take that machine's list. The
+fold stands open by itself while one of those sessions runs on its
+machine or has work not pushed, or while its card shows the run of
+continuing it here. Once you open or close it, that project's fold stays
+as you left it, after a restart too. Selecting a session shows its card:
+the machine, the agent and its account, when it last ran, its notes and
 how its work stands there. Sessions of Claude Code, Codex and
 Antigravity CLI can be continued. For any other the card says it
 cannot carry the conversation and offers to go on from its notes

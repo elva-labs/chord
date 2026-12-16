@@ -32,7 +32,17 @@ import { continuing, runGone } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
 import { hostOf } from "$lib/remotePath";
-import { create, isLive, lastActive, midTurn, named, rowName, sessions, type Session } from "$lib/sessions.svelte";
+import {
+  create,
+  isLive,
+  lastActive,
+  midTurn,
+  named,
+  rowName,
+  sessions,
+  starterTokenOf,
+  type Session,
+} from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 /** How often the card's times are said again, in milliseconds. */
@@ -665,6 +675,7 @@ export function rowOf(session: Session): SessionHereRow {
     lastTurn: lastActive(session),
     running: midTurn(session),
     cwd: session.startIn ?? session.cwd,
+    starter: starterTokenOf(session),
   };
 }
 

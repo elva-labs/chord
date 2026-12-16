@@ -16,6 +16,7 @@ import {
   newerWorkTip,
   openElsewhere,
   opensByItself,
+  rowOf,
   rowParts,
   showElsewhere,
   snapshotLines,
@@ -24,6 +25,7 @@ import {
   workAsOf,
   workLines,
 } from "$lib/elsewhere.svelte";
+import { startersFrom } from "$lib/senders.svelte";
 import { sessions, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
@@ -636,5 +638,44 @@ describe("which of another machine's sessions this window holds", () => {
     signedIn();
     sessions.all = [row("a", CHORD, "exited"), row("b", CHORD, "running")];
     expect(listed()).toEqual(["c"]);
+  });
+});
+
+describe("what the core is told of a session this window holds", () => {
+  function held(key: string, token: string): Session {
+    return {
+      key,
+      token,
+      title: token,
+      resumedFrom: null,
+      project: "/u/sam/chord",
+      agent: "claude-code",
+      id: null,
+      account: null,
+      status: "exited",
+      startedAt: NOW,
+      changedAt: NOW,
+      cwd: "/u/sam/chord",
+      working: false,
+      needs: null,
+    } as unknown as Session;
+  }
+
+  afterEach(() => {
+    sessions.all = [];
+    startersFrom(() => null);
+  });
+
+  it("names the token of the session that started it, and none for one the user started", () => {
+    const starter = { ...held("k-lead", "lead"), id: "agent-lead" } as Session;
+    const byToken = held("k-review", "review");
+    const byAgent = held("k-check", "check");
+    sessions.all = [starter, byToken, byAgent];
+    // A starter is kept by its token, or by its agent id until the token
+    // is known.
+    startersFrom((key) => ({ "k-review": "lead", "k-check": "agent-lead" })[key] ?? null);
+    expect(rowOf(starter).starter).toBeNull();
+    expect(rowOf(byToken).starter).toBe("lead");
+    expect(rowOf(byAgent).starter).toBe("lead");
   });
 });
