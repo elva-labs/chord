@@ -67,6 +67,16 @@ describe("the relay list", () => {
     expect(relayName("m-lab")).toBe("lab");
   });
 
+  it("keeps the account's phones apart from the machines", async () => {
+    fake.read = {
+      relay: { state: "connected" },
+      machines: [machine({}), machine({ device: "d-pixel", machine: null, name: "Pixel 9", platform: "android", state: "closed" })],
+    };
+    await followRelay();
+    expect(relay.machines.map((one) => one.device)).toEqual(["d-lab"]);
+    expect(relay.phones.map((one) => one.device)).toEqual(["d-pixel"]);
+  });
+
   it("looks again on a sign-in, not on the first overview", async () => {
     await followRelay();
     fake.account!({ signedIn: false } as AccountOverview);
