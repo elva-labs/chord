@@ -6,8 +6,9 @@
 //! rows of this machine's own projects, as the window last told them, and
 //! sends [`SESSIONS_HELD`] with them each time they change. A machine with
 //! no window, such as `chord-remote`, has no rows told: it answers from
-//! what runs there and its session store, and sends the event when that
-//! changes, as its daemon looks every [`CHECK_EVERY_MS`].
+//! what runs there and the conversations its session store keeps, those
+//! that no longer run with no run, and sends the event when that changes,
+//! as its daemon looks every [`CHECK_EVERY_MS`].
 //!
 //! Read marks are shared. Another device marks a held session read with
 //! `sessions_held_read`: the core sends [`SESSIONS_HELD_READ`] with the
@@ -15,6 +16,7 @@
 //! the rows say so at once. A session read in a window is told as read in
 //! the window's next report.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -93,6 +95,16 @@ pub struct RunHere {
     pub waits: Option<Waits>,
 }
 
+/// A conversation the session store keeps, as its harness's records say
+/// it: which harness holds it, when it last had a turn, in milliseconds,
+/// and the folder it ran in when that is not the project's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredConversation {
+    pub harness: String,
+    pub last_turn: Option<u64>,
+    pub cwd: Option<String>,
+}
+
 /// The rows of this machine's own projects among those a window told:
 /// a row of a project on another machine is that machine's to tell.
 pub fn here(rows: &[HeldRow]) -> Vec<HeldRow> {
@@ -109,9 +121,16 @@ pub fn here(rows: &[HeldRow]) -> Vec<HeldRow> {
 
 /// The rows of a machine with no window: each agent that runs, with its
 /// token, project and title from the session store where its start did
-/// not say them. A run whose token or project is known from neither is
-/// left out, as no device could follow it.
-pub fn headless(runs: Vec<RunHere>, store: &SessionData) -> Vec<HeldRow> {
+/// not say them, then each conversation the store keeps for a project that
+/// no run holds, with no run. A run whose token or project is known from
+/// neither is left out, as no device could follow it, and so is a kept
+/// conversation whose harness is not in `found`, as none could start it
+/// again.
+pub fn headless(
+    runs: Vec<RunHere>,
+    store: &SessionData,
+    found: &BTreeMap<String, StoredConversation>,
+) -> Vec<HeldRow> {
     let mut rows: Vec<HeldRow> = runs
         .into_iter()
         .filter_map(|run| {
@@ -152,6 +171,37 @@ pub fn headless(runs: Vec<RunHere>, store: &SessionData) -> Vec<HeldRow> {
             })
         })
         .collect();
+    for (project, ids) in &store.mine {
+        for id in ids {
+            let (Some(kept), Some(conversation)) = (store.tokens.get(id), found.get(id)) else {
+                continue;
+            };
+            let held = rows.iter().any(|row| {
+                row.token == kept.token || row.conversation.as_deref() == Some(id.as_str())
+            });
+            if held {
+                continue;
+            }
+            rows.push(HeldRow {
+                token: kept.token.clone(),
+                project: project.clone(),
+                title: store.names.get(id).cloned(),
+                harness: conversation.harness.clone(),
+                conversation: Some(id.clone()),
+                harness_account: None,
+                started: None,
+                last_turn: conversation.last_turn,
+                running: false,
+                cwd: conversation.cwd.clone(),
+                run: None,
+                model: None,
+                mode: None,
+                unread: false,
+                terminal: false,
+                waits: None,
+            });
+        }
+    }
     rows.sort_by(|a, b| {
         a.started
             .cmp(&b.started)
@@ -292,7 +342,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let rows = headless(runs, &store());
+        let rows = headless(runs, &store(), &BTreeMap::new());
         assert_eq!(rows.len(), 2, "{rows:?}");
         let integrated = rows
             .iter()
@@ -309,6 +359,54 @@ mod tests {
             .unwrap();
         assert_eq!(terminal.conversation.as_deref(), Some("conv-1"));
         assert!(terminal.terminal);
+    }
+
+    #[test]
+    fn a_kept_conversation_no_run_holds_is_listed_with_no_run() {
+        let mut data = store();
+        data.mine
+            .insert("/work/chord".into(), vec!["conv-1".into(), "conv-2".into()]);
+        data.tokens.insert(
+            "conv-2".into(),
+            KeptToken {
+                token: "tok-2".into(),
+                project: "/work/chord".into(),
+                team: None,
+                extra: Default::default(),
+            },
+        );
+        data.names.insert("conv-2".into(), "Ended one".into());
+        let found: BTreeMap<String, StoredConversation> = ["conv-1", "conv-2"]
+            .into_iter()
+            .map(|id| {
+                let conversation = StoredConversation {
+                    harness: "claude".into(),
+                    last_turn: Some(9_000),
+                    cwd: None,
+                };
+                (id.to_string(), conversation)
+            })
+            .collect();
+        let runs = vec![RunHere {
+            id: "int-1".into(),
+            conversation: Some("conv-1".into()),
+            harness: Some("claude".into()),
+            ..Default::default()
+        }];
+        let rows = headless(runs, &data, &found);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let ended = rows.iter().find(|row| row.token == "tok-2").unwrap();
+        assert_eq!(ended.run, None);
+        assert!(!ended.running && !ended.terminal);
+        assert_eq!(ended.conversation.as_deref(), Some("conv-2"));
+        assert_eq!(ended.title.as_deref(), Some("Ended one"));
+        assert_eq!(ended.harness, "claude");
+        assert_eq!(ended.last_turn, Some(9_000));
+        let running = rows.iter().find(|row| row.token == "tok-1").unwrap();
+        assert_eq!(running.run.as_deref(), Some("int-1"));
+
+        let unknown = headless(Vec::new(), &data, &BTreeMap::new());
+        assert!(unknown.is_empty(), "no harness found, none could start it");
     }
 
     #[test]

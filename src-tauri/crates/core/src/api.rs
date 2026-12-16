@@ -4415,7 +4415,7 @@ impl Core {
 
     /// The sessions this machine holds, as other devices are told of them:
     /// the rows of its own projects the window last told, or with no
-    /// window, what runs here.
+    /// window, what runs here and the conversations its store keeps.
     pub fn sessions_held(&self) -> Vec<crate::sessions_held::HeldRow> {
         match self.sessions_held.told_by_window() {
             Some(rows) => rows,
@@ -4537,7 +4537,42 @@ impl Core {
             .session_store_get()
             .map(|stored| stored.data)
             .unwrap_or_default();
-        crate::sessions_held::headless(runs, &store)
+        let found = self.stored_conversations(&store);
+        crate::sessions_held::headless(runs, &store, &found)
+    }
+
+    /// Each conversation the session store keeps for a project, as the
+    /// records of the harness that holds it say it, under the harness's
+    /// own account directory.
+    fn stored_conversations(
+        &self,
+        store: &crate::session_store::SessionData,
+    ) -> std::collections::BTreeMap<String, crate::sessions_held::StoredConversation> {
+        let mut found = std::collections::BTreeMap::new();
+        if store.mine.is_empty() {
+            return found;
+        }
+        let projects: Vec<PathBuf> = store.mine.keys().map(PathBuf::from).collect();
+        for agent in self.registry.agent_ids() {
+            let Some((records, ctx)) = self.records(agent, None) else {
+                continue;
+            };
+            let listed = records.list_many(&ctx, &projects);
+            for (ids, transcripts) in store.mine.values().zip(listed) {
+                for transcript in transcripts.into_iter().filter(|t| ids.contains(&t.id)) {
+                    found.entry(transcript.id).or_insert_with(|| {
+                        crate::sessions_held::StoredConversation {
+                            harness: agent.to_string(),
+                            last_turn: Some(
+                                transcript.active.unwrap_or(transcript.modified) * 1000,
+                            ),
+                            cwd: transcript.cwd,
+                        }
+                    });
+                }
+            }
+        }
+        found
     }
 
     /// Every integrated session and pty that runs, each with what its

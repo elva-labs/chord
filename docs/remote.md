@@ -187,8 +187,9 @@ sessions of the projects on this machine, leaving those of projects on other
 machines to them. With the window closed it holds none. A machine with no
 window, such as one running `chord-remote`, answers from the agents it runs,
 with the token, project and title its session store keeps for each where its
-start did not say them, and looks every two seconds whether that changed
-while a device is connected. No session there is unread, and a terminal's mode
+start did not say them, and from each conversation its store keeps that no
+longer runs, with no run, as a window lists a session that ended. It looks
+every two seconds whether that changed while a device is connected. No session there is unread, and a terminal's mode
 and what it waits on are not known.
 
 Read marks are shared. A device that read a session marks it read with
