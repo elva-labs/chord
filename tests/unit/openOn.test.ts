@@ -155,6 +155,19 @@ describe("what the card offers of opening a session on its machine", () => {
     });
   });
 
+  it("starts a sentence with The other for a machine named as this one", () => {
+    const here = chordAccount.overview.machineName;
+    chordAccount.overview.machineName = "Studio";
+    try {
+      expect(openOnFor(one(), CONNECTED, [machine({ state: "closed", choosable: false })], NOW)).toMatchObject({
+        name: "the other Studio",
+        line: expect.stringMatching(/^The other Studio doesn't let other machines open it\./),
+      });
+    } finally {
+      chordAccount.overview.machineName = here;
+    }
+  });
+
   it("keeps Open on off for an asleep or offline machine, saying when it was last seen", () => {
     const at = (state: RelayMachine["state"]) => openOnFor(one(), CONNECTED, [machine({ state, choosable: false })], NOW);
     const seen = new Date(SEEN * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

@@ -15,7 +15,7 @@
 import { adoptFrom } from "$lib/clients.svelte";
 import { core, type ElsewhereSession, type RelayMachine, type RelayStanding } from "$lib/core";
 import { closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
-import { apart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
+import { apart, atStart, lastSeenLine, readRelay, relay } from "$lib/relay.svelte";
 import { hostOf } from "$lib/remotePath";
 import { ensureSessionStore } from "$lib/sessionStore";
 import { resumePast } from "$lib/palette.svelte";
@@ -81,16 +81,16 @@ export function openOnFor(
       return {
         kind: "closed",
         name,
-        line: `${name} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+        line: `${atStart(name)} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
       };
     case "asleep":
-      return off(`${name} is asleep${seenTail(machine.lastSeen, now)}. Open on ${name} comes back when it wakes.`);
+      return off(`${atStart(name)} is asleep${seenTail(machine.lastSeen, now)}. Open on ${name} comes back when it wakes.`);
     case "offline":
       return off(
-        `${name} is offline${seenTail(machine.lastSeen, now)}. Once it is on and Chord runs there, Open on ${name} comes back.`,
+        `${atStart(name)} is offline${seenTail(machine.lastSeen, now)}. Once it is on and Chord runs there, Open on ${name} comes back.`,
       );
     case "update":
-      return off(`${name} needs Chord updated before it can be opened from here.`);
+      return off(`${atStart(name)} needs Chord updated before it can be opened from here.`);
     case "app_update":
       return off(`This Chord is too old to open ${name}. Update it to open ${name}.`);
   }
@@ -160,18 +160,18 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     void readRelay();
     await ensureSessionStore(`${opened.host}/`);
     const folder = folderOn(opened.host, token);
-    if (folder === null) throw new Error(`${name} doesn't list this session in any of its projects`);
+    if (folder === null) throw new Error(`${atStart(name)} doesn't list this session in any of its projects`);
     const path = await openProject(folder.project);
-    if (path === null) throw new Error(workspace.error ?? `${name} couldn't open its project`);
+    if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
     await adoptFrom(opened.host);
     // A session another computer runs there is its row by now. One that
     // machine's own window holds open is not taken up, so as not to run it
     // twice; any other is taken up from the machine's history.
     let row = rowOf(token, path);
-    let why = `${name}'s project is open here, but this session is not among its sessions.`;
+    let why = `${atStart(name)}'s project is open here, but this session is not among its sessions.`;
     if (row === null) {
       if (await ownWindowRuns(opened.host, folder.conversations)) {
-        why = `${name}'s project is open here, but this session is open in ${name}'s own window, which can't be joined from here. Close it there and open it again, or continue here.`;
+        why = `${atStart(name)}'s project is open here, but this session is open in ${name}'s own window, which can't be joined from here. Close it there and open it again, or continue here.`;
       } else {
         row = await resumeThere(path, folder.conversations);
       }

@@ -25,7 +25,7 @@ vi.mock("$lib/core", () => ({
   }),
 }));
 
-const { apart, apartAtStart, followRelay, platformWord, relay, relayName, resetRelay, sameAsThis, stateWords } = await import(
+const { apart, apartAtStart, atStart, followRelay, platformWord, relay, relayName, resetRelay, sameAsThis, stateWords } = await import(
   "$lib/relay.svelte"
 );
 const { chordAccount } = await import("$lib/chordAccount.svelte");
@@ -127,6 +127,12 @@ describe("another machine's name", () => {
     expect(sameAsThis("Home MacBook")).toBe(false);
     expect(apart("Home MacBook")).toBe("Home MacBook");
     expect(apartAtStart("lab")).toBe("Lab");
+  });
+
+  it("takes a capital at a sentence's start only where the window's words lead it", () => {
+    expect(atStart("the other Ada's MacBook Pro")).toBe("The other Ada's MacBook Pro");
+    expect(atStart("another machine")).toBe("Another machine");
+    expect(atStart("lab")).toBe("lab");
   });
 
   it("is shown apart wherever the device list's name is", async () => {

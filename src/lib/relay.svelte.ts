@@ -96,6 +96,13 @@ export function apartAtStart(name: string): string {
   return shown.charAt(0).toUpperCase() + shown.slice(1);
 }
 
+/** A machine as the window names it, for the start of a sentence: "the
+    other <name>" and "another machine" take a capital, and a name keeps
+    its own case. */
+export function atStart(words: string): string {
+  return /^(the other |another machine$)/.test(words) ? words.charAt(0).toUpperCase() + words.slice(1) : words;
+}
+
 /** The listed machine with this machine id, where the relay lists it. */
 export function relayMachine(machine: string): RelayMachine | null {
   return relay.machines.find((listed) => listed.machine === machine) ?? null;
