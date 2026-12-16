@@ -305,7 +305,7 @@ fn a_scanned_code_whose_commitment_was_replaced_is_refused_before_anything_is_se
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let pairing = desk.open();
-    for (_, kept) in desk.server.state().phone_pairings.iter_mut() {
+    for kept in desk.server.state().phone_pairings.values_mut() {
         kept.open.commitment = [0x55; 32].into();
     }
     let entered = phone::read_code(&link_of(&pairing), BASE).unwrap();
