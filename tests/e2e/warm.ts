@@ -10,12 +10,13 @@ import { installFakeCore } from "./fake";
  */
 export default async function warm(config: FullConfig) {
   const origin = config.projects[0].use.baseURL!;
+  const timeout = [config.webServer ?? []].flat()[0]?.timeout ?? 120_000;
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
     await installFakeCore(page);
     await page.goto(origin);
-    await page.locator("section[data-pane='agent']").waitFor({ timeout: config.webServer?.timeout ?? 120_000 });
+    await page.locator("section[data-pane='agent']").waitFor({ timeout });
   } finally {
     await browser.close();
   }

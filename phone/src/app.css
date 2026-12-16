@@ -1,0 +1,25 @@
+/*
+ * What the phone restates of the desktop's style sheets. The desktop's
+ * panes scroll inside a window that never does, so its tokens hold the
+ * page to the window's height; a phone's page scrolls as a whole.
+ */
+
+html,
+body {
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
+}
+
+body {
+  font-size: 15px;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root {
+  --inset-top: 0px;
+  --inset-right: 0px;
+  --inset-bottom: 0px;
+  --inset-left: 0px;
+}

@@ -1,0 +1,79 @@
+import { expect, test } from "@playwright/test";
+import { heard, installFakePhone, moveInsets } from "./fake";
+
+const box = async (locator: import("@playwright/test").Locator) => (await locator.boundingBox())!;
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`Welcome sits in the middle of the phone, ${scheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await installFakePhone(page);
+    await page.goto("/");
+
+    const mark = page.getByTestId("welcome-mark");
+    const name = page.getByRole("heading", { name: "Chord" });
+    await expect(mark).toBeVisible();
+    await expect(name).toBeVisible();
+
+    const viewport = page.viewportSize()!;
+    const markBox = await box(mark);
+    expect(Math.abs(markBox.x + markBox.width / 2 - viewport.width / 2)).toBeLessThan(1);
+    expect(markBox.y).toBeGreaterThan(viewport.height / 4);
+    expect((await box(name)).y).toBeGreaterThan(markBox.y + markBox.height);
+    expect((await box(name)).y + (await box(name)).height).toBeLessThan(viewport.height * 0.75);
+
+    // The page's ground is the desktop's for the scheme, and the bars are
+    // told which.
+    const ground = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(ground).toBe(scheme === "dark" ? "rgb(14, 17, 18)" : "rgb(244, 246, 245)");
+    await expect.poll(async () => (await heard(page)).bars.at(-1)).toBe(scheme === "dark");
+    await expect(page.getByTestId("welcome-stage")).toHaveCount(0);
+  });
+}
+
+test("the bars follow the system's appearance as it changes", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await installFakePhone(page);
+  await page.goto("/");
+  await expect.poll(async () => (await heard(page)).bars).toEqual([false]);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(async () => (await heard(page)).bars).toEqual([false, true]);
+});
+
+test("the page keeps clear of the system's bars by the insets Android reports", async ({ page }) => {
+  await installFakePhone(page, { insets: { top: 52, right: 0, bottom: 48, left: 0 } });
+  await page.goto("/");
+  const stage = page.getByTestId("welcome-stage");
+  const welcome = page.getByTestId("welcome");
+  await expect(welcome).toHaveCSS("padding-top", "76px");
+  await expect(welcome).toHaveCSS("padding-bottom", "72px");
+
+  await moveInsets(page, { top: 0, right: 48, bottom: 0, left: 30 });
+  await expect(welcome).toHaveCSS("padding-top", "24px");
+  await expect(welcome).toHaveCSS("padding-right", "72px");
+  await expect(welcome).toHaveCSS("padding-left", "54px");
+  await expect(stage).toHaveCount(0);
+});
+
+test("a page taller than the screen scrolls", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 240 });
+  await installFakePhone(page, { stage: { issuer: null, production: false } });
+  await page.goto("/");
+  const stage = page.getByTestId("welcome-stage");
+  await expect(stage).toHaveText("Development build, no account service");
+  const below = await box(stage);
+  expect(below.y + below.height).toBeGreaterThan(240);
+
+  await page.mouse.wheel(0, 1000);
+  await expect.poll(async () => (await box(stage)).y + (await box(stage)).height).toBeLessThanOrEqual(240);
+});
+
+test("a development build says so at the foot of Welcome", async ({ page }) => {
+  await installFakePhone(page, { stage: { issuer: "https://dev.example/", production: false } });
+  await page.goto("/");
+  const stage = page.getByTestId("welcome-stage");
+  await expect(stage).toHaveText("Development build");
+  const viewport = page.viewportSize()!;
+  const stageBox = await box(stage);
+  expect(stageBox.y + stageBox.height).toBeLessThanOrEqual(viewport.height - 24 + 0.5);
+  expect(stageBox.y + stageBox.height).toBeGreaterThan(viewport.height - 40);
+});

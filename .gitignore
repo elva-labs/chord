@@ -17,3 +17,6 @@ vite.config.ts.timestamp-*
 
 # The daemon builds the release workflow bundles into the app.
 src-tauri/resources/remote/*/chord-remote
+
+# The phone app's built page, which its Tauri build embeds.
+/phone/dist

@@ -17,7 +17,12 @@
     "test:e2e": "playwright test",
     "test:driver": "scripts/driver.sh",
     "test:rust": "cargo test --workspace --manifest-path src-tauri/Cargo.toml",
-    "verify": "npm run check && npm run test:unit && npm run test:rust && npm run test:e2e"
+    "verify": "npm run check && npm run test:unit && npm run test:rust && npm run test:e2e",
+    "phone:dev": "vite --config phone/vite.config.ts",
+    "phone:build": "vite build --config phone/vite.config.ts",
+    "phone:check": "svelte-check --workspace phone --tsconfig ./tsconfig.json",
+    "phone:test:unit": "vitest run --config phone/vitest.config.ts",
+    "phone:tauri": "cd phone && tauri"
   },
   "license": "MIT",
   "dependencies": {
