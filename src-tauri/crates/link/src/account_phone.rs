@@ -58,6 +58,9 @@ pub enum Error {
     NotNow,
     /// The pairing named a join other than the one this desktop took.
     OtherJoin,
+    /// The account, this desktop's device or the account's key changed
+    /// since the reveal, so the pairing was ended.
+    Changed,
     /// The phone already holds a device of an account.
     AlreadyPaired,
     /// Typed text that is not a code.
@@ -103,6 +106,9 @@ impl fmt::Display for Error {
             Error::KeysNotHeld => f.write_str("this computer does not hold the account's keys"),
             Error::NotNow => f.write_str("the pairing is not at that step"),
             Error::OtherJoin => f.write_str("the account showed another phone than the one shown"),
+            Error::Changed => {
+                f.write_str("this computer's account or key changed during the pairing")
+            }
             Error::AlreadyPaired => f.write_str("this phone is already in an account"),
             Error::BadCode => f.write_str("a code is 8 letters and digits"),
             Error::UnknownCode => f.write_str("the code is unknown or has expired"),

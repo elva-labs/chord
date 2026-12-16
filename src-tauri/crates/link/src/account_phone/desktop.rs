@@ -355,9 +355,25 @@ impl DesktopPairing {
     /// device id, signs its certificate, seals its name as a label under
     /// the newest epoch key, seals the account key and the profile to it,
     /// and posts the answer. The answer is made once; calling again only
-    /// sends it again.
+    /// sends it again. When the account, this desktop's device or the ASPK
+    /// it trusts is no longer the one the reveal named, the pairing is
+    /// cancelled and ended instead.
     pub fn add(&mut self, client: &Client) -> Result<Status, Error> {
-        let (record, api, _) = holder(client)?;
+        let (record, api, this) = holder(client)?;
+        if matches!(self.stage, Stage::Revealed { .. } | Stage::Answered { .. }) {
+            let trusted = record.trusted().ok_or(Error::KeysNotHeld)?;
+            let ids = self.offer.ids();
+            if ids.account != *record.id()
+                || ids.desktop != this
+                || ids.aspk_hash != aspk_hash(&trusted.aspk)
+            {
+                // The reveal named another account, device or key than
+                // this desktop holds now: the answer would not match it.
+                let _ = api.cancel_phone_pairing(self.offer.pairing());
+                self.end(true);
+                return Err(Error::Changed);
+            }
+        }
         if let Stage::Revealed { revealed, sent } = &mut self.stage {
             if !*sent {
                 return Err(Error::NotNow);

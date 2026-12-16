@@ -799,6 +799,38 @@ fn not_me_after_add_suggests_a_new_key_after_a_lost_cancel_or_the_time_ran_out()
 }
 
 #[test]
+fn add_ends_the_pairing_when_the_desktops_key_changed_since_the_reveal() {
+    use crate::account_crypto::key::AccountKey;
+    use crate::account_crypto::keyring::{EpochKey, EpochKeys};
+    use crate::account_crypto::rotation::ChainEnd;
+
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    let key = AccountKey::generate();
+    let aspk = key.derive(&id(1)).aspk();
+    desk.world
+        .store
+        .update(&id(1), |record| {
+            let epochs = (1..=2)
+                .map(|epoch| EpochKey::from_bytes(epoch, &mut [0x40 + epoch as u8; 32]))
+                .collect();
+            record.set_key(key);
+            record.set_chain(
+                ChainEnd { epoch: 2, aspk },
+                EpochKeys::from_keys(epochs).unwrap(),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(pairing.add(&desk.world.client).unwrap_err(), Error::Changed);
+    assert_eq!(pairing.status(), DesktopStatus::Cancelled);
+    assert!(bodies(&desk, "/answer").is_empty());
+    assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Cancelled);
+}
+
+#[test]
 fn an_account_with_all_its_devices_cannot_add_a_phone() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
