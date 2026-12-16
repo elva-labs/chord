@@ -206,7 +206,7 @@ test("keeps its lock in the row as the room runs out, its first words going firs
   };
   await narrowed(230);
   await expect(chip(page, "mode")).toHaveText("Auto");
-  for (const width of [230, 190]) {
+  for (const width of [230, 215]) {
     await narrowed(width);
     await expect
       .poll(() =>

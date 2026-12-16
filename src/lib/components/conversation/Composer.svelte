@@ -2290,7 +2290,8 @@
 {#snippet whereFace()}<Icon name="folder" size={12} />{whereName}{/snippet}
 
 {#snippet picker(chip: Chip)}
-  <div class="picker" class:short={(chip.key === "model" && fitted.short) || (chip.brief !== undefined && fitted.cut)}>
+  <div class="picker" class:short={(chip.key === "model" && fitted.short) || (chip.brief !== undefined && fitted.cut)}
+    style:min-width={chip.key === "model" && fitted.cut ? `${wide("least")}px` : undefined}>
     {#if chip.held !== undefined}
       <button
         class="chip"

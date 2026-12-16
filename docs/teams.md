@@ -99,7 +99,10 @@ a session named as a member this way.
 
 A member that only reads as it joins the run starts again and goes on
 reading only while the run has not ended and agents are switched on, unless
-reading only was switched off for its session.
+reading only was switched off for its session. A lead that only reads,
+since its team names who builds or its agent only reads, is held to that
+for as long: the Reads only switch in its session is locked and names the
+team.
 
 A run ends when its lead's session is closed for good, or when the session
 leaves its team for another team, an agent or no agent. It does not end
