@@ -53,6 +53,9 @@ const LINEAGE_KEY = "chord.wentOn";
 /** The conversations a going back started, by id, with the one each
     replaced. */
 const BACK_KEY = "chord.goneBack";
+/** The id each row went by right before it took the one it goes by, by
+    that one. */
+const TOOK_KEY = "chord.tookOver";
 /** The fresh conversations whose briefing has not gone yet, by id. */
 const HELD_KEY = "chord.briefings";
 /** The most briefings kept. */
@@ -75,6 +78,10 @@ export const going = $state({
       its first message, or that a row left to resume whole the one it
       went on from, by its id, with that one's id. */
   back: {} as Record<string, string>,
+  /** Each conversation a row took up in place of another, going on from
+      its notes, going back or undoing that, or resuming whole, by its id,
+      with the id the row went by right before. */
+  took: {} as Record<string, string>,
 });
 
 /** What a row's run held before a going back gave its briefing back, by
@@ -97,6 +104,7 @@ function load() {
   loaded = true;
   read(LINEAGE_KEY, going.lineage);
   read(BACK_KEY, going.back);
+  read(TOOK_KEY, going.took);
 }
 
 /** Reads a record of ids by id into `into`. An unreadable one only means
@@ -193,6 +201,7 @@ function save() {
   for (const [key, kept] of [
     [LINEAGE_KEY, going.lineage],
     [BACK_KEY, going.back],
+    [TOOK_KEY, going.took],
   ] as const) {
     const ids = Object.keys(kept);
     for (const id of ids.slice(0, Math.max(0, ids.length - LINEAGE_MOST))) delete kept[id];
@@ -541,10 +550,9 @@ export function identified(key: string, id: string) {
   if (went === undefined || id === went.from || id === went.id) return;
   went.id = id;
   load();
-  if (went.lost !== true && !lineageOf(went.from).includes(id)) {
-    going.lineage[id] = went.from;
-    save();
-  }
+  if (went.lost !== true && !lineageOf(went.from).includes(id)) going.lineage[id] = went.from;
+  going.took[id] = went.from;
+  save();
   if (went.alone !== true) movedOn(went.from, id, key);
   hold(went);
 }
@@ -584,6 +592,7 @@ export function replacedBy(key: string, from: string, to: string) {
   if (before !== undefined && before !== to) going.lineage[to] = before;
   if (undoing) delete going.back[from];
   else going.back[to] = from;
+  going.took[to] = from;
   save();
   movedOn(from, to, key);
   const went = going.runs[key];
@@ -657,15 +666,14 @@ export function lineage(): Readonly<Record<string, string>> {
   return going.lineage;
 }
 
-/** The conversation a row's run under `id` takes over from: the one it
-    took the place of by going back to before its first message or by
-    undoing that, the fresh one it was left for to resume this one whole,
-    or else the one it goes on from the notes of. Null where it takes over
-    from none. `key` is null for a session no row runs, and `id` is null for
+/** The conversation a row's run under `id` takes over from: the id the
+    row went by right before it took `id`, whether it went on from notes,
+    went back to before the first message, undid that, or resumed whole
+    the conversation it went on from. Null where it takes over from none. `key` is null for a session no row runs, and `id` is null for
     a fresh run about to start, whose own is not known yet. */
 export function takesOverFrom(key: string | null, id: string | null): string | null {
   load();
-  const back = id === null ? undefined : going.back[id];
+  const back = id === null ? undefined : (going.took[id] ?? going.back[id]);
   if (back !== undefined) return back;
   const from = key === null ? undefined : going.runs[key]?.from;
   if (from !== undefined && from !== id) return from;
@@ -726,6 +734,7 @@ export function askWhole(key: string) {
   load();
   if (going.lineage[went.id] === went.from) delete going.lineage[went.id];
   going.back[went.from] = went.id;
+  going.took[went.from] = went.id;
   save();
   movedOn(went.id, went.from, key);
 }
@@ -745,6 +754,7 @@ export function resetGoingOn() {
   for (const key of Object.keys(going.runs)) delete going.runs[key];
   for (const id of Object.keys(going.lineage)) delete going.lineage[id];
   for (const id of Object.keys(going.back)) delete going.back[id];
+  for (const id of Object.keys(going.took)) delete going.took[id];
   for (const key of Object.keys(beforeBack)) delete beforeBack[key];
   whole.clear();
   unanswered.clear();

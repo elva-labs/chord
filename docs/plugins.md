@@ -305,18 +305,19 @@ It is the starter's id as it is now: a starter that takes another id, as
 `continues` below describes, is named by the new one from then on.
 
 `continues` is on the lines of a session whose row in the app went by
-another id right before, and is that id. A row takes another id when its
-session goes on from its notes as a fresh conversation, as a large one
-left to rest does, when the user resumes whole the conversation it went
-on from, and when the user goes back to before the first message of a
-conversation, or undoes that. The move can go either way: a conversation
-resumed whole names the fresh one it was left for, and a session named
-by `continues` before can name the one that had named it. A plugin that
-keeps something by a session's id can move it to the new one when it
-hears this. That covers the sessions it started and then stopped, which
+another id right before, and is that id. Any change of a row's id gives
+it, as when its session goes on from its notes as a fresh conversation, as
+a large one left to rest does, when the user resumes whole the
+conversation it went on from, when the user goes back to before the first
+message of a conversation or undoes that, and when a row not yet spoken to
+starts again under another workflow. The move can go either way: a
+conversation resumed whole names the fresh one it was left for, and a
+session named by `continues` before can name the one that had named it. A
+plugin that keeps something by a session's id can move it to the new one
+when it hears this. That covers the sessions it started and then stopped, which
 are not told again under the new id. It names only the id right before:
-a row that has moved twice names the second id, not the first. Any other
-session has none.
+a row that has moved twice names the second id, not the first. A session
+whose row has only ever had its id has none.
 
 `ref` is on the lines of a session the plugin itself asked to start, as
 the plugin gave it with the start, and only on the lines that go to that

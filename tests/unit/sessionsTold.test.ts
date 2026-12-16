@@ -3,7 +3,7 @@ import { flushSync } from "svelte";
 import type { SessionNews } from "$lib/core";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { askWhole, going, replacedBy, resetGoingOn, takesOverFrom } from "$lib/goingOn.svelte";
-import { launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
+import { launch, listenIntegrated, resetIntegrated, resumeWhole } from "$lib/integrated.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
 import { tellPluginsOfSessions } from "$lib/sessionsTold.svelte";
 import {
@@ -15,9 +15,11 @@ import {
   launch as launchTerminal,
   renamed,
   reset as resetSessions,
+  resumeWholeTerminal,
   sessions,
   started,
   titled,
+  wake,
   type Session,
 } from "$lib/sessions.svelte";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
@@ -361,6 +363,33 @@ describe("a session that moves back to an id it had", () => {
     replacedBy(lead.key, "lead-3", "lead-2");
     started(lead.key, "pty-undone", "lead-2");
     expect(await saidOf("lead-2")).toEqual([{ id: "lead-2", name: null, continues: "lead-3" }]);
+    // A window that starts again still names it.
+    stop();
+    stop = tellPluginsOfSessions();
+    expect(await saidOf("lead-2")).toEqual([{ id: "lead-2", name: null, continues: "lead-3" }]);
+    going.runs = {};
+    expect(takesOverFrom(null, "lead-2")).toBe("lead-3");
+  });
+
+  it("names the fresh conversation it leaves on the start of a terminal resumed whole", async () => {
+    const lead = live(A, "pty-lead", "lead-1");
+    goesOnAs(lead, "lead-2");
+    ended({ id: "pty-lead", code: 0, clean: true } as never);
+    expect(await resumeWholeTerminal(lead.key, "lead-1")).toBe(true);
+    wake(lead.key);
+    await launchTerminal(lead.key, 80, 24, () => {});
+    expect(spawned.at(-1)).toMatchObject({ session: "lead-1", continues: "lead-2" });
+  });
+
+  it("names the fresh conversation it leaves on the start of a conversation resumed whole", async () => {
+    const chat = create(A, "lead-2", "claude-code", null, null, null, null, null, "integrated");
+    going.runs[chat.key] = { from: "lead-1", context: 400_000, briefing: null, spoken: false, id: "lead-2" };
+    chat.status = "dormant";
+    expect(await resumeWhole(chat.key)).toBe(true);
+    wake(chat.key);
+    await launch(chat.key);
+    const start = fake.calls.filter((call) => call.method === "start").at(-1);
+    expect(start).toMatchObject({ options: { session: "lead-1", continues: "lead-2" } });
   });
 
   it("names the conversation it took the place of when it starts again", () => {
