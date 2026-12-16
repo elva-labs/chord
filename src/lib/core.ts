@@ -3613,6 +3613,50 @@ export interface AccountAnswer {
   suggestNewKey: boolean;
 }
 
+/** Where adding a phone stands. `open` shows the code; `request` is a
+    phone that used it and waits; `adding` had Add pressed and the phone has
+    yet to finish; `expired` is a code no phone used, `gone` a request that
+    ended before Add, `unfinished` a phone that did not finish after it;
+    `notMe` was turned away here; `unsupported` is an account service that
+    takes no phones. */
+export type AccountPhoneStatus =
+  | "open"
+  | "request"
+  | "adding"
+  | "added"
+  | "expired"
+  | "gone"
+  | "unfinished"
+  | "notMe"
+  | "failed"
+  | "unsupported";
+
+/** The phone this machine adds to the account, until how it ended is
+    dismissed. Times are seconds since the Unix epoch by this machine's
+    clock. */
+export interface AccountPhone {
+  status: AccountPhoneStatus;
+  /** What Add, Not me and Hide name. */
+  pairing: string;
+  /** The code to type, `HX4F 9KQ2`, and the QR code to scan, while open:
+      `path` draws its dark modules in a square of `size` units with no
+      quiet zone. */
+  code: string | null;
+  qr: { size: number; path: string } | null;
+  expires: number;
+  name: string | null;
+  platform: string | null;
+  version: string | null;
+  /** The digits the phone shows too, `482 913`, while it asks. */
+  digits: string | null;
+  asked: number | null;
+  /** The phone's id in the account, once added. */
+  device: string | null;
+  /** The phone may hold the account key and is not in the account. */
+  suggestNewKey: boolean;
+  error: string | null;
+}
+
 /** Why a typed account key was not taken. `shape` and `checksum` were
     caught on this machine, so nothing was sent. */
 export type AccountKeyRefused = "shape" | "checksum" | "wrongKey" | "reset" | "pending";
@@ -3687,6 +3731,8 @@ export interface AccountOverview {
   requests: AccountRequest[];
   /** The answers given here to machines asking to join, until dismissed. */
   answers: AccountAnswer[];
+  /** The phone this machine adds, with its code or its request. */
+  phone?: AccountPhone | null;
   waiting: AccountWaiting[];
   met: AccountMet[];
   kept: AccountKeptCopy[];
@@ -3758,6 +3804,7 @@ export const SIGNED_OUT: AccountOverview = {
   pairingBlockedUntil: null,
   requests: [],
   answers: [],
+  phone: null,
   waiting: [],
   met: [],
   kept: [],
@@ -3770,16 +3817,18 @@ export const SIGNED_OUT: AccountOverview = {
   pages: ACCOUNT_PAGES,
 };
 
-/** One of the account's machines. Times are seconds since the Unix epoch;
+/** One of the account's machines, or a phone. Times are seconds since the Unix epoch;
     a label that does not open is null. */
 export interface AccountMachine {
   id: string;
   label: string | null;
-  platform: "macos" | "linux" | "windows" | "unknown";
+  platform: "macos" | "linux" | "windows" | "android" | "ios" | "unknown";
   version: string;
   registered: number;
   lastSeen: number;
   current: boolean;
+  /** The machine that added it, for a phone. */
+  addedBy?: string | null;
 }
 
 /** How a sign-out went. `keyNotKept` refused it with nothing changed: the
@@ -4896,6 +4945,16 @@ export interface Core {
   accountRequestNotMe(pairing: string): Promise<AccountOverview>;
   /** Forgets an answer given here once the user has read how it ended. */
   accountAnswerDismiss(pairing: string): Promise<AccountOverview>;
+  /** Shows a code for a phone to join with; one shown already goes on. */
+  accountPhoneStart(): Promise<AccountOverview>;
+  /** Hides the code, or forgets how adding a phone ended. */
+  accountPhoneCancel(pairing: string): Promise<AccountOverview>;
+  /** Adds the phone that asks, once the operating system's check of who is
+      there passed; null when it did not. `password` as for
+      `accountKeyShow`. */
+  accountPhoneAdd(pairing: string, password?: string): Promise<AccountOverview | null>;
+  /** Turns the phone that asks away. */
+  accountPhoneNotMe(pairing: string): Promise<AccountOverview>;
   /** The machines a new account key would go to, and those it leaves out. */
   accountNewKeyPlan(): Promise<AccountPlanMachine[]>;
   /** Makes a new account key for the plan's machines but those taken out. */
@@ -5728,6 +5787,11 @@ const tauriCore: Core = {
     invoke<AccountOverview>("account_request_approve", { pairing, code }),
   accountRequestNotMe: (pairing) => invoke<AccountOverview>("account_request_not_me", { pairing }),
   accountAnswerDismiss: (pairing) => invoke<AccountOverview>("account_answer_dismiss", { pairing }),
+  accountPhoneStart: () => invoke<AccountOverview>("account_phone_start"),
+  accountPhoneCancel: (pairing) => invoke<AccountOverview>("account_phone_cancel", { pairing }),
+  accountPhoneAdd: (pairing, password) =>
+    invoke<AccountOverview | null>("account_phone_add", { pairing, password }),
+  accountPhoneNotMe: (pairing) => invoke<AccountOverview>("account_phone_not_me", { pairing }),
   accountNewKeyPlan: () => invoke<AccountPlanMachine[]>("account_new_key_plan"),
   accountNewKeyMake: (takeOut) => invoke<AccountNewKeyMade>("account_new_key_make", { takeOut }),
   async onAccountChanged(handler) {
@@ -6517,6 +6581,18 @@ const detachedCore: Core = {
   },
   async accountAnswerDismiss() {
     return SIGNED_OUT;
+  },
+  async accountPhoneStart() {
+    throw new Error("no core");
+  },
+  async accountPhoneCancel() {
+    return SIGNED_OUT;
+  },
+  async accountPhoneAdd() {
+    throw new Error("no core");
+  },
+  async accountPhoneNotMe() {
+    throw new Error("no core");
   },
   async accountNewKeyPlan() {
     throw new Error("no core");

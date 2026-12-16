@@ -7,7 +7,9 @@
     cancelNewKey,
     chordAccount,
     copyKey,
+    countMachines,
     hideKey,
+    isPhone,
     keyKept,
     leftOutWords,
     makeNewKey,
@@ -40,7 +42,7 @@
   let leavesOut = $derived(flow === null ? [] : newKeyLeavesOut(flow));
   let saved = $state(false);
   let row = $state<HTMLElement | null>(null);
-  let ask = $derived(chordAccount.keyAsk?.first === false ? chordAccount.keyAsk : null);
+  let ask = $derived(chordAccount.keyAsk?.first === false && chordAccount.keyAsk.action !== "add" ? chordAccount.keyAsk : null);
   // An ask open anywhere, here or in the setting-up dialog, holds the
   // key's buttons until it closes.
   let held = $derived(chordAccount.keyAsk !== null);
@@ -88,7 +90,12 @@
   });
 
   function name(machine: AccountPlanMachine): string {
-    return machine.label ?? "Unnamed machine";
+    return machine.label ?? (isPhone(platform(machine)) ? "Unnamed phone" : "Unnamed machine");
+  }
+
+  /** What a machine of the plan runs, by the account's list. */
+  function platform(machine: AccountPlanMachine): string {
+    return chordAccount.machines?.find((one) => one.id === machine.id)?.platform ?? "unknown";
   }
 
   async function save() {
@@ -212,7 +219,7 @@
       {#each goesTo as machine (machine.id)}
         <div class="s-row" data-testid="new-key-machine" data-current={machine.current ? "true" : null}>
           <span class="who">
-            <span class="ic"><AccountGlyph name="laptop" size={14} /></span>
+            <span class="ic"><AccountGlyph name={isPhone(platform(machine)) ? "phone" : "laptop"} size={14} /></span>
             <span class="s-name"
               ><span class="machine-name"
                 >{name(machine)}{#if machine.current}<span class="this">This machine</span>{/if}</span
@@ -237,7 +244,7 @@
         {#each leavesOut as { machine, why } (machine.id)}
           <div class="s-row" data-testid="new-key-left-out" data-why={why}>
             <span class="who">
-              <span class="ic"><AccountGlyph name="laptop" size={14} /></span>
+              <span class="ic"><AccountGlyph name={isPhone(platform(machine)) ? "phone" : "laptop"} size={14} /></span>
               <span class="s-name"><span>{name(machine)}</span><small>{leftOutWords(why)}</small></span>
             </span>
             {#if why === "byUser"}
@@ -257,7 +264,10 @@
     <div class="s-line end foot">
       <button class="s-btn" onclick={cancelNewKey} data-testid="new-key-cancel">Cancel</button>
       <button class="s-btn pri" onclick={() => void makeNewKey()} disabled={flow.busy} data-testid="new-key-confirm"
-        >Make the key for {goesTo.length === 1 ? "1 machine" : `${goesTo.length} machines`}</button
+        >Make the key for {countMachines(
+          goesTo.map((machine) => ({ platform: platform(machine) })),
+          " and ",
+        )}</button
       >
     </div>
   </div>

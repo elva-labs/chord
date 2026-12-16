@@ -1,11 +1,16 @@
 <script lang="ts" module>
   import type { KeyAsk } from "$lib/chordAccount.svelte";
 
-  const VERB: Record<KeyAsk["action"], string> = { show: "Show", copy: "Copy", save: "Save" };
+  const VERB: Record<KeyAsk["action"], string> = { show: "Show", copy: "Copy", save: "Save", add: "Add" };
 
   /** What a wrong password left undone, said under the ask. */
   export function wrongPasswordWords(action: KeyAsk["action"]): string {
-    const undone = { show: "The key stays hidden.", copy: "The key was not copied.", save: "The key was not saved." };
+    const undone = {
+      show: "The key stays hidden.",
+      copy: "The key was not copied.",
+      save: "The key was not saved.",
+      add: "The phone was not added.",
+    };
     return `That is not your computer password. ${undone[action]}`;
   }
 </script>
@@ -18,7 +23,7 @@
   /**
    * Chord asking for the password the user signs in to the computer
    * with, where the system cannot ask who is there itself: in place under
-   * the account key on the Chord account page, or in the setting-up
+   * the account key or a phone that asks on the Chord account page, or in the setting-up
    * dialog in place of its buttons (`inDialog`). Return checks it, Escape
    * in it and Cancel close it. The field takes the keyboard as it opens and,
    * emptied, after a wrong password.
@@ -56,7 +61,7 @@
   data-busy={ask.busy ? "true" : null}
 >
   <p>
-    <b>Type your computer password, the one you sign in with, to {ask.action} the key.</b>
+    <b>Type your computer password, the one you sign in with, to {ask.action} the {ask.action === "add" ? "phone" : "key"}.</b>
     {#if !inDialog}
       Chord asks for it because this system has no other way to ask who is there.
     {/if}

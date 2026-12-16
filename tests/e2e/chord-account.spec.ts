@@ -196,7 +196,7 @@ test.describe("the Chord account page", () => {
     await expect(page.getByTestId("sync-part")).toHaveCount(3);
     await expect(page.getByTestId("sync-projects-fold")).toBeVisible();
     await expect(page.getByTestId("machine-row")).toHaveCount(3);
-    await expect(page.getByTestId("machines-count")).toHaveText("3 on this account");
+    await expect(page.getByTestId("machines-count")).toHaveText("3 machines");
     await expect(page.getByTestId("machine-this")).toBeVisible();
     await expect(page.locator('[data-testid="machine-row"][data-current="true"] [data-testid="machine-remove"]')).toHaveCount(0);
   });
@@ -293,7 +293,7 @@ test.describe("the Chord account page", () => {
     await expect(row.getByTestId("machine-remove")).toBeDisabled();
     await page.getByTestId("machine-remove-confirm").click();
     await expect(row).toHaveCount(0);
-    await expect(page.getByTestId("machines-count")).toHaveText("2 on this account");
+    await expect(page.getByTestId("machines-count")).toHaveText("2 machines");
     await expect.poll(() => accountCalls(page)).toEqual([["machineRemove", "air"]]);
   });
 
