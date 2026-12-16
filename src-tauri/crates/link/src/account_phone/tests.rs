@@ -770,9 +770,9 @@ fn phone_client(desk: &Desk, phone: &Phone, clock: FakeClock) -> crate::account_
 fn a_ticket_settles_an_unfinished_finish_whose_device_was_made() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
-    unsettled(&desk, &phone);
+    let joining = unsettled(&desk, &phone);
     let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
-    phone::settle_by_ticket(&phone.store, &client).unwrap();
+    assert!(phone::settle_by_ticket(&phone.store, &client, joining.pairing()).unwrap());
     let kept = phone.restarted().load().unwrap().unwrap();
     assert!(kept.phone_finish().is_none());
     assert!(kept.key().is_some() && kept.device().is_some());
@@ -784,10 +784,10 @@ fn a_phone_whose_clock_is_wrong_settles_and_gets_its_token() {
     for offset in [-3600_i64, 3600] {
         let desk = Desk::new();
         let phone = Phone::new(&desk);
-        unsettled(&desk, &phone);
+        let joining = unsettled(&desk, &phone);
         let wrong = desk.server.state().now.saturating_add_signed(offset);
         let client = phone_client(&desk, &phone, FakeClock::at(wrong));
-        phone::settle_by_ticket(&phone.store, &client).unwrap();
+        assert!(phone::settle_by_ticket(&phone.store, &client, joining.pairing()).unwrap());
 
         // The first request was refused for its time, the second carried
         // the API's.
@@ -813,11 +813,11 @@ fn a_removed_phone_is_refused_a_token_and_drops_what_it_kept() {
     // The phone is a device its finish did not hear of, and was removed.
     let desk = Desk::new();
     let phone = Phone::new(&desk);
-    unsettled(&desk, &phone);
+    let joining = unsettled(&desk, &phone);
     let device = phone.restarted().load().unwrap().unwrap().device().copied();
     desk.server.state().removed.insert(device.unwrap());
     let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
-    phone::settle_by_ticket(&phone.store, &client).unwrap();
+    assert!(!phone::settle_by_ticket(&phone.store, &client, joining.pairing()).unwrap());
     assert!(phone.restarted().load().unwrap().is_none());
 
     // A phone that finished is signed out by the refusal: it forgets its
@@ -841,20 +841,79 @@ fn a_removed_phone_is_refused_a_token_and_drops_what_it_kept() {
 
 #[test]
 fn a_ticket_that_fails_for_another_reason_leaves_the_finish_unsettled() {
+    let failures: [(u16, Option<ErrorBody>); 5] = [
+        (500, None),
+        (503, None),
+        (400, Some(clock_skew())),
+        (409, Some(ErrorBody::new(ErrorCode::TimeReused, ""))),
+        (0, None),
+    ];
+    for (status, body) in failures {
+        let desk = Desk::new();
+        let phone = Phone::new(&desk);
+        let joining = unsettled(&desk, &phone);
+        let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
+        // Discovery is fetched before the script is read.
+        client.discover().unwrap();
+        if status == 0 {
+            desk.server
+                .state()
+                .unreachable
+                .insert("device-tickets".into());
+        } else {
+            let fake = desk.world.fake.clone();
+            for _ in 0..2 {
+                match &body {
+                    Some(body) => fake.answer(status, body),
+                    None => fake.answer(status, &ErrorBody::new(ErrorCode::BadRequest, "")),
+                };
+            }
+        }
+        assert!(
+            matches!(
+                phone::settle_by_ticket(&phone.store, &client, joining.pairing()),
+                Err(Error::Ticket(_))
+            ),
+            "status {status}"
+        );
+        let kept = phone.restarted().load().unwrap().unwrap();
+        assert!(kept.phone_finish().is_some() && kept.device_keys().is_some());
+        assert!(kept.key().is_some());
+    }
+}
+
+/// An answer to a ticket request for a clock the API will not take.
+fn clock_skew() -> ErrorBody {
+    let mut body = ErrorBody::new(ErrorCode::ClockSkew, "");
+    body.time = Some(1_000_000);
+    body
+}
+
+#[test]
+fn a_device_that_was_never_made_drops_what_the_phone_kept() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
-    unsettled(&desk, &phone);
-    desk.server
-        .state()
-        .unreachable
-        .insert("device-tickets".into());
+    let mut pairing = desk.open();
+    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client).unwrap();
+    let finish = format!("phone-pairings/{}/finish", pairing.pairing());
+    desk.server.state().unreachable.insert(finish);
+    assert!(phone.poll(&mut joining).is_err());
     let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
-    assert!(matches!(
-        phone::settle_by_ticket(&phone.store, &client),
-        Err(Error::Ticket(_))
-    ));
+    assert!(!phone::settle_by_ticket(&phone.store, &client, joining.pairing()).unwrap());
+    assert!(phone.restarted().load().unwrap().is_none());
+}
+
+#[test]
+fn another_pairings_finish_is_left_as_it_is() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let joining = unsettled(&desk, &phone);
+    let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
+    let other = id(9);
+    assert!(phone::settle_by_ticket(&phone.store, &client, &other).unwrap());
     let kept = phone.restarted().load().unwrap().unwrap();
-    assert!(kept.phone_finish().is_some() && kept.device_keys().is_some());
+    assert_eq!(kept.phone_finish().unwrap().pairing, *joining.pairing());
 }
 
 #[test]

@@ -356,6 +356,13 @@ impl Client {
         &self.store
     }
 
+    /// Fetches the issuer's discovery document, so that a test's scripted
+    /// answers are not taken by it.
+    #[cfg(test)]
+    pub(crate) fn discover(&self) -> Result<(), Error> {
+        self.endpoints().map(|_| ())
+    }
+
     /// The issuer's endpoints, from its discovery document. A fetch that
     /// fails is made again by the next call.
     fn endpoints(&self) -> Result<Arc<Endpoints>, Error> {
