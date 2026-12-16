@@ -53,25 +53,26 @@
 //! only in the places it is judged in. A push and a pull request send
 //! commits alone, so they are held too while a place they may send from
 //! holds work that is not committed. The lead's stop is held only at the
-//! end of a turn that did something an open gate is for; see [`TurnWork`].
-//! A gate that asked for changes as many times as its rounds waits for the
-//! user, who may allow it another round or waive it with a reason. A waiver records what the gate judged
-//! when it was given: the plan's hash, or the change in each place a gate
-//! on the change is judged in, as a verdict records it. It passes the gate
-//! while that is what the gate judges, and once the plan or a change it
-//! recorded moves, or a place it did not record is judged, the gate stands
-//! as its verdicts have it, waiting or out of date. A waiver given before
-//! anything changed covers only that. A waiver is refused while a change
-//! the gate judges cannot be read, and when the plan or a change moved on
-//! from what the window showed the user. Waivers are a table of their
-//! own, so a build that knows nothing of what they cover reads a gate
-//! waived since as not waived, and each names the run and the gate it was
-//! given in, so one such a build leaves behind holds no later run. A gate
-//! on the change counts its rounds in each place on its own: one at its
-//! limit in a place waits for the user there and takes no verdict there,
-//! and goes on in the others. A place it judges no more, gone or with
-//! nothing changed, adds its rounds to every place it judges, unless its
-//! last verdict there was an approval or its work is merged.
+//! end of a turn that did something an open gate is for; see
+//! [`TurnWork`]. A gate that asked for changes as many times as its
+//! rounds waits for the user, who may allow it another round or waive it
+//! with a reason. A waiver records what the gate judged when it was
+//! given: the plan's hash, or the change in each place a gate on the
+//! change is judged in, as a verdict records it. It passes the gate while
+//! that is what the gate judges, and once the plan or a change it
+//! recorded moves, or a place it did not record is judged, the gate
+//! stands as its verdicts have it, waiting or out of date. A waiver given
+//! before anything changed covers only that. A waiver is refused while a
+//! change the gate judges cannot be read, and when the plan or a change
+//! moved on from what the window showed the user. Waivers are a table of
+//! their own, so a build that knows nothing of what they cover reads a
+//! gate waived since as not waived, and each names the run and the gate
+//! it was given in, so one such a build leaves behind holds no later run.
+//! A gate on the change counts its rounds in each place on its own: one
+//! at its limit in a place waits for the user there and takes no verdict
+//! there, and goes on in the others. A place it judges no more, gone or
+//! with nothing changed, adds its rounds to every place it judges, unless
+//! its last verdict there was an approval or its work is merged.
 //!
 //! Rounds bound one review, not the run: they count from the latest time
 //! the gate let the work through, on the plan or in a place, by an

@@ -1559,8 +1559,8 @@ impl AcpDriver {
 
     /// Keeps a turn that ended done going, once, while the team's run holds
     /// the session's stop and the turn did something its gates are for: the
-    /// agent is told what holds it in a prompt of
-    /// the same turn. Whether it did.
+    /// agent is told what holds it in a prompt of the same turn. Whether it
+    /// did.
     fn hold(&mut self, out: &mut Reading) -> bool {
         let Some(turn) = self.turn.as_ref() else {
             return false;
