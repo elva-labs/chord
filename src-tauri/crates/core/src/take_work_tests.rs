@@ -669,6 +669,10 @@ struct Holder {
     parts: bool,
     calls: std::cell::RefCell<Vec<(String, u64)>>,
     fails: Fails,
+    /// What a read answers in place of the piece, by where it reads from.
+    answers: Box<dyn Fn(u64) -> Option<serde_json::Value>>,
+    /// How many times the carry waited for the connection to be back.
+    waits: std::cell::Cell<usize>,
 }
 
 impl Holder {
@@ -678,6 +682,8 @@ impl Holder {
             parts,
             calls: Default::default(),
             fails: Box::new(|_, _, _| None),
+            answers: Box::new(|_| None),
+            waits: Default::default(),
         }
     }
 
@@ -687,6 +693,9 @@ impl Holder {
         calls.push((method.to_string(), from));
         if let Some(error) = (self.fails)(method, from, calls.len()) {
             return Err(error);
+        }
+        if let Some(answer) = (self.answers)(from) {
+            return Ok(answer);
         }
         let most = match method {
             "work_pack_part" if self.parts => PART_BYTES,
@@ -700,13 +709,24 @@ impl Holder {
         ))
     }
 
-    fn carry(&self, again: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, String> {
+    /// Carries the pack, with `broke_off` telling a broken connection, and
+    /// the connection back each time it is waited for.
+    fn carry(&self, broke_off: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, String> {
+        self.carry_of(self.pack.len() as u64, broke_off)
+    }
+
+    /// [`Holder::carry`] of a pack said to be `bytes` long.
+    fn carry_of(&self, bytes: u64, broke_off: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, String> {
         let mut carried = Vec::new();
         carry(
             "pack",
-            self.pack.len() as u64,
+            bytes,
             &|method, params| self.read(method, params),
-            again,
+            broke_off,
+            &|| {
+                self.waits.set(self.waits.get() + 1);
+                true
+            },
             &mut |piece| {
                 carried.extend(
                     base64::engine::general_purpose::STANDARD
@@ -790,6 +810,64 @@ fn carrying_a_large_pack_from_a_chord_without_parts_says_to_update_it_when_it_br
     );
     assert!(error.contains(BROKE_OFF), "{error}");
     assert_eq!(holder.calls.borrow().len(), 2, "a piece is not read again");
+    assert_eq!(holder.waits.get(), 0, "nor waited for");
+}
+
+#[test]
+fn carrying_gives_up_when_the_connection_is_not_back() {
+    let mut holder = Holder::new(3 * PART_BYTES, true);
+    holder.fails = Box::new(|_, from, _| (from > 0).then(|| BROKE_OFF.to_string()));
+    let error = carry(
+        "pack",
+        holder.pack.len() as u64,
+        &|method, params| holder.read(method, params),
+        &|_| true,
+        &|| false,
+        &mut |_| Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(error, BROKE_OFF);
+    assert_eq!(holder.calls.borrow().len(), 2, "not read again");
+}
+
+#[test]
+fn carrying_says_so_when_the_work_comes_across_short() {
+    let holder = Holder::new(2 * PART_BYTES, true);
+    let error = holder
+        .carry_of(2 * PART_BYTES as u64 + 1, &|_| false)
+        .unwrap_err();
+    assert!(error.contains("came across short"), "{error}");
+}
+
+#[test]
+fn carrying_says_so_when_the_work_comes_across_long() {
+    let holder = Holder::new(2 * PART_BYTES, true);
+    let error = holder
+        .carry_of(PART_BYTES as u64 + 1, &|_| false)
+        .unwrap_err();
+    assert!(error.contains("came across long"), "{error}");
+}
+
+#[test]
+fn carrying_says_so_when_a_part_is_longer_than_asked() {
+    let mut holder = Holder::new(4 * PART_BYTES, true);
+    holder.answers = Box::new(|from| {
+        (from == 0).then(|| {
+            serde_json::json!(
+                base64::engine::general_purpose::STANDARD.encode(vec![1u8; PART_BYTES + 1])
+            )
+        })
+    });
+    let error = holder.carry(&|_| false).unwrap_err();
+    assert!(error.contains("came across long"), "{error}");
+}
+
+#[test]
+fn carrying_says_so_when_a_part_is_not_data() {
+    let mut holder = Holder::new(PART_BYTES, true);
+    holder.answers = Box::new(|_| Some(serde_json::json!({ "pack": "else" })));
+    let error = holder.carry(&|_| false).unwrap_err();
+    assert!(error.contains("came across garbled"), "{error}");
 }
 
 #[test]

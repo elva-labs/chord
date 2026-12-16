@@ -784,13 +784,20 @@ mod through_the_broker {
         let id = id.unwrap();
         let mut carried = Vec::new();
         let read = |method: &str, params: Value| connection.call_within(method, params, PATIENCE);
-        let outcome = crate::take_work::carry(&id, bytes as u64, &read, &|_| false, &mut |piece| {
-            let piece = base64::engine::general_purpose::STANDARD
-                .decode(piece)
-                .unwrap();
-            carried.extend_from_slice(&piece);
-            Ok(())
-        });
+        let outcome = crate::take_work::carry(
+            &id,
+            bytes as u64,
+            &read,
+            &|_| false,
+            &|| false,
+            &mut |piece| {
+                let piece = base64::engine::general_purpose::STANDARD
+                    .decode(piece)
+                    .unwrap();
+                carried.extend_from_slice(&piece);
+                Ok(())
+            },
+        );
         let _ = crate::take_work::drop_pack(&id);
         outcome.unwrap();
         assert!(carried == pack, "the pack came across changed");

@@ -2996,7 +2996,8 @@ const TAKING_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const CARRY_BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Whether the connection to `host` is up, waiting for it while it is
-/// being reconnected, at most [`CARRY_BACK_WAIT`].
+/// being reconnected, at most [`CARRY_BACK_WAIT`]. A host the user let go
+/// of is not waited for.
 fn back(remotes: &Remotes, host: &str) -> bool {
     let start = std::time::Instant::now();
     loop {
@@ -3006,7 +3007,7 @@ fn back(remotes: &Remotes, host: &str) -> bool {
         {
             return true;
         }
-        if start.elapsed() >= CARRY_BACK_WAIT {
+        if remotes.let_go(host) || start.elapsed() >= CARRY_BACK_WAIT {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
@@ -3075,24 +3076,32 @@ async fn take_work(
                 opening.set(None);
                 raw_call(&source, method, params)
             };
-            let again = |_: &str| match &source {
+            let broke_off = |_: &str| match &source {
                 Route::Local(_) => false,
-                Route::Remote { host, .. } => {
-                    let refused = remotes.connection(host).is_ok_and(|connection| {
-                        connection.is_alive() && opening.get() == Some(connection.opening())
-                    });
-                    !refused && back(&remotes, host)
-                }
+                Route::Remote { host, .. } => !remotes
+                    .live_connection(host)
+                    .is_some_and(|connection| opening.get() == Some(connection.opening())),
             };
-            let carried = chord_core::take_work::carry(&made, bytes, &read, &again, &mut |piece| {
-                let written = call(
-                    &target,
-                    "work_pack_write",
-                    json!({ "pack": copy, "data": piece }),
-                )?;
-                copy = written.as_str().map(str::to_string);
-                Ok(())
-            })
+            let back = || match &source {
+                Route::Local(_) => false,
+                Route::Remote { host, .. } => back(&remotes, host),
+            };
+            let carried = chord_core::take_work::carry(
+                &made,
+                bytes,
+                &read,
+                &broke_off,
+                &back,
+                &mut |piece| {
+                    let written = call(
+                        &target,
+                        "work_pack_write",
+                        json!({ "pack": copy, "data": piece }),
+                    )?;
+                    copy = written.as_str().map(str::to_string);
+                    Ok(())
+                },
+            )
             .and_then(|()| {
                 copy.clone()
                     .ok_or_else(|| "The session's work came across empty".to_string())

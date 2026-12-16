@@ -708,6 +708,16 @@ impl Remotes {
             .map(|known| Arc::clone(&known.connection))
     }
 
+    /// Whether the user let go of `host`, so nothing opens it again until
+    /// they ask.
+    pub fn let_go(&self, host: &str) -> bool {
+        self.hosts
+            .lock()
+            .expect("hosts lock")
+            .get(host)
+            .is_some_and(|known| known.standing == Standing::Disconnected)
+    }
+
     /// The connection to a host, opened the first time it is named. Opening
     /// puts the daemon on the machine first when it is missing or old. A
     /// host that does not open then is lost, as a connection that goes away

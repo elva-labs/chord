@@ -394,27 +394,30 @@ pub fn write_piece(id: Option<&str>, data: &str) -> Result<String, String> {
 
 /// Carries the pack `pack`, of `bytes`, from the session's machine part by
 /// part: `read` calls a method on that machine, and `write` takes each
-/// part, base64, in order. After a read fails, `again` says whether to read
-/// the part once more, which is when the connection broke off and is back,
-/// at most [`CARRY_TRIES`] times in a row. A machine whose Chord has no
-/// parts is read in pieces of [`PIECE_BYTES`], which the relay may not
-/// carry: when the connection breaks off on one of those for a pack larger
-/// than a part, the error says to update Chord there.
+/// part, base64, in order. After a read fails, `broke_off` says whether the
+/// connection broke off rather than the machine refusing, and `back`
+/// waits for it to be back; a part is read once more after it is, at most
+/// [`CARRY_TRIES`] times in a row. A machine whose Chord has no parts is
+/// read in pieces of [`PIECE_BYTES`], which the relay may not carry: when
+/// the connection breaks off on one of those for a pack larger than a
+/// part, the error says to update Chord there without waiting for it. What
+/// comes across has to add up to `bytes` exactly.
 pub fn carry(
     pack: &str,
     bytes: u64,
     read: &dyn Fn(&str, serde_json::Value) -> Result<serde_json::Value, String>,
-    again: &dyn Fn(&str) -> bool,
+    broke_off: &dyn Fn(&str) -> bool,
+    back: &dyn Fn() -> bool,
     write: &mut dyn FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut at = 0u64;
     let mut parts = true;
     let mut tries = 0;
     loop {
-        let method = if parts {
-            "work_pack_part"
+        let (method, most) = if parts {
+            ("work_pack_part", PART_BYTES)
         } else {
-            "work_pack_read"
+            ("work_pack_read", PIECE_BYTES)
         };
         let piece = match read(method, serde_json::json!({ "pack": pack, "from": at })) {
             Ok(piece) => piece,
@@ -422,12 +425,15 @@ pub fn carry(
                 parts = false;
                 continue;
             }
-            Err(error) if tries < CARRY_TRIES && again(&error) => {
+            Err(error) if tries < CARRY_TRIES && broke_off(&error) => {
                 if !parts && bytes > PART_BYTES as u64 {
                     return Err(format!(
                         "The Chord on the other machine is too old to hand over work of {} KB; update it there and take the work again ({error})",
                         bytes.div_ceil(1024)
                     ));
+                }
+                if !back() {
+                    return Err(error);
                 }
                 tries += 1;
                 continue;
@@ -435,15 +441,27 @@ pub fn carry(
             Err(error) => return Err(error),
         };
         tries = 0;
-        let piece = piece.as_str().unwrap_or_default();
+        let Some(piece) = piece.as_str() else {
+            return Err("The session's work came across garbled: a piece of it is not data".into());
+        };
         if piece.is_empty() {
+            if at != bytes {
+                return Err(format!(
+                    "The session's work came across short: {at} of its {bytes} bytes"
+                ));
+            }
             return Ok(());
         }
         let size = base64::engine::general_purpose::STANDARD
             .decode(piece)
             .map_err(|_| "A piece of the work is not base64".to_string())?
-            .len();
-        at += size as u64;
+            .len() as u64;
+        if size > most as u64 || at + size > bytes {
+            return Err(format!(
+                "The session's work came across long: more than its {bytes} bytes"
+            ));
+        }
+        at += size;
         write(piece)?;
     }
 }
