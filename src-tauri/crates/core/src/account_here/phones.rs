@@ -16,8 +16,10 @@
 //! between them when the pairing was opened.
 
 use std::fmt;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use qrcode::{Color, EcLevel, QrCode};
 use serde::Serialize;
@@ -31,6 +33,11 @@ use crate::account_phone::Error;
 
 /// How often the pairing with a phone is read, in milliseconds.
 pub const PHONE_EVERY_MS: u64 = 2_000;
+
+/// The longest a sign-out or the app's end waits for the account to hear
+/// that the code is cancelled. An account that does not answer lets the code
+/// run out by itself.
+pub(super) const PHONE_CANCEL_WAIT: Duration = Duration::from_secs(2);
 
 /// What a call with a pairing that is no longer shown is told.
 const NOT_ASKING: &str = "that phone no longer asks to join";
@@ -290,14 +297,8 @@ impl AccountHere {
                 }
             }
         };
-        if let (Some(cancelled), Ok(wiring)) = (cancelled, inner.wiring()) {
-            // The code runs out by itself when the account is not reached.
-            let client = wiring.client.clone();
-            let _ = thread::Builder::new()
-                .name("account-phone-cancel".into())
-                .spawn(move || {
-                    let _ = locked(&cancelled).cancel(&client);
-                });
+        if let Some(cancelled) = cancelled {
+            inner.cancel_apart(cancelled);
         }
         inner.poke();
         Ok(inner.overview())
@@ -456,6 +457,44 @@ fn show(view: &mut PhoneView, status: Status, ahead: i64, now: u64) {
 impl Inner {
     pub(super) fn phone_view(&self) -> Option<PhoneView> {
         self.slot().phone.view.clone()
+    }
+
+    /// Cancels `pairing` at the account on a thread of its own, and answers
+    /// what hears when that ended. The code runs out by itself when the
+    /// account is not reached.
+    fn cancel_apart(&self, pairing: Pairing) -> Receiver<()> {
+        let (ended, hears) = mpsc::channel();
+        if let Ok(wiring) = self.wiring() {
+            let client = wiring.client.clone();
+            let _ = thread::Builder::new()
+                .name("account-phone-cancel".into())
+                .spawn(move || {
+                    let _ = locked(&pairing).cancel(&client);
+                    let _ = ended.send(());
+                });
+        }
+        hears
+    }
+
+    /// Takes back the code, or the request of a phone nobody pressed Add
+    /// on, while this machine can still say so to the account. Waits up to
+    /// `within` for the account to hear it. A phone being added is left as
+    /// it is.
+    pub(super) fn leave_phone(&self, within: Duration) {
+        let pairing = {
+            let mut slot = self.slot();
+            let phone = &mut slot.phone;
+            match phone.view.as_ref() {
+                Some(view) if view.status.live() && view.status != PhoneStatus::Adding => {
+                    phone.view = None;
+                    phone.pairing.take()
+                }
+                _ => None,
+            }
+        };
+        if let Some(pairing) = pairing {
+            let _ = self.cancel_apart(pairing).recv_timeout(within);
+        }
     }
 
     /// Lays `status` over the view of `pairing`. One read before Add was

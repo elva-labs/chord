@@ -70,7 +70,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1206,10 +1206,16 @@ impl AccountHere {
         self.inner.resume_snapshots_on_wake();
     }
 
-    /// The app is ending: pending work snapshots and any refresh under way
-    /// are given up to `within` to finish. Answers whether they did.
+    /// The app is ending: a code shown for a phone is cancelled, and pending
+    /// work snapshots and any refresh under way are given what is left of
+    /// `within` to finish. Answers whether they did.
     pub fn ending(&self, within: Duration) -> bool {
-        snapshots::finish_with_snapshots(&self.inner, within, false, false)
+        let started = Instant::now();
+        // Before the store stops refreshes, which the cancel may need.
+        self.inner
+            .leave_phone(phones::PHONE_CANCEL_WAIT.min(within / 4));
+        let left = within.saturating_sub(started.elapsed());
+        snapshots::finish_with_snapshots(&self.inner, left, false, false)
     }
 
     #[cfg(test)]
@@ -1589,6 +1595,8 @@ impl Inner {
         if let Some(runner) = runner {
             let _ = stop_apart(runner).join();
         }
+        // The account takes the cancel only while this machine is signed in.
+        self.leave_phone(phones::PHONE_CANCEL_WAIT);
         let signed_out = wiring.client.sign_out(UnkeptKey::Refuse);
         let answer = match signed_out {
             Ok(out) => {

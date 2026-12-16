@@ -185,12 +185,44 @@ fn hiding_the_code_cancels_it() {
         .unwrap()
         .phone
         .is_none());
+    until("cancelled at the account", || !taken(&desk, &open));
+}
+
+/// Whether the account still takes the code of `open` from a phone.
+fn taken(desk: &World, open: &PhoneView) -> bool {
     let home = Scratch::new("account-here-phone");
     let store = AccountStore::new(MemoryKeychain::default(), home.path());
     let api = Account::without_sign_in(BASE, Arc::new(desk.fake.clone())).unwrap();
-    until("cancelled at the account", || {
-        let code = phone::read_code(&text(&open.code), BASE).unwrap();
-        phone::look_up(&api, &store, code, &ME).is_err()
+    let code = phone::read_code(&text(&open.code), BASE).unwrap();
+    phone::look_up(&api, &store, code, &ME).is_ok()
+}
+
+#[test]
+fn signing_out_cancels_the_code_at_the_account() {
+    let desk = desk();
+    let open = desk.here.phone_start().unwrap().phone.unwrap();
+    assert!(taken(&desk, &open));
+    desk.here.sign_out().unwrap();
+    until("cancelled at the account", || !taken(&desk, &open));
+}
+
+#[test]
+fn the_apps_end_cancels_the_code_at_the_account() {
+    let desk = desk();
+    let open = desk.here.phone_start().unwrap().phone.unwrap();
+    assert!(taken(&desk, &open));
+    desk.here.ending(Duration::from_secs(20));
+    assert!(desk.here.overview().phone.is_none());
+    until("cancelled at the account", || !taken(&desk, &open));
+}
+
+#[test]
+fn the_apps_end_leaves_a_phone_being_added() {
+    let (desk, mut phone, asks) = asked();
+    desk.here.phone_add(&asks.pairing).unwrap();
+    desk.here.ending(Duration::from_secs(20));
+    until("the phone finished", || {
+        matches!(phone.poll(), OnPhone::Paired(_))
     });
 }
 
