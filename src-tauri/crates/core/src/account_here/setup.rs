@@ -249,6 +249,7 @@ impl AccountHere {
     /// the operating system has asked who is there.
     pub fn key_text(&self) -> Result<Option<Zeroizing<String>>, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let account = inner.account()?;
         account_keys::show::key_text(&inner.wiring()?.store, &account)
             .map_err(|error| error.to_string())
@@ -259,6 +260,7 @@ impl AccountHere {
     /// who is there; none once the user has kept it.
     pub fn key_to_show(&self) -> Result<Option<Zeroizing<String>>, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let account = inner.account()?;
         account_keys::show::key_to_show(&inner.wiring()?.store, &account)
             .map_err(|error| error.to_string())
@@ -278,6 +280,7 @@ impl AccountHere {
     /// Joins with the account key the user typed.
     pub fn join_with_key(&self, typed: &str) -> Result<KeyJoin, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let wiring = inner.wiring()?;
         let _life = inner.life();
         let keys = inner
@@ -314,6 +317,7 @@ impl AccountHere {
     /// until when.
     pub fn pair_start(&self) -> Result<Overview, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let wiring = inner.wiring()?;
         let keys = inner
             .slot()
@@ -367,6 +371,7 @@ impl AccountHere {
     /// this machine, whose new key then waits to be shown.
     pub fn reset_account(&self) -> Result<Overview, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let wiring = inner.wiring()?;
         let _life = inner.life();
         let api = wiring.api()?;
@@ -394,6 +399,7 @@ impl AccountHere {
     /// Approves the request `pairing` with the code the user typed.
     pub fn approve_request(&self, pairing: &str, code: &str) -> Result<Overview, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let wiring = inner.wiring()?;
         let id = id_of(pairing)?;
         let request = inner.request(&id)?;
@@ -428,6 +434,7 @@ impl AccountHere {
     /// The machines a new key would go to, for the user to confirm.
     pub fn new_key_plan(&self) -> Result<Vec<PlanMachineView>, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let plan = new_key::plan(&inner.wiring()?.client).map_err(|error| error.to_string())?;
         let machines = machine_views(&plan);
         inner.slot().pairs.plan = Some(plan);
@@ -441,6 +448,7 @@ impl AccountHere {
     /// as it now stands.
     pub fn new_key_make(&self, take_out: &[String]) -> Result<NewKeyMade, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let wiring = inner.wiring()?;
         let plan = inner
             .slot()

@@ -111,7 +111,7 @@ impl World {
     pub(super) fn new(keys: bool) -> Self {
         let home = Scratch::new("account-here");
         let keychain = MemoryKeychain::default();
-        let store = AccountStore::new(keychain.clone(), &crate::home::dir(&home));
+        let store = AccountStore::remembering_a_refusal(keychain.clone(), &crate::home::dir(&home));
         store.enter(&id(1)).unwrap();
         let key = AccountKey::generate();
         let aspk = key.derive(&id(1)).aspk();
@@ -1056,6 +1056,38 @@ fn a_keychain_that_cannot_be_read_is_not_taken_for_signed_out() {
     world.keychain.refuse(None);
     world.here.inner().resume().unwrap();
     assert!(!world.here.overview().unreadable);
+    assert_eq!(world.here.standing(), Standing::SignedIn);
+}
+
+/// After a refusal nothing the app does by itself has the system ask again.
+/// Signing in does, and goes on with the sign-in the machine holds.
+#[test]
+fn a_refused_keychain_is_asked_again_only_when_the_user_signs_in() {
+    use crate::account_store::keychain::KeychainError;
+    let world = World::new(true);
+    world
+        .keychain
+        .refuse(Some(KeychainError::Refused("no".into())));
+    assert!(world.here.inner().resume().is_err());
+    world.here.inner().slot().loaded = true;
+    let asked = world.keychain.reads();
+    world.here.focused();
+    assert!(world.here.inner().resume().is_err());
+    assert!(world.here.sign_in_client().unwrap().device().is_err());
+    assert_eq!(world.keychain.reads(), asked);
+
+    let refused = world.here.sign_in(|_| panic!("the browser opened"));
+    assert!(refused.is_err());
+    assert!(world.keychain.reads() > asked);
+    assert!(!world.here.overview().signing_in);
+
+    world.keychain.refuse(None);
+    assert!(world.here.inner().resume().is_err());
+    let overview = world
+        .here
+        .sign_in(|_| panic!("the browser opened"))
+        .unwrap();
+    assert!(overview.signed_in && !overview.signing_in);
     assert_eq!(world.here.standing(), Standing::SignedIn);
 }
 

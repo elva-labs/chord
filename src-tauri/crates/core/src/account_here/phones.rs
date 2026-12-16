@@ -224,6 +224,7 @@ impl AccountHere {
     /// phone asks or is being added, that one goes on.
     pub fn phone_start(&self) -> Result<Overview, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let wiring = inner.wiring()?;
         let generation = {
             let mut slot = inner.slot();
@@ -321,6 +322,7 @@ impl AccountHere {
     /// the operating system asked who is there.
     pub fn phone_add(&self, pairing: &str) -> Result<Overview, String> {
         let inner = &self.inner;
+        inner.ask_keychain_again();
         let wiring = inner.wiring()?;
         let held = {
             let mut slot = inner.slot();

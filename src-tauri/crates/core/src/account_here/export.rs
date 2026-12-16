@@ -100,6 +100,7 @@ impl AccountHere {
         progress: impl Fn(ExportProgress),
         cancel: &Cancel,
     ) -> Result<Option<Exported>, String> {
+        self.inner.ask_keychain_again();
         self.inner.export(folder, day, &progress, cancel)
     }
 }
