@@ -6,8 +6,9 @@
 //! shield that keeps the app's screen out of the recent apps, and the
 //! network the phone is on. On Android each is the platform's own: the
 //! Keystore, the system's certificate verifier, the keyguard, the biometric
-//! prompt, the window's secure flag and the connectivity manager. The app reaches all of them through [`Platform`], so its logic
-//! runs in the tests against [`StandIn`].
+//! prompt, the window's secure flag and the connectivity manager. The app
+//! reaches all of them through [`Platform`], so its logic runs in the tests
+//! against [`StandIn`].
 //!
 //! Keys pass through here only on their way into or out of the keystore,
 //! held in [`Zeroizing`] buffers. Nothing here answers the page.
@@ -171,8 +172,9 @@ mod stand_in {
 
     /// A platform the tests set: whether its stores open, its lock, its
     /// screen lock, network and the prompt's next answers, and a keystore
-    /// in memory. It keeps whether the app's screen is shielded. A wrapped key is a handle to the
-    /// key it keeps, so a key wrapped by one stand-in is gone to another.
+    /// in memory. It keeps whether the app's screen is shielded. A wrapped
+    /// key is a handle to the key it keeps, so a key wrapped by one
+    /// stand-in is gone to another.
     pub struct StandIn {
         state: Mutex<State>,
     }
