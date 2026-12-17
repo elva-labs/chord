@@ -1262,6 +1262,43 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_request_outlives_the_frames_the_broker_drops_while_a_busy_host_renews() {
+        // The host renews while a large event goes out from it, and the
+        // frames of a request the broker had for it before its renewed
+        // connection was subscribed are dropped. The client sends them
+        // again once it hears the host is here, which must come before
+        // the host gives up on the gap they left.
+        let world = desktops();
+        world.host();
+        let (connection, events) = world.open();
+        let big = noise(4_000_000);
+        let request = json!({ "blob": noise(2_000_000) });
+        use crate::events::Sink;
+        world.sink.emit(
+            crate::show::CONDUCT_REQUEST,
+            json!({ "id": "c-1", "tool": "show", "arguments": { "blob": big }, "cwd": "/srv", "session": "s" }),
+        );
+        std::thread::sleep(Duration::from_millis(3000));
+        let sending = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || connection.call("ping", request)
+        });
+        std::thread::sleep(Duration::from_millis(1000));
+        world
+            ._broker
+            .subscribe_late(world.here.id, Duration::from_millis(500));
+        world.hosting.woke();
+        let answer = sending.join().unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
+        assert!(connection.is_alive());
+        until("the event arrives whole", || {
+            events.lock().unwrap().iter().any(|(event, call)| {
+                event == crate::show::CONDUCT_REQUEST && call["arguments"]["blob"] == json!(big)
+            })
+        });
+    }
+
+    #[test]
     fn a_large_request_outlives_a_probe_that_waits_behind_it() {
         // Heard on a new connection, the host is probed, and the probe
         // goes out once the request has.

@@ -125,8 +125,10 @@ impl Host {
 
     /// A new connection is up with this number: say so to every device,
     /// asking each to answer unless `renewing`, when the connection before
-    /// it was still open and nothing was missed. What the connection
-    /// before it published lately goes again, as it may not have reached
+    /// it was still open and nothing was missed. The `here` goes at once,
+    /// ahead of what waits: the devices publish again what the broker
+    /// dropped for this one only once they hear it. What the connection
+    /// before it published lately goes next, as it may not have reached
     /// the broker.
     pub fn connected(
         &mut self,
@@ -140,8 +142,10 @@ impl Host {
         }
         self.connection = connection;
         let frame = self.here_frame(unix, !renewing);
-        self.queue(None, frame);
-        self.flush(now)
+        self.pacer.sent(now, frame.len());
+        let mut out = vec![Out::Publish { to: None, frame }];
+        out.extend(self.flush(now));
+        out
     }
 
     /// Accepts no session and closes those open, keeping the peers, as when

@@ -720,9 +720,39 @@ fn what_went_to_a_device_lately_goes_again_when_either_side_is_on_a_new_connecti
     );
     assert!(deliver(&mut client, &out, now).is_empty());
 
-    // The host on a new connection of its own sends them again as well.
+    // The host on a new connection of its own says it is here first, and
+    // then sends them again as well.
     let out = world.host.connected(2, UNIX, true, now);
     let again = frames(&out);
-    assert_eq!(again[..2], [lines[1].clone(), lines[0].clone()]);
-    assert_eq!(again.last().unwrap().0, None, "then its here");
+    assert_eq!(again[0].0, None, "its here");
+    assert_eq!(
+        FrameHeader::parse(&again[0].1).unwrap().0.kind,
+        FrameKind::Here
+    );
+    assert_eq!(again[1..3], [lines[1].clone(), lines[0].clone()]);
+}
+
+#[test]
+fn a_host_on_a_new_connection_says_it_is_here_before_what_waits_for_the_pace() {
+    let mut world = world();
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    // More than the pace lets go in a second waits to go.
+    let line = format!(r#"{{"id":1,"ok":"{}"}}"#, "x".repeat(2_000_000));
+    world.host.send(session_id, &line, now);
+
+    let out = world.host.connected(2, UNIX, true, now);
+    let sent = frames(&out);
+    assert_eq!(sent[0].0, None);
+    assert_eq!(
+        FrameHeader::parse(&sent[0].1).unwrap().0.kind,
+        FrameKind::Here
+    );
 }

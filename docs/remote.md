@@ -652,7 +652,9 @@ The relay drops what reaches a machine while its new connection is being
 made, and what its connection before had yet to send. So when a machine is
 heard on a new connection, each device sends it again what it sent it in the
 last ten seconds, and a machine on a new connection of its own sends again
-what it sent in that time. A frame that arrives twice is read once, so a
+what it sent in that time. That machine says it is here before anything else
+it has to send, so the others hear it and send theirs again before the gap
+they left ends a session. A frame that arrives twice is read once, so a
 session goes on across the change, a large request among it.
 
 A daemon its service stops or restarts, or that is stopped with Ctrl+C,
