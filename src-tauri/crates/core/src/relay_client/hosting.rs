@@ -1,9 +1,10 @@
 //! This desktop as a host, on the client's own connection: the relay takes
 //! one connection per device, so the desktop's client and its host share
-//! it, and the client's runner paces what both send. Every frame heard goes to the host as well as to the client; the
-//! host answers `open`s and holds the sessions opened to it, each a client
-//! of the hub over the desktop's core through a [`Link`]. The host reads
-//! its peers from what the client reads of the account.
+//! it, and the client's runner paces what both send. Every frame heard
+//! goes to the host as well as to the client; the host answers `open`s and
+//! holds the sessions opened to it, each a client of the hub over the
+//! desktop's core through a [`Link`]. The host reads its peers from what
+//! the client reads of the account.
 
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
