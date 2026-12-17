@@ -96,8 +96,8 @@ pub trait Platform: Send + Sync {
     fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError>;
     fn network(&self) -> Network;
     /// Calls `heard` with each change from now on, on a thread of the
-    /// platform's.
-    fn follow(&self, heard: Heard);
+    /// platform's, or fails when the platform cannot report them.
+    fn follow(&self, heard: Heard) -> Result<(), PlatformError>;
 }
 
 /// A platform that provides nothing. It says the phone is locked and
@@ -139,7 +139,9 @@ impl Platform for Unprovided {
         Network::Offline
     }
 
-    fn follow(&self, _heard: Heard) {}
+    fn follow(&self, _heard: Heard) -> Result<(), PlatformError> {
+        Err(PlatformError::Unavailable)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -162,6 +164,7 @@ mod stand_in {
 
     struct State {
         opens: Result<(), PlatformError>,
+        follows: Result<(), PlatformError>,
         lock: Lock,
         secured: bool,
         shielded: bool,
@@ -179,6 +182,7 @@ mod stand_in {
             Self {
                 state: Mutex::new(State {
                     opens: Ok(()),
+                    follows: Ok(()),
                     lock: Lock::Unlocked,
                     secured: true,
                     shielded: false,
@@ -212,6 +216,17 @@ mod stand_in {
         /// What opening the stores answers from now on.
         pub fn set_opens(&self, opens: Result<(), PlatformError>) {
             self.state().opens = opens;
+        }
+
+        /// What following the platform's changes answers from now on.
+        pub fn set_follows(&self, follows: Result<(), PlatformError>) {
+            self.state().follows = follows;
+        }
+
+        /// Locks or unlocks the phone and tells no one, as when the
+        /// platform's word of it is lost.
+        pub fn set_lock_unheard(&self, lock: Lock) {
+            self.state().lock = lock;
         }
 
         /// Sets or removes the phone's screen lock, and tells whoever
@@ -323,8 +338,11 @@ mod stand_in {
             self.state().network
         }
 
-        fn follow(&self, heard: Heard) {
-            self.state().heard.push(heard);
+        fn follow(&self, heard: Heard) -> Result<(), PlatformError> {
+            let mut state = self.state();
+            state.follows.clone()?;
+            state.heard.push(heard);
+            Ok(())
         }
     }
 }
@@ -375,7 +393,9 @@ mod tests {
         let platform = StandIn::default();
         let changes = Arc::new(Mutex::new(Vec::new()));
         let kept = changes.clone();
-        platform.follow(Arc::new(move |change| kept.lock().unwrap().push(change)));
+        platform
+            .follow(Arc::new(move |change| kept.lock().unwrap().push(change)))
+            .unwrap();
 
         platform.set_lock(Lock::Locked);
         platform.set_secured(false);
@@ -416,5 +436,9 @@ mod tests {
         );
         assert_eq!(platform.lock(), Lock::Locked);
         assert_eq!(platform.network(), Network::Offline);
+        assert_eq!(
+            platform.follow(Arc::new(|_| {})),
+            Err(PlatformError::Unavailable)
+        );
     }
 }

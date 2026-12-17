@@ -196,7 +196,7 @@ impl Platform for Android {
     /// The plugin reports on Android's main thread, which every call into
     /// the plugin waits on, so the changes are handed to a thread of their
     /// own and `heard` is never called on the main thread.
-    fn follow(&self, heard: Heard) {
+    fn follow(&self, heard: Heard) -> Result<(), PlatformError> {
         let (send, changes) = mpsc::channel::<Change>();
         std::thread::spawn(move || changes.iter().for_each(|change| heard(change)));
         let channel = Channel::new(move |body| {
@@ -210,11 +210,8 @@ impl Platform for Android {
             }
             Ok(())
         });
-        if let Err(error) = self
-            .system
+        self.system
             .run_mobile_plugin::<()>("follow", Follow { channel })
-        {
-            eprintln!("chord-phone: the phone's changes are not followed: {error}");
-        }
+            .map_err(|error| PlatformError::Refused(error.to_string()))
     }
 }

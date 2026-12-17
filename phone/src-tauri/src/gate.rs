@@ -7,7 +7,10 @@
 //! at the phone passes the prompt once, with their fingerprint, face or the
 //! phone's code, and then open until the phone locks. While it is anything
 //! but open, the app's screen is shielded from the recent apps, and every
-//! command that answers the page with data is refused.
+//! command that answers the page with data is refused. A platform that
+//! cannot report its changes keeps it closed, and each command that answers
+//! with data asks the platform again whether the phone is unlocked and has
+//! a screen lock, so a change whose word was lost still closes the app.
 //!
 //! The lock guards the app, not the keys: the keys stay wrapped by the
 //! keystore whether the app is open or not.
@@ -106,12 +109,12 @@ impl Gate {
     pub fn start(self: &Arc<Self>) {
         self.platform.shield(true);
         let gate: Weak<Gate> = Arc::downgrade(self);
-        self.platform.follow(Arc::new(move |change| {
+        let followed = self.platform.follow(Arc::new(move |change| {
             if let Some(gate) = gate.upgrade() {
                 gate.heard(change);
             }
         }));
-        let state = match self.platform.open() {
+        let state = match followed.and_then(|()| self.platform.open()) {
             Err(_) => State::Unavailable,
             Ok(()) if !self.platform.secured() => State::NoScreenLock,
             Ok(()) => State::Locked,
@@ -134,13 +137,26 @@ impl Gate {
         }
     }
 
-    /// Refuses unless the app is open.
+    /// Refuses unless the app is open and the phone, asked now, is
+    /// unlocked and has a screen lock. A phone found otherwise closes the
+    /// app as its change would have.
     pub fn require_open(&self) -> Result<(), Failure> {
-        if self.inner().state == State::Open {
-            Ok(())
-        } else {
-            Err(Failure::new("Chord is locked."))
+        let locked = || Err(Failure::new("Chord is locked."));
+        if self.inner().state != State::Open {
+            return locked();
         }
+        if !self.platform.secured() {
+            self.heard(Change::Secured(false));
+            return locked();
+        }
+        if self.platform.lock() != Lock::Unlocked {
+            self.heard(Change::Lock(Lock::Locked));
+            return locked();
+        }
+        if self.inner().state != State::Open {
+            return locked();
+        }
+        Ok(())
     }
 
     /// Shows the prompt and opens the app when the person at the phone
@@ -326,6 +342,33 @@ mod tests {
         started.platform.set_lock(Lock::Unlocked);
         assert_eq!(started.gate.view().state, State::Unavailable);
         assert!(started.platform.reasons().is_empty());
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_platform_that_cannot_report_its_changes_keeps_it_closed() {
+        let platform = StandIn::default();
+        platform.set_follows(Err(PlatformError::Unavailable));
+        let started = started(platform);
+        assert_eq!(started.told(), vec![view(State::Unavailable, false)]);
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_lock_whose_word_was_lost_still_closes_the_app() {
+        let started = opened();
+        started.platform.set_lock_unheard(Lock::Locked);
+        assert!(started.gate.require_open().is_err());
+        assert_eq!(started.last(), view(State::Locked, false));
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_screen_lock_removal_whose_word_was_lost_still_closes_the_app() {
+        let started = opened();
+        started.platform.set_secured_unheard(false);
+        assert!(started.gate.require_open().is_err());
+        assert_eq!(started.last(), view(State::NoScreenLock, false));
         assert!(started.platform.shielded());
     }
 
