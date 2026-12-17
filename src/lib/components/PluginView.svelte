@@ -1,5 +1,6 @@
 <script lang="ts">
   import { typeWhole } from "$lib/conductor.svelte";
+  import { frameHeight, WATCH_BLOCKS, watchRoom } from "$lib/pageFit";
   import { pagePolicy, serveFrame } from "$lib/pageFrame";
   import { contextFor, leftPage, type PluginPage, pluginViews, send, showAsked, spendAct } from "$lib/pluginView.svelte";
   import { activeSession, typed } from "$lib/sessions.svelte";
@@ -14,7 +15,8 @@
    * held to a presented page's policy with no folder of its own, so it
    * loads nothing from the network or from files. The frame
    * takes the page's height, which the page reports through the bridge put
-   * in front of it.
+   * in front of it, up to what the pane can show at once; a taller page
+   * scrolls inside it (see `pageFit`).
    *
    * While a background shows, the page's `html` and `body` are clear, so it
    * is painted as the card it lies on.
@@ -42,10 +44,11 @@
   let { page }: Props = $props();
 
   // `window.workbench` for the page, over `postMessage`, and the page's own
-  // height: the bottom of its last block, which is what the frame should
-  // show without a scrollbar.
+  // height: the bottom of its last block, wherever the page is scrolled to.
   const BRIDGE =
-    '<script>(function(){var handler=null,target=null,onTarget=null,onContext=null;window.workbench={context:null,open:function(path,from,to,note){parent.postMessage({workbench:"open",path:path,from:from,to:to,note:note===undefined?null:note},"*")},agent:function(text){parent.postMessage({workbench:"agent",text:text},"*")},send:function(payload){parent.postMessage({workbench:"send",payload:payload},"*")},onData:function(fn){handler=fn},onTarget:function(fn){onTarget=fn;if(target!==null)fn(target)},onContext:function(fn){onContext=fn;if(window.workbench.context!==null)fn(window.workbench.context)},show:function(session){parent.postMessage({workbench:"show",session:session},"*")}};addEventListener("message",function(e){var m=e.data;if(m&&m.workbench==="data"&&handler)handler(m.data);if(m&&m.workbench==="target"){target=m.target;if(onTarget)onTarget(target)}if(m&&m.workbench==="context"){var c=m.context,s=document.documentElement.style;window.workbench.context=c;for(var k in c.tokens)s.setProperty("--workbench-"+k,c.tokens[k]);var y=document.getElementById("workbench-clear");if(m.clear){if(!y){y=document.createElement("style");y.id="workbench-clear";document.documentElement.appendChild(y)}y.textContent=":root{color-scheme:"+c.scheme+"!important;background:transparent!important}html body{background:transparent!important}"}else if(y)y.remove();if(onContext)onContext(c)}});function h(){var c=document.body?document.body.children:[],m=0;for(var i=0;i<c.length;i++){var b=c[i].getBoundingClientRect().bottom;if(b>m)m=b}return m>0?m+16:document.documentElement.scrollHeight}function r(){parent.postMessage({workbenchHeight:h()},"*")}addEventListener("load",r);if(window.ResizeObserver&&document.documentElement)new ResizeObserver(r).observe(document.documentElement);setTimeout(r,0)})()<\/script>';
+    '<script>(function(){var handler=null,target=null,onTarget=null,onContext=null;window.workbench={context:null,open:function(path,from,to,note){parent.postMessage({workbench:"open",path:path,from:from,to:to,note:note===undefined?null:note},"*")},agent:function(text){parent.postMessage({workbench:"agent",text:text},"*")},send:function(payload){parent.postMessage({workbench:"send",payload:payload},"*")},onData:function(fn){handler=fn},onTarget:function(fn){onTarget=fn;if(target!==null)fn(target)},onContext:function(fn){onContext=fn;if(window.workbench.context!==null)fn(window.workbench.context)},show:function(session){parent.postMessage({workbench:"show",session:session},"*")}};addEventListener("message",function(e){var m=e.data;if(m&&m.workbench==="data"&&handler)handler(m.data);if(m&&m.workbench==="target"){target=m.target;if(onTarget)onTarget(target)}if(m&&m.workbench==="context"){var c=m.context,s=document.documentElement.style;window.workbench.context=c;for(var k in c.tokens)s.setProperty("--workbench-"+k,c.tokens[k]);var y=document.getElementById("workbench-clear");if(m.clear){if(!y){y=document.createElement("style");y.id="workbench-clear";document.documentElement.appendChild(y)}y.textContent=":root{color-scheme:"+c.scheme+"!important;background:transparent!important}html body{background:transparent!important}"}else if(y)y.remove();if(onContext)onContext(c)}});function h(){var c=document.body?document.body.children:[],m=0;for(var i=0;i<c.length;i++){var b=c[i].getBoundingClientRect().bottom+scrollY;if(b>m)m=b}return m>0?m+16:document.documentElement.scrollHeight}function r(){parent.postMessage({workbenchHeight:h()},"*")}addEventListener("load",r);' +
+    WATCH_BLOCKS +
+    ';setTimeout(r,0)})()<\/script>';
 
   /** What goes in front of the page: its policy, then the bridge. */
   const PRELUDE = `<meta http-equiv="Content-Security-Policy" content="${pagePolicy(null)}">` + BRIDGE;
@@ -65,7 +68,14 @@
       () => (failed = true),
     );
   });
-  let height = $state(360);
+  /** The page's height as it last reported it. */
+  let reported = $state<number | null>(null);
+  /** The tallest frame the pane shows whole. */
+  let room = $state(360);
+  let height = $derived(frameHeight(reported, room));
+
+  $effect(() => watchRoom(frame, (tall) => (room = tall)));
+
   /** The page the frame has loaded, which is when it can be messaged. */
   let loaded = $state<string | null>(null);
   /** The last message handed over, so one arrives once. */
@@ -129,9 +139,9 @@
       if (e.source !== frame?.contentWindow) return;
       const data = e.data as Record<string, unknown> | null;
       if (data === null || typeof data !== "object") return;
-      const reported = data.workbenchHeight;
-      if (typeof reported === "number" && Number.isFinite(reported)) {
-        height = Math.max(120, Math.min(2400, Math.ceil(reported) + 2));
+      const tall = data.workbenchHeight;
+      if (typeof tall === "number" && Number.isFinite(tall)) {
+        reported = tall;
         return;
       }
       if (data.workbench === "open") openPlace(data);
@@ -221,6 +231,7 @@
     border: 0;
     border-radius: var(--radius);
     background: Canvas;
+    vertical-align: top;
   }
 
   /* Over a background the page lies on the card itself. */

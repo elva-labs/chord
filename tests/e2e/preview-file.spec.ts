@@ -78,6 +78,17 @@ test("previews an HTML file in a frame, then shows its source", async ({ page })
   await expect(inner.locator("#page")).toHaveText("A page");
   await expect(viewer.locator("table.lines")).toHaveCount(0);
 
+  // However tall the page, its frame is shown whole and only it scrolls.
+  const frame = viewer.getByTestId("media-page");
+  const before = (await frame.boundingBox())!.height;
+  await inner.locator("body").evaluate((body) => {
+    const tall = document.createElement("div");
+    tall.style.height = "3000px";
+    body.append(tall);
+  });
+  await expect.poll(async () => (await frame.boundingBox())!.height).toBeGreaterThan(before + 200);
+  expect(await viewer.evaluate((pane) => pane.scrollHeight - pane.clientHeight)).toBe(0);
+
   await run(page, "source");
   await expect(viewer.locator("table.lines")).toBeVisible();
   await expect(viewer.getByTestId("media-page")).toHaveCount(0);

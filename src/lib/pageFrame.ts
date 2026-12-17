@@ -29,6 +29,7 @@
  */
 
 import { core, type AnyhowFile } from "$lib/core";
+import { WATCH_BLOCKS } from "$lib/pageFit";
 
 /** What a frame is answered with in place of a document the app no
     longer keeps: it posts its own address to the window (see `serveFrame`). */
@@ -132,7 +133,7 @@ function px(v){return parseFloat(v)||0}
 function h(){var body=document.body,c=body?body.children:[],m=0,last=null;for(var i=0;i<c.length;i++){var b=c[i].getBoundingClientRect().bottom+scrollY;if(b>m){m=b;last=c[i]}}if(!last)return document.documentElement.scrollHeight;
 var s=getComputedStyle(body),under=px(getComputedStyle(last).marginBottom)+px(s.paddingBottom)+px(s.borderBottomWidth)+px(s.marginBottom)+px(getComputedStyle(document.documentElement).paddingBottom);return m+Math.max(16,under)}
 function r(){post({workbenchHeight:h()})}
-addEventListener("load",r);if(window.ResizeObserver&&document.documentElement)new ResizeObserver(r).observe(document.documentElement);setTimeout(r,0);
+addEventListener("load",r);${WATCH_BLOCKS};setTimeout(r,0);
 var told={};
 function whole(u){try{return new URL(u,document.baseURI).href}catch(x){return u}}
 function missed(url,how){if(!url||told[url])return;told[url]=1;post({workbenchMissed:{url:String(url),how:how}})}

@@ -17,6 +17,7 @@
     type Anyhow,
     type Opened,
   } from "$lib/pageFrame";
+  import { frameHeight, watchRoom } from "$lib/pageFit";
 
   /**
    * An HTML page the agent presented, in a frame of its own: scripts may
@@ -28,7 +29,8 @@
    * more, since the page can read what is drawn in it. A link to a
    * picture, a film or a sound in its folder opens it over the window when
    * the user clicked it. The frame takes the page's height, which the page
-   * reports.
+   * reports, up to what the pane can show at once; a taller page scrolls
+   * inside it (see `pageFit`).
    *
    * When something on the list is a file the page names above its folder
    * or a script file, and the core says it could be loaded, Load anyhow is
@@ -73,7 +75,16 @@
   }
 
   let frame = $state<HTMLIFrameElement>();
-  let height = $state(360);
+  /** The page's height as it last reported it. */
+  let reported = $state<number | null>(null);
+  /** The tallest frame the pane shows whole. */
+  let room = $state(360);
+  let height = $derived(frameHeight(reported, room));
+
+  $effect(() => {
+    if (frame !== undefined) return watchRoom(frame, (tall) => (room = tall));
+  });
+
   /** One drawing of the page: its HTML and the base address the app gave
       for it, "" when it gave none and the page loads nothing from its
       folder. A drawing has a base of its own, so what the webview keeps of
@@ -351,9 +362,9 @@
       if (from === null || e.source !== from) return;
       const data = e.data as Record<string, unknown> | null;
       if (data === null || typeof data !== "object") return;
-      const reported = data.workbenchHeight;
-      if (typeof reported === "number" && Number.isFinite(reported)) {
-        height = Math.max(120, Math.min(2400, Math.ceil(reported) + 2));
+      const tall = data.workbenchHeight;
+      if (typeof tall === "number" && Number.isFinite(tall)) {
+        reported = tall;
         return;
       }
       const miss = data.workbenchMissed as { url?: unknown; how?: unknown } | undefined;
@@ -466,6 +477,7 @@
     border: 1px solid var(--rule);
     border-radius: var(--radius);
     background: white;
+    vertical-align: top;
   }
 
   .missed {
