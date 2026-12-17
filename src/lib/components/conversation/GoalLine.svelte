@@ -2,8 +2,8 @@
   import { tick } from "svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import type { GoalTarget, HarnessId, SessionGoal } from "$lib/core";
+  import { GOAL_TRIES } from "$lib/threadLines";
   import {
-    GOAL_TRIES,
     budgetGoal,
     budgetShare,
     clearGoal,

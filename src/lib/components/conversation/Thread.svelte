@@ -6,13 +6,11 @@
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
-  import { leftOutOf, sessionName, timeOf, type Sender } from "$lib/senders.svelte";
-  import { focusPane } from "$lib/layout.svelte";
+  import { threadHost, type Sender } from "$lib/threadHost";
   import { shareFolds } from "$lib/folds";
   import { shareAsking } from "$lib/stepAsking";
   import { askingOf } from "$lib/subagents";
-  import { renderSaid } from "$lib/media.svelte";
-  import { goTo } from "$lib/workspace.svelte";
+  import { renderSaid } from "$lib/markdown";
   import { reduced } from "$lib/motion";
   import { elsewhere } from "$lib/computers.svelte";
   import Copy from "./Copy.svelte";
@@ -21,11 +19,9 @@
   import Plain from "./Plain.svelte";
   import Sent from "./Sent.svelte";
   import SentImages from "./SentImages.svelte";
-  import Started from "./Started.svelte";
   import ReviewCard from "./ReviewCard.svelte";
   import type { ReviewTarget } from "$lib/core";
-  import { checksSaid, lineSaid, sentFolded, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
-  import type { ForkLine } from "$lib/forks.svelte";
+  import { checksSaid, lineSaid, sentFolded, type ForkLine, type GoalChecks, type GoalItem, type GoalLine } from "$lib/threadLines";
 
   /**
    * The thread: who said what, in the order it happened. The user's words
@@ -272,8 +268,12 @@
       until all of it is opened. */
   const TAIL = 12;
 
+  const host = threadHost();
+  const { timeOf, leftOutOf, sessionName } = host;
+  const Started = host.started;
+
   function goToSender(from: Sender) {
-    if (from.key !== null && goTo(from.key)) focusPane("agent");
+    if (from.key !== null) host.goTo?.(from.key);
   }
 
   let scroller = $state<HTMLDivElement | null>(null);
@@ -1412,7 +1412,7 @@
             {/if}
           </header>
           <Parts parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} />
-          <Started ids={startedIds(entry.parts)} />
+          {#if Started !== null}<Started ids={startedIds(entry.parts)} />{/if}
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}
           {#if live && doing !== null}
             <p class="now" data-testid="now"><span class="caret"></span><Plain text={doing} /></p>
@@ -1673,7 +1673,7 @@
         <i class="mark asker"></i><span class="sender" data-testid="message-sender"><Plain text={from.name} /></span><span>asked</span>
       {:else}
         <span>From</span><span class="sender" data-testid="message-sender"><Plain text={from.name} /></span>
-        {#if from.key !== null}<button class="link go" tabindex="-1" data-thread-item onclick={() => goToSender(from)} data-testid="message-sender-go"
+        {#if from.key !== null && host.goTo !== null}<button class="link go" tabindex="-1" data-thread-item onclick={() => goToSender(from)} data-testid="message-sender-go"
             >Go to it</button
           >{/if}
       {/if}

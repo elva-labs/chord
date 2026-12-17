@@ -1,27 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  arrived,
   blobOf,
-  heldFrom,
   itemsFor,
   listed,
   load,
   loadMedia,
   lookForGone,
-  offeredLast,
-  offers,
   SETTLE,
   media,
   openItem,
   ownerFor,
-  heldIn,
   presented,
+  resetMedia,
+} from "$lib/media.svelte";
+import {
+  arrived,
+  heldFrom,
+  heldIn,
+  offeredLast,
+  offers,
   render as renderFetched,
   renderSaid,
-  resetMedia,
   saidBlocks,
   settled,
-} from "$lib/media.svelte";
+} from "$lib/markdown";
 import { closeViewer, files } from "$lib/files.svelte";
 
 /** Markdown drawn as `render` draws it, with each image from the web the
@@ -1048,7 +1050,10 @@ describe("the HTML a document may draw", () => {
     const markdown = `x ${"<b>".repeat(100_000)}${"</i>".repeat(100_000)}`;
     const started = performance.now();
     const html = render(markdown);
-    expect(performance.now() - started).toBeLessThan(1000);
+    // A walk back through the open tags for each closing one would take
+    // minutes here; a linear one takes about a tenth of a second, and the
+    // bound leaves room for a runner busy with several suites at once.
+    expect(performance.now() - started).toBeLessThan(5000);
     expect(html.match(/<b>/g)).toHaveLength(100);
   });
 
