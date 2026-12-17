@@ -1227,7 +1227,7 @@ pub(crate) fn gone(team: &Team, approvers: &[&str]) -> Vec<String> {
 /// What a lead is told of an agent of [`gone`].
 pub(crate) fn gone_line(agent: &str) -> String {
     format!(
-        "{} is no longer one of the team's agents, so no new session of it starts. Give its work to another of them, and ask the user how a gate it approves should pass.",
+        "{} is no longer one of the team's agents, so no new session of it starts. A session of it already in the run can go on, and can still give the verdict on a gate it approves. With no such session, ask the user to waive that gate. Give its other work to another of the team's agents.",
         quoted(agent)
     )
 }
@@ -1560,6 +1560,8 @@ mod tests {
         team.members.retain(|member| member.agent != DEVELOPER);
         let told = lead_instructions(&team);
         assert!(told.contains("\"Developer\" is no longer one of the team's agents"));
+        let verdict = told.find("can still give the verdict").unwrap();
+        assert!(verdict < told.find("ask the user to waive that gate").unwrap());
         assert_eq!(gone(&team, &["developer", "Tester"]), [DEVELOPER, "Tester"]);
     }
 
