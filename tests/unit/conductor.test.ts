@@ -8453,6 +8453,42 @@ describe("a start that names an agent to work as", () => {
     expect(last().content).toContain('It works as the agent "Reviewer", reading only.');
   });
 
+  it("starts an agent the user adds or changes as it is at the start, and leaves the sessions already started", async () => {
+    const beforeOwn = agents.own;
+    const designer = (description: string, effort: string) => ({
+      title: "Designer",
+      description,
+      model: { harness: "claude-code", model: "sonnet" },
+      effort,
+      readsOnly: true,
+    });
+    const draw = (prompt: string) =>
+      call("start", { project: A, prompt, agent: "Designer" }, { session: "caller-1" });
+    try {
+      agents.own = [];
+      await handle(draw("Draw it"));
+      expect(last().error).toContain('There is no agent called "Designer"');
+
+      agents.own = [designer("Draw in pencil.", "low")];
+      const first = await startAllowed(draw("Draw it"), "pty-1", "sid-first");
+      expect(first.prompt).toContain("Draw in pencil.");
+
+      agents.own = [designer("Draw in ink.", "high")];
+      const second = await startAllowed(draw("Draw it again"), "pty-2", "sid-second");
+      expect(second.prompt).toContain("Draw in ink.");
+      expect(agentStartsAt(second.key)).toBe("high");
+      expect(first.prompt).not.toContain("Draw in ink.");
+      expect(agentStartsAt(first.key)).toBe("low");
+
+      agents.own = [];
+      await handle(draw("Draw once more"));
+      expect(last().error).toContain('There is no agent called "Designer"');
+      expect(sessions.all.map((session) => session.key)).toEqual(expect.arrayContaining([first.key, second.key]));
+    } finally {
+      agents.own = beforeOwn;
+    }
+  });
+
   it("treats agent: antigravity as a role title, not a legacy harness alias", async () => {
     const beforeInstalled = harnesses.installed;
     const beforeOwn = agents.own;

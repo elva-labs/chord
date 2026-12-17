@@ -420,3 +420,65 @@ test("a lead with a goal shows the run and the goal in one box, each opening on 
   await expect(page.getByTestId("goal-form")).toBeVisible();
   expect(await drawn(box)).toBe(await ring("color-mix(in srgb, var(--accent) 60%, var(--divider, var(--rule)))"));
 });
+
+test("an agent added to the team while its run goes is started by the lead", async ({ page }) => {
+  const designer = {
+    title: "Designer",
+    description: "Draws the screens.\n\nYou draw each screen before it is built.",
+    model: null,
+    effort: null,
+    readsOnly: true,
+  };
+  const own = await lead(page, { agents: [designer] });
+  await tell(page, own, { plan: true, gates: [{ ...plan, standing: "approved" }, change] });
+
+  const ask = (id: string, agent: string) =>
+    page.evaluate(
+      ([project, id, agent]) =>
+        (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+          id,
+          tool: "start",
+          arguments: { project, prompt: "Draw the token page", name: `Page by ${agent}`, agent },
+          cwd: project,
+          session: "integrated-session-1",
+        }),
+      [PROJECT, id, agent],
+    );
+  const answer = (id: string) =>
+    page.evaluate(
+      (id) =>
+        (
+          (window as unknown as { __conductAnswers?: { id: string; content: string | null; error: string | null }[] })
+            .__conductAnswers ?? []
+        ).find((one) => one.id === id) ?? null,
+      id,
+    );
+
+  await ask("o-1", "Designer");
+  await expect.poll(async () => (await answer("o-1"))?.error).toContain("the team has now: Developer, Security reviewer, Reviewer.");
+  await expect(page.getByTestId("started-session")).toHaveCount(0);
+
+  // The user adds the agent to the team, the run still going.
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByTestId("settings-tab-agents").click();
+  await page.getByTestId("team-row").filter({ hasText: "Ship with checks" }).click();
+  await page.getByTestId("team-member-add").click();
+  await page.getByTestId("team-member-option").filter({ hasText: "Designer" }).click();
+  await page.getByTestId("team-save").click();
+  await expect(page.getByTestId("team-editor")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await ask("o-2", "Designer");
+  await expect(page.getByTestId("started-session")).toBeVisible();
+  await expect.poll(async () => (await answer("o-2"))?.content).toBeTruthy();
+  const started = await page.evaluate(
+    () =>
+      (window as unknown as { __integrated: { calls: Call[] } }).__integrated.calls
+        .filter((call) => call.method === "start")
+        .at(-1)?.options,
+  );
+  expect(started).toMatchObject({ joining: { by: own, agent: "Designer" }, readsOnly: true });
+
+  // The run's steps stand as they did.
+  await expect(page.getByTestId("run-approvals-plan")).toHaveText("1");
+});

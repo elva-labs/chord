@@ -808,8 +808,8 @@
 
   {#if leading > 0}
     <p class="note" data-testid="team-in-use">
-      {leading === 1 ? "A session leads" : `${leading} sessions lead`} this team. Runs in progress keep the team as
-      it was.
+      {leading === 1 ? "A session leads" : `${leading} sessions lead`} this team. Runs in progress keep their
+      steps and approvals, and start the agents the team has once you save.
     </p>
   {/if}
 

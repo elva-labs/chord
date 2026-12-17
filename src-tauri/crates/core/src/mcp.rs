@@ -1547,7 +1547,7 @@ fn call(
         "keep" => keep_call(registry, home, session, &arguments),
         "hand_over" => hand_over_call(registry, home, session, &arguments),
         "verdict" => verdict_call(registry, home, session, &arguments),
-        "gates" => gates_call(home, session),
+        "gates" => gates_call(registry, home, session),
         "start" | "send" => match start_held_in_run(registry, home, session, &arguments)? {
             Some(held) => Err(held),
             None => match start_outside_run(registry, home, session, name, &arguments)? {
@@ -3236,15 +3236,21 @@ fn verdict_call(
     Ok(said(format!("Recorded.\n{}", stands.join("\n"))))
 }
 
-fn gates_call(home: &Path, session: Option<&str>) -> Result<Value, String> {
+fn gates_call(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    session: Option<&str>,
+) -> Result<Value, String> {
     let none = "This session is in no team's run.";
     let Some(token) = session else {
         return Ok(said(none));
     };
+    crate::run::refresh(registry, home, token)?;
     let Some(state) = crate::run::state_of(home, token)? else {
         return Ok(said(none));
     };
     let mut text = run_text(&state);
+    text.push_str(&format!("\n\n{}", agents_text(registry, &state)));
     if let Some(line) = own_folder_line(home, token, &state)? {
         text = format!("{line}\n{text}");
     }
@@ -3517,6 +3523,30 @@ fn binary_line(folder: &Path, approved: (&str, &str), now: (&str, &str)) -> Stri
         ),
         None => "\n    The range-diff shows no binary file's change, and binary files changed since the approval, at least one of them named with a quote or a control character, so none is named here. Read the whole change.".to_string(),
     }
+}
+
+/// The agents the run may start now, each on its line with what it runs
+/// on, then those its plan, its building or a gate names that the team no
+/// longer has.
+fn agents_text(registry: &crate::adapter::Registry, state: &crate::run::State) -> String {
+    let team = &state.run.team;
+    let approvers: Vec<&str> = state
+        .gates
+        .iter()
+        .map(|gate| gate.gate.who.as_str())
+        .collect();
+    let mut lines = vec!["The agents this run may start now:".to_string()];
+    lines.extend(
+        team.members
+            .iter()
+            .map(|member| format!("- {}", crate::team::member_line(registry, member))),
+    );
+    lines.extend(
+        crate::team::gone(team, &approvers)
+            .iter()
+            .map(|agent| crate::team::gone_line(agent)),
+    );
+    lines.join("\n")
 }
 
 /// The run as the gates tool reads it: the gates, then the plan's text and
@@ -6571,6 +6601,43 @@ mod tests {
         assert!(text_of(&sent).starts_with("Building is held: "));
         let asked = std::fs::read_to_string(crate::show::requests_path(&home)).unwrap_or_default();
         assert!(!asked.contains("Build it now"), "the window is never asked");
+    }
+
+    #[test]
+    fn the_gates_tool_lists_the_agents_the_run_may_start_now() {
+        let (home, _folder) = in_a_run("run-agents-now");
+        let read = || text_of(&called(&home, "lead", "gates", json!({}))).to_string();
+        assert!(
+            read().contains("The agents this run may start now:\n- \"Researcher\", on the model its agent names.\n- \"Developer\""),
+            "{}",
+            read()
+        );
+        assert!(!read().contains("no longer one of"));
+
+        let mut team = crate::team::shipped()
+            .into_iter()
+            .find(|team| team.name == crate::team::SHIP_WITH_CHECKS)
+            .unwrap();
+        let mut value = crate::team::for_file(&team);
+        let members = value["members"].as_array_mut().unwrap();
+        members.retain(|member| member["agent"] != "Reviewer");
+        members.push(json!({ "agent": "Designer" }));
+        value["gates"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|gate| gate["who"] != "Reviewer");
+        team.name = "Other".into();
+        let path = crate::settings::settings_path(&home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            json!({ "teams": [value, crate::team::for_file(&team)] }).to_string(),
+        )
+        .unwrap();
+        let now = read();
+        assert!(now.contains("- \"Designer\", on the model its agent names."));
+        assert!(!now.contains("- \"Reviewer\""), "{now}");
+        assert!(now.contains("\"Reviewer\" is no longer one of the team's agents"));
     }
 
     #[test]

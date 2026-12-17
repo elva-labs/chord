@@ -3000,7 +3000,8 @@ impl Core {
     /// and read only then or when its agent only reads. A lead started
     /// with a team is told the team as it is in use; one started again
     /// with none, while its run goes on, is told the team its run began
-    /// with, on every start, a resume or a fresh conversation alike.
+    /// with, its agents those the team has now, on every start, a resume or
+    /// a fresh conversation alike.
     fn tell_lead(&self, run: &mut Run) -> Result<(), String> {
         if run.instructions.is_some() || run.joining.is_some() {
             return Ok(());
@@ -3195,6 +3196,7 @@ impl Core {
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())?;
+        let _ = crate::run::refresh(&self.registry, home, token);
         let runs = crate::run::Runs::existing(home).ok()??;
         Some(runs.run(token).ok()??.team)
     }
@@ -3259,6 +3261,7 @@ impl Core {
             return Ok(None);
         };
         let token = token.unwrap_or_default();
+        let _ = crate::run::refresh(&self.registry, home, joining.by.trim());
         let joined = crate::run::join_from(home, joining, token, folder, session, run.reads_only)?;
         if joined.is_some() {
             if let Ok(Some(lead)) = crate::run::lead_of(home, token) {
@@ -4656,6 +4659,7 @@ impl Core {
     /// as the window reads it, or none.
     pub fn run_state(&self, token: &str) -> Result<Option<crate::run::View>, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
+        let _ = crate::run::refresh(&self.registry, home, token);
         Ok(crate::run::state_of(home, token)?.map(crate::run::View::from))
     }
 

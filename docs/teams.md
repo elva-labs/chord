@@ -74,18 +74,32 @@ approvals, the lead's hand-over, the user's waivers and the rounds the
 user allowed. It is kept in a small database in Chord's directory in the
 user's home, and nothing of it is written into the project.
 
-Every later start of a lead that keeps its team goes on with the run it
-has, under the team the run began with. That includes a resume, a fresh
-conversation from its notes and a start after the window opens again. An
-ended run of the team the start names holds again from then, without the
-waivers and allowed rounds it had. An ended run of another team is one the
-lead left, and stays ended. A later start never begins a run: where none
-is kept, or the team is no longer in use, the lead starts leading none,
-says so in its conversation and stops naming the team. While agents are
-switched off it leads none and says so on each start, and keeps the team
-for when they are on. A start is refused while the settings cannot be
-read. The lead starts only the team's agents in its run, and a session it
-starts outside the team is refused.
+Every later start of a lead that keeps its team goes on with the run it has,
+under the team the run began with, its agents those the team has now. That
+includes a resume, a fresh conversation from its notes and a start after the
+window opens again. An ended run of the team the start names holds again
+from then, without the waivers and allowed rounds it had. An ended run of
+another team is one the lead left, and stays ended. A later start never
+begins a run: where none is kept, or the team is no longer in use, the lead
+starts leading none, says so in its conversation and stops naming the team.
+While agents are switched off it leads none and says so on each start, and
+keeps the team for when they are on. A start is refused while the settings
+cannot be read. The lead starts only the team's agents in its run, and a
+session it starts outside the team is refused.
+
+Which agents those are follows the team as the settings have it now, with
+the models the team gives each. An agent the user adds to the team while a
+run goes can be started by that run at once, and one taken off the team is
+not started anew. A refused start names the agents the team has now, the
+`gates` tool lists them with their models, and a lead started again is told
+them. Sessions already started go on, and can be resumed, whatever becomes
+of their agent in the team. An agent whose description, model or effort
+changes is started as it is then, and its running sessions keep what they
+were started with. Who leads, plans and builds, and the gates with their
+rounds, stay as the run began. So a gate whose agent is taken off the team
+still holds: it takes the verdict of a session of that agent already in the
+run, or the user waives it. The run keeps the agents it last had where the
+team is renamed or removed, or the settings cannot be read.
 
 A member is named by the id of the conversation it is on, or by any id it
 went by in the run, such as the one it had before it went on as a fresh
@@ -686,8 +700,8 @@ A session in a run has tools of the run beside
   the hash of the change in each folder and the commit it is counted
   from, and each gate's agent, when it holds, how it stands and why, the
   last verdict's findings and follow-ups, the diff since an approval that
-  went out of date, the lead's keep, and whether the run stands handed
-  over.
+  went out of date, the lead's keep, whether the run stands handed over,
+  and the agents the run may start now.
 
 ## What a run holds
 

@@ -2375,10 +2375,40 @@ export async function installFakeCore(
         },
         // The conductor's calls, pushed by a test through the handler, and
         // the window's answers, read back from the list.
+        // A start by the lead of a run in `__runs` that names an agent its
+        // team does not have in the settings now is refused before it
+        // reaches the window, as the core's tool server does.
         onConductRequest: async (handler: (request: unknown) => void) => {
-          (window as unknown as Record<string, unknown>).__conductRequest = (
-            request: { session?: string | null },
-          ) => handler(named(request));
+          (window as unknown as Record<string, unknown>).__conductRequest = (given: {
+            id: string;
+            tool?: string;
+            cwd: string;
+            arguments?: { agent?: string };
+            session?: string | null;
+          }) => {
+            const request = named(given);
+            const w = window as unknown as {
+              __runs?: Record<string, { run: { team: { name: string; members?: { agent: string }[] } } }>;
+              __conductAnswers?: unknown[];
+            };
+            const agent = request.arguments?.agent;
+            const led = request.session ? w.__runs?.[request.session]?.run.team : undefined;
+            if (request.tool === "start" && agent !== undefined && led !== undefined) {
+              const current = teamsInUse().find((team) => team.name === led.name) as typeof led | undefined;
+              if (current !== undefined) led.members = current.members;
+              const titles = (led.members ?? []).map((member) => member.agent);
+              if (!titles.some((title) => title.toLowerCase() === agent.toLowerCase())) {
+                (w.__conductAnswers ??= []).push({
+                  id: request.id,
+                  cwd: request.cwd,
+                  content: null,
+                  error: `${agent} is not one of ${led.name}'s agents; this session is in that team's run, which starts only the agents the team has now: ${titles.join(", ")}. Once the user adds ${agent} to the team in the settings, this run can start it.`,
+                });
+                return;
+              }
+            }
+            handler(request);
+          };
           return () => {};
         },
         onConductCancel: async (handler: (request: unknown) => void) => {
