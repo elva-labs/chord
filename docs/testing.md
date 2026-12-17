@@ -427,9 +427,11 @@ node phone/tests/device/check.mjs
 adb shell locksettings clear --old 1590
 ```
 
-The merge queue and the release run it on an x86_64 emulator with Google
-APIs, on a Linux runner with KVM, and keep the lock screen's pictures for a
-week. A pull request does not run it.
+The release runs it on an x86_64 emulator with Google APIs, on a Linux
+runner with KVM, and so does the merge queue when a group changes the phone
+app, its crate or the workspace's lock file. A pull request does not run it.
+The emulator boots from a snapshot kept in CI's cache, and the lock screen's
+pictures are kept for a week.
 
 ## The placement probe
 

@@ -72,6 +72,7 @@ jobs:
       words: ${{ steps.areas.outputs.words }}
       phone: ${{ steps.areas.outputs.phone }}
       apk: ${{ steps.areas.outputs.apk }}
+      emulator: ${{ steps.emulator.outputs.emulator }}
       stress_rust: ${{ steps.tests.outputs.rust_filter }}
       stress_rust_tests: ${{ steps.tests.outputs.rust_tests }}
       stress_unit: ${{ steps.tests.outputs.unit_files }}
@@ -127,6 +128,23 @@ jobs:
           else
             scripts/ci-areas.sh --all | tee -a "$GITHUB_OUTPUT"
           fi
+      # The phone on an emulator runs in the merge queue only when the group
+      # changes what the APK is built from, and always in the release, a
+      # manual run and a warming run.
+      - id: emulator
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          if [ "$EVENT" = "merge_group" ]; then
+            git fetch --depth=1 origin "$BASE"
+            git diff --no-renames --name-only "$BASE" HEAD > queued.txt
+            echo "Files the group changes: $(wc -l < queued.txt)"
+            emulator=$(scripts/ci-areas.sh < queued.txt | sed -n 's/^apk=//p')
+          else
+            emulator=true
+          fi
+          echo "emulator=$emulator" | tee -a "$GITHUB_OUTPUT"
       - id: tests
         if: github.event_name == 'pull_request'
         run: node scripts/changed-tests.mjs HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
@@ -661,14 +679,16 @@ jobs:
   # x86_64 image under KVM, driven by the device check through adb and the
   # WebView's debugging port. The check's TLS step reaches github.com and a
   # server it starts itself. A pull request does not run it; the merge queue
-  # and the release do. A warming run builds the APK and stops there, saving
-  # the caches.
+  # does when the group changes what the APK is built from, and the release
+  # does always. The emulator boots from a snapshot kept in the cache, made
+  # on the first run that finds none. A warming run builds the APK and the
+  # snapshot and stops there, saving the caches.
   phone-emulator:
     name: Phone on an emulator
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     needs: gate
-    if: github.event_name != 'pull_request' && needs.gate.outputs.apk == 'true'
+    if: github.event_name != 'pull_request' && needs.gate.outputs.emulator == 'true'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -697,11 +717,29 @@ jobs:
       - run: npm ci
       - run: npm run phone:tauri -- android build --apk --debug --target x86_64 --ci
       - name: KVM for the emulator
-        if: needs.gate.outputs.warm != 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: The emulator's snapshot
+        uses: actions/cache@v6
+        id: avd
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-37.0-google_apis-x86_64-1
+      - name: Make the emulator's snapshot
+        if: steps.avd.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: "37.0"
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "The snapshot is made."
       - if: needs.gate.outputs.warm != 'true'
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -710,8 +748,9 @@ jobs:
           api-level: "37.0"
           target: google_apis
           arch: x86_64
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             adb install -r phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
             node phone/tests/device/check.mjs
@@ -830,8 +869,9 @@ jobs:
   # the merge queue, the release and a manual run, the jobs that always run
   # there must have passed too: a skip would otherwise let the gate pass
   # without them. The stress jobs and the Windows lint exist for pull
-  # requests, and the Windows app runs only when asked. On a push to main it
-  # says the warming builds succeeded and their caches are saved.
+  # requests, the Windows app runs only when asked, and the phone's APK and
+  # the phone on an emulator only when the gate says so. On a push to main
+  # it says the warming builds succeeded and their caches are saved.
   passed:
     name: CI passed
     runs-on: ubuntu-24.04
@@ -845,6 +885,7 @@ jobs:
           WARM: ${{ needs.gate.outputs.warm }}
           OTHER: ${{ needs.gate.outputs.other }}
           APK: ${{ needs.gate.outputs.apk }}
+          EMULATOR: ${{ needs.gate.outputs.emulator }}
         run: |
           results=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS")
           echo "$results"
@@ -855,8 +896,9 @@ jobs:
           fi
           if [ "$EVENT" != "pull_request" ] && [ "$WARM" != "true" ]; then
             required="gate signing frontend words browser phone core core-windows account-contract daemon link-mobile driver"
-            [ "$APK" = "true" ] && required="$required phone-apk phone-emulator"
+            [ "$APK" = "true" ] && required="$required phone-apk"
             [ "$OTHER" = "true" ] && required="$required driver-windows"
+            [ "$EMULATOR" = "true" ] && required="$required phone-emulator"
             for job in $required; do
               if ! grep -qx "$job success" <<< "$results"; then
                 echo "::error::$job must run here and did not pass."
