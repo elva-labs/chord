@@ -145,6 +145,41 @@ test.describe("restarting a machine for an update", () => {
   });
 });
 
+test.describe("a turn a machine's update cut", () => {
+  test("goes on by itself once the machine is back, and the row says so", async ({ page }) => {
+    await conversation(page);
+    type Fake = { calls: { method: string; id: string; text: string }[]; startTurn(id: string): void };
+    const sent = () =>
+      page.evaluate(() =>
+        (window as unknown as { __integrated: Fake }).__integrated.calls
+          .filter((call) => call.method === "send")
+          .map(({ id, text }) => ({ id, text })),
+      );
+    const startTurn = (id: string) =>
+      page.evaluate((id) => (window as unknown as { __integrated: Fake }).__integrated.startTurn(id), id);
+    await expect.poll(async () => (await sent()).length).toBe(1);
+    await startTurn((await sent())[0].id);
+    await tellDaemon(page, { host: HOST, version: "0.9.3", waiting: "0.9.4" });
+    await page.getByTestId("machine-toast-restart").click();
+    await expect(page.getByTestId("restart")).toContainText("a running turn stops, and goes on once Chord is back.");
+    await page.getByTestId("restart-confirm").click();
+    await tellDaemon(page, { host: HOST, version: "0.9.4", restarted: true });
+    await tellRemote(page, {
+      host: HOST,
+      state: "connected",
+      resumed: false,
+      sessions: { integrated: [], stopped: [] },
+      ended: [],
+    });
+    await expect.poll(async () => (await sent()).length).toBe(2);
+    const asked = (await sent())[1];
+    expect(asked.text).toContain("Chord restarted for an update");
+    await startTurn(asked.id);
+    await expect(page.getByTestId("session-away")).toHaveText("Went on after the update");
+    await expect(page.getByTestId("session-away")).toBeVisible();
+  });
+});
+
 test.describe("a machine this app cannot use", () => {
   test("too old with a newer build there: the rows say Needs a restart, still, the session's foot has Restart, and the conversation comes back after", async ({
     page,

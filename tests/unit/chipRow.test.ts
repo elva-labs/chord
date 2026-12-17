@@ -35,7 +35,7 @@ function taken(of: Row) {
 describe("what the composer's row has room for", () => {
   it("is all of it where it fits, and while the row is not drawn", () => {
     for (const room of [900, 0])
-      expect(fitRow(row(room))).toEqual({ behind: [], count: 0, context: true, after: false, short: false });
+      expect(fitRow(row(room))).toEqual({ behind: [], count: 0, context: true, after: false, short: false, brief: false, cut: false });
   });
 
   it("leaves a switch first, then auto-resume, the context, the effort and the agent, then cuts the model's name, and the mode last", () => {
@@ -53,6 +53,20 @@ describe("what the composer's row has room for", () => {
 
   it("never takes more than the row, down to the model and the plus", () => {
     for (let room = 900; room >= 166; room -= 1) expect(taken(row(room)), `${room}`).toBeLessThanOrEqual(room + 0.1);
+  });
+
+  it("keeps the mode while the session reads only: without its first words before anything else leaves, then cut short with the model's name", () => {
+    const reads = (room: number) =>
+      fitRow(row(room, { chips: [chip("agent", 90), chip("effort", 62), { ...chip("mode", 160), stays: { brief: 70 } }] }));
+    expect(reads(900)).toMatchObject({ behind: [], brief: false, short: false, cut: false });
+    const seen: string[] = [];
+    for (let room = 900; room > 120; room -= 1) {
+      const now = reads(room);
+      expect(now.behind).not.toContain("mode");
+      const steps = [...(now.brief ? ["brief"] : []), ...now.behind, ...(now.short ? ["short"] : []), ...(now.cut ? ["cut"] : [])];
+      for (const step of steps) if (!seen.includes(step)) seen.push(step);
+    }
+    expect(seen).toEqual(["brief", "effort", "agent", "short", "cut"]);
   });
 
   it("counts the settings behind the plus, and not the context", () => {

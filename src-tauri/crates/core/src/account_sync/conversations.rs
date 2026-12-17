@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use super::items;
 use super::kinds;
+use super::projects;
 use super::sessions::{project_syncs, stamp};
 use super::state::State;
 use super::{Engine, Error};
@@ -57,7 +58,11 @@ fn eligible(state: &State, id: &str, device: Id, project: &str, ids: &items::Ids
                 && !m.held_newer()
                 && m.body.fields.get("home").and_then(|e| e.value.as_str())
                     == Some(device.to_string().as_str())
-                && m.body.fields.get("project").and_then(|e| e.value.as_str()) == Some(project)
+                && m.body
+                    .fields
+                    .get("project")
+                    .and_then(|e| e.value.as_str())
+                    .is_some_and(|held| projects::same(state, ids, held, project))
         })
 }
 

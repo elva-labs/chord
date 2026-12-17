@@ -21,7 +21,7 @@ use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use chord_core::client::{Connection, OnReset, Peer, CLOSED};
+use chord_core::client::{Connection, OnReset, OverProcess, Peer, CLOSED};
 use chord_core::env;
 use chord_core::protocol::{self, PROTOCOL, PROTOCOL_OLDEST};
 use serde_json::{json, Value};
@@ -245,6 +245,19 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
             payload["host"] = Value::String(host.to_string());
         }
         chord_core::goals::GOAL_CHANGED | chord_core::goals::GOAL_CLEARED => {
+            payload["host"] = Value::String(host.to_string());
+        }
+        chord_core::sessions_held::SESSIONS_HELD => {
+            if let Some(rows) = payload.get_mut("rows").and_then(Value::as_array_mut) {
+                for row in rows.iter_mut() {
+                    put_back(row, "project", |path| with_host(host, path));
+                    put_back(row, "cwd", |path| with_host(host, path));
+                    put_back(row, "run", |id| with_host_id(host, id));
+                }
+            }
+            payload["host"] = Value::String(host.to_string());
+        }
+        chord_core::sessions_held::SESSIONS_HELD_READ => {
             payload["host"] = Value::String(host.to_string());
         }
         _ => {}
@@ -706,6 +719,16 @@ impl Remotes {
             .get(host)
             .filter(|known| known.standing == Standing::Connected && known.connection.is_alive())
             .map(|known| Arc::clone(&known.connection))
+    }
+
+    /// Whether the user let go of `host`, so nothing opens it again until
+    /// they ask.
+    pub fn let_go(&self, host: &str) -> bool {
+        self.hosts
+            .lock()
+            .expect("hosts lock")
+            .get(host)
+            .is_some_and(|known| known.standing == Standing::Disconnected)
     }
 
     /// The connection to a host, opened the first time it is named. Opening
@@ -1487,7 +1510,11 @@ fn switches(registry: &chord_core::adapter::Registry, home: &std::path::Path) ->
 /// window with the host put back on, and the connection going away is the
 /// host lost. One of the account's machines that says it is going to sleep
 /// is listed asleep from then on.
-fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEvent {
+fn heard<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    host: String,
+    lost: OnLost,
+) -> chord_core::client::OnEvent {
     Box::new(move |event, payload| {
         if event == CLOSED {
             lost(&payload);
@@ -1498,13 +1525,12 @@ fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEv
             {
                 relay.slept(&app, machine);
             }
-        } else if event == chord_core::settings::SETTINGS_CHANGED
-            || event == chord_core::settings::SETTINGS_MISSING
-            || event == chord_core::styles::USER_STYLES_CHANGED
-        {
-            // The window follows the settings of the machine it runs on,
-            // never another's. Of its own it tells a machine it reaches
-            // only the notes and agents switches.
+        } else if chord_core::events::of_its_machine(event) {
+            // The window follows the settings, look and Chord account of
+            // the machine it runs on, never another's: the account's
+            // overview there lists this machine's sessions as another's.
+            // Of its own it tells a machine it reaches only the notes and
+            // agents switches.
         } else {
             let _ = app.emit(event, homeward(&host, event, payload));
         }
@@ -1739,6 +1765,61 @@ fn stand_in(host: &str) -> Option<Result<Command, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Not on Windows, where the test binary cannot link the mock runtime;
+    /// `Cargo.toml` says why.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_reached_machine_s_own_account_settings_and_look_do_not_reach_the_window() {
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let told = Arc::new(Mutex::new(Vec::<String>::new()));
+        for event in [
+            chord_core::account_here::ACCOUNT_CHANGED,
+            chord_core::settings::SETTINGS_CHANGED,
+            chord_core::settings::SETTINGS_MISSING,
+            chord_core::styles::USER_STYLES_CHANGED,
+            chord_core::watch::GIT_CHANGED,
+        ] {
+            let told = Arc::clone(&told);
+            app.listen_any(event, move |_| told.lock().unwrap().push(event.to_string()));
+        }
+        let on_event = heard(
+            app.handle().clone(),
+            "chord://box".into(),
+            Arc::new(|_: &Value| {}),
+        );
+        on_event(
+            chord_core::account_here::ACCOUNT_CHANGED,
+            json!({"seq": 9, "elsewhere": []}),
+        );
+        on_event(chord_core::settings::SETTINGS_CHANGED, json!({}));
+        on_event(chord_core::settings::SETTINGS_MISSING, json!({}));
+        on_event(chord_core::styles::USER_STYLES_CHANGED, json!({}));
+        on_event(chord_core::watch::GIT_CHANGED, json!({"root": "/srv/api"}));
+        assert_eq!(*told.lock().unwrap(), vec![chord_core::watch::GIT_CHANGED]);
+    }
+
+    #[test]
+    fn the_sessions_a_machine_holds_come_home_with_its_host_on_their_paths_and_runs() {
+        let held = homeward(
+            "chord://box",
+            chord_core::sessions_held::SESSIONS_HELD,
+            json!({ "rows": [{ "token": "t-1", "project": "/srv/api", "cwd": null, "run": "int-4" }] }),
+        );
+        assert_eq!(held["host"], "chord://box");
+        assert_eq!(held["rows"][0]["project"], "chord://box/srv/api");
+        assert_eq!(held["rows"][0]["cwd"], Value::Null);
+        assert_eq!(held["rows"][0]["run"], "chord://box#int-4");
+        assert_eq!(held["rows"][0]["token"], "t-1");
+        let read = homeward(
+            "chord://box",
+            chord_core::sessions_held::SESSIONS_HELD_READ,
+            json!({ "token": "t-1" }),
+        );
+        assert_eq!(read, json!({ "token": "t-1", "host": "chord://box" }));
+    }
 
     #[test]
     fn a_running_entry_keeps_its_project_only_where_it_is_a_path_on_that_host() {

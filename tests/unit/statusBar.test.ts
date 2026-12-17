@@ -4,6 +4,7 @@ import StatusBar from "$lib/components/StatusBar.svelte";
 import { accounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { create, reset as resetSessions, select, started } from "$lib/sessions.svelte";
 import { resetProfiles } from "$lib/codexProfiles.svelte";
+import { relay, resetRelay } from "$lib/relay.svelte";
 
 /** What the core says of each folder asked about, in order. */
 const asked: string[] = [];
@@ -29,6 +30,7 @@ beforeEach(() => {
   isRepository = true;
   listedProfiles = [];
   resetProfiles();
+  resetRelay();
 });
 
 function open() {
@@ -114,5 +116,28 @@ describe("the status bar's session words", () => {
 
     session.needs = null;
     await waitFor(() => expect(said).toHaveTextContent(""));
+  });
+});
+
+describe("the machine a session runs on", () => {
+  it("is named first, in full ink, for a session on another machine", async () => {
+    relay.names["m-home"] = "Home MacBook";
+    const session = create("chord://m-home/home/ada/dev/repo", null, "claude-code", null);
+    started(session.key, "pty-1", "sid-1");
+    select(session.key);
+    render(StatusBar);
+    const machine = screen.getByTestId("machine-readout");
+    expect(machine).toHaveTextContent("Home MacBook");
+    expect(machine).toHaveAttribute("title", "Runs on Home MacBook, through the relay");
+    // It comes before the branch.
+    const branch = await screen.findByTestId("branch-readout");
+    expect(machine.compareDocumentPosition(branch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("is not named for a session here", async () => {
+    open();
+    render(StatusBar);
+    await screen.findByTestId("branch-readout");
+    expect(screen.queryByTestId("machine-readout")).toBeNull();
   });
 });

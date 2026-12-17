@@ -66,11 +66,11 @@
 //!
 //! A build against musl, which is the daemon's, has none of this.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -81,7 +81,7 @@ use crate::account_crypto::wire::{AccountKeys, Id, Platform};
 use crate::account_devices;
 use crate::account_keys::{self, Keys};
 use crate::account_signin::{self as signin, Cancel, Client, SignInOptions, UnkeptKey};
-use crate::account_store::{Account, AccountStore, Profile};
+use crate::account_store::{self, Account, AccountStore, KeychainError, Profile};
 use crate::account_sync::items::STYLE_NAME;
 use crate::account_sync::kinds::Part;
 use crate::account_sync::run::{FIRST_BACKOFF_MS, FOCUS_EVERY_MS, MOST_BACKOFF_MS};
@@ -190,7 +190,7 @@ pub struct HarnessSync {
     /// The harnesses of `offered` a deletion from the account removed
     /// here, by id, with the machine's name where it is known.
     pub removed: BTreeMap<String, Option<String>>,
-    /// How many other machines the account has.
+    /// How many other machines the account has, phones left out.
     pub others: usize,
 }
 
@@ -462,6 +462,9 @@ pub struct Overview {
     pub requests: Vec<RequestView>,
     /// The answers given here to machines asking to join, until dismissed.
     pub answers: Vec<AnswerView>,
+    /// The phone this machine adds to the account, and how adding the last
+    /// one ended until dismissed.
+    pub phone: Option<PhoneView>,
     pub waiting: Vec<WaitingView>,
     pub met: Vec<MetView>,
     /// Things kept here whose records are gone from the account.
@@ -517,6 +520,7 @@ impl Overview {
             pairing_blocked_until: None,
             requests: Vec::new(),
             answers: Vec::new(),
+            phone: None,
             waiting: Vec::new(),
             met: Vec::new(),
             kept: Vec::new(),
@@ -548,7 +552,7 @@ pub struct MachineView {
     pub id: String,
     /// Its name, none when its label does not open.
     pub label: Option<String>,
-    /// `macos`, `linux`, `windows` or `unknown`.
+    /// `macos`, `linux`, `windows`, `android`, `ios` or `unknown`.
     pub platform: String,
     pub version: String,
     /// When it was registered and last seen, in seconds.
@@ -556,6 +560,19 @@ pub struct MachineView {
     pub last_seen: u64,
     /// Whether it is this machine.
     pub current: bool,
+    /// The device that added it, for a phone.
+    pub added_by: Option<String>,
+}
+
+/// What removing a machine came to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineRemoved {
+    /// The machines still on the account.
+    pub machines: Vec<MachineView>,
+    /// Whether the removal is signed, so that the other machines can check
+    /// it themselves.
+    pub signed: bool,
 }
 
 /// How a sign-out went.
@@ -790,6 +807,10 @@ struct Slot {
     /// The account's keys, when it has keys this machine does not hold.
     not_held: Option<Box<AccountKeys>>,
     pairs: setup::Pairs,
+    /// The phone this machine adds.
+    phone: phones::Adding,
+    /// The devices that are phones, from the last listing.
+    phones: HashSet<Id>,
     /// This machine signed every machine out in this run.
     everywhere_here: bool,
     /// A sign-in made to delete the account.
@@ -951,7 +972,9 @@ impl AccountHere {
 
     /// Signs the machine in, handing `open` the link to open in the user's
     /// browser, and waits for the browser until the link expires or
-    /// [`cancel_sign_in`](Self::cancel_sign_in). Then asks the account for
+    /// [`cancel_sign_in`](Self::cancel_sign_in). A machine that is signed in
+    /// already, and did not say so because the user had refused the app the
+    /// keychain, goes on with that sign-in. Otherwise asks the account for
     /// its keys and, when the machine holds them, registers it again and
     /// starts syncing. A sign-in cancelled answers the overview as it is.
     pub fn sign_in(&self, open: impl FnOnce(&str)) -> Result<Overview, String> {
@@ -978,7 +1001,8 @@ impl AccountHere {
 
     /// Removes another machine from the account, and lists them again.
     /// This machine is refused: it leaves by signing out.
-    pub fn remove_machine(&self, id: &str) -> Result<Vec<MachineView>, String> {
+    pub fn remove_machine(&self, id: &str) -> Result<MachineRemoved, String> {
+        self.inner.ask_keychain_again();
         let device: Id = id
             .parse()
             .map_err(|_| format!("{id} is not a machine's id"))?;
@@ -986,7 +1010,28 @@ impl AccountHere {
         if wiring.client.device().ok() == Some(device) {
             return Err(account_devices::Error::ThisMachine.to_string());
         }
-        account_devices::remove(&wiring.client, &device).map_err(|error| error.to_string())?;
+        let signed =
+            account_devices::remove(&wiring.client, &device).map_err(|error| error.to_string())?;
+        Ok(MachineRemoved {
+            machines: self.inner.machines()?,
+            signed,
+        })
+    }
+
+    /// Gives this machine a new name in the account, which every machine
+    /// of the account reads, and lists the machines again. The name is
+    /// taken without the space around it; one that is empty, longer than a
+    /// label holds or has a control character in it is refused with
+    /// nothing sent. Only this machine can be renamed from here: the
+    /// account takes a new name from a machine for itself alone.
+    pub fn rename_machine(&self, name: &str) -> Result<Vec<MachineView>, String> {
+        let name = name.trim();
+        if let Some(why) = name_refused(name) {
+            return Err(why.to_string());
+        }
+        self.inner.ask_keychain_again();
+        let wiring = self.inner.wiring()?;
+        account_devices::rename(&wiring.client, name).map_err(|error| error.to_string())?;
         self.inner.machines()
     }
 
@@ -1116,9 +1161,13 @@ impl AccountHere {
     /// and syncs agents and preferences; `offered` are the ids of the
     /// harnesses this core offers from a manifest.
     pub fn harness_sync(&self, offered: &[String]) -> Option<HarnessSync> {
-        let (engine, labels) = {
+        let (engine, labels, phones) = {
             let slot = self.inner.slot();
-            (slot.engine.clone()?, slot.labels.clone())
+            (
+                slot.engine.clone()?,
+                slot.labels.clone(),
+                slot.phones.clone(),
+            )
         };
         self.inner.runner()?;
         if !engine.switched_on(Part::AgentsAndPreferences).ok()? {
@@ -1153,7 +1202,10 @@ impl AccountHere {
         Some(HarnessSync {
             from,
             removed,
-            others: labels.keys().filter(|device| **device != this).count(),
+            others: labels
+                .keys()
+                .filter(|device| **device != this && !phones.contains(device))
+                .count(),
         })
     }
 
@@ -1189,10 +1241,16 @@ impl AccountHere {
         self.inner.resume_snapshots_on_wake();
     }
 
-    /// The app is ending: pending work snapshots and any refresh under way
-    /// are given up to `within` to finish. Answers whether they did.
+    /// The app is ending: a code shown for a phone is cancelled, and pending
+    /// work snapshots and any refresh under way are given what is left of
+    /// `within` to finish. Answers whether they did.
     pub fn ending(&self, within: Duration) -> bool {
-        snapshots::finish_with_snapshots(&self.inner, within, false, false)
+        let started = Instant::now();
+        // Before the store stops refreshes, which the cancel may need.
+        self.inner
+            .leave_phone(phones::PHONE_CANCEL_WAIT.min(within / 4));
+        let left = within.saturating_sub(started.elapsed());
+        snapshots::finish_with_snapshots(&self.inner, left, false, false)
     }
 
     #[cfg(test)]
@@ -1228,7 +1286,11 @@ impl Inner {
         if let Some(wiring) = self.wiring.get() {
             return Ok(wiring);
         }
-        let store = AccountStore::system().map_err(|error| error.to_string())?;
+        let home = crate::api::home_directory().ok_or_else(|| {
+            crate::account_store::Error::Lock("there is no home directory".into()).to_string()
+        })?;
+        let store =
+            AccountStore::system(&crate::home::dir(&home)).map_err(|error| error.to_string())?;
         let http: Arc<dyn Http> = Arc::new(account_api::Ureq::new());
         let client = Client::new(&signin::configured_issuer(), http.clone(), store.clone())
             .map_err(|error| error.to_string())?;
@@ -1289,7 +1351,7 @@ impl Inner {
             return Ok(());
         }
         let registered = self.wiring()?.client.device().ok() == record.device().copied()
-            && record.pending_device.is_none();
+            && !record.device_pending();
         if holds_keys(&record) && registered {
             return self.start();
         }
@@ -1482,6 +1544,15 @@ impl Inner {
         Ok(())
     }
 
+    /// The user does something that needs the keychain, so the system may
+    /// ask about it again if they refused it before. Answers whether they
+    /// had. What runs in the background never calls this.
+    fn ask_keychain_again(&self) -> bool {
+        self.wiring
+            .get()
+            .is_some_and(|wiring| wiring.store.ask_again())
+    }
+
     fn sign_in(&self, open: impl FnOnce(&str)) -> Result<Overview, String> {
         let wiring = self.wiring()?.clone();
         let cancel = Cancel::new();
@@ -1493,9 +1564,29 @@ impl Inner {
             slot.signing_in = Some(cancel.clone());
         }
         self.poke();
+        let had_refused = self.ask_keychain_again();
+        let held = match wiring.store.load() {
+            Ok(record) => record.filter(|record| record.tokens().is_some()),
+            // What the browser brings could not be kept either.
+            Err(error @ account_store::Error::Keychain(KeychainError::Refused(_))) => {
+                self.slot().signing_in = None;
+                self.poke();
+                return Err(error.to_string());
+            }
+            Err(_) => None,
+        };
+        if had_refused && held.is_some() && self.slot().seen.is_none() {
+            // The machine was signed in all along, and can now tell.
+            self.slot().signing_in = None;
+            let resumed = self.resume();
+            // The window hears that the sign-in ended however it did: the
+            // system may ask again partway through, and the user refuse.
+            self.poke();
+            return resumed.map(|()| self.overview());
+        }
         let options = SignInOptions {
             max_age: None,
-            device_token: wiring.store.load().ok().flatten().and_then(|record| {
+            device_token: held.and_then(|record| {
                 record
                     .tokens()
                     .map(|tokens| Zeroizing::new(tokens.access().to_string()))
@@ -1539,6 +1630,8 @@ impl Inner {
             slot.answered.clear();
             slot.not_held = None;
             slot.pairs = setup::Pairs::default();
+            slot.phone = phones::Adding::default();
+            slot.phones.clear();
             slot.everywhere_here = false;
             slot.runner.take()
         };
@@ -1552,6 +1645,7 @@ impl Inner {
     }
 
     fn sign_out(&self) -> Result<SignOut, String> {
+        self.ask_keychain_again();
         let wiring = self.wiring()?.clone();
         let _life = self.life();
         let record = wiring.store.load().map_err(|error| error.to_string())?;
@@ -1566,6 +1660,8 @@ impl Inner {
         if let Some(runner) = runner {
             let _ = stop_apart(runner).join();
         }
+        // The account takes the cancel only while this machine is signed in.
+        self.leave_phone(phones::PHONE_CANCEL_WAIT);
         let signed_out = wiring.client.sign_out(UnkeptKey::Refuse);
         let answer = match signed_out {
             Ok(out) => {
@@ -1616,6 +1712,7 @@ impl Inner {
                 registered: machine.registered,
                 last_seen: machine.last_seen,
                 current: machine.current,
+                added_by: machine.added_by.map(|id| id.to_string()),
             })
             .collect();
         let mut slot = self.slot();
@@ -1626,6 +1723,12 @@ impl Inner {
                 let label = machine.label.as_ref().ok()?;
                 Some((machine.id, label.to_string()))
             })
+            .collect();
+        slot.phones = listed
+            .devices
+            .iter()
+            .filter(|machine| phones::is_phone(machine.platform))
+            .map(|machine| machine.id)
             .collect();
         slot.this_label = machines
             .iter()
@@ -1796,6 +1899,7 @@ impl Inner {
         }
         self.retry_keys(false);
         self.look_at_pairs();
+        self.look_at_phone();
         if !changed {
             return;
         }
@@ -1947,6 +2051,7 @@ impl Inner {
                 .is_some_and(|mirrors| mirrors.values().any(|mirror| mirror.too_large))
         });
         let (joining, requests, answers) = self.pairs_view();
+        let phone = self.phone_view();
         let mut overview = Overview {
             seq: 0,
             loaded,
@@ -1971,6 +2076,7 @@ impl Inner {
             pairing_blocked_until: seen.pairing_blocked_until,
             requests,
             answers,
+            phone,
             waiting: Vec::new(),
             met: Vec::new(),
             kept: Vec::new(),
@@ -2151,6 +2257,20 @@ fn platform_name(platform: Platform) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// Why a machine's name, without the space around it, is refused, where
+/// it is: an account label holds a name of up to 63 bytes.
+pub fn name_refused(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("a machine needs a name")
+    } else if name.len() >= crate::account_crypto::envelope::LABEL_SIZE {
+        Some("that name is too long")
+    } else if name.chars().any(char::is_control) {
+        Some("a name can't hold line breaks or tabs")
+    } else {
+        None
+    }
+}
+
 /// The machine's name as the operating system gives it, read once.
 pub fn host_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
@@ -2187,6 +2307,8 @@ mod elsewhere;
 mod export;
 #[path = "account_here/leaving.rs"]
 mod leaving;
+#[path = "account_here/phones.rs"]
+mod phones;
 #[path = "account_here/setup.rs"]
 mod setup;
 #[path = "account_here/snapshots.rs"]
@@ -2203,6 +2325,7 @@ pub use continuing::{
 pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
+pub use phones::{PhoneStatus, PhoneView, Qr, PHONE_EVERY_MS};
 pub use setup::{
     AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,
     NewKeyMade, PlanMachineView, RequestView, JOINING_TRIES, PAIRS_EVERY_MS,

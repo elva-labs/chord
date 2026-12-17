@@ -23,13 +23,13 @@ use crate::events::testing::Recorder;
 use crate::plugins::{Declared, PluginInfo, State as PluginState};
 use crate::scratch::Scratch;
 
-const T0: u64 = 1_764_316_800_000;
+pub(super) const T0: u64 = 1_764_316_800_000;
 
 /// A clock the test moves.
-struct Clock(AtomicU64);
+pub(super) struct Clock(AtomicU64);
 
 impl Clock {
-    fn advance(&self, ms: u64) {
+    pub(super) fn advance(&self, ms: u64) {
         self.0.fetch_add(ms, Ordering::SeqCst);
     }
 }
@@ -41,7 +41,7 @@ impl Time for Clock {
 }
 
 /// Waits for `holds`, failing the test after half a minute.
-fn until(what: &str, holds: impl Fn() -> bool) {
+pub(super) fn until(what: &str, mut holds: impl FnMut() -> bool) {
     for _ in 0..3_000 {
         if holds() {
             return;
@@ -90,28 +90,28 @@ fn signed_out() -> Overview {
 
 /// A machine signed in as device 2 over a fake account, with the service
 /// connected to it.
-struct World {
+pub(super) struct World {
     home: Scratch,
     keychain: MemoryKeychain,
     store: AccountStore,
-    server: Server,
-    fake: Fake,
+    pub(super) server: Server,
+    pub(super) fake: Fake,
     keys: EpochKeys,
     aspk: crate::account_crypto::wire::SigningPublicKey,
     settings: Arc<settings::Store>,
     sink: Arc<Recorder>,
-    clock: Arc<Clock>,
-    here: AccountHere,
+    pub(super) clock: Arc<Clock>,
+    pub(super) here: AccountHere,
     down: Arc<AtomicBool>,
     trap: Arc<Mutex<Option<MemoryKeychain>>>,
 }
 
 impl World {
     /// With the account's keys held when `keys` says so.
-    fn new(keys: bool) -> Self {
+    pub(super) fn new(keys: bool) -> Self {
         let home = Scratch::new("account-here");
         let keychain = MemoryKeychain::default();
-        let store = AccountStore::new(keychain.clone(), &home);
+        let store = AccountStore::remembering_a_refusal(keychain.clone(), &crate::home::dir(&home));
         store.enter(&id(1)).unwrap();
         let key = AccountKey::generate();
         let aspk = key.derive(&id(1)).aspk();
@@ -172,12 +172,12 @@ impl World {
         }
     }
 
-    fn offline(&self, down: bool) {
+    pub(super) fn offline(&self, down: bool) {
         self.down.store(down, Ordering::SeqCst);
     }
 
     /// Has the account answer the keys this machine holds.
-    fn serve_keys(&self) {
+    pub(super) fn serve_keys(&self) {
         let record = self.store.load().unwrap().unwrap();
         let secrets = record.key().unwrap().derive(&id(1));
         self.server.state().keys = Some(AccountKeys {
@@ -200,7 +200,7 @@ impl World {
 
     /// Lists this machine, device `n`, on the account with a certificate of
     /// the key it holds.
-    fn register(&self, n: u8) {
+    pub(super) fn register(&self, n: u8) {
         let record = self.store.load().unwrap().unwrap();
         let secrets = record.key().unwrap().derive(&id(1));
         let device_keys = record.device_keys().unwrap();
@@ -229,6 +229,7 @@ impl World {
                 registered: 10,
                 last_seen: 10,
                 current: false,
+                added_by: None,
             },
         );
     }
@@ -238,7 +239,7 @@ impl World {
     fn beside(other: &World, n: u8) -> World {
         let home = Scratch::new("account-here");
         let keychain = MemoryKeychain::default();
-        let store = AccountStore::new(keychain.clone(), &home);
+        let store = AccountStore::new(keychain.clone(), &crate::home::dir(&home));
         store.enter(&id(1)).unwrap();
         store
             .update(&id(1), |record| {
@@ -276,7 +277,7 @@ impl World {
         }
     }
 
-    fn running(&self) {
+    pub(super) fn running(&self) {
         self.here.inner().resume().unwrap();
         until("running", || self.here.overview().sync == SyncView::Running);
     }
@@ -357,15 +358,19 @@ impl World {
     }
 
     fn emitted(&self) -> Vec<Value> {
-        self.sink
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(event, _)| event == ACCOUNT_CHANGED)
-            .map(|(_, payload)| payload.clone())
-            .collect()
+        emitted_by(&self.sink)
     }
+}
+
+/// The overviews `sink` was told, in order.
+fn emitted_by(sink: &Recorder) -> Vec<Value> {
+    sink.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(event, _)| event == ACCOUNT_CHANGED)
+        .map(|(_, payload)| payload.clone())
+        .collect()
 }
 
 fn plugin(name: &str, enabled: bool) -> PluginInfo {
@@ -454,7 +459,7 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
     let settings = Arc::new(settings::Store::new(&home, Arc::new(Recorder::default())));
     let here = AccountHere::new(&home, settings, None, Arc::new(Recorder::default()));
     here.connect(
-        AccountStore::new(MemoryKeychain::default(), &home),
+        AccountStore::new(MemoryKeychain::default(), &crate::home::dir(&home)),
         Arc::new(Fake::default()),
         BASE,
     )
@@ -473,6 +478,7 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
             "lastSynced": null, "newerKinds": [], "styleTooLarge": false,
             "newKeysWanted": null, "keyUnshown": false, "joining": null,
             "pairingBlockedUntil": null, "requests": [], "answers": [],
+            "phone": null,
             "waiting": [], "met": [], "kept": [], "offeredPlugins": [], "projects": [], "elsewhere": [], "movedAway": [],
             "storage": null,
             "switches": {"look": true, "agentsAndPreferences": true, "sessions": true},
@@ -1057,6 +1063,76 @@ fn a_keychain_that_cannot_be_read_is_not_taken_for_signed_out() {
     assert_eq!(world.here.standing(), Standing::SignedIn);
 }
 
+/// After a refusal nothing the app does by itself has the system ask again.
+/// Signing in does, and goes on with the sign-in the machine holds.
+#[test]
+fn a_refused_keychain_is_asked_again_only_when_the_user_signs_in() {
+    use crate::account_store::keychain::KeychainError;
+    let world = World::new(true);
+    world
+        .keychain
+        .refuse(Some(KeychainError::Refused("no".into())));
+    assert!(world.here.inner().resume().is_err());
+    world.here.inner().slot().loaded = true;
+    let asked = world.keychain.reads();
+    world.here.focused();
+    assert!(world.here.inner().resume().is_err());
+    assert!(world.here.sign_in_client().unwrap().device().is_err());
+    assert_eq!(world.keychain.reads(), asked);
+
+    let refused = world.here.sign_in(|_| panic!("the browser opened"));
+    assert!(refused.is_err());
+    assert!(world.keychain.reads() > asked);
+    assert!(!world.here.overview().signing_in);
+
+    world.keychain.refuse(None);
+    assert!(world.here.inner().resume().is_err());
+    let overview = world
+        .here
+        .sign_in(|_| panic!("the browser opened"))
+        .unwrap();
+    assert!(overview.signed_in && !overview.signing_in);
+    assert_eq!(world.here.standing(), Standing::SignedIn);
+}
+
+/// The system asks about each item, so the user can allow the first read
+/// of a sign-in and refuse a later one. The window is told it ended.
+#[test]
+fn a_keychain_refused_partway_through_a_sign_in_ends_it_in_the_window() {
+    use crate::account_store::keychain::KeychainError;
+    let refusal = || Some(KeychainError::Refused("no".into()));
+    let world = World::new(true);
+    let before = world.keychain.reads();
+    world.store.load().unwrap();
+    let in_a_load = world.keychain.reads() - before;
+    world.keychain.refuse(refusal());
+    assert!(world.here.inner().resume().is_err());
+    world.keychain.refuse(None);
+    world.here.inner().watch();
+
+    let first = world.keychain.reads() + 1;
+    let (keychain, sink) = (world.keychain.clone(), world.sink.clone());
+    world.keychain.on_read(move |read| {
+        if read == first {
+            until("the window says signing in", || {
+                emitted_by(&sink)
+                    .last()
+                    .is_some_and(|overview| overview["signingIn"] == true)
+            });
+        } else if read == first + in_a_load {
+            keychain.refuse(refusal());
+        }
+    });
+    let refused = world.here.sign_in(|_| panic!("the browser opened"));
+    assert!(refused.is_err());
+    assert_eq!(world.keychain.reads(), first + in_a_load);
+    until("the window says the sign-in ended", || {
+        world.emitted().last().is_some_and(|overview| {
+            overview["signingIn"] == false && overview["unreadable"] == true
+        })
+    });
+}
+
 #[test]
 fn a_launch_offline_says_why_and_tries_again_on_focus() {
     let world = World::new(false);
@@ -1150,6 +1226,22 @@ fn this_machine_is_not_removed_from_the_account() {
         .calls
         .iter()
         .all(|(method, _)| *method != crate::account_signin::http::Method::Delete));
+}
+
+#[test]
+fn a_machine_removed_here_is_removed_with_a_signed_removal() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    let answer = world.here.remove_machine(&id(3).to_string()).unwrap();
+    assert!(answer.signed);
+    assert_eq!(answer.machines.len(), 1);
+    let aspk = world.store.load().unwrap().unwrap();
+    let aspk = aspk.trusted().unwrap().aspk.clone();
+    let mut log = crate::account_crypto::removals::RemovalLog::default();
+    let taken = log.take(&id(1), &[aspk], &world.server.state().removals);
+    assert_eq!((taken.added, taken.refused), (1, None));
+    assert!(log.removes(&id(3)));
 }
 
 #[test]
@@ -1403,6 +1495,10 @@ fn signing_out_everywhere_drops_the_sign_in_and_keeps_the_key() {
     );
 
     assert!(world.server.state().signed_out);
+    let removed: Vec<_> = (world.server.state().removals.iter())
+        .map(|statement| (statement.by, statement.removed))
+        .collect();
+    assert_eq!(removed, [(id(2), id(2))], "a signed removal of each");
     assert!(world.here.inner().runner().is_none(), "nothing syncs");
     let record = world.store.load().unwrap().unwrap();
     assert!(record.tokens().is_none() && record.device_keys().is_none());
@@ -2055,4 +2151,50 @@ fn a_removal_another_call_heard_first_is_said_as_such() {
             error: Some("this machine was removed from the account".into()),
         }
     );
+}
+
+#[test]
+fn renaming_this_machine_gives_every_machine_its_new_name() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    let machines = world.here.rename_machine("  Home MacBook  ").unwrap();
+    let this = machines.iter().find(|machine| machine.current).unwrap();
+    assert_eq!(this.label.as_deref(), Some("Home MacBook"));
+    let other = machines.iter().find(|machine| !machine.current).unwrap();
+    assert_eq!(other.label.as_deref(), Some("Studio"));
+    assert_eq!(world.here.overview().machine_name, "Home MacBook");
+    let record = world.store.load().unwrap().unwrap();
+    let held = world.server.state().devices[&id(2)].label.clone();
+    let read = crate::account_crypto::envelope::open_label(
+        record.epoch_keys().unwrap(),
+        &id(1),
+        &id(2),
+        &held.0,
+    )
+    .unwrap();
+    assert_eq!(read, "Home MacBook");
+}
+
+#[test]
+fn a_name_refused_here_is_never_sent() {
+    let world = World::new(true);
+    world.register(2);
+    let long = "a".repeat(64);
+    for name in ["", "   ", long.as_str(), "Home\nMacBook"] {
+        assert!(world.here.rename_machine(name).is_err(), "{name:?}");
+    }
+    assert_eq!(updates_sent(&world), 0);
+}
+
+#[test]
+fn a_name_is_refused_only_when_empty_too_long_or_with_a_control_character() {
+    assert_eq!(name_refused(""), Some("a machine needs a name"));
+    assert_eq!(name_refused(&"a".repeat(64)), Some("that name is too long"));
+    assert_eq!(name_refused(&"a".repeat(63)), None);
+    // Four bytes a character: fifteen fit, sixteen do not.
+    assert_eq!(name_refused(&"🖥".repeat(15)), None);
+    assert!(name_refused(&"🖥".repeat(16)).is_some());
+    assert!(name_refused("a\tb").is_some());
+    assert_eq!(name_refused("Anton's MacBook Pro"), None);
 }

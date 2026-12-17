@@ -593,3 +593,317 @@ fn credential_bearing_incoming_project_records_never_enter_mirror_or_pending_wri
     assert_eq!(projects[0].identity, good);
     assert!(!projects[0].sync);
 }
+
+/// Gives `machine` a freshly generated account key at the next epoch, as a
+/// machine holds it once an account key rotation has reached it.
+fn takes_rotated_key(world: &World, machine: &Machine, key: &mut [u8; 16]) {
+    use crate::account_api::fake::machine::id;
+    use crate::account_crypto::key::AccountKey;
+    use crate::account_crypto::rotation::ChainEnd;
+
+    let key = AccountKey::from_bytes(key);
+    let aspk = key.derive(&id(1)).aspk();
+    let keys = world.epoch_keys();
+    let epoch = keys.latest().epoch();
+    machine
+        .store
+        .update(&id(1), |record| {
+            record.set_key(key);
+            record.set_chain(ChainEnd { epoch, aspk }, keys)
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_synced_project_is_still_there_for_another_machine_after_a_new_account_key() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    let identity = pid("github.com/elva-labs/chord");
+    let before = a.engine.project_id(&identity).unwrap();
+
+    a.engine
+        .set_project_sync(&identity, "chord", true, T0 + 100)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert_eq!(b.engine.projects().unwrap().len(), 1, "synced before");
+
+    // The user makes a new account key on A: a new account key and the next
+    // epoch key. B takes both up.
+    world.rotate();
+    takes_rotated_key(&world, &a, &mut [0x5a; 16]);
+    takes_rotated_key(&world, &b, &mut [0x5a; 16]);
+    assert_eq!(a.engine.project_id(&identity).unwrap(), before);
+
+    // A rewrites its records under the new epoch, as it does after a rotation.
+    a.engine.pull(T0 + 7_000).unwrap();
+    while !a.engine.rewrite().unwrap() {}
+
+    // A restarted B reads the account from scratch.
+    let b = b.restarted(&world);
+    b.engine.start(T0 + 8_000).unwrap();
+    b.engine.pull(T0 + 9_000).unwrap();
+    assert_eq!(
+        b.engine.projects().unwrap().len(),
+        1,
+        "the synced project survives the new account key"
+    );
+    assert_eq!(b.engine.project_id(&identity).unwrap(), before);
+    assert_eq!(world.live("project"), vec![before]);
+}
+
+/// The id the account key of `bytes` draws for `identity`.
+fn drawn(bytes: &[u8; 16], identity: &ProjectIdentity) -> String {
+    use crate::account_api::fake::machine::id;
+    use crate::account_crypto::key::AccountKey;
+
+    AccountKey::from_bytes(&mut bytes.clone())
+        .project_id_key(&id(1))
+        .id_bytes(&identity.hash_input())
+}
+
+const SECOND: [u8; 16] = [0x5a; 16];
+
+/// An account whose key was changed after `chord` was switched on, and
+/// where an earlier version of Chord then switched it on again, under the
+/// id of the new key. Answers the two machines and the two ids.
+fn switched_on_again(world: &World) -> (Machine, Machine, String, String) {
+    let (a, b) = two(world);
+    let identity = pid("github.com/elva-labs/chord");
+    a.engine
+        .set_project_sync(&identity, "chord", true, T0 + 100)
+        .unwrap();
+    a.engine
+        .set_project_never(&identity, &["*.secret".to_string()], T0 + 150)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    let first = a.engine.project_id(&identity).unwrap();
+
+    world.rotate();
+    takes_rotated_key(world, &a, &mut SECOND.clone());
+    takes_rotated_key(world, &b, &mut SECOND.clone());
+    let second = drawn(&SECOND, &identity);
+    assert_ne!(first, second);
+    let at = stamp(T0 + 6_000);
+    world.server.state().put_raw(world.record(
+        "project",
+        &second,
+        1,
+        2,
+        &[
+            ("identity", json!({ "remote": identity.remote() }), at),
+            ("name", json!("chord"), at.next()),
+            ("never", json!([]), at.next().next()),
+            ("sync", json!(true), at.next().next().next()),
+        ],
+    ));
+    a.engine.pull(T0 + 7_000).unwrap();
+    b.engine.pull(T0 + 7_000).unwrap();
+    (a, b, first, second)
+}
+
+#[test]
+fn two_records_of_a_project_made_under_two_account_keys_are_one_project() {
+    let world = World::new();
+    let (a, b, first, second) = switched_on_again(&world);
+    let identity = pid("github.com/elva-labs/chord");
+    for machine in [&a, &b] {
+        let projects = machine.engine.projects().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].id, second);
+        assert!(projects[0].sync);
+        assert_eq!(projects[0].never, vec!["*.secret"]);
+        for id in [&first, &second] {
+            assert!(machine.engine.project_syncs(id).unwrap());
+            assert_eq!(machine.engine.project_never(id).unwrap(), vec!["*.secret"]);
+        }
+    }
+
+    // Switching it off writes both, so no version of Chord goes on syncing it.
+    let off = b
+        .engine
+        .set_project_sync(&identity, "chord", false, T0 + 8_000)
+        .unwrap()
+        .unwrap();
+    assert!(!off.sync);
+    b.engine.flush(T0 + 13_000, false).unwrap();
+    a.engine.pull(T0 + 14_000).unwrap();
+    for id in [&first, &second] {
+        assert_eq!(
+            value_of(&world.held_named("project", id).unwrap(), "sync"),
+            json!(false)
+        );
+        assert!(!a.engine.project_syncs(id).unwrap());
+    }
+    assert_eq!(a.engine.projects().unwrap().len(), 1);
+
+    // The patterns stay through switching it off and on again.
+    let never = |machine: &Machine| machine.engine.projects().unwrap()[0].never.clone();
+    assert_eq!(never(&a), vec!["*.secret"]);
+    b.engine
+        .set_project_sync(&identity, "chord", true, T0 + 15_000)
+        .unwrap();
+    b.engine.flush(T0 + 20_000, false).unwrap();
+    a.engine.pull(T0 + 21_000).unwrap();
+    for machine in [&a, &b] {
+        assert!(machine.engine.projects().unwrap()[0].sync);
+        assert_eq!(never(machine), vec!["*.secret"]);
+    }
+
+    // Neither id is the third key's, and the two still read as one project.
+    world.rotate();
+    takes_rotated_key(&world, &a, &mut [0x6b; 16]);
+    let projects = a.engine.projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].id, first, "the record made first");
+    assert_eq!(a.engine.project_id(&identity).unwrap(), first);
+}
+
+#[test]
+fn patterns_stay_when_another_machine_makes_a_second_record_of_the_project() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    let identity = pid("github.com/elva-labs/chord");
+    a.engine
+        .set_project_sync(&identity, "chord", true, T0 + 100)
+        .unwrap();
+    a.engine
+        .set_project_never(&identity, &["*.secret".to_string()], T0 + 150)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    let first = a.engine.project_id(&identity).unwrap();
+
+    // B switches the project on under the new key before it has read the
+    // record already there.
+    world.rotate();
+    takes_rotated_key(&world, &a, &mut SECOND.clone());
+    takes_rotated_key(&world, &b, &mut SECOND.clone());
+    let made = b
+        .engine
+        .set_project_sync(&identity, "chord", true, T0 + 6_000)
+        .unwrap()
+        .unwrap();
+    let second = drawn(&SECOND, &identity);
+    assert_eq!(made.id, second);
+    assert!(made.never.is_empty());
+    b.engine.flush(T0 + 11_000, false).unwrap();
+    assert_eq!(
+        value_of(&world.held_named("project", &second).unwrap(), "never"),
+        json!([])
+    );
+
+    a.engine.pull(T0 + 12_000).unwrap();
+    b.engine.pull(T0 + 12_000).unwrap();
+    for machine in [&a, &b] {
+        for id in [&first, &second] {
+            assert!(machine.state().mirror("project", id).is_some());
+        }
+        let projects = machine.engine.projects().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].never, vec!["*.secret"]);
+    }
+}
+
+#[test]
+fn patterns_cleared_in_one_record_of_a_project_stay_cleared() {
+    let world = World::new();
+    let (a, _, _, second) = switched_on_again(&world);
+    let identity = pid("github.com/elva-labs/chord");
+    // An earlier version of Chord, which sees only the second record, sets
+    // patterns and clears them.
+    let made = stamp(T0 + 6_000);
+    world.server.state().put_raw(world.record(
+        "project",
+        &second,
+        2,
+        3,
+        &[
+            ("identity", json!({ "remote": identity.remote() }), made),
+            ("never", json!([]), stamp(T0 + 8_000)),
+            ("sync", json!(true), made),
+        ],
+    ));
+    a.engine.pull(T0 + 9_000).unwrap();
+    assert!(a.engine.projects().unwrap()[0].never.is_empty());
+}
+
+#[test]
+fn switching_off_reaches_a_gone_record_under_an_older_id_with_changes_to_write() {
+    let world = World::new();
+    let (a, _) = two(&world);
+    let identity = pid("github.com/elva-labs/chord");
+    a.engine
+        .set_project_sync(&identity, "chord", true, T0 + 100)
+        .unwrap();
+    let first = a.engine.project_id(&identity).unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    world.rotate();
+    takes_rotated_key(&world, &a, &mut SECOND.clone());
+    {
+        let mut locked = a.engine.folder().lock().unwrap();
+        let mirror = locked.state.mirror_mut("project", &first);
+        mirror.gone = true;
+        mirror.pending.insert("sync".to_string());
+        locked.save().unwrap();
+    }
+
+    let off = a
+        .engine
+        .set_project_sync(&identity, "chord", false, T0 + 6_000)
+        .unwrap()
+        .expect("the record about to be written again is switched off");
+    assert_eq!(off.id, first);
+    assert!(!off.sync);
+    a.engine.flush(T0 + 11_000, false).unwrap();
+    assert_eq!(world.live("project"), vec![first.clone()]);
+    assert_eq!(
+        value_of(&world.held_named("project", &first).unwrap(), "sync"),
+        json!(false)
+    );
+}
+
+#[test]
+fn a_project_record_never_takes_another_identity_after_a_new_account_key() {
+    let world = World::new();
+    let (a, _, first, _) = switched_on_again(&world);
+    let before = a.state().mirror("project", &first).unwrap().clone();
+    world.server.state().put_raw(world.record(
+        "project",
+        &first,
+        2,
+        3,
+        &[(
+            "identity",
+            json!({ "remote": "github.com/other/forged" }),
+            stamp(T0 + 20_000),
+        )],
+    ));
+    let pulled = a.engine.pull(T0 + 21_000).unwrap();
+    assert_eq!(pulled.skipped.len(), 1);
+    assert_eq!(pulled.skipped[0].why, Why::WrongId);
+    assert_eq!(a.state().mirror("project", &first).unwrap(), &before);
+}
+
+#[test]
+fn a_project_is_dropped_by_no_machine_that_skipped_its_record_before() {
+    let world = World::new();
+    let (_, b, first, second) = switched_on_again(&world);
+
+    // As an earlier version of Chord leaves it: the record under the first
+    // key's id was skipped, and the feed was read past it.
+    {
+        let mut locked = b.engine.folder().lock().unwrap();
+        locked
+            .state
+            .records
+            .get_mut("project")
+            .unwrap()
+            .retain(|id, _| *id == second);
+        locked.state.kinds_read.as_mut().unwrap().any_project_id = false;
+        locked.save().unwrap();
+    }
+    assert!(!b.engine.project_syncs(&first).unwrap());
+    b.engine.catch_up(T0 + 8_000).unwrap();
+    assert!(b.engine.project_syncs(&first).unwrap());
+    assert_eq!(b.engine.projects().unwrap().len(), 1);
+}

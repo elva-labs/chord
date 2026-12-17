@@ -7,7 +7,9 @@
    * when it cannot be; a project here on a machine no longer in the
    * account; and, while the relay is away, the machines projects here are
    * on. Each row has its dot, how it is reached, the Chord it runs, what
-   * runs there, and where its Chord stands against this app. What needs
+   * runs there, and where its Chord stands against this app. A machine of
+   * the same name as this one reads "the other" before it, and its line
+   * says it has this machine's name. What needs
    * doing opens under its row: Restart for an update waiting, the command
    * to run there for a machine too old, with Update there, which asks
    * first, and Try again. A machine through the account on an older
@@ -17,22 +19,26 @@
    * refused Update there.
    * The last row opens the machine picker.
    *
-   * At the foot, signed in to the account, this machine: the switch that
+   * At the foot, signed in to the account, this machine: its name in the
+   * account, which Rename turns into a field with the name chosen, where
+   * Return or a click away keeps a new name and Escape leaves it as it
+   * was; the switch that
    * lets the account's other machines open it, which asks first in the
    * row since it lets them run commands here; once on, whether to keep the
    * machine awake while one is attached; and the machines attached now,
    * each with Disconnect.
    */
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { core, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
-  import { chordAccount, loadMachines, openSetUp, seenWords } from "$lib/chordAccount.svelte";
+  import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
+  import { cancelRename, keepRename, leaveRename, renaming, resetRename, startRename } from "$lib/machineRename.svelte";
   import { isDesktop, learnDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
-  import { askRestart, blockedOn, machineName, reconnect, tryNow, whatRuns } from "$lib/reconnect.svelte";
+  import { askRestart, blockedOn, machineName, reconnect, tryNow, updatingThere, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
   import { isVersion, olderThan } from "$lib/version";
-  import { lookAgain, platformWord, relay, standingWords } from "$lib/relay.svelte";
+  import { apart, lookAgain, platformWord, readRelay, relay, sameAsThis, standingWords } from "$lib/relay.svelte";
   import {
     attachedLine,
     attachedName,
@@ -41,17 +47,22 @@
     setKeepAwake,
     setOpen,
     thisKind,
-    thisName,
   } from "$lib/hosting.svelte";
   import { closeSettings, openChordAccount } from "$lib/settings.svelte";
   import { workspace, projectLabel } from "$lib/workspace.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
+  import HostOpenAsk from "./HostOpenAsk.svelte";
   import Switch from "$lib/components/Switch.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
 
   onMount(() => {
     // This machine's name in the account, for the group at the foot.
     if (chordAccount.overview.signedIn && chordAccount.machines === null) void loadMachines();
+    // The machines as the account lists them now, so a name changed on
+    // another machine shows here.
+    void readRelay();
+    // The name's field starts closed each time the page opens.
+    resetRename();
   });
 
   let now = $state(Date.now());
@@ -223,6 +234,17 @@
     }
   }
 
+  /** A machine's line, which says so where its name is the same as this
+      machine's, that being why it reads "the other" before its name, and
+      that renaming this machine tells them apart: only this machine can
+      be renamed from here. */
+  function lineOf(machine: RelayMachine, told: Through): string {
+    if (machine.name === null || !sameAsThis(machine.name)) return told.line;
+    const parts = told.line.split(" · ");
+    parts.splice(1, 0, `same name as this ${kind}, rename this ${kind} below to tell them apart`);
+    return parts.join(" · ");
+  }
+
   /** The command that updates Chord on a machine through the relay. Where
       Homebrew put it there, it says to run Homebrew's instead. */
   const RELAY_UPDATE: UpdateLine[] = [{ label: null, command: "chord-remote update" }];
@@ -239,12 +261,15 @@
     updateAsk = null;
     updatingOn = device;
     delete updateSaid[device];
+    const machine = relay.machines.find((one) => one.device === device)?.machine ?? null;
+    const updated = machine === null ? null : updatingThere(`${CHORD}${machine}`);
     try {
       const said = await core().relayUpdate(device);
       if (said.desktop === true) {
         learnDesktop(device, true);
         return;
       }
+      if (said.updated !== undefined) updated?.(said.updated);
       updateSaid[device] =
         said.updated !== undefined
           ? { text: `Updated to Chord ${said.updated}. ${name} restarts on it and is listed again once it is back.`, bad: false }
@@ -273,17 +298,44 @@
     void setOpen(false);
   }
 
-  async function turnOn() {
-    await setOpen(true);
-    if (hosting.open) asking = false;
-  }
-
   function addMachine() {
     closeSettings();
     void openRemote();
   }
 
   let kind = $derived(thisKind());
+
+  /** Rename, which takes the focus back once the field closes from the
+      keyboard. */
+  let renameButton: HTMLButtonElement | undefined = $state();
+
+  async function focusRename() {
+    await tick();
+    renameButton?.focus();
+  }
+
+  /** The field takes the focus with the whole name chosen, so typing
+      replaces it. */
+  function chosen(node: HTMLInputElement) {
+    node.focus();
+    node.select();
+  }
+
+  /** Return keeps the name typed and Escape leaves it as it was, without
+      closing Settings. */
+  async function onNameKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (await keepRename(kind)) await focusRename();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (renaming.saving) return;
+      cancelRename();
+      await focusRename();
+    }
+  }
 </script>
 
 <section data-testid="settings-machines">
@@ -314,7 +366,7 @@
       {#each relay.machines as machine (machine.device)}
         {@const told = through(machine)}
         {@const host = relayHost(machine)}
-        {@const name = machine.name ?? "Unnamed machine"}
+        {@const name = machine.name === null ? "Unnamed machine" : apart(machine.name)}
         {@const heard = host === null ? undefined : machines.heard[host]}
         <div
           class="s-wrap"
@@ -327,7 +379,7 @@
           <div class="s-row">
             <span class="s-name"
               ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span>{name}</span><small
-                data-testid="machine-line">{told.line}</small
+                data-testid="machine-line">{lineOf(machine, told)}</small
               ></span
             >
             <div class="s-ctl">
@@ -490,9 +542,52 @@
     <div class="s-grp" data-testid="this-machine">
       <div class="s-head">
         <h3 class="s-title">This machine</h3>
-        {#if thisName() !== null}<span class="s-hint" data-testid="this-machine-name">{thisName()}</span>{/if}
       </div>
       <div class="s-card">
+        <div class="s-row" data-testid="this-machine-row">
+          <span class="s-name" class:naming={renaming.open}>
+            {#if renaming.open}
+              <input
+                class="s-field name-field"
+                class:refused={renaming.error !== null}
+                type="text"
+                bind:value={renaming.draft}
+                oninput={() => (renaming.error = null)}
+                onkeydown={onNameKey}
+                onblur={() => void leaveRename(kind)}
+                readonly={renaming.saving}
+                aria-busy={renaming.saving}
+                spellcheck="false"
+                autocomplete="off"
+                use:chosen
+                aria-label="This {kind}'s name"
+                aria-invalid={renaming.error !== null}
+                aria-describedby="machine-name-line"
+                data-testid="machine-name-field"
+              />
+              {#if renaming.error !== null}
+                <small id="machine-name-line" class="bad" role="alert" data-testid="machine-name-error"
+                  >{renaming.error}</small
+                >
+              {:else}
+                <small id="machine-name-line" data-testid="machine-name-line"
+                  >{renaming.saving ? "Renaming…" : "Return keeps it, Escape leaves it as it was"}</small
+                >
+              {/if}
+            {:else}
+              <span data-testid="this-machine-name">{thisMachineName()}</span><small data-testid="machine-name-line"
+                >Your other machines know this {kind} by this name</small
+              >
+            {/if}
+          </span>
+          {#if !renaming.open}
+            <div class="s-ctl">
+              <button class="s-btn" bind:this={renameButton} onclick={startRename} data-testid="machine-rename"
+                >Rename</button
+              >
+            </div>
+          {/if}
+        </div>
         <div class="s-row">
           <span class="s-name"
             ><span id="host-open-label">Let your other machines open this one</span><small data-testid="host-open-line"
@@ -513,23 +608,7 @@
           </div>
         </div>
         {#if asking && !hosting.open}
-          <div class="s-inset" data-testid="host-open-ask">
-            <p>
-              <b>Let your other machines open this {kind}?</b> Any machine signed in to your Chord account can then start
-              sessions here, run commands and read and change files, as you can at this keyboard. It is reached only while
-              Chord runs here and the {kind} is awake. You can close a machine's connection here at any time.
-            </p>
-            {#if hosting.error !== null}<p class="bad" role="alert" data-testid="host-open-error">{hosting.error}</p>{/if}
-            <div class="s-line">
-              <span class="grow"></span>
-              <button class="s-btn" onclick={() => ((asking = false), (hosting.error = null))} data-testid="host-open-cancel"
-                >Cancel</button
-              >
-              <button class="s-btn pri" onclick={() => void turnOn()} disabled={hosting.changing} data-testid="host-open-confirm"
-                >Turn on</button
-              >
-            </div>
-          </div>
+          <HostOpenAsk cancel={() => (asking = false)} done={() => (asking = false)} />
         {/if}
         {#if hosting.open}
           <div class="s-row">
@@ -646,6 +725,20 @@
 
   .inset code {
     font: 11.5px var(--mono);
+  }
+
+  /* This machine's name, being changed: a field of a steady width,
+     whatever it holds. */
+  .naming {
+    flex: 1;
+  }
+
+  .name-field {
+    width: min(100%, 300px);
+  }
+
+  .name-field.refused {
+    border-color: var(--del);
   }
 
   .grow {

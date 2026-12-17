@@ -118,6 +118,9 @@ session_store_get
 session_store_hand_over
 session_store_update
 session_title
+sessions_held
+sessions_held_read
+sessions_held_resume
 sessions_list
 sessions_list_many
 sessions_stop_all
@@ -133,6 +136,7 @@ usage_log
 watch_shown
 work_pack
 work_pack_drop
+work_pack_part
 work_pack_read
 work_pack_write
 work_take

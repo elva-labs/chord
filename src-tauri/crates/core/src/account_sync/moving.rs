@@ -9,7 +9,9 @@
 //! again. The claim writes `home`, a `state` of idle naming this machine
 //! (a record whose state names another machine than its home does not
 //! read), and `moved`, saying when, from which machine and what work it
-//! took, so the machine it came from can tell its own newer work apart.
+//! took, so the machine it came from can tell its own newer work apart. It
+//! clears `starter`: the session that started it stays on the machine it
+//! left, and the moved session is listed on its own.
 //!
 //! The machine a session moved from finds it again by `moved`: a record
 //! whose home is another machine and whose `moved` names this one as
@@ -21,6 +23,7 @@ use serde_json::{Map, Value};
 use super::engine::{held_newer, switched_on, Engine, Error, ATTEMPTS};
 use super::items;
 use super::kinds::{self, SCHEMA};
+use super::projects;
 use super::sessions::project_syncs;
 use crate::account_api;
 use crate::account_crypto::envelope::{seal_record, RecordPlace};
@@ -171,7 +174,7 @@ impl Engine {
             });
         Ok(Some(Carrying {
             token: token.to_string(),
-            project,
+            project: projects::id_now(&state, &ids, &project),
             harness: text("harness"),
             harness_account: text("harness_account"),
             conversation: read("conversation").and_then(|v| serde_json::from_value(v).ok()),
@@ -278,6 +281,8 @@ impl Engine {
                     moved["took"] = serde_json::to_value(took).unwrap_or(Value::Null);
                 }
                 fields.insert("moved".into(), moved);
+                // The session that started it stays on the machine it left.
+                fields.insert("starter".into(), Value::Null);
                 for (field, value) in fields {
                     let stamp = locked.state.clock.stamp_over(body.fields.get(&field), now);
                     body.set(&field, super::body::Entry::new(value, stamp, device));
@@ -379,7 +384,8 @@ impl Engine {
                     let item = items::winning(&kinds::WORK, &work, &mirror.body, &ids)?;
                     let of = |field: &str| item.get(field).and_then(Value::as_str);
                     if of("device") != Some(home.to_string().as_str())
-                        || of("project") != Some(project.as_str())
+                        || !of("project")
+                            .is_some_and(|held| projects::same(&state, &ids, held, &project))
                     {
                         return None;
                     }
@@ -402,7 +408,7 @@ impl Engine {
                 .unwrap_or((None, None));
             found.push(MovedAway {
                 token,
-                project,
+                project: projects::id_now(&state, &ids, &project),
                 to: home,
                 at,
                 ours,

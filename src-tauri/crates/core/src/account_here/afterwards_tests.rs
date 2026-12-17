@@ -53,7 +53,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn store_for(home: &Path, key: &[u8; 16], keys: &EpochKeys, device: u8) -> AccountStore {
-    let store = AccountStore::new(MemoryKeychain::default(), home);
+    let store = AccountStore::new(MemoryKeychain::default(), &crate::home::dir(home));
     store.enter(&id(1)).unwrap();
     let mut bytes = *key;
     let key = AccountKey::from_bytes(&mut bytes);
@@ -235,6 +235,7 @@ impl Moved {
             last_turn: Some(last_turn),
             running,
             cwd: None,
+            starter: None,
         }
     }
 
@@ -281,6 +282,7 @@ impl Moved {
                 last_turn: Some(T0 + 10),
                 running: false,
                 work: Some(work_id.clone()),
+                starter: None,
             })
             .collect();
         engine
@@ -369,6 +371,7 @@ impl Moved {
                     last_turn: Some(T0 + 1_100),
                     running: false,
                     work: Some(work_id.clone()),
+                    starter: None,
                 }],
                 &[],
                 &[WorkHere {
@@ -1284,6 +1287,7 @@ fn this_machine_no_longer_writes_a_session_that_went_on_elsewhere() {
                 last_turn: Some(T0 + 5_000),
                 running: true,
                 work: None,
+                starter: None,
             }],
             &[],
             &[],

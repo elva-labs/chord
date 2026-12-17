@@ -1,6 +1,7 @@
 import { lastSegment } from "$lib/paths";
 import { pluginOfMark } from "$lib/pluginStarts.svelte";
 import { conversationOfToken, sessions, shownName } from "$lib/sessions.svelte";
+import type { Sender } from "$lib/threadHost";
 
 /**
  * Who sent a message to a session, when it was not the user: a session
@@ -78,23 +79,6 @@ export function startersFrom(how: (key: string) => string | null) {
 /** The session that started the session with this row key, if one did. */
 export function starterOf(key: string): string | null {
   return starter(key);
-}
-
-export interface Sender {
-  /** The sending session's id, as the tools name it, where the window
-      knows it. */
-  id: string | null;
-  name: string;
-  /** Its row, when the window has one to go to. */
-  key: string | null;
-  /** The workbench itself sent it, with what the sessions this one
-      started did, and no session did. */
-  workbench?: boolean;
-  /** A plugin sent it, which the thread shows as it was sent. */
-  plugin?: boolean;
-  /** It is what the session that started a subagent asked it, drawn as
-      that session's ask in a box of its own. */
-  asked?: boolean;
 }
 
 /** What a message the workbench sent of its own is kept under as its

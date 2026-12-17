@@ -199,6 +199,15 @@ impl super::AccountHere {
     pub fn take_newer_work(&self, token: &str) -> Result<MovedAwayView, String> {
         self.inner.take_newer_work(token)
     }
+
+    /// This machine's session `token` as it went on on another machine,
+    /// if it has.
+    pub fn moved_away(&self, token: &str) -> Option<MovedAwayView> {
+        self.inner
+            .moved_away_views()
+            .into_iter()
+            .find(|one| one.token == token)
+    }
 }
 
 /// The moves acted on as the state folder holds them, by token.

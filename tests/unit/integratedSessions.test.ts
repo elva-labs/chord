@@ -45,6 +45,7 @@ import {
   takeBackCommand,
   takesMessage,
   trust,
+  turnReadsOnly,
   unspoken,
   workAs,
 } from "$lib/integrated.svelte";
@@ -73,6 +74,7 @@ import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
 import { beganHere, heldBefore, startsFromHere, takenUpOf } from "$lib/teamSwitch.svelte";
 import { setAgentsOn, switches } from "$lib/switches.svelte";
+import { readsOnlyByHand, resetReadsOnly } from "$lib/readsOnly.svelte";
 import { forgetAgentRow, keepLastAgent, lastAgent, resetSessionAgents, startAs } from "$lib/sessionAgents.svelte";
 import {
   agentNamed,
@@ -3534,7 +3536,7 @@ describe("a session reopened the other way", () => {
 
   /** The integrated start the fake core was last asked for. */
   const lastStart = () =>
-    (fake.calls.filter((call) => call.method === "start").at(-1) as { options: { mode?: string } }).options;
+    (fake.calls.filter((call) => call.method === "start").at(-1) as { options: { mode?: string; readsOnly?: boolean } }).options;
 
   it("keeps the mode the user last chose through a terminal run that is killed, and leaves it to the agent once one shuts down", async () => {
     stopListening();
@@ -3646,6 +3648,54 @@ describe("a session reopened the other way", () => {
     expect(pty.spawned.at(-1)).toMatchObject({ session: other.session.id, mode: "plan" });
     seam.integratedConfigure = configureNow;
     seam.integratedStop = stopNow;
+  });
+
+  it("keeps reading only as it is turned while it is being reopened, or just before and not answered", async () => {
+    resetReadsOnly();
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, (...args: never[]) => unknown> })
+      .__CHORD_CORE__;
+    const stopNow = seam.integratedStop;
+    const configureNow = seam.integratedConfigure;
+    let release = () => {};
+    seam.integratedStop = (async (handle: string) => {
+      release = () => void stopNow(handle as never);
+    }) as never;
+    /** Goes on with the row in a terminal, then as a conversation again,
+        and answers what that run was started with. */
+    const thereAndBack = async (key: string, reopening: Promise<boolean>) => {
+      release();
+      expect(await reopening).toBe(true);
+      await launchTerminal(key, 80, 24, () => {});
+      const back = reopenOtherWay(key);
+      await settled();
+      endedTerminal({ id: byKey(key)!.ptyId!, code: 0, clean: true });
+      expect(await back).toBe(true);
+      await launch(key);
+      return lastStart();
+    };
+    const { session, key } = await spoken();
+    const reopening = reopenOtherWay(key);
+    await settled();
+    const asked = fake.calls.filter((call) => call.method === "configure").length;
+    await turnReadsOnly(key, true);
+    expect(conversationOf(key).readsOnly).toBe(true);
+    expect(fake.calls.filter((call) => call.method === "configure")).toHaveLength(asked);
+    expect(readsOnlyByHand(key, session.id)).toBe(true);
+    expect((await thereAndBack(key, reopening)).readsOnly).toBe(true);
+
+    // A turn the run had not answered when the reopen stops it.
+    seam.integratedConfigure = (() => new Promise(() => {})) as never;
+    void turnReadsOnly(key, false);
+    await settled();
+    expect(readsOnlyByHand(key, session.id)).toBe(true);
+    const again = reopenOtherWay(key);
+    await settled();
+    expect(readsOnlyByHand(key, session.id)).toBe(false);
+    release();
+    expect(await again).toBe(true);
+    seam.integratedConfigure = configureNow;
+    seam.integratedStop = stopNow;
+    resetReadsOnly();
   });
 
   it("starts a session another started in the mode its starter gave it, integrated and in a terminal", async () => {
@@ -6147,6 +6197,131 @@ describe("the line a continued session is told", () => {
     expect(lineFor(token)).toBe("MOVED HERE");
     send(row.key, "again");
     expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nagain");
+  });
+});
+
+describe("reading only turned by hand", () => {
+  // The fake gives each conversation the same id, by which it is kept.
+  beforeEach(() => {
+    resetSessionAgents();
+    resetReadsOnly();
+  });
+  afterEach(() => resetReadsOnly());
+
+  const reviewer = {
+    key: "own:reviewer",
+    kind: "own" as const,
+    title: "Reviewer",
+    firstLine: "Reads the diff",
+    text: "Read the diff.",
+    model: null,
+    effort: null,
+    readsOnly: true,
+  };
+  const texts = () => fake.calls.flatMap((call) => (call.method === "send" ? [(call as { text: string }).text] : []));
+  const configured = () => fake.calls.flatMap((call) => (call.method === "configure" ? [call.settings] : []));
+  const starts = () =>
+    fake.calls.flatMap((call) => (call.method === "start" ? [call.options as unknown as Record<string, unknown>] : []));
+  const ON = /^From Chord, not the user: this session reads only from here\. .*\n\n/;
+  const OFF = /^From Chord, not the user: this session no longer reads only\. .*\n\n/;
+
+  it("stands beside the mode, and is told ahead of the next message, once each way", async () => {
+    const { session } = await started();
+    await turnReadsOnly(session.key, true);
+    expect(configured()).toEqual([{ readsOnly: true }]);
+    expect(conversationOf(session.key).readsOnly).toBe(true);
+    await configure(session.key, { mode: "auto" });
+    expect(conversationOf(session.key).readsOnly).toBe(true);
+    send(session.key, "/context");
+    send(session.key, "one");
+    send(session.key, "two");
+    await turnReadsOnly(session.key, false);
+    send(session.key, "three");
+    expect(texts()[0]).toBe("/context");
+    expect(texts()[1]).toMatch(ON);
+    expect(texts()[1]).toContain('Commands go by the mode "Auto".\n\none');
+    expect(texts()[2]).toBe("two");
+    expect(texts()[3]).toMatch(OFF);
+    expect(texts()[3].endsWith("\n\nthree")).toBe(true);
+  });
+
+  it("is said by the waiting note of an agent picked, with no line of its own", async () => {
+    const { session } = await started();
+    workAs(session.key, { ...reviewer, readsOnly: false });
+    await settled();
+    await turnReadsOnly(session.key, true);
+    send(session.key, "one");
+    expect(texts()[0]).toContain("You read only:");
+    expect(texts()[0]).not.toContain("reads only from here");
+  });
+
+  it("starts the next run as it was left, over what its agent does, until another is picked", async () => {
+    const { session } = await started();
+    workAs(session.key, reviewer);
+    await settled();
+    expect(readsOnlyByHand(session.key, session.id)).toBeNull();
+    await turnReadsOnly(session.key, false);
+    const id = byKey(session.key)!.id!;
+    await close(session.key);
+    const again = create(PROJECT, id, "claude-code", null, null, null, null, undefined, "integrated");
+    await launch(again.key);
+    expect(starts().at(-1)).toMatchObject({ session: id, readsOnly: false });
+    workAs(again.key, reviewer);
+    await settled();
+    expect(readsOnlyByHand(again.key, id)).toBeNull();
+    expect(configured().at(-1)).toMatchObject({ readsOnly: true });
+  });
+
+  it("is not kept where the core refuses the switch", async () => {
+    const { session } = await started();
+    vi.spyOn(fake, "configure").mockImplementation(() => {
+      throw new Error("the team Ship it keeps its lead reading only until its run ends");
+    });
+    await turnReadsOnly(session.key, false);
+    expect(readsOnlyByHand(session.key, session.id)).toBeNull();
+    expect(linkFor(session.key).configureError).toContain("keeps its lead reading only");
+  });
+
+  it("stays as no agent is picked, whether or not there was one", async () => {
+    const { session } = await started();
+    await turnReadsOnly(session.key, true);
+    workAs(session.key, null);
+    await settled();
+    expect(conversationOf(session.key).readsOnly).toBe(true);
+    expect(readsOnlyByHand(session.key, session.id)).toBe(true);
+
+    // An agent that says either way goes before it, and leaving one that
+    // was not turned by hand since ends what it said.
+    workAs(session.key, { ...reviewer, readsOnly: false });
+    await settled();
+    expect(conversationOf(session.key).readsOnly).toBe(false);
+    expect(readsOnlyByHand(session.key, session.id)).toBeNull();
+    await turnReadsOnly(session.key, true);
+    workAs(session.key, null);
+    await settled();
+    expect(configured().at(-1)).toEqual({ readsOnly: true });
+    expect(conversationOf(session.key).readsOnly).toBe(true);
+    expect(readsOnlyByHand(session.key, session.id)).toBe(true);
+    workAs(session.key, reviewer);
+    await settled();
+    expect(readsOnlyByHand(session.key, session.id)).toBeNull();
+    workAs(session.key, null);
+    await settled();
+    expect(conversationOf(session.key).readsOnly).toBe(false);
+  });
+
+  it.each([
+    ["auto-review", "What a command needs beyond the sandbox is put to the user."],
+    ["auto", "What a command needs beyond the sandbox is put to the user."],
+    ["full-access", 'Commands go by the mode "Full access".'],
+  ])("tells Codex in %s what decides on its commands", async (mode, says) => {
+    const session = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    await configure(session.key, { mode });
+    await turnReadsOnly(session.key, true);
+    send(session.key, "one");
+    expect(texts()[0]).toMatch(ON);
+    expect(texts()[0]).toContain(`${says}\n\none`);
   });
 });
 

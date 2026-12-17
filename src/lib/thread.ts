@@ -1149,6 +1149,15 @@ export function exactTime(at: number): string {
   return new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "medium" });
 }
 
+/** Coarse on purpose: the pane wants recency, not a timestamp. */
+export function ago(epochSeconds: number, now = Date.now()): string {
+  const seconds = Math.max(0, Math.floor(now / 1000) - epochSeconds);
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86_400)}d ago`;
+}
+
 /** Where a thread sets a time between its entries: before the first entry
     that came more than `QUIET_MS` after the one before it, or on another
     day, and before the first entry when it is not today's. A time is a

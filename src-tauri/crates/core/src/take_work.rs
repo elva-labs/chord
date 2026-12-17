@@ -9,8 +9,10 @@
 //! [`crate::work_snapshot`]), with the same files left out and the same
 //! bounds, and its compressed bundle is kept in a file of its own under the
 //! temporary folder. Packing reads the checkout and writes nothing to it.
-//! The pack is read in pieces and written in pieces where the other half
-//! runs on another machine.
+//! The pack is read in parts and written in pieces where the other half
+//! runs on another machine. A part is small enough that its answer is one
+//! frame of the relay, so carrying a pack sends no burst of frames, and a
+//! part whose connection broke off is read again once it is back.
 //!
 //! On the starter's machine the pack is taken: the bundle's objects are
 //! taken into the starter's repository, which writes no ref, and a new
@@ -21,7 +23,10 @@
 //! remote are never touched, and nothing is fetched or pushed. A pack is
 //! refused when it comes from another repository than the starter's, by
 //! the identity of their remotes, and when the starter's repository lacks
-//! commits the bundle is built on.
+//! commits the bundle is built on. An SSH host alias in a remote is resolved
+//! through the ssh configuration of the machine whose remote names it (see
+//! [`crate::ssh_alias`]), so a clone that reaches the forge through an alias
+//! is told apart by the repository it leads to.
 //!
 //! Packs are kept in a folder open to this user alone, which is refused
 //! when it is a link, another user's, or open to others. A pack is
@@ -36,6 +41,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::continue_work::{self, Git, WorkError};
+use crate::ssh_alias;
 use crate::work_snapshot::{
     self, BuildError, LeftOutFile, LeftOutReason, SnapshotLimits, SnapshotOutcome,
     DEFAULT_MAX_SNAPSHOT_BYTES,
@@ -44,6 +50,15 @@ use crate::work_state::{ChangedPath, Mark};
 
 /// The most bytes of a pack one read answers with.
 pub const PIECE_BYTES: usize = 512 * 1024;
+
+/// The most bytes of a pack one part answers with: few enough that the
+/// answer, the part base64 in one line of Chord's protocol, fits in one
+/// frame of the relay.
+pub const PART_BYTES: usize = 64 * 1024;
+
+/// How many times in a row carrying reads a part again after the
+/// connection to the session's machine broke off.
+pub const CARRY_TRIES: u32 = 3;
 
 /// The most bytes a pack's bundle may come to once uncompressed: what a
 /// snapshot's raw bundle may come to before it is refused as too large.
@@ -66,8 +81,13 @@ pub struct Packed {
     pub pack: String,
     /// The compressed bundle's size in bytes.
     pub bytes: u64,
-    /// The identity of the checkout's remote, when it has one.
+    /// The identity of the checkout's remote, when it has one, with an SSH
+    /// host alias resolved on the machine that holds the checkout.
     pub remote: Option<String>,
+    /// The identity of the checkout's remote as written, an SSH host alias
+    /// left as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_as_written: Option<String>,
     /// The branch the session's checkout is on.
     pub branch: Option<String>,
     /// Files held back from the pack, as a work snapshot holds them back.
@@ -239,7 +259,15 @@ fn listed(files: &[LeftOutFile], more: u64) -> String {
 /// Packs the work of the checkout at `checkout`, reading it and writing
 /// nothing to it.
 pub fn pack(checkout: &Path) -> Result<Packed, String> {
-    let remote = crate::project::identify(checkout)
+    pack_resolving(checkout, &ssh_alias::resolve_with_ssh)
+}
+
+/// [`pack`], with SSH host aliases resolved by `resolve`.
+fn pack_resolving(checkout: &Path, resolve: &Resolve) -> Result<Packed, String> {
+    let remote = unaliased(checkout, resolve)
+        .ok()
+        .map(|identity| identity.remote().to_string());
+    let remote_as_written = crate::project::identify(checkout)
         .ok()
         .map(|identity| identity.remote().to_string());
     let branch = crate::work_state::read(checkout).and_then(|state| state.branch);
@@ -295,6 +323,7 @@ pub fn pack(checkout: &Path) -> Result<Packed, String> {
         pack: id,
         bytes: built.compressed_size,
         remote,
+        remote_as_written,
         branch,
         left_out: built.left_out,
         left_out_more: built.left_out_more,
@@ -304,12 +333,23 @@ pub fn pack(checkout: &Path) -> Result<Packed, String> {
 /// A piece of the pack `id` from byte `from`, base64, at most
 /// [`PIECE_BYTES`] of it; empty past its end.
 pub fn read_piece(id: &str, from: u64) -> Result<String, String> {
+    read_at(id, from, PIECE_BYTES)
+}
+
+/// A part of the pack `id` from byte `from`, base64, at most
+/// [`PART_BYTES`] of it; empty past its end.
+pub fn read_part(id: &str, from: u64) -> Result<String, String> {
+    read_at(id, from, PART_BYTES)
+}
+
+/// At most `most` bytes of the pack `id` from byte `from`, base64.
+fn read_at(id: &str, from: u64, most: usize) -> Result<String, String> {
     let mut file =
         std::fs::File::open(pack_file(id)?).map_err(|_| "That pack of work is gone".to_string())?;
     file.seek(SeekFrom::Start(from))
         .map_err(|e| format!("Could not read the work: {e}"))?;
-    let mut piece = Vec::with_capacity(PIECE_BYTES);
-    file.take(PIECE_BYTES as u64)
+    let mut piece = Vec::with_capacity(most);
+    file.take(most as u64)
         .read_to_end(&mut piece)
         .map_err(|e| format!("Could not read the work: {e}"))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(piece))
@@ -352,6 +392,80 @@ pub fn write_piece(id: Option<&str>, data: &str) -> Result<String, String> {
     Ok(id)
 }
 
+/// Carries the pack `pack`, of `bytes`, from the session's machine part by
+/// part: `read` calls a method on that machine, and `write` takes each
+/// part, base64, in order. After a read fails, `broke_off` says whether the
+/// connection broke off rather than the machine refusing, and `back`
+/// waits for it to be back; a part is read once more after it is, at most
+/// [`CARRY_TRIES`] times in a row. A machine whose Chord has no parts is
+/// read in pieces of [`PIECE_BYTES`], which the relay may not carry: when
+/// the connection breaks off on one of those for a pack larger than a
+/// part, the error says to update Chord there without waiting for it. What
+/// comes across has to add up to `bytes` exactly.
+pub fn carry(
+    pack: &str,
+    bytes: u64,
+    read: &dyn Fn(&str, serde_json::Value) -> Result<serde_json::Value, String>,
+    broke_off: &dyn Fn(&str) -> bool,
+    back: &dyn Fn() -> bool,
+    write: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut at = 0u64;
+    let mut parts = true;
+    let mut tries = 0;
+    loop {
+        let (method, most) = if parts {
+            ("work_pack_part", PART_BYTES)
+        } else {
+            ("work_pack_read", PIECE_BYTES)
+        };
+        let piece = match read(method, serde_json::json!({ "pack": pack, "from": at })) {
+            Ok(piece) => piece,
+            Err(error) if parts && crate::protocol::unknown_method(&error) => {
+                parts = false;
+                continue;
+            }
+            Err(error) if tries < CARRY_TRIES && broke_off(&error) => {
+                if !parts && bytes > PART_BYTES as u64 {
+                    return Err(format!(
+                        "The Chord on the other machine is too old to hand over work of {} KB; update it there and take the work again ({error})",
+                        bytes.div_ceil(1024)
+                    ));
+                }
+                if !back() {
+                    return Err(error);
+                }
+                tries += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        tries = 0;
+        let Some(piece) = piece.as_str() else {
+            return Err("The session's work came across garbled: a piece of it is not data".into());
+        };
+        if piece.is_empty() {
+            if at != bytes {
+                return Err(format!(
+                    "The session's work came across short: {at} of its {bytes} bytes"
+                ));
+            }
+            return Ok(());
+        }
+        let size = base64::engine::general_purpose::STANDARD
+            .decode(piece)
+            .map_err(|_| "A piece of the work is not base64".to_string())?
+            .len() as u64;
+        if size > most as u64 || at + size > bytes {
+            return Err(format!(
+                "The session's work came across long: more than its {bytes} bytes"
+            ));
+        }
+        at += size;
+        write(piece)?;
+    }
+}
+
 /// Removes the pack `id`, if it is still there.
 pub fn drop_pack(id: &str) -> Result<(), String> {
     let file = pack_file(id)?;
@@ -390,23 +504,34 @@ impl Drop for Scratch {
 /// Takes the pack into a new worktree of the project at `into`, and drops
 /// the pack whatever comes of it.
 pub fn take(into: &Path, wanted: &Take) -> Result<Taken, String> {
-    let taken = take_kept(into, wanted);
+    take_resolving(into, wanted, &ssh_alias::resolve_with_ssh)
+}
+
+/// [`take`], with SSH host aliases resolved by `resolve`.
+fn take_resolving(into: &Path, wanted: &Take, resolve: &Resolve) -> Result<Taken, String> {
+    let taken = take_kept(into, wanted, resolve);
     let _ = drop_pack(&wanted.pack.pack);
     taken
 }
 
-fn take_kept(into: &Path, wanted: &Take) -> Result<Taken, String> {
+fn take_kept(into: &Path, wanted: &Take, resolve: &Resolve) -> Result<Taken, String> {
     let repo = crate::git::workdir(into)
         .map_err(|_| "Your project is not a git repository".to_string())?;
-    let ours = crate::project::identify(into)
+    let written = crate::project::identify(into)
         .map_err(|_| "Your project has no remote Chord can tell its repository by".to_string())?;
+    let ours = unaliased(into, resolve).unwrap_or_else(|_| written.clone());
     match &wanted.pack.remote {
         None => {
             return Err(
                 "The session's project has no remote Chord can tell its repository by".into(),
             )
         }
-        Some(theirs) if theirs != ours.remote() => {
+        Some(theirs)
+            if !same_repository(
+                (theirs, wanted.pack.remote_as_written.as_deref().unwrap_or(theirs)),
+                (ours.remote(), written.remote()),
+            ) =>
+        {
             return Err(format!(
                 "The session's project is another repository than yours: its remote is {theirs}, yours is {}",
                 ours.remote()
@@ -469,6 +594,38 @@ fn take_kept(into: &Path, wanted: &Take) -> Result<Taken, String> {
             Err(error)
         }
     }
+}
+
+/// Whether two remotes, each a pair of its identity with any SSH host alias
+/// resolved and as written, name one repository. Where both sides resolved
+/// an alias, the resolved identities alone decide, since one alias may lead
+/// to different repositories on two machines. Otherwise a match of either
+/// form with either is enough, so two clones naming the same alias match on
+/// a machine whose ssh cannot resolve it.
+fn same_repository(theirs: (&str, &str), ours: (&str, &str)) -> bool {
+    let (their_resolved, their_written) = theirs;
+    let (our_resolved, our_written) = ours;
+    if their_resolved == our_resolved {
+        return true;
+    }
+    if their_resolved != their_written && our_resolved != our_written {
+        return false;
+    }
+    [their_resolved, their_written]
+        .iter()
+        .any(|theirs| [our_resolved, our_written].contains(theirs))
+}
+
+/// Resolves an SSH remote's host to where ssh connects for it.
+type Resolve = dyn Fn(&ssh_alias::Lookup) -> Option<ssh_alias::Endpoint>;
+
+/// The identity of the project at `path`, with an SSH host alias in its
+/// remote resolved by `resolve`.
+fn unaliased(
+    path: &Path,
+    resolve: &Resolve,
+) -> Result<crate::project::ProjectIdentity, crate::project::IdentityWhy> {
+    crate::project::identify_through(path, |url| ssh_alias::unalias(url, resolve))
 }
 
 fn plain_or_session(name: &str) -> String {

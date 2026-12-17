@@ -5,8 +5,9 @@
 use std::time::{Duration, Instant};
 
 use super::bridge::{incoming_line, outgoing};
-use super::host::{Host, Identity, Out, Peers};
+use super::host::{Host, Out};
 use super::test_support::{account, ask, id, listed, machine, removal, to_host, Machine, UNIX};
+use super::{Identity, Peers};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::relay::{sign_here, Here, ProtocolRange};
 use crate::account_crypto::removals::RemovalLog;
@@ -471,25 +472,84 @@ fn a_check_of_record_versions_is_answered_with_no_version_and_closed() {
     );
 }
 
+/// Opens a check from the world's client, with no question asked yet, and
+/// hands back the client's side of it.
+fn checking(world: &mut World, session: Id) -> Session {
+    let (opening, frame) = super::test_support::opening_for(
+        &world.client,
+        &world.host_machine,
+        session,
+        world.t0,
+        UNIX,
+        RANGE,
+        crate::account_crypto::wire::Purpose::Check,
+    );
+    let topic = to_host(&world.client, &world.host_machine);
+    let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+    let sent = published(&out);
+    assert_eq!(sent[0].1.kind, FrameKind::Accept);
+    let (client, _) = opening
+        .finish(&world.host_machine.keys.dsk_public(), &sent[0].2, world.t0)
+        .unwrap();
+    client
+}
+
+/// How the host ended the check the client holds, from what it sent.
+fn check_ended(client: &mut Session, out: &[Out], now: Instant) -> crate::relay::session::End {
+    let sent = published(out);
+    let [(_, header, body)] = sent.as_slice() else {
+        panic!("one close: {} frames", sent.len());
+    };
+    assert_eq!(header.kind, FrameKind::Close);
+    client
+        .receive(header, body, now)
+        .end
+        .expect("the check ends")
+}
+
 #[test]
-fn a_check_question_that_does_not_read_gets_no_answer() {
-    use super::host::{check_answer, CHECK_RECORDS};
-    assert_eq!(check_answer("not json"), None);
-    assert_eq!(check_answer(r#"{"check":2,"records":[]}"#), None);
+fn a_held_check_is_closed_with_the_sessions_of_its_device() {
+    use crate::relay::session::End;
+    let now = Instant::now() + Duration::from_secs(1);
+
+    // The asking device leaves the list.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x61));
+    let list = listed(&[&held.host_machine]);
+    let left = peers(&held.ask, &list, RemovalLog::default());
+    let out = held.host.set_peers(left, false, now);
     assert_eq!(
-        check_answer(r#"{"check":1,"records":[{"kind":"agent"}]}"#),
-        None
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::NotAllowed)
     );
-    let many: Vec<_> = (0..=CHECK_RECORDS)
-        .map(|n| serde_json::json!({"kind": "agent", "id": n.to_string()}))
-        .collect();
+
+    // The server withholds a removal another device holds.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x62));
+    let out = held.host.withhold(now);
     assert_eq!(
-        check_answer(&serde_json::json!({"check": 1, "records": many}).to_string()),
-        None
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::NotAllowed)
     );
+
+    // The person at the machine disconnects the device.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x63));
+    let out = held
+        .host
+        .close_device(&held.client.id, CloseReason::Done, now);
     assert_eq!(
-        check_answer(r#"{"check":1,"records":[]}"#).as_deref(),
-        Some(r#"{"check":1,"records":[]}"#)
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::Done)
+    );
+
+    // The machine signs out.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x64));
+    let out = held.host.close_all(CloseReason::Removed, now);
+    assert_eq!(
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::Removed)
     );
 }
 
@@ -531,4 +591,50 @@ fn news_of_the_machine_goes_to_every_session_at_once() {
         deliver(&mut client, &out, now),
         vec![Incoming::Line(line.to_string())]
     );
+}
+
+#[test]
+fn the_head_of_a_device_only_an_unverified_removal_names_is_read_and_no_more() {
+    let mut world = world();
+    let list = listed(&[&world.host_machine, &world.client]);
+    let here = Here {
+        flags: here_flags::ANSWER,
+        frames_oldest: 1,
+        frames_newest: 1,
+        protocol: RANGE,
+        chord_version: "1.0.0".into(),
+        time: UNIX,
+        removals: RemovalHead {
+            seq: 3,
+            hash: chord_account_wire::Fixed::from([0u8; 32]),
+        },
+    };
+    let body = sign_here(&world.client.keys, &account(), &world.client.id, 9, &here);
+    let frame = FrameHeader {
+        kind: FrameKind::Here,
+        session: NO_SESSION,
+        counter: 9,
+    }
+    .frame(&body)
+    .unwrap();
+    let topic = Topic::All {
+        account: account(),
+        from: world.client.id,
+    };
+    // One forged under a key the host does not know, then one that verifies.
+    for (key, read) in [(ask(9), true), (ask(1), false)] {
+        let mut log = RemovalLog::default();
+        let statement = removal(&machine(0x02, &key), &world.client.id);
+        let taken = log.take(&account(), &[world.ask.public()], &[statement]);
+        assert_eq!(taken.added, 1);
+        let peers = peers(&world.ask, &list, log);
+        world.host.set_peers(peers, false, world.t0);
+        let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+        let expected = Out::ReadRemovals {
+            from: world.client.id,
+            head: here.removals,
+        };
+        assert_eq!(out.contains(&expected), read);
+        assert!(published(&out).is_empty(), "it is not answered");
+    }
 }

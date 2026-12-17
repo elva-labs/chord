@@ -15,9 +15,10 @@ path = "src/bin/chord-remote.rs"
 
 # Scratch folders for the tests of this crate and of the crates built on it.
 [features]
-test-support = []
+test-support = ["chord-link/test-support"]
 
 [dependencies]
+chord-link = { path = "../link" }
 dunce = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -32,77 +33,44 @@ toml_edit = "0.25"
 regex = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 url = "2.5.8"
-# The account's cryptography, in the crates the account design names.
-chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.3.0" }
+# Hashing, key derivation, compression and randomness for the core's own
+# use; the account's cryptography is in chord-link.
 hkdf = "0.13.0"
-hmac = "0.13.0"
 sha2 = "0.11.3"
-chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
-ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
-curve25519-dalek = "5.1.0"
-hpke = { version = "=0.15.2", default-features = false, features = ["x25519", "mlkem", "chacha", "hkdfsha2", "alloc"] }
-x-wing = { version = "=0.1.1", features = ["zeroize"] }
-# Not used directly: pinned here so that the ML-KEM-768 inside X-Wing is the
-# version the account design names.
-ml-kem = "=0.3.4"
-ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
-spake2 = { version = "=0.4.0", default-features = false }
-# The random number traits spake2 0.4 takes, which predate rand_core 0.10.
-rand_core_06 = { package = "rand_core", version = "0.6.4" }
 zstd = { version = "0.14.5", default-features = false }
 getrandom = { version = "0.4.3", features = ["sys_rng"] }
-rand_core = "0.10.1"
 zeroize = { version = "1.9.2", features = ["derive"] }
-subtle = "2.6.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The client that signs in to the account and the relay's connection, which
-# the daemon needs as much as the app, against musl as well.
+# The HTTPS client the app fetches web images and the daemon its updates
+# with: blocking, over rustls with ring, checked against the operating
+# system's trust store and with no bundled roots. `_ring` is the half of
+# ureq's `rustls` feature that picks ring without `webpki-roots`.
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
-# The account issuer's client: blocking HTTPS over rustls with ring, checked
-# against the operating system's trust store and with no bundled roots.
-# `_ring` is the half of ureq's `rustls` feature that picks ring without
-# `webpki-roots`.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
-# The relay's MQTT 5 client, on rustls with ring and no OpenSSL, over TLS
-# with ALPN or over WebSockets; its TLS is the core's own configuration,
-# checked against the operating system's trust store.
-rumqttc = { package = "rumqttc-v5-next", version = "0.34.0", default-features = false, features = ["use-rustls-ring", "websocket"] }
-rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-platform-verifier = "0.7.1"
-# The operating system's keychain, which holds the account's keys in the app
-# and, where it can be used, in a signed-in daemon.
-keyring-core = "1.1.0"
 
-# What the app needs beside the keychain. A build against musl, which is the
-# daemon's, takes none of these.
+# What the app needs and the daemon does not. A build against musl, which
+# is the daemon's, takes none of these.
 [target.'cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(target_env = "musl")))'.dependencies]
 # Writes the export of what the account holds, as one zip.
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
-security-framework = "3.7.0"
+# Makes the QR code a phone scans to join the account.
+qrcode = { version = "0.15.0", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-native-keyring-store = { version = "1.1.0", default-features = false }
 # The named pipe a session's tool server reaches the core's secrets on, and
 # the process id of the client at its other end.
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-secret-service = "5.2.0"
-zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
-
 [dev-dependencies]
 chord-core = { path = ".", features = ["test-support"] }
+chord-link = { path = "../link", features = ["test-support"] }
 hex = "0.4.3"
-# The MQTT broker the relay's connection is tested against: MQTT's packets
-# from the client crate's own codec, over TCP and over WebSockets.
-bytes = "1.12.2"
-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.4.0" }
+hmac = "0.13.0"
+rand_core = "0.10.1"
 # Checks the ACP driver against the protocol's published schema, which the
 # tests read from a file: nothing is fetched, so no default features.
 jsonschema = { version = "0.64.0", default-features = false }

@@ -1,5 +1,5 @@
 import type { Conversation } from "$lib/conversation.svelte";
-import { saidBlocks, sentHtml } from "$lib/media.svelte";
+import { saidBlocks, sentHtml } from "$lib/markdown";
 import { sentParts, type Sent } from "$lib/mention";
 import { endedWith, entryPrint, heldIn, heldWaiting, liveRun, type Held, type HeldOptions } from "$lib/thread";
 

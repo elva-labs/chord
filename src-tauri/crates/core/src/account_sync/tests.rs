@@ -1,7 +1,5 @@
 #[path = "tests/approval.rs"]
 mod approval;
-#[path = "tests/body.rs"]
-mod body;
 #[path = "tests/harness.rs"]
 mod harness;
 #[path = "tests/incoming.rs"]

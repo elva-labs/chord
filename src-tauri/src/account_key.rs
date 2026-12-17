@@ -20,6 +20,9 @@
 //! through PAM, three wrong tries at most. No password set is not an
 //! accepted failure there, since it cannot be read without root.
 //!
+//! Adding a phone to the account, which hands it the account key, asks the
+//! same way every time, and its answer covers nothing else.
+//!
 //! The key made here while it waits to be shown is handed out through the
 //! core's shown-once mark, so that once the user has kept it the setting
 //! up never shows it again; the account key group shows it whatever the
@@ -59,14 +62,36 @@ fn note_answer() {
     }
 }
 
-/// Asks who is at the machine, `reason` worded as the system's sheet
-/// shows it, over `window` where the system takes one. Answers whether
-/// the user passed; an error when it could not be asked. `password` is
-/// the login password Chord asked for itself, which only Linux takes.
+/// What the user is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    ShowKey,
+    SaveKey,
+    CopyKey,
+    AddPhone,
+}
+
+impl Purpose {
+    /// As the system's sheet words it on macOS and Windows.
+    #[cfg(not(target_os = "linux"))]
+    fn reason(self) -> &'static str {
+        match self {
+            Purpose::ShowKey => "show your Chord account key",
+            Purpose::SaveKey => "save your Chord account key",
+            Purpose::CopyKey => "copy your Chord account key",
+            Purpose::AddPhone => "add a phone to your Chord account",
+        }
+    }
+}
+
+/// Asks who is at the machine for `purpose`, over `window` where the system
+/// takes one. Answers whether the user passed; an error when it could not be
+/// asked. `password` is the login password Chord asked for itself, which only
+/// Linux takes.
 #[cfg(target_os = "macos")]
 fn ask_owner(
     _window: &Window,
-    reason: &str,
+    purpose: Purpose,
     _password: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
     use block2::RcBlock;
@@ -92,7 +117,7 @@ fn ask_owner(
     let reply = RcBlock::new(move |passed: Bool, _error: *mut NSError| {
         let _ = send.send(passed.as_bool());
     });
-    let reason = NSString::from_str(reason);
+    let reason = NSString::from_str(purpose.reason());
     unsafe { context.evaluatePolicy_localizedReason_reply(policy, &reason, &reply) };
     receive
         .recv()
@@ -102,13 +127,13 @@ fn ask_owner(
 #[cfg(windows)]
 fn ask_owner(
     window: &Window,
-    reason: &str,
+    purpose: Purpose,
     _password: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
     let hwnd = window
         .hwnd()
         .map_err(|error| format!("the system cannot ask who is at the machine: {error}"))?;
-    ask_hello(hwnd.0, reason)
+    ask_hello(hwnd.0, purpose.reason())
 }
 
 /// Asks Windows Hello, its prompt owned by the window `hwnd` so that it
@@ -161,11 +186,11 @@ fn ask_hello(hwnd: *mut std::ffi::c_void, reason: &str) -> Result<bool, String> 
 #[cfg(target_os = "linux")]
 fn ask_owner(
     window: &Window,
-    _reason: &str,
+    purpose: Purpose,
     password: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
     use tauri::Emitter;
-    linux::ask(password, &|words, error| {
+    linux::ask(password, purpose, &|words, error| {
         let said = serde_json::json!({ "words": words, "error": error });
         let _ = window.emit_to(window.label(), "account_key_said", said);
     })
@@ -228,11 +253,27 @@ pub fn show(
     first: bool,
     password: Option<Zeroizing<String>>,
 ) -> Result<Option<String>, String> {
-    if !ask_owner(window, "show your Chord account key", password)? {
+    if !ask_owner(window, Purpose::ShowKey, password)? {
         return Ok(None);
     }
     note_answer();
     Ok(key(account, first)?.map(|text| text.to_string()))
+}
+
+/// Adds the phone of `pairing` to the account once the user passed the
+/// check; none when they did not. A phone that no longer asks is said
+/// before the user is asked, and checked again after.
+pub fn add_phone(
+    window: &Window,
+    account: &chord_core::account_here::AccountHere,
+    pairing: &str,
+    password: Option<Zeroizing<String>>,
+) -> Result<Option<chord_core::account_here::Overview>, String> {
+    account.phone_asks(pairing)?;
+    if !ask_owner(window, Purpose::AddPhone, password)? {
+        return Ok(None);
+    }
+    account.phone_add(pairing).map(Some)
 }
 
 fn key(
@@ -257,7 +298,7 @@ pub fn save(
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
     if !answered_lately() {
-        if !ask_owner(window, "save your Chord account key", password)? {
+        if !ask_owner(window, Purpose::SaveKey, password)? {
             return Ok(false);
         }
         note_answer();
@@ -316,7 +357,7 @@ pub fn copy(
     password: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
     if !answered_lately() {
-        if !ask_owner(window, "copy your Chord account key", password)? {
+        if !ask_owner(window, Purpose::CopyKey, password)? {
             return Ok(false);
         }
         note_answer();

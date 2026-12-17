@@ -86,6 +86,9 @@ pub const ANTIGRAVITY_HOLD_TOO_OLD: &str = "This Antigravity CLI is older than 1
 /// that asks first, and `agy` is not known to ask for it under that setting.
 pub const ANTIGRAVITY_ALWAYS_PROCEEDS: &str = "Antigravity CLI is set to always-proceed, under which a team's hold on a push is not known to ask first, so this session cannot follow a workflow. Set its tool permission to request-review or strict, or choose another agent for the workflow.";
 
+/// The mode that never edits the project, which reading only is held by.
+pub const READS_ONLY_MODE: &str = "plan";
+
 /// The efforts `agy --help` lists for `--effort`.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -429,6 +432,9 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
     goal_met_checked: false,
+    reads_only: crate::adapter::ReadsOnlyHold::Mode {
+        mode: Cow::Borrowed(READS_ONLY_MODE),
+    },
     caps: Caps {
         mints_own_id: true,
         resumable: true,

@@ -6177,8 +6177,98 @@ fn a_push_asked_for_in_a_held_run_is_declined_and_the_user_told_why() {
 }
 
 #[test]
+fn a_held_lead_goes_on_only_where_something_the_gate_is_for_was_done() {
+    use crate::run::tests::{commit, write};
+    let (home, folder) = crate::run::tests::started(
+        "codex-stop-work",
+        crate::team::QUICK_FIX,
+        &[("rev", "Reviewer", true)],
+    );
+    write(&folder, "src/main.rs", "// before\n");
+    // Whether a turn during which `doing` happens is held at its end, each
+    // in a session started again. The turn it goes on in ends as `then`.
+    let held_then = |status: &str, then: &str, doing: &dyn Fn(&mut AppServer)| {
+        let mut driver = ready();
+        driver.run = Some((home.to_path_buf(), "lead".into()));
+        turn(&mut driver, M1);
+        doing(&mut driver);
+        let reading = read(&mut driver, completed(status));
+        let Some(going) = turn_starts(&reading.writes).pop() else {
+            return false;
+        };
+        events(
+            &mut driver,
+            &[
+                named(&going, "turn-2"),
+                turn_note("turn/started", "turn-2", "inProgress"),
+            ],
+        );
+        let reading = read(&mut driver, turn_note("turn/completed", "turn-2", then));
+        assert!(turn_starts(&reading.writes).is_empty(), "sent back once");
+        true
+    };
+    let held = |doing: &dyn Fn(&mut AppServer)| held_then("completed", "completed", doing);
+    assert!(!held(&|_| ()), "a turn that only answered a question ends");
+    assert!(held(&|_| write(&folder, "src/main.rs", "// edited\n")));
+    assert!(!held(&|_| ()), "a question after a stop");
+    assert!(held(&|_| commit(&folder)), "a turn that only committed");
+    assert!(!held(&|_| ()));
+    assert!(held(&|driver| {
+        let push = server_request(
+            0,
+            "item/commandExecution/requestApproval",
+            json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "call_0",
+                   "command": "git push origin main", "cwd": "/work/demo"}),
+        );
+        assert_eq!(read(driver, push).writes.len(), 1, "it is declined");
+    }));
+    assert!(!held(&|_| ()));
+
+    // A turn cut short leaves its change to the next, and so does one it
+    // goes on in.
+    for status in ["interrupted", "failed"] {
+        let body = format!("// {status}\n");
+        let cut = held_then(status, "completed", &|_| {
+            write(&folder, "src/main.rs", &body)
+        });
+        assert!(!cut, "it ends");
+        assert!(held_then("completed", status, &|_| ()), "{status}");
+        assert!(held(&|_| ()), "the turn it went on in was {status}");
+        assert!(!held(&|_| ()));
+    }
+
+    write(&folder, "src/main.rs", "// between turns\n");
+    assert!(held(&|_| ()));
+    assert!(!held(&|_| ()), "held once");
+}
+
+/// What is changed once the first message is sent counts, though Codex has
+/// not said yet that the turn began.
+#[test]
+fn a_change_before_codex_says_the_first_turn_began_is_the_turn_s() {
+    let (home, folder) = crate::run::tests::started(
+        "codex-stop-early",
+        crate::team::QUICK_FIX,
+        &[("rev", "Reviewer", true)],
+    );
+    let mut driver = ready();
+    driver.run = Some((home.to_path_buf(), "lead".into()));
+    let line: Value = serde_json::from_str(&driver.message(M1, "go", &[]).unwrap()).unwrap();
+    crate::run::tests::write(&folder, "src/main.rs", "// at once\n");
+    events(
+        &mut driver,
+        &[
+            named(&line, "turn-1"),
+            turn_note("turn/started", "turn-1", "inProgress"),
+        ],
+    );
+    let reading = read(&mut driver, completed("completed"));
+    assert!(!turn_starts(&reading.writes).is_empty());
+}
+
+#[test]
 fn a_lead_whose_run_holds_the_hand_over_goes_on_once_in_a_turn_of_its_own() {
-    let (home, _folder) = crate::run::tests::started(
+    let (home, folder) = crate::run::tests::started(
         "codex-stop",
         crate::team::QUICK_FIX,
         &[("rev", "Reviewer", true)],
@@ -6192,6 +6282,7 @@ fn a_lead_whose_run_holds_the_hand_over_goes_on_once_in_a_turn_of_its_own() {
     let mut driver = ready();
     driver.run = Some((home.to_path_buf(), "lead".into()));
     turn(&mut driver, M1);
+    crate::run::tests::write(&folder, "src/main.rs", "// the first turn\n");
     let reading = read(&mut driver, completed("completed"));
     assert_eq!(ended(&reading.events), 0, "{:?}", reading.events);
     let writes = written(&reading.writes);
@@ -6251,6 +6342,7 @@ fn a_lead_whose_run_holds_the_hand_over_goes_on_once_in_a_turn_of_its_own() {
     assert_eq!(ended(&reading.events), 1, "an interrupted turn ends");
 
     begun(&mut driver, "turn-4");
+    crate::run::tests::write(&folder, "src/main.rs", "// the fourth turn\n");
     let reading = read(&mut driver, done("turn-4", "completed"));
     let going = written(&reading.writes)
         .into_iter()
@@ -6283,7 +6375,7 @@ fn a_lead_whose_run_holds_the_hand_over_goes_on_once_in_a_turn_of_its_own() {
 /// handed then starts a turn of its own.
 #[test]
 fn a_message_between_a_held_end_and_its_continuation_is_told_as_it_comes() {
-    let (home, _folder) = crate::run::tests::started(
+    let (home, folder) = crate::run::tests::started(
         "codex-gap",
         crate::team::QUICK_FIX,
         &[("rev", "Reviewer", true)],
@@ -6291,6 +6383,7 @@ fn a_message_between_a_held_end_and_its_continuation_is_told_as_it_comes() {
     let mut driver = ready();
     driver.run = Some((home.to_path_buf(), "lead".into()));
     turn(&mut driver, M1);
+    crate::run::tests::write(&folder, "src/main.rs", "// edited\n");
     let reading = read(&mut driver, completed("completed"));
     let going = written(&reading.writes)
         .into_iter()

@@ -1706,15 +1706,6 @@ export function hasName(transcript: Transcript): boolean {
   return transcript.title !== null && transcript.title !== "" && !reservedName(transcript.title);
 }
 
-/** Coarse on purpose: the pane wants recency, not a timestamp. */
-export function ago(epochSeconds: number, now = Date.now()): string {
-  const seconds = Math.max(0, Math.floor(now / 1000) - epochSeconds);
-  if (seconds < 60) return "just now";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86_400)}d ago`;
-}
-
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** When something happened, as short as a row's end can say it: now, 4m,
@@ -3236,6 +3227,28 @@ function terminalEffort(session: Session, carried: Carried | null): string | nul
   );
 }
 
+/** What the start of a terminal row waits for, by its key. */
+const heldStarts = new Map<string, Promise<unknown>>();
+
+/** Has a terminal row brought back start only once `decided` settles: what
+    it starts with is not known before. */
+export function startAfter(key: string, decided: Promise<unknown>) {
+  const done = () => {
+    if (heldStarts.get(key) === held) heldStarts.delete(key);
+  };
+  const held = decided.then(done, done);
+  heldStarts.set(key, held);
+}
+
+/** What each terminal row's last process was started with to say. */
+const startPrompts = new Map<string, string | null>();
+
+/** What the terminal row's last process was started with to say, or null
+    for nothing. */
+export function startedWith(key: string): string | null {
+  return startPrompts.get(key) ?? null;
+}
+
 /**
  * Starts the process behind a row. The terminal supplies its grid and takes
  * the bytes; everything about what the process is lives here.
@@ -3252,6 +3265,7 @@ export async function launch(
     const shown = await tookUp(key, kept.ptyId, kept.woken, cols, rows, onOutput);
     if (shown !== null) return shown;
   }
+  await heldStarts.get(key);
   const told = await toldAtStart(key);
   const session = byKey(key);
   // A row refused before it started has no process to start.
@@ -3302,6 +3316,7 @@ export async function launch(
     // A session that works as an installed agent that runs as itself on its
     // harness is started as it.
     const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
+    startPrompts.set(key, prompt ?? null);
     const { ptyId, sessionId } = await core().spawn(
       {
         ...(back ? { bringBack: true } : {}),
@@ -3692,6 +3707,27 @@ export async function resumeWholeTerminal(key: string, from: string): Promise<bo
   return stopped;
 }
 
+/** Makes a terminal row whose run has ended a row left to start, on the
+    conversation it had, in its place and under its name. False for a row
+    that has none, or whose run goes on. */
+export function leftToStart(key: string): boolean {
+  const row = byKey(key);
+  if (row === null || row.kind !== "terminal" || row.id === null) return false;
+  if (row.status !== "exited" && row.status !== "crashed") return false;
+  row.title ??= knownName(row);
+  row.resumedFrom = row.id;
+  row.prompt = null;
+  row.ptyId = null;
+  row.working = false;
+  row.needs = null;
+  row.background = [];
+  row.startedAt = null;
+  row.error = null;
+  row.exitCode = null;
+  row.status = "dormant";
+  return true;
+}
+
 /** Turns a row left from the last quit the way it is to start, as its
     agent's setting says: nothing runs behind it to stop. False for a row
     that is not left from the last quit, or already runs that way. */
@@ -3823,6 +3859,7 @@ export function close(key: string, keepShells = false, pruned = false) {
   runUp(key);
   endings.delete(key);
   bringingBack.delete(key);
+  startPrompts.delete(key);
   onStart.delete(key);
   // A lead's run is ended only once the core has its stop, since the core
   // keeps the run of a lead it still runs.

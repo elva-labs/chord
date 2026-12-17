@@ -171,7 +171,8 @@
     },
     "agentAlias": true,
     "goalCheck": "{product} checks at each stop",
-    "goalMetChecked": true
+    "goalMetChecked": true,
+    "readsOnly": { "by": "edits" }
   },
   {
     "id": "codex",
@@ -312,7 +313,8 @@
     },
     "agentAlias": true,
     "goalCheck": "{product} checks its own work",
-    "goalMetChecked": false
+    "goalMetChecked": false,
+    "readsOnly": { "by": "sandbox" }
   },
   {
     "id": "antigravity",
@@ -437,6 +439,7 @@
     },
     "agentAlias": false,
     "goalCheck": "",
-    "goalMetChecked": false
+    "goalMetChecked": false,
+    "readsOnly": { "by": "mode", "mode": "plan" }
   }
 ]

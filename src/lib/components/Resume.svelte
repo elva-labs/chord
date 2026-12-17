@@ -6,7 +6,8 @@
   import { returnFocus } from "$lib/layout.svelte";
   import { chatCount, isChatsFolder } from "$lib/chats.svelte";
   import { closeResume, offered, offeredChats, pickChat, pickResume, resume } from "$lib/resume.svelte";
-  import { ago, hasName, historyLabel, rowName, shownName, turnAt, type HistoryEntry } from "$lib/sessions.svelte";
+  import { ago } from "$lib/thread";
+  import { hasName, historyLabel, rowName, shownName, turnAt, type HistoryEntry } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
   import SheetClose from "$lib/components/SheetClose.svelte";
 

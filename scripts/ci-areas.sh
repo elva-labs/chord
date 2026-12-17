@@ -51,7 +51,7 @@ frontend_reads() {
   case "$1" in
     src-tauri/frame-policy.txt | src-tauri/tauri.conf.json | src-tauri/tauri.dev.conf.json) return 0 ;;
     src-tauri/windows/hooks.nsh | src-tauri/crates/core/fixtures/gate-reasons.json) return 0 ;;
-    src-tauri/crates/core/src/protocol.rs | src-tauri/crates/core/src/settings.rs) return 0 ;;
+    src-tauri/crates/link/src/protocol.rs | src-tauri/crates/core/src/settings.rs) return 0 ;;
     src-tauri/crates/core/src/styles.rs | src-tauri/crates/core/src/going_on.rs) return 0 ;;
     src-tauri/crates/core/src/more.rs | src-tauri/crates/core/src/going_on_tests.rs) return 0 ;;
     src-tauri/crates/core/src/claude_history_tests.rs | src-tauri/crates/core/src/claude_stream.rs) return 0 ;;

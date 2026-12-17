@@ -58,6 +58,9 @@ pub fn take_opened(launches: State<'_, Launches>) -> Vec<String> {
 /// is asked to exit with sessions running, it goes off the screen and the
 /// sessions are stopped apart from the main thread, so that no agent
 /// outlives it and nothing on screen waits for them; see the ending module.
+/// The run is kept as one that ended in order, at the request to exit and
+/// at the exit, since the system's own ways of ending the app come to the
+/// exit alone; see the core's `last_end`.
 /// At the exit the machines attached to this one are told it is quitting,
 /// and a refresh of the account's tokens under way is given a few seconds
 /// to save; see the relay and power modules.
@@ -67,6 +70,7 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
             return;
         };
         let core = std::sync::Arc::clone(&*core);
+        crate::welcome::run_ends(app, &core);
         let stopping = std::sync::Arc::clone(&core);
         let app = app.clone();
         let code = code.unwrap_or(0);
@@ -93,6 +97,7 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
             relay.quit();
         }
         if let Some(core) = app.try_state::<std::sync::Arc<chord_core::Core>>() {
+            crate::welcome::run_ends(app, &core);
             crate::power::ending(&core);
             core.sign_in_cancel_all();
             core.integrated_stop_all();

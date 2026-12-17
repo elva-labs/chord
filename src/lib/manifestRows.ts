@@ -32,6 +32,7 @@
  */
 import type { ManifestHarness, Setup } from "$lib/core";
 import type { Icon } from "$lib/setupRows";
+import { apart } from "$lib/relay.svelte";
 
 /** One of the things a harness's switch approves. The commands are
     labelled as the Sessions tab names where a session runs. A `run` is a
@@ -212,7 +213,8 @@ export function removeAsk(
 /** A machine's name from the core, or how a sentence names one whose
     name is not known. */
 function machine(label: string): string {
-  return label.trim() || "another machine";
+  const name = label.trim();
+  return name === "" ? "another machine" : apart(name);
 }
 
 /** The row for one file, with the version from the machine's checks,

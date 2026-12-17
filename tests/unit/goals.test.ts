@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { describeMadeUp } from "../madeUpHarness";
 import type { GoalChanged, GoalCleared, SessionGoal, SessionGoalCheck } from "$lib/core";
 import type { Entry } from "$lib/conversation.svelte";
+import { checksSaid, lineSaid, sentFolded } from "$lib/threadLines";
 
 let changed: ((event: GoalChanged) => void) | null = null;
 let cleared: ((event: GoalCleared) => void) | null = null;
@@ -163,7 +164,7 @@ describe("the goal's lines in the thread", () => {
   it("says what Chord's judge asked, and ends a turn's checks with a met one", () => {
     take([check(5_100, { tries: 2, sent: "Keep working towards the goal", line: "m2" })]);
     const [first] = lines();
-    expect(goals.checksSaid(first)).toEqual({ count: "Goal check", verdict: "not yet", then: "asked to go on, 2 of 5" });
+    expect(checksSaid(first)).toEqual({ count: "Goal check", verdict: "not yet", then: "asked to go on, 2 of 5" });
     expect(first.checks[0].sent).toBe("Keep working towards the goal");
     take([check(5_100, { tries: 2, line: "m2" }), check(5_150, { met: true, reason: undefined, after: "msg_a#0", n: 2 })]);
     const [met] = lines();
@@ -217,13 +218,13 @@ describe("the goal's lines in the thread", () => {
   it("folds the line Chord sent to what it asked", () => {
     const line =
       "Chord's goal check found the goal not met yet. Its finding:\n\n> no tests\n\nKeep working towards the goal:\n\nShip the export. Then the docs.";
-    expect(goals.sentFolded(line)).toEqual({ folded: "Keep working towards the goal: Ship the export.", more: true });
-    expect(goals.sentFolded("Keep working towards the goal:\n\nShip it")).toEqual({
+    expect(sentFolded(line)).toEqual({ folded: "Keep working towards the goal: Ship the export.", more: true });
+    expect(sentFolded("Keep working towards the goal:\n\nShip it")).toEqual({
       folded: "Keep working towards the goal: Ship it",
       more: false,
     });
-    expect(goals.sentFolded("Keep going")).toEqual({ folded: "Keep going", more: false });
-    expect(goals.sentFolded("Work on v1.2 now\nthen more")).toEqual({ folded: "Work on v1.2 now", more: true });
+    expect(sentFolded("Keep going")).toEqual({ folded: "Keep going", more: false });
+    expect(sentFolded("Work on v1.2 now\nthen more")).toEqual({ folded: "Work on v1.2 now", more: true });
   });
 
   it("says a resume of a stopped goal, and stuck and stopped", () => {
@@ -232,7 +233,7 @@ describe("the goal's lines in the thread", () => {
     changed!({ conversation: "c1", goal: goal({ status: "stopped", tries: 5 }) });
     changed!({ conversation: "c1", goal: goal({ status: "active" }) });
     expect(kinds()).toEqual(["stuck", "stopped", "resumed"]);
-    expect(goals.lineSaid("stopped")).toBe("Goal stopped after 5 tries");
+    expect(lineSaid("stopped")).toBe("Goal stopped after 5 tries");
   });
 
   it("says a budget changed on the same goal quietly, with what was spent of it", () => {
@@ -246,7 +247,7 @@ describe("the goal's lines in the thread", () => {
       "210k of 300k tokens",
       "no limit",
     ]);
-    expect(goals.lineSaid("budgetRaised")).toBe("Budget raised");
+    expect(lineSaid("budgetRaised")).toBe("Budget raised");
     // A goal set again with another budget is a new goal, not a change.
     changed!({ conversation: "c1", goal: goal({ generation: "g2", budget: 9000 }) });
     expect(kinds().at(-1)).toBe("set");

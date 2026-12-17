@@ -2,11 +2,13 @@
   /**
    * The one control for a thing that is on or off. It carries its own name
    * for assistive technology, either as a label or as the id of the text
-   * beside it, and says the new state when it is pressed.
+   * beside it, and says the new state when it is pressed. `drawn` is only
+   * its picture, for a row that is itself the control and says its state.
    */
   let {
     on,
-    onchange,
+    onchange = () => {},
+    drawn = false,
     label,
     labelledby,
     describedby,
@@ -18,7 +20,8 @@
     testid,
   }: {
     on: boolean;
-    onchange: (next: boolean) => void;
+    onchange?: (next: boolean) => void;
+    drawn?: boolean;
     label?: string;
     labelledby?: string;
     describedby?: string;
@@ -31,7 +34,8 @@
   } = $props();
 </script>
 
-<button
+{#if drawn}<span class="switch" class:on class:compact class:disabled aria-hidden="true" data-testid={testid}><span class="knob"></span></span
+>{:else}<button
   type="button"
   {role}
   {tabindex}
@@ -47,7 +51,7 @@
   {disabled}
   onclick={() => onchange(!on)}
   data-testid={testid}><span class="knob"></span></button
->
+>{/if}
 
 <style>
   .switch {
@@ -67,6 +71,7 @@
   }
 
   .switch.busy,
+  .switch.disabled,
   .switch:disabled {
     opacity: 0.5;
     cursor: default;

@@ -950,7 +950,7 @@ export interface OtherComputer {
 
 /** The protocol versions this build speaks, as the core says them. */
 function protocols(): [number, number] {
-  const source = readFileSync(join(ROOT, "src-tauri/crates/core/src/protocol.rs"), "utf8");
+  const source = readFileSync(join(ROOT, "src-tauri/crates/link/src/protocol.rs"), "utf8");
   const of = (name: string) => Number(new RegExp(`pub const ${name}: u32 = (\\d+);`).exec(source)![1]);
   return [of("PROTOCOL_OLDEST"), of("PROTOCOL")];
 }

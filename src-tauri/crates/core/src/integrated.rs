@@ -4729,6 +4729,44 @@ pub fn activity(sessions: &Sessions, id: &str) -> Result<u64, String> {
     Ok(machine.tracker.activity)
 }
 
+/// What another device is told of an integrated session it follows: the
+/// model and mode it runs in, and what it waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Followed {
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub reads_only: bool,
+    pub waits: Option<crate::sessions_held::Waits>,
+}
+
+/// The session `id` as another device is told of it. A question waiting
+/// is said over a permission request waiting.
+pub fn followed(sessions: &Sessions, id: &str) -> Result<Followed, String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    let tracker = &machine.tracker;
+    let asked = |question: bool| {
+        tracker.asking.iter().any(|event| match event {
+            Event::QuestionAsked { .. } => question,
+            Event::PermissionAsked { .. } => !question,
+            _ => false,
+        })
+    };
+    let waits = if asked(true) {
+        Some(crate::sessions_held::Waits::Question)
+    } else if asked(false) {
+        Some(crate::sessions_held::Waits::Permission)
+    } else {
+        None
+    };
+    Ok(Followed {
+        model: tracker.settings.model.clone(),
+        mode: tracker.settings.mode.clone(),
+        reads_only: tracker.settings.reads_only,
+        waits,
+    })
+}
+
 /// What the idle limit reads of an integrated session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
@@ -7034,11 +7072,16 @@ pub(crate) mod tests {
                 | Control::Withdraw(_)
                 | Control::RewindFiles { .. }
                 | Control::Revert { .. }
-                | Control::SetReadsOnly(_)
                 | Control::Review { .. }
                 | Control::Goal { .. }
                 | Control::SignIn { .. }
                 | Control::SetAgentSetting { .. } => return Err("not here".into()),
+                Control::SetReadsOnly(on) => {
+                    return Ok(Sending::Local {
+                        reply: serde_json::json!({ "readsOnly": on }),
+                        events: vec![Event::ReadsOnly { on: *on }],
+                    })
+                }
             };
             self.model = model.clone();
             Ok(Sending::Local {
@@ -8319,6 +8362,12 @@ pub(crate) mod tests {
         sessions.get(id).unwrap().take(&format!("ready {session}"));
     }
 
+    /// Has a session started on [`Minting`] read `line` from its agent.
+    #[cfg(unix)]
+    pub(crate) fn says(sessions: &Sessions, id: &str, line: &str) {
+        sessions.get(id).unwrap().take(line);
+    }
+
     #[cfg(unix)]
     impl Protocol for Minting {
         fn name(&self) -> &'static str {
@@ -9095,6 +9144,32 @@ pub(crate) mod tests {
         assert_eq!(command_states(&events, C1), ["failed"]);
         let failed = events.iter().rfind(|e| e["type"] == "command").unwrap();
         assert_eq!(failed["error"], "not a command this agent runs");
+    }
+
+    /// Each integrated start and resume of Claude Code with the workbench's
+    /// tool server attached lets the tools of [`crate::mcp::RUN_UNASKED`]
+    /// run without asking, as a terminal one does. One without it is given
+    /// no rule, since a server named `chord` is then the project's own, and
+    /// Codex is given no such flag.
+    #[cfg(unix)]
+    #[test]
+    fn an_integrated_claude_code_runs_the_listed_tools_of_the_workbench_unasked() {
+        let rules: String = crate::adapter::claude_unasked(true)
+            .iter()
+            .map(|rule| format!("arg {rule}\n"))
+            .collect();
+        let commands = integrated_commands();
+        let blocks: Vec<&str> = commands.split("== ").skip(1).collect();
+        assert_eq!(blocks.len(), 8);
+        for block in blocks {
+            let claude = block.starts_with("claude-code");
+            let every = block.lines().next().unwrap().ends_with("every extra");
+            let attached = claude && every;
+            assert_eq!(block.contains("arg --mcp-config"), attached, "{block}");
+            let given = block.matches(rules.as_str()).count();
+            assert_eq!(given, usize::from(attached), "{block}");
+            assert_eq!(block.contains("--allowedTools"), attached, "{block}");
+        }
     }
 
     /// Each integrated start and resume of both harnesses, with no extra

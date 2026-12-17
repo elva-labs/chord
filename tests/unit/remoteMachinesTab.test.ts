@@ -18,7 +18,12 @@ vi.mock("$lib/core", async (original) => ({
     onRemoteDaemon: async () => () => {},
     remoteDaemons: async () => [],
     aboutInfo: async () => ({ version: "1.0.0-beta.24" }),
-    relayMachines: async () => ({ relay: { state: "connected" }, machines: [] }),
+    // The tab reads the list as it opens: it answers the machines the test
+    // put in the store.
+    relayMachines: async () => {
+      const { relay } = await import("$lib/relay.svelte");
+      return { relay: relay.standing, machines: [...relay.machines, ...relay.phones] };
+    },
   }),
 }));
 

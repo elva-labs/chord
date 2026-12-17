@@ -11,6 +11,7 @@
  * bring it back here, which is continuing it like any other session of
  * another machine. Its composer is off.
  */
+import { apart } from "$lib/relay.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { core, type MovedAway } from "$lib/core";
 import { clock } from "$lib/elsewhere.svelte";
@@ -62,7 +63,7 @@ export function heldWords(name: string, one: MovedAway): string {
 
 /** The machine it went on on, by name when the machines were listed. */
 export function movedMachine(one: MovedAway): string {
-  return one.machine ?? "another machine";
+  return one.machine === null ? "another machine" : apart(one.machine);
 }
 
 /** The row's second line. */

@@ -391,7 +391,7 @@ impl Drop for Two {
 }
 
 fn store_for(home: &Path, key: &[u8; 16], keys: &EpochKeys, device: u8) -> AccountStore {
-    let store = AccountStore::new(MemoryKeychain::default(), home);
+    let store = AccountStore::new(MemoryKeychain::default(), &crate::home::dir(home));
     store.enter(&id(1)).unwrap();
     let mut bytes = *key;
     let key = AccountKey::from_bytes(&mut bytes);
@@ -668,6 +668,7 @@ impl Two {
                     last_turn: Some(T0 + 10),
                     running: false,
                     work: Some(work_id.clone()),
+                    starter: None,
                 }],
                 &[],
                 &[WorkHere {
@@ -1035,6 +1036,7 @@ fn a_session_with_no_conversation_in_the_account_cannot_continue() {
                 last_turn: Some(T0),
                 running: false,
                 work: Some(two.a.work_id(&a_repo.to_string_lossy()).unwrap()),
+                starter: None,
             }],
             &[],
             &[],
