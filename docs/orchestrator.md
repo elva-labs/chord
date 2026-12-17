@@ -627,24 +627,26 @@ answer it and the row shows the ask at once; it goes along in the next
 wake, wait or message to the starter. A starter under a workflow and one
 under none are woken alike, and there is no setting for it.
 
-Each wake is a turn that reads the starter's whole conversation, so Chord gathers what comes to rest into as few wakes as it can. With
-nothing else the starter started at work, the wake goes three seconds after
-the last session came to rest. So does a wake for a session that failed or
-ended, since the starter may want to retry, resume or plan again at once,
-and one for a call answered early that is now done, counted from when the
-window saw it done. A lead of a team's run whose team gains or loses an
-agent is woken the same way, as [teams](teams.md#a-teams-run) describes. While others are still at work, it waits
-thirty seconds after the last for more to come along, and never more than
-two minutes after the first. A starter that has rested long enough for its
-prompt cache to lapse, an hour for Claude Code and Codex alike and
-four minutes for a Claude Code session another started, would read its conversation again at full price, so its wake waits until
+Each wake is a turn that reads the starter's whole conversation, so Chord
+gathers what comes to rest into as few wakes as it can. With nothing else
+the starter started at work, the wake goes three seconds after the last
+session came to rest. So does a wake for a session that failed or ended,
+since the starter may want to retry, resume or plan again at once, and one
+for a call answered early that is now done, counted from when the window saw
+it done. A lead of a team's run whose team gains or loses an agent is woken
+the same way, as [teams](teams.md#a-teams-run) describes. While others are
+still at work, it waits thirty seconds after the last for more to come
+along, and never more than two minutes after the first. A starter that has
+rested long enough for its prompt cache to lapse, an hour for Claude Code
+and Codex alike and four minutes for a Claude Code session another started,
+would read its conversation again at full price, so its wake waits until
 none of its sessions is at work, or twenty minutes after the first came to
 rest. While a wake is held so, the pointer text on the starter's line says
-when it goes. A message from the user carries everything
-unheard at once, and a wait answers as soon as a session it watches comes
-to rest, held by none of this. A session that came to rest unheard while
-a window watched stays so across a reload of the window, which then plans
-the starter's wake for it as above, counted from the reload.
+when it goes. A message from the user carries everything unheard at once,
+and a wait answers as soon as a session it watches comes to rest, held by
+none of this. A session that came to rest unheard while a window watched
+stays so across a reload of the window, which then plans the starter's wake
+for it as above, counted from the reload.
 
 Idle means all of these at once. The starter is running, and its agent
 ended its last turn itself, as its hooks say for a session in a terminal
