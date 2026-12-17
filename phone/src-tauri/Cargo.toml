@@ -1,6 +1,6 @@
 [package]
 name = "chord-phone"
-version = "1.0.0-beta.26"
+version = "1.0.0-beta.27"
 license = "MIT"
 description = "Chord for phones: follow and answer your sessions"
 authors = ["Elva Labs"]

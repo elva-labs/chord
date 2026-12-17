@@ -41,8 +41,9 @@ installer for Windows. The macOS and Linux bundles carry the daemon for
 their own kind of machine, which the hooks and the agents' tools run. The
 daemons for other machines are attached beside the bundles.
 
-1. Set the version in `package.json`, `tauri.conf.json` and the Cargo
-   manifests of the app, the core and the link, let the lock files follow,
+1. Set the version in `package.json`, the `tauri.conf.json` and the Cargo
+   manifests of the app and the phone app, and the Cargo manifests of the
+   core and the link, let the lock files follow,
    add the release's row to the core's table of releases and the protocol
    each speaks, and commit. The core's tests fail until the row is there.
 2. Tag it: `git tag v0.2.0 && git push origin v0.2.0`.
