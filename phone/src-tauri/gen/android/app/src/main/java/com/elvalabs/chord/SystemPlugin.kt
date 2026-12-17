@@ -59,7 +59,7 @@ private const val COVER = "cover"
  * use. So the activity is covered whenever it leaves the screen, and as it comes back the plugin sends the app a
  * broadcast of its own. That is ordered and in the foreground's queue, as the screen-off is up to Android 13, where a
  * broadcast that is not ordered overtakes those that are. So it arrives behind any screen-off already sent, the Rust
- * passes it on behind the changes that made, and the cover is lifted once the page has drawn what those left it at.
+ * passes it on behind the changes those made, and the cover is lifted once the page has drawn what those left it at.
  */
 @TauriPlugin
 class SystemPlugin(activity: Activity) : Plugin(activity) {
