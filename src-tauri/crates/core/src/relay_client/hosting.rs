@@ -1,9 +1,10 @@
 //! This desktop as a host, on the client's own connection: the relay takes
 //! one connection per device, so the desktop's client and its host share
-//! it. Every frame heard goes to the host as well as to the client; the
-//! host answers `open`s and holds the sessions opened to it, each a client
-//! of the hub over the desktop's core through a [`Link`]. The host reads
-//! its peers from what the client reads of the account.
+//! it, and the client's runner paces what both send. Every frame heard
+//! goes to the host as well as to the client; the host answers `open`s and
+//! holds the sessions opened to it, each a client of the hub over the
+//! desktop's core through a [`Link`]. The host reads its peers from what
+//! the client reads of the account.
 
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
@@ -130,6 +131,7 @@ impl Hosts for Desktop {
         hosting.status.set_identity(&me.account, &me.device, relay);
         let host = hosting.host.get_or_insert_with(|| {
             Host::new(copied(me), peers.clone(), RANGE, env!("CARGO_PKG_VERSION"))
+                .on_shared_connection()
         });
         host.set_aspks(me.aspks.clone());
         out.extend(host.set_peers(peers.clone(), withheld, now));
@@ -184,6 +186,17 @@ impl Hosts for Desktop {
 
     fn deadline(&mut self, now: Instant) -> Option<Instant> {
         self.host().and_then(|host| host.deadline(now))
+    }
+
+    fn waiting(&self) -> Option<usize> {
+        self.hosting
+            .as_ref()
+            .and_then(|h| h.host.as_ref())
+            .and_then(Host::waiting)
+    }
+
+    fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)> {
+        self.host().and_then(|host| host.take_waiting(now))
     }
 
     fn apply(&mut self, out: Out) -> Hosted {

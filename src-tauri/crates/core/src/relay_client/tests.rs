@@ -180,7 +180,7 @@ mod through_the_broker {
     use crate::account_crypto::device::DeviceKeys;
     use crate::account_crypto::wire::{
         DeviceList, RelayConfig, RelayState, RemovalPage, RemovalStatement, SigningPublicKey,
-        MAX_FRAME_BYTES, TOPIC_PREFIX,
+        MAX_BYTES_PER_SECOND, MAX_FRAME_BYTES, MAX_PUBLISHES_PER_SECOND, TOPIC_PREFIX,
     };
     use crate::client::Connection;
     use crate::daemon::Served;
@@ -894,6 +894,7 @@ mod through_the_broker {
         /// What the hosting desktop's window hears from its core and hub.
         window: Arc<crate::events::testing::Recorder>,
         served: Arc<Served>,
+        devices: DeviceList,
     }
 
     impl Drop for Desktops {
@@ -906,13 +907,24 @@ mod through_the_broker {
     const HERE_MACHINE: &str = "machine-of-the-desktop";
 
     fn desktops() -> Desktops {
+        desktops_beside(None)
+    }
+
+    /// The desktops, and the account listing `host` too, which may connect
+    /// to the broker as [`start_host`] connects one.
+    fn desktops_beside(host: Option<&Machine>) -> Desktops {
         let ask = ask(1);
         let here = machine(0x41, &ask);
         let there = machine(0xd2, &ask);
         let broker = Broker::start(false);
         broker.allow(account(), here.id, "here-token");
         broker.allow(account(), there.id, "there-token");
-        let devices = listed(&[&here, &there]);
+        let mut machines = vec![&here, &there];
+        if let Some(host) = host {
+            broker.allow(account(), host.id, "host-token");
+            machines.push(host);
+        }
+        let devices = listed(&machines);
         let scratch = Scratch::new("relay-desktops");
 
         crate::scratch::isolate();
@@ -965,6 +977,7 @@ mod through_the_broker {
             sink,
             window,
             served,
+            devices,
         }
     }
 
@@ -1303,6 +1316,72 @@ mod through_the_broker {
         // Heard on a new connection, the host is probed, and the probe
         // goes out once the request has.
         a_large_request_outlives(6_000_000, |world| world.hosting.reannounce());
+    }
+
+    #[test]
+    fn a_desktop_that_hosts_and_opens_another_keeps_to_one_connections_pace() {
+        // The hosting desktop sends a large event to the desktop attached
+        // to it while it sends a large request to a machine it opened, both
+        // on its one connection.
+        let far = machine(0x43, &ask(1));
+        let world = desktops_beside(Some(&far));
+        let far_host = start_host(&far, world._broker.port, &world.devices, &world._scratch);
+        world.host();
+        let (_hosted, events) = world.open();
+        until("the hosting desktop hears the machine", || {
+            world
+                .hosting
+                .heard()
+                .get(&far.id)
+                .is_some_and(|h| h.openable && h.online)
+        });
+        let opened = Connection::unopened(Box::new(|_, _| {}));
+        opened.reopen_carried(world.hosting.open(far.id).unwrap());
+        opened
+            .hello(
+                json!({ "protocol": [RANGE.oldest, RANGE.newest] }),
+                PATIENCE,
+            )
+            .unwrap();
+
+        let before = world.hosting.published().len();
+        let big = noise(1_500_000);
+        use crate::events::Sink;
+        world.sink.emit(
+            crate::show::CONDUCT_REQUEST,
+            json!({ "id": "c-1", "tool": "show", "arguments": { "blob": big }, "cwd": "/srv", "session": "s" }),
+        );
+        let answer = opened.call("ping", json!({ "blob": noise(1_500_000) }));
+        assert!(answer.is_ok(), "{answer:?}");
+        until("the event arrives whole", || {
+            events.lock().unwrap().iter().any(|(event, call)| {
+                event == crate::show::CONDUCT_REQUEST && call["arguments"]["blob"] == json!(big)
+            })
+        });
+        opened.close();
+        far_host.stop();
+
+        let went = &world.hosting.published()[before..];
+        let mut sent = 0;
+        for (last, &(at, _)) in went.iter().enumerate() {
+            let second: Vec<usize> = went[..=last]
+                .iter()
+                .filter(|(then, _)| at.duration_since(*then) < Duration::from_secs(1))
+                .map(|&(_, bytes)| bytes)
+                .collect();
+            let bytes: usize = second.iter().sum();
+            assert!(
+                second.len() <= MAX_PUBLISHES_PER_SECOND as usize,
+                "{} publishes in a second",
+                second.len()
+            );
+            assert!(
+                bytes <= MAX_BYTES_PER_SECOND as usize,
+                "{bytes} bytes in a second"
+            );
+            sent += went[last].1;
+        }
+        assert!(sent > 2_000_000, "only {sent} bytes went");
     }
 
     #[test]

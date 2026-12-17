@@ -2,8 +2,10 @@
 //! takes one connection per device, so a device that lets the account's
 //! other machines open it hosts on its client's connection: the runner
 //! hands its hosting every frame heard and every turn of its own, and
-//! carries out what the hosting decides. A device that never hosts runs
-//! with [`NoHost`].
+//! carries out what the hosting decides. The hosting queues what it has to
+//! send, and the runner takes it from the queue at the pace of the one
+//! connection, in turn with what the client sends. A device that never
+//! hosts runs with [`NoHost`].
 
 use std::convert::Infallible;
 use std::sync::mpsc;
@@ -15,7 +17,8 @@ use super::{Event, Identity, Peers};
 
 /// What the runner carries out of what its hosting decided.
 pub enum Hosted {
-    /// Publish `frame` to one device, or to every device of the account.
+    /// Publish `frame` at once to one device, or to every device of the
+    /// account, ahead of what waits.
     Publish { to: Option<Id>, frame: Vec<u8> },
     /// Which devices are attached may have changed.
     Attached,
@@ -87,8 +90,14 @@ pub trait Hosts: Send + 'static {
     fn sleeping(&mut self, now: Instant) -> Vec<Self::Out>;
     /// What is due at `now`.
     fn poll(&mut self, now: Instant) -> Vec<Self::Out>;
-    /// When something is next due.
+    /// When something is next due, leaving out the frames waiting to be
+    /// published.
     fn deadline(&mut self, now: Instant) -> Option<Instant>;
+    /// The size of the frame waiting to be published next.
+    fn waiting(&self) -> Option<usize>;
+    /// Takes the frame waiting to be published next, published at `now`,
+    /// with the device it goes to, or `None` for every device.
+    fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)>;
     /// Carries out the part of `out` that is the hosting's own, and says
     /// what the runner is to carry out.
     fn apply(&mut self, out: Self::Out) -> Hosted;
@@ -150,6 +159,12 @@ impl Hosts for NoHost {
         Vec::new()
     }
     fn deadline(&mut self, _: Instant) -> Option<Instant> {
+        None
+    }
+    fn waiting(&self) -> Option<usize> {
+        None
+    }
+    fn take_waiting(&mut self, _: Instant) -> Option<(Option<Id>, Vec<u8>)> {
         None
     }
     fn apply(&mut self, out: Infallible) -> Hosted {

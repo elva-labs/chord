@@ -65,7 +65,10 @@ pub struct Host {
     /// with no version, since a host follows no kind of record.
     checks: Checks,
     seen: SeenOpens,
-    pacer: Pacer,
+    /// The pace of a connection the host has to itself. On a connection it
+    /// shares with a client, whose runner paces both, it has none, and
+    /// that runner takes what waits with [`Host::take_waiting`].
+    pacer: Option<Pacer>,
     outbox: VecDeque<(Option<Id>, Vec<u8>)>,
     /// The frames published lately, to publish again when a connection
     /// changes.
@@ -88,12 +91,20 @@ impl Host {
             sessions: HashMap::new(),
             checks: Checks::new(Arc::new(NoRecords)),
             seen: SeenOpens::default(),
-            pacer: Pacer::default(),
+            pacer: Some(Pacer::default()),
             outbox: VecDeque::new(),
             sent: Sent::default(),
             connections: HashMap::new(),
             withheld: false,
         }
+    }
+
+    /// The host on a connection it shares with a client: it publishes
+    /// nothing that waits by itself, and the client's runner takes it at
+    /// the pace of the one connection, in turn with its own.
+    pub fn on_shared_connection(mut self) -> Self {
+        self.pacer = None;
+        self
     }
 
     pub fn identity(&self) -> &Identity {
@@ -142,7 +153,9 @@ impl Host {
         }
         self.connection = connection;
         let frame = self.here_frame(unix, !renewing);
-        self.pacer.sent(now, frame.len());
+        if let Some(pacer) = &mut self.pacer {
+            pacer.sent(now, frame.len());
+        }
         let mut out = vec![Out::Publish { to: None, frame }];
         out.extend(self.flush(now));
         out
@@ -255,15 +268,28 @@ impl Host {
         out
     }
 
-    /// Ends every session with `reason`, as when the daemon quits.
+    /// Ends every session with `reason`, as when the daemon quits. On a
+    /// shared connection the closes are published at once, ahead of what
+    /// waits, since the hosting may stop before the runner takes what
+    /// waits; they are few and small, and the runner counts them in its
+    /// pace.
     pub fn close_all(&mut self, reason: CloseReason, now: Instant) -> Vec<Out> {
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
+        let waited = self.outbox.len();
         let mut out = Vec::new();
         for id in ids {
             out.extend(self.end(id, End::Close(reason)));
         }
         let closed = self.checks.close(|_| Some(reason));
         self.queue_all(closed);
+        if self.pacer.is_none() {
+            for (to, frame) in self.outbox.split_off(waited) {
+                if let Some(to) = to {
+                    self.sent.sent(now, to, &frame);
+                }
+                out.push(Out::Publish { to, frame });
+            }
+        }
         out.extend(self.flush(now));
         out
     }
@@ -345,10 +371,10 @@ impl Host {
             .filter_map(|held| held.session.deadline())
             .chain(self.checks.deadline())
             .min();
-        let paced = self
-            .outbox
-            .front()
-            .map(|(_, frame)| self.pacer.due(now, frame.len()));
+        let paced = match (&mut self.pacer, self.outbox.front()) {
+            (Some(pacer), Some((_, frame))) => Some(pacer.due(now, frame.len())),
+            _ => None,
+        };
         match (sessions, paced) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -537,18 +563,31 @@ impl Host {
         }
     }
 
-    /// Publishes what the pace lets go at `now`, in order.
+    /// The size of the frame waiting to be published next.
+    pub fn waiting(&self) -> Option<usize> {
+        self.outbox.front().map(|(_, frame)| frame.len())
+    }
+
+    /// Takes the frame waiting to be published next, published at `now`,
+    /// with the device it goes to, or `None` for every device.
+    pub fn take_waiting(&mut self, now: Instant) -> Option<(Option<Id>, Vec<u8>)> {
+        let (to, frame) = self.outbox.pop_front()?;
+        if let Some(to) = to {
+            self.sent.sent(now, to, &frame);
+        }
+        Some((to, frame))
+    }
+
+    /// Publishes what the host's own pace lets go at `now`, in order, and
+    /// nothing on a shared connection.
     fn flush(&mut self, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
-        while let Some((_, frame)) = self.outbox.front() {
-            if self.pacer.ready_at(now, frame.len()).is_some() {
+        while let (Some(pacer), Some((_, frame))) = (&mut self.pacer, self.outbox.front()) {
+            if pacer.ready_at(now, frame.len()).is_some() {
                 break;
             }
-            let (to, frame) = self.outbox.pop_front().expect("there is a front");
-            self.pacer.sent(now, frame.len());
-            if let Some(to) = to {
-                self.sent.sent(now, to, &frame);
-            }
+            pacer.sent(now, frame.len());
+            let (to, frame) = self.take_waiting(now).expect("there is a front");
             out.push(Out::Publish { to, frame });
         }
         out

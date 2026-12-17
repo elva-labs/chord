@@ -21,7 +21,7 @@ use crate::account_crypto::wire::{
 };
 use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got};
-use crate::relay::pace::Pacer;
+use crate::relay::pace::{Side, Turns};
 use crate::relay::records::Outgoing;
 use crate::relay::resend::Sent;
 use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, SeenOpens, Session};
@@ -156,7 +156,7 @@ pub(super) fn start<H: Hosts>(
                 sessions: HashMap::new(),
                 seen: SeenOpens::default(),
                 checks: Checks::new(records),
-                pacer: Pacer::default(),
+                pace: Turns::default(),
                 outbox: VecDeque::new(),
                 published: 0,
                 sent: Sent::default(),
@@ -254,7 +254,8 @@ struct Running<H: Hosts> {
     seen: SeenOpens,
     /// The checks of record versions held while the device does not host.
     checks: Checks,
-    pacer: Pacer,
+    /// The connection's pace, shared by the client and the hosting.
+    pace: Turns,
     outbox: VecDeque<(Id, Vec<u8>)>,
     /// How many frames have left the outbox, published or dropped with it.
     published: u64,
@@ -470,9 +471,7 @@ impl<H: Hosts> Running<H> {
     /// Says to every device that this one is here, asking each to answer.
     /// This device does not let itself be opened.
     fn ask(&mut self, connection: u64) {
-        let (Some(me), Some(up)) = (&self.me, &self.up) else {
-            return;
-        };
+        let Some(me) = &self.me else { return };
         let here = Here {
             flags: here_flags::ANSWER,
             frames_oldest: 1,
@@ -490,7 +489,7 @@ impl<H: Hosts> Running<H> {
         }
         .frame(&body)
         .expect("a here fits in a frame");
-        let _ = up.connection.publish(None, frame);
+        let _ = self.publish_at_once(None, frame);
     }
 
     /// Serves the connection that is up until it drops or the runner stops.
@@ -537,6 +536,9 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Disconnect(device)) => self.host_disconnect(&device, now),
                 Ok(Event::Sleeping(done)) => {
                     self.host_sleeping(now);
+                    // The announcement goes, as far as the pace lets it,
+                    // before the machine may sleep.
+                    self.flush(now);
                     let _ = done.send(());
                 }
                 #[cfg(any(test, feature = "test-support"))]
@@ -596,11 +598,8 @@ impl<H: Hosts> Running<H> {
                 deadline = deadline.min(due);
             }
         }
-        if let Some(paced) = self
-            .outbox
-            .front()
-            .map(|(_, frame)| self.pacer.due(now, frame.len()))
-        {
+        let waiting = self.outbox.front().map(|(_, frame)| frame.len());
+        if let Some(paced) = self.pace.due(now, waiting, self.host.waiting()) {
             deadline = deadline.min(paced);
         }
         if let Some(due) = self.checks.deadline() {
@@ -633,10 +632,17 @@ impl<H: Hosts> Running<H> {
                 }
                 Ok(Event::Host(hosting)) => self.set_hosting(hosting),
                 Ok(Event::HostLine(session, line)) => {
-                    self.host_line(session, &line, Instant::now())
+                    self.host_line(session, &line, Instant::now());
+                    self.flush(Instant::now());
                 }
-                Ok(Event::HostGone(session)) => self.host_gone(session, Instant::now()),
-                Ok(Event::Disconnect(device)) => self.host_disconnect(&device, Instant::now()),
+                Ok(Event::HostGone(session)) => {
+                    self.host_gone(session, Instant::now());
+                    self.flush(Instant::now());
+                }
+                Ok(Event::Disconnect(device)) => {
+                    self.host_disconnect(&device, Instant::now());
+                    self.flush(Instant::now());
+                }
                 Ok(Event::Sleeping(done)) => {
                     let _ = done.send(());
                 }
@@ -648,6 +654,7 @@ impl<H: Hosts> Running<H> {
                 // to reach it by.
                 Ok(Event::Heard(_, Got::Frame { topic, frame })) => {
                     self.host_heard(&topic, &frame, Instant::now());
+                    self.flush(Instant::now());
                 }
                 Ok(Event::Heard(seq, Got::Ended(_))) => {
                     self.replaced.retain(|(of, _)| *of != seq);
@@ -748,11 +755,7 @@ impl<H: Hosts> Running<H> {
             }
             refused => {
                 let reason = refused.err().unwrap_or(CloseReason::NotAllowed);
-                if let Some(up) = &self.up {
-                    let _ = up
-                        .connection
-                        .publish(Some(from), refusal_frame(session, reason));
-                }
+                let _ = self.publish_at_once(Some(from), refusal_frame(session, reason));
             }
         }
     }
@@ -862,7 +865,7 @@ impl<H: Hosts> Running<H> {
         if self.reread_due {
             self.reread(None);
         }
-        let (Some(me), Some(up)) = (&self.me, &self.up) else {
+        let (Some(me), true) = (&self.me, self.up.is_some()) else {
             let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
             return;
         };
@@ -900,7 +903,7 @@ impl<H: Hosts> Running<H> {
             }
         };
         let frame = handshake_frame(FrameKind::Open, session, &body);
-        if let Err(error) = up.connection.publish(Some(device), frame) {
+        if let Err(error) = self.publish_at_once(Some(device), frame) {
             let _ = reply.send(Err(error.to_string()));
             return;
         }
@@ -1089,18 +1092,30 @@ impl<H: Hosts> Running<H> {
         (self.changed)();
     }
 
-    /// Publishes what the pace lets go at `now`, in order.
+    /// Publishes what the pace lets go at `now`, the client's frames and
+    /// the hosting's each in their order and in turn with each other. The
+    /// hosting's are taken while no connection is up too, at the same
+    /// pace, so that what it sends meanwhile goes again on the next.
     fn flush(&mut self, now: Instant) {
-        let Some(up) = &self.up else { return };
-        while let Some((_, frame)) = self.outbox.front() {
-            if self.pacer.ready_at(now, frame.len()).is_some() {
-                break;
+        loop {
+            let client = self
+                .outbox
+                .front()
+                .filter(|_| self.up.is_some())
+                .map(|(_, frame)| frame.len());
+            match self.pace.take(now, client, self.host.waiting()) {
+                Some(Side::Client) => {
+                    let (to, frame) = self.outbox.pop_front().expect("there is a front");
+                    self.published += 1;
+                    self.sent.sent(now, to, &frame);
+                    let _ = self.publish(now, Some(to), frame);
+                }
+                Some(Side::Host) => {
+                    let (to, frame) = self.host.take_waiting(now).expect("one waits");
+                    let _ = self.publish(now, to, frame);
+                }
+                None => break,
             }
-            let (to, frame) = self.outbox.pop_front().expect("there is a front");
-            self.pacer.sent(now, frame.len());
-            self.published += 1;
-            self.sent.sent(now, to, &frame);
-            let _ = up.connection.publish(Some(to), frame);
         }
         for held in self.sessions.values_mut() {
             if let Some(Probe::Queued(left)) = held.probed {
@@ -1109,6 +1124,27 @@ impl<H: Hosts> Running<H> {
                 }
             }
         }
+    }
+
+    /// Publishes `frame` at once, ahead of what waits, and counts it in the
+    /// pace.
+    fn publish_at_once(&mut self, to: Option<Id>, frame: Vec<u8>) -> Result<(), ConnectError> {
+        let now = Instant::now();
+        self.pace.sent(now, frame.len());
+        self.publish(now, to, frame)
+    }
+
+    /// Publishes `frame` on the connection that is up, to `to` or to every
+    /// device.
+    fn publish(&self, now: Instant, to: Option<Id>, frame: Vec<u8>) -> Result<(), ConnectError> {
+        let Some(up) = &self.up else {
+            return Err(ConnectError::Network("no connection is up".into()));
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        lock(&self.shared).published.push((now, frame.len()));
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = now;
+        up.connection.publish(to, frame)
     }
 
     /// Reads the device list and the removals again, wanting `wanted` too

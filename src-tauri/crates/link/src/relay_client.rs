@@ -135,6 +135,9 @@ struct Shared {
     attached: Vec<(Id, usize)>,
     /// The devices heard here that were not online before, until taken.
     back: Vec<Id>,
+    /// Every frame published, with when and its size.
+    #[cfg(any(test, feature = "test-support"))]
+    published: Vec<(std::time::Instant, usize)>,
 }
 
 /// A device's client of the relay, hosting with `H`. Clones are the same
@@ -293,6 +296,13 @@ impl<H: Hosts> RelayClient<H> {
     /// rather than waiting for the old connection's keep-alive to fail.
     pub fn woke(&self) {
         let _ = self.events.send(Event::Woke);
+    }
+
+    /// Every frame this client published, the hosting's among them, with
+    /// the time its pace counted it at and its size.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn published(&self) -> Vec<(std::time::Instant, usize)> {
+        lock(&self.shared).published.clone()
     }
 
     /// Says `here` as on a new connection, asking every device to answer,

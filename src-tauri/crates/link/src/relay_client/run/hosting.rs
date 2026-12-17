@@ -1,7 +1,9 @@
 //! The runner's side of its hosting: every frame heard goes to the
 //! hosting as well as to the client, and what the hosting decides is
-//! carried out here, on the client's own connection. The hosting reads its
-//! peers from what the client reads of the account.
+//! carried out here, on the client's own connection. What the hosting
+//! queues to send is taken by the runner's flush, in turn with the
+//! client's frames. The hosting reads its peers from what the client
+//! reads of the account.
 
 use std::time::Instant;
 
@@ -23,8 +25,9 @@ impl<H: Hosts> Running<H> {
                 self.sync_host();
             }
             None => {
-                let out = self.host.close_all(CloseReason::NotAllowed, now);
-                self.apply_host(out);
+                // The closes are published at once, before the hosting
+                // stops and drops what waits.
+                self.host_close_all(CloseReason::NotAllowed, now);
                 self.host.stop();
                 self.share_attached();
             }
@@ -123,9 +126,7 @@ impl<H: Hosts> Running<H> {
         for item in out {
             match self.host.apply(item) {
                 Hosted::Publish { to, frame } => {
-                    if let Some(up) = &self.up {
-                        let _ = up.connection.publish(to, frame);
-                    }
+                    let _ = self.publish_at_once(to, frame);
                 }
                 Hosted::Attached => attached = true,
                 Hosted::ReadRemovals { from, head } => self.reread(Some((from, head))),
