@@ -28,6 +28,14 @@ pub enum Lock {
     Unlocked,
 }
 
+/// Whether the phone is locked and has a screen lock, as it said at one
+/// moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    pub lock: Lock,
+    pub secured: bool,
+}
+
 /// How the person at the phone answered the prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prompted {
@@ -86,6 +94,13 @@ pub trait Platform: Send + Sync {
     fn lock(&self) -> Lock;
     /// Whether the phone has a screen lock.
     fn secured(&self) -> bool;
+    /// Whether the phone is locked and has a screen lock, asked together.
+    fn standing(&self) -> Standing {
+        Standing {
+            lock: self.lock(),
+            secured: self.secured(),
+        }
+    }
     /// Hides the app's screen from the recent apps and from screenshots,
     /// or shows it again.
     fn shield(&self, on: bool);

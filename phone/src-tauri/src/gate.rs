@@ -145,11 +145,12 @@ impl Gate {
         if self.inner().state != State::Open {
             return locked();
         }
-        if !self.platform.secured() {
+        let standing = self.platform.standing();
+        if !standing.secured {
             self.heard(Change::Secured(false));
             return locked();
         }
-        if self.platform.lock() != Lock::Unlocked {
+        if standing.lock != Lock::Unlocked {
             self.heard(Change::Lock(Lock::Locked));
             return locked();
         }

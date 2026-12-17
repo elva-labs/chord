@@ -43,16 +43,21 @@ pub struct Phone {
     pub gate: Arc<Gate>,
 }
 
-/// Runs a command's body once the app is open, at the edge.
-fn guarded<T>(
+/// Runs a command's body once the app is open, at the edge. Whether it is
+/// open is asked of the phone off the main thread, which answers it.
+async fn guarded<T>(
     phone: &Phone,
-    command: &str,
+    command: &'static str,
     body: impl FnOnce() -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    edge(command, || {
-        phone.gate.require_open()?;
-        body()
-    })
+    require_open(phone, command).await?;
+    edge(command, body)
+}
+
+/// Refuses unless the app is open, asked off the main thread.
+async fn require_open(phone: &Phone, command: &'static str) -> Result<(), Failure> {
+    let gate = phone.gate.clone();
+    blocking(command, move || gate.require_open()).await
 }
 
 /// Runs a body that blocks, as the prompt does, off the main thread.
@@ -88,7 +93,7 @@ async fn open_lock_settings(phone: State<'_, Phone>) -> Result<(), Failure> {
 /// The account service this build talks to.
 #[tauri::command]
 async fn stage(phone: State<'_, Phone>) -> Result<stage::Stage, Failure> {
-    guarded(&phone, "stage", || Ok(stage::configured()))
+    guarded(&phone, "stage", || Ok(stage::configured())).await
 }
 
 /// Finds the probe key again, or wraps and keeps one.
@@ -106,6 +111,7 @@ async fn probe_key(
         probe::key(phone.platform.as_ref(), &folder.join("probe"))
             .map_err(|error| Failure::new(format!("{error:?}")))
     })
+    .await
 }
 
 /// Makes a TLS connection checked against the trust store: `Ok` when it
@@ -117,7 +123,7 @@ async fn probe_tls(
     host: String,
     port: u16,
 ) -> Result<Result<(), String>, Failure> {
-    phone.gate.require_open()?;
+    require_open(&phone, "probe_tls").await?;
     blocking("probe_tls", move || {
         #[cfg(target_os = "android")]
         return Ok(probe::tls(&host, port));
@@ -201,17 +207,20 @@ mod tests {
         let phone = phone(platform.clone());
         let mut ran = false;
         assert_eq!(
-            guarded(&phone, "stage", || {
+            tauri::async_runtime::block_on(guarded(&phone, "stage", || {
                 ran = true;
                 Ok(())
-            }),
+            })),
             Err(Failure::new("Chord is locked."))
         );
         assert!(!ran);
 
         platform.answer(Ok(Prompted::Passed));
         assert_eq!(phone.gate.unlock(), Unlocked::Opened);
-        assert_eq!(guarded(&phone, "stage", || Ok(7)), Ok(7));
+        assert_eq!(
+            tauri::async_runtime::block_on(guarded(&phone, "stage", || Ok(7))),
+            Ok(7)
+        );
     }
 
     #[test]
@@ -220,7 +229,8 @@ mod tests {
         let phone = phone(platform.clone());
         platform.answer(Ok(Prompted::Passed));
         phone.gate.unlock();
-        let answer = guarded::<()>(&phone, "panics", || panic!("secret"));
+        let answer =
+            tauri::async_runtime::block_on(guarded::<()>(&phone, "panics", || panic!("secret")));
         assert!(!answer.unwrap_err().message.contains("secret"));
     }
 }

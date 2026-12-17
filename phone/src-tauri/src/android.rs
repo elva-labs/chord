@@ -23,7 +23,9 @@ use tauri::{Manager, Wry};
 use tauri_plugin_biometric::{AuthOptions, Biometric, BiometricExt};
 use zeroize::Zeroizing;
 
-use crate::platform::{Change, Heard, Lock, Network, Platform, PlatformError, Prompted, Wrapped};
+use crate::platform::{
+    Change, Heard, Lock, Network, Platform, PlatformError, Prompted, Standing, Wrapped,
+};
 use crate::reports::{kept_name, lock, network, prompted, Reported, Told};
 
 /// The app's Kotlin plugin, once it is registered.
@@ -157,6 +159,19 @@ impl Platform for Android {
 
     fn secured(&self) -> bool {
         self.state().is_some_and(|told| told.secured)
+    }
+
+    fn standing(&self) -> Standing {
+        self.state().map_or(
+            Standing {
+                lock: Lock::Locked,
+                secured: false,
+            },
+            |told| Standing {
+                lock: lock(told.locked),
+                secured: told.secured,
+            },
+        )
     }
 
     fn shield(&self, on: bool) {
