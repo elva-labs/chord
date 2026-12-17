@@ -1143,8 +1143,15 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   // session never runs twice.
   const other = link.takingUp ?? link.handle;
   if (other !== null && other !== started.id) {
-    letGo(started.id);
-    return;
+    // Only once that run is taken up: where it was gone, the row keeps
+    // this one.
+    const began = link.beganIt;
+    const up = link.handle !== null || (link.attaching !== null && (await link.attaching));
+    if (up && link.handle !== started.id) {
+      letGo(started.id);
+      return;
+    }
+    link.beganIt = began;
   }
   link.busy = false;
   if (link.beganIt) link.announced = started.sessionId;
@@ -2157,7 +2164,27 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
  * that was cut off answered.
  */
 export async function readAgain(key: string, handle: string, line: string | null): Promise<Reattached> {
+  return layAgain(key, handle, line, false);
+}
+
+/**
+ * Has a row follow the run another client started its session again on,
+ * laid anew from it. The run the row leaves is stopped once the new one
+ * is taken up, so the session never runs twice; where the new run was
+ * gone, the row keeps the run and the thread it had.
+ */
+export async function followElsewhere(key: string, handle: string): Promise<Reattached> {
+  const had = linkFor(key).handle;
+  const how = await layAgain(key, handle, null, true);
+  if (how === "up" && had !== null && had !== handle) letGo(had);
+  return how;
+}
+
+async function layAgain(key: string, handle: string, line: string | null, keeps: boolean): Promise<Reattached> {
   const link = linkFor(key);
+  const had = link.handle;
+  const beganIt = link.beganIt;
+  const announced = link.announced;
   if (link.handle !== null && byHandle.get(link.handle) === key) byHandle.delete(link.handle);
   link.handle = null;
   const was = link.conversation;
@@ -2168,6 +2195,14 @@ export async function readAgain(key: string, handle: string, line: string | null
   link.conversation = fresh;
   const how = await reattach(key, handle);
   if (how === "up" && line !== null) fresh.readAgainAt(said, line);
+  if (how !== "up" && keeps && had !== null && link.handle === null) {
+    link.handle = had;
+    byHandle.set(had, key);
+    link.conversation = was;
+    link.beganIt = beganIt;
+    link.announced = announced;
+    return how;
+  }
   if (how === "gone") {
     const session = byKey(key);
     if (session !== null) endedThere(session, link);

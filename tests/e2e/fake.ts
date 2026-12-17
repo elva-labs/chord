@@ -1875,7 +1875,13 @@ export async function installFakeCore(
           id: string,
           settings: Parameters<FakeIntegrated["configure"]>[1],
         ) => integrated().configure(id, settings),
+        // A test that sets `__snapshotsAsked` reads there the runs asked
+        // for, those the core no longer runs among them, and one that sets
+        // `__snapshotGate` holds the answers until it resolves.
         integratedSnapshot: async (id: string) => {
+          const w = window as unknown as { __snapshotsAsked?: string[]; __snapshotGate?: Promise<void> };
+          w.__snapshotsAsked?.push(id);
+          if (w.__snapshotGate !== undefined) await w.__snapshotGate;
           const unreached = unreachable();
           if (unreached !== null) throw new Error(unreached);
           const away = awayHost();

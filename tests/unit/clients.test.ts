@@ -24,12 +24,11 @@ vi.mock("$lib/integrated.svelte", () => ({
     handles[key] = handle;
     return "up";
   },
-  readAgain: async (key: string, handle: string) => {
-    calls.push(`read again ${key} ${handle}`);
+  followElsewhere: async (key: string, handle: string) => {
+    calls.push(`follow ${key} ${handle}`);
     handles[key] = handle;
     return "up";
   },
-  letGo: (handle: string) => calls.push(`let go ${handle}`),
 }));
 
 vi.mock("$lib/sessions.svelte", () => ({
@@ -151,8 +150,7 @@ describe("another computer's starts", () => {
   it("started again elsewhere are followed by the row holding the token", () => {
     adopt(started());
     expect(adopt(started({ id: "chord://box#int-9" }))).toBe("relinked");
-    // The run the row leaves is stopped: the session never runs twice.
-    expect(calls.slice(-2)).toEqual(["read again k0 chord://box#int-9", "let go chord://box#int-4"]);
+    expect(calls.at(-1)).toBe("follow k0 chord://box#int-9");
     expect(rows).toHaveLength(1);
   });
 

@@ -266,6 +266,65 @@ test("a start here refused after the row took up the phone's run leaves the row 
   await sendsToTheRun(page, run);
 });
 
+test("a start here that comes up while the row takes up a phone's run that is gone keeps its own run", async ({ page }) => {
+  const { token, conversation } = await endedHere(page);
+  await holdStart(page);
+  await page.getByTestId("resume-session").click();
+  // The phone's run ended before the window could take it up, and the
+  // start here comes up while the window still asks after it.
+  const run = await phoneResumes(page, token, conversation, false);
+  await page.evaluate((id) => (window as unknown as Fake).__integrated.end(id), run);
+  await page.evaluate(() => {
+    const w = window as unknown as { __snapshotsAsked?: string[]; __snapshotGate?: Promise<void>; __openSnapshots?: () => void };
+    w.__snapshotsAsked = [];
+    w.__snapshotGate = new Promise((resolve) => (w.__openSnapshots = resolve));
+  });
+  await toldOfStart(page, run, token, conversation);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __snapshotsAsked?: string[] }).__snapshotsAsked))
+    .toEqual([run]);
+  await openGate(page);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as Fake).__integrated.calls.filter((call) => call.method === "start").length))
+    .toBe(3);
+  await page.evaluate(() => {
+    const w = window as unknown as { __snapshotGate?: Promise<void>; __openSnapshots?: () => void };
+    w.__snapshotGate = undefined;
+    w.__openSnapshots?.();
+  });
+  await expect.poll(() => runsOf(page, conversation).then((runs) => runs.length)).toBe(1);
+  const [own] = await runsOf(page, conversation);
+  expect(own).not.toBe(run);
+  await expect.poll(async () => (await lastTold(page)).map((told) => [told.token, told.run])).toEqual([[token, own]]);
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  await sendsToTheRun(page, own);
+});
+
+test("a run here keeps on where the phone's run the row would follow is gone", async ({ page }) => {
+  const { token, conversation } = await endedHere(page);
+  await page.getByTestId("resume-session").click();
+  let own: string | null = null;
+  await expect
+    .poll(async () => {
+      own = (await lastTold(page)).find((told) => told.token === token)?.run ?? null;
+      return own;
+    })
+    .not.toBe(null);
+  // The phone started it before it heard of this run, and its run ended
+  // before the window could take it up.
+  const run = await phoneResumes(page, token, conversation, false);
+  await page.evaluate((id) => (window as unknown as Fake).__integrated.end(id), run);
+  await page.evaluate(() => ((window as unknown as { __snapshotsAsked?: string[] }).__snapshotsAsked = []));
+  await toldOfStart(page, run, token, conversation);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __snapshotsAsked?: string[] }).__snapshotsAsked))
+    .toEqual([run]);
+  expect(await runsOf(page, conversation)).toEqual([own]);
+  await expect.poll(async () => (await lastTold(page)).map((told) => [told.token, told.run])).toEqual([[token, own]]);
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  await sendsToTheRun(page, own!);
+});
+
 /** The composer is up, with no error over the conversation, and sends to
     `run`. */
 async function sendsToTheRun(page: Page, run: string) {
