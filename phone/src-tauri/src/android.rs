@@ -117,7 +117,8 @@ fn open_trust_store() -> Result<(), PlatformError> {
         rustls_platform_verifier::android::init_with_env(env, application)
     })
     .map_err(|error| {
-        // A Java exception left pending would fail every later call.
+        // A Java exception thrown inside is caught and cleared on the way
+        // out of the attach, and arrives here as an error.
         PlatformError::Refused(format!("the trust store did not open: {error}"))
     })
 }
