@@ -11,6 +11,8 @@
 //   rust_count   how many Rust tests it names
 //   rust_tests   their names, space separated
 //   unit_files   the Vitest files added or changed, space separated, or empty
+//   phone_unit_files  the phone app's Vitest files added or changed, relative
+//                to the phone app's folder, space separated, or empty
 //
 // A Rust test counts as changed when a line inside it, its attributes or its
 // doc comment changed. A function in test code that is not a test, a helper
@@ -33,6 +35,7 @@ const CRATES = [
   ["src-tauri/src/", "chord"],
   ["src-tauri/tests/", "chord"],
   ["phone/src-tauri/src/", "chord-phone"],
+  ["phone/src-tauri/tests/", "chord-phone"],
 ];
 
 function git(...args) {
@@ -164,15 +167,22 @@ for (const [crate, names] of [...byCrate].sort()) {
   console.error(`${crate}: ${sorted.length} test(s)\n  ${sorted.join("\n  ")}`);
 }
 
-const unit = files.map((f) => f.path).filter((f) => /^tests\/unit\/.+\.test\.ts$/.test(f));
-const spaced = unit.filter((f) => /\s/.test(f));
+const paths = files.map((f) => f.path);
+const unit = paths.filter((f) => /^tests\/unit\/.+\.test\.ts$/.test(f));
+const phoneUnit = paths
+  .filter((f) => /^phone\/tests\/unit\/.+\.test\.ts$/.test(f))
+  .map((f) => f.slice("phone/".length));
+const spaced = [...unit, ...phoneUnit].filter((f) => /\s/.test(f));
 if (spaced.length > 0) {
   console.error(`A unit test file's path holds whitespace, which the stress job cannot pass on:\n  ${spaced.join("\n  ")}`);
   process.exit(1);
 }
 if (unit.length > 0) console.error(`vitest: ${unit.length} file(s)\n  ${unit.join("\n  ")}`);
+if (phoneUnit.length > 0)
+  console.error(`phone vitest: ${phoneUnit.length} file(s)\n  ${phoneUnit.join("\n  ")}`);
 
 console.log(`rust_filter=${parts.join(" | ")}`);
 console.log(`rust_count=${all.length}`);
 console.log(`rust_tests=${all.join(" ")}`);
 console.log(`unit_files=${unit.join(" ")}`);
+console.log(`phone_unit_files=${phoneUnit.join(" ")}`);

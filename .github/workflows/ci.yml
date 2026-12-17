@@ -71,6 +71,7 @@ jobs:
       stress_rust: ${{ steps.tests.outputs.rust_filter }}
       stress_rust_tests: ${{ steps.tests.outputs.rust_tests }}
       stress_unit: ${{ steps.tests.outputs.unit_files }}
+      stress_phone_unit: ${{ steps.tests.outputs.phone_unit_files }}
     # With pipefail, a script that fails here fails the gate instead of
     # leaving its outputs empty and the jobs they choose skipped.
     defaults:
@@ -471,7 +472,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: gate
-    if: needs.gate.outputs.stress_unit != ''
+    if: needs.gate.outputs.stress_unit != '' || needs.gate.outputs.stress_phone_unit != ''
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -479,12 +480,22 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - env:
+      - if: needs.gate.outputs.stress_unit != ''
+        env:
           FILES: ${{ needs.gate.outputs.stress_unit }}
         run: |
           scripts/under-load.sh ' RUN ' \
             'npx vitest run' \
             'for run in $(seq 20); do echo "Run $run of 20"; npx vitest run $FILES || exit 1; done'
+      # The phone app's units run through its own Vitest config, under the
+      # desktop's units as the load.
+      - if: needs.gate.outputs.stress_phone_unit != ''
+        env:
+          FILES: ${{ needs.gate.outputs.stress_phone_unit }}
+        run: |
+          scripts/under-load.sh ' RUN ' \
+            'npx vitest run' \
+            'for run in $(seq 20); do echo "Run $run of 20"; npm run phone:test:unit -- $FILES || exit 1; done'
 
   # The account-contract crate is its own workspace, so the steps above never
   # build it. It runs when the Rust area does, which covers the crate and the
