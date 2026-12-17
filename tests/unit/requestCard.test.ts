@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from "vitest";
+import { flushSync } from "svelte";
+import { fireEvent, render, screen } from "@testing-library/svelte";
+import { Conversation } from "$lib/conversation.svelte";
+import type { IntegratedEventBody } from "$lib/core";
+import type { QuestionDraft, RequestAnswers } from "$lib/requestAsk";
+import RequestCard from "$lib/components/conversation/RequestCard.svelte";
+
+// The card of a permission or a question answers only through what the
+// window gives it, so a window without the desktop's stores can draw it.
+
+function given() {
+  return {
+    answer: vi.fn(),
+    openPage: vi.fn(),
+    reply: vi.fn(),
+    draft: vi.fn((): QuestionDraft => ({ picked: [], own: [] })),
+    keepDraft: vi.fn(),
+  } satisfies RequestAnswers;
+}
+
+function asked(event: IntegratedEventBody) {
+  const conversation = new Conversation();
+  conversation.apply(event);
+  flushSync();
+  return { conversation, request: conversation.requests[0] };
+}
+
+function card(event: IntegratedEventBody, answers: RequestAnswers) {
+  const { conversation, request } = asked(event);
+  render(RequestCard, {
+    request,
+    conversation,
+    agent: "Claude",
+    who: null,
+    root: "/home/ada/dev/one",
+    armed: true,
+    id: "row-1",
+    answers,
+  });
+}
+
+describe("RequestCard", () => {
+  it("answers a permission with the choice picked, through the answers it is given", async () => {
+    const answers = given();
+    card(
+      {
+        type: "permissionAsked",
+        request: "p-1",
+        call: null,
+        parent: null,
+        tool: "Bash",
+        input: { command: "cargo test" },
+        truncated: false,
+        description: null,
+        path: null,
+        readsOnly: false,
+        choices: [
+          { choice: "allow", remembers: null, message: false },
+          { choice: "deny", remembers: null, message: false },
+        ],
+      },
+      answers,
+    );
+    expect(screen.getByTestId("permission-dock")).toHaveAttribute("aria-label", "Claude is waiting for you");
+    await fireEvent.click(screen.getByTestId("choice-allow"));
+    expect(answers.answer).toHaveBeenCalledWith("p-1", "allow", undefined);
+  });
+
+  it("keeps a question's picks through what it is given, and sends them", async () => {
+    const answers = given();
+    card(
+      {
+        type: "questionAsked",
+        request: "q-1",
+        call: null,
+        parent: null,
+        questions: [
+          {
+            question: "Which ones?",
+            header: "Pick",
+            multiple: true,
+            optional: false,
+            other: false,
+            secret: false,
+            options: [
+              { label: "One", description: null },
+              { label: "Two", description: null },
+            ],
+          },
+        ],
+      } as IntegratedEventBody,
+      answers,
+    );
+    const [, two] = screen.getAllByTestId("question-option");
+    await fireEvent.click(two);
+    expect(answers.keepDraft).toHaveBeenLastCalledWith("q-1", expect.any(Array), { picked: [["Two"]], own: [""] });
+    await fireEvent.click(screen.getByTestId("question-send"));
+    expect(answers.reply).toHaveBeenCalledWith("q-1", [["Two"]]);
+  });
+});
