@@ -262,6 +262,7 @@ function theirRow(token: string, said: Partial<SessionHereRow>): SessionHereRow 
     lastTurn: null,
     running: false,
     cwd: null,
+    starter: null,
     run: null,
     model: null,
     mode: null,

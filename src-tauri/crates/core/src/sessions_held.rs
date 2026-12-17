@@ -67,6 +67,10 @@ pub struct HeldRow {
     pub running: Option<bool>,
     /// The folder it works in, when it is not the project's.
     pub cwd: Option<String>,
+    /// The token of the session that started it, for one another session
+    /// started.
+    #[serde(default)]
+    pub starter: Option<String>,
     /// The id of its run, while one is up: the pty's, or the integrated
     /// session's.
     #[serde(default)]
@@ -183,6 +187,7 @@ pub fn headless(
                 last_turn: None,
                 running: (!run.terminal).then_some(run.working),
                 cwd: run.cwd,
+                starter: None,
                 run: Some(run.id),
                 model: run.model,
                 mode: run.mode,
@@ -220,6 +225,7 @@ pub fn headless(
                 last_turn: conversation.last_turn,
                 running: Some(false),
                 cwd: conversation.cwd.clone(),
+                starter: None,
                 run: None,
                 model: None,
                 mode: None,
@@ -449,6 +455,7 @@ mod tests {
             last_turn: None,
             running: Some(false),
             cwd: None,
+            starter: None,
             run: None,
             model: None,
             mode: None,

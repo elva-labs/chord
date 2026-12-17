@@ -101,6 +101,7 @@ impl From<&crate::sessions_held::HeldRow> for SessionRow {
             last_turn: row.last_turn,
             running: row.running.unwrap_or(false),
             cwd: row.cwd.clone(),
+            starter: row.starter.clone(),
         }
     }
 }
