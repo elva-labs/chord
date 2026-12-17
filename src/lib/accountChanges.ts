@@ -1,6 +1,7 @@
 import type { AccountClash, AccountKeptCopy, AccountWaiting, HarnessId } from "$lib/core";
 import { lineDiff } from "$lib/lineDiff";
 import { modelLabel } from "$lib/models";
+import { apart } from "$lib/relay.svelte";
 
 /**
  * What the window says of a change from another machine that waits for
@@ -119,7 +120,7 @@ export function rowName(item: AccountWaiting): string {
 
 /** The machine the change was made on. */
 export function whereWords(item: AccountWaiting): string {
-  return item.fromLabel ?? "another machine";
+  return item.fromLabel === null ? "another machine" : apart(item.fromLabel);
 }
 
 /** When something was, from milliseconds, as a row's line says it. */
@@ -207,7 +208,7 @@ function offerPhrase(item: AccountWaiting): string {
     came from more than one or from one with no name. */
 function sourceWords(waiting: AccountWaiting[]): string {
   const labels = new Set(waiting.map((item) => item.fromLabel));
-  return labels.size === 1 && !labels.has(null) ? [...labels][0]! : "your other machines";
+  return labels.size === 1 && !labels.has(null) ? apart([...labels][0]!) : "your other machines";
 }
 
 /** What waits, in a few words: at most three changes, then how many more. */

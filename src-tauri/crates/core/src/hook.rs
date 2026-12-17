@@ -2797,6 +2797,7 @@ pub(crate) mod tests {
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
         goal_met_checked: false,
+        reads_only: crate::adapter::ReadsOnlyHold::Edits,
     };
     static STAGED: Staged = Staged;
     const STAGED_HOOKS: &str = ".staged/hooks";
@@ -3007,6 +3008,7 @@ pub(crate) mod tests {
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
         goal_met_checked: false,
+        reads_only: crate::adapter::ReadsOnlyHold::Edits,
     };
 
     impl crate::adapter::Harness for Bare {
@@ -3067,6 +3069,7 @@ pub(crate) mod tests {
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
         goal_met_checked: false,
+        reads_only: crate::adapter::ReadsOnlyHold::Edits,
     };
     static SHORT: Short = Short;
 

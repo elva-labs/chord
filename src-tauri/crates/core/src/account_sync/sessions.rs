@@ -32,11 +32,15 @@ use super::body::Entry;
 use super::engine::{held_newer, switched_on, Engine, Error};
 use super::items::{self, Fields, Ids};
 use super::kinds::{self, Kind};
+use super::projects;
 use super::run::{FEED_EVERY_MS, MOST_BACKOFF_MS};
 use super::state::State;
 use crate::account_crypto::wire::{is_valid_record_id, Id};
 use crate::work_snapshot::{WorkSnapshot, LEFT_OUT_MOST};
 use crate::work_state::{WorkState, NAMED_MOST};
+
+use chord_link::account_sync::session::Session;
+pub use chord_link::account_sync::session::TITLE_MOST;
 
 /// How long since a machine was last seen by the account that a turn it
 /// said was running still reads as running there, in seconds.
@@ -54,9 +58,6 @@ pub const SEEN_MARGIN_SECS: u64 = 12 * 60;
 /// journal has no cap on how many streams it holds; the account's storage
 /// limit and retention bound their bytes.
 pub const SUPERSEDED_KEPT_MS: u64 = FEED_EVERY_MS + MOST_BACKOFF_MS;
-
-/// The most characters of a session's title that are written and read.
-pub const TITLE_MOST: usize = 200;
 
 /// The most notes of a session that are written and read: the newest.
 pub const NOTES_MOST: usize = 200;
@@ -89,6 +90,9 @@ pub struct SessionHere {
     pub running: bool,
     /// The `work` record id of the checkout it runs in.
     pub work: Option<String>,
+    /// The token of the session that started it, for one another session
+    /// started.
+    pub starter: Option<String>,
 }
 
 /// One checkout of this machine and how its work stands.
@@ -160,6 +164,9 @@ pub struct Elsewhere {
     pub last_turn: Option<u64>,
     /// The machine the session lives on.
     pub home: Id,
+    /// The token of the session that started it there, for one another
+    /// session started.
+    pub starter: Option<String>,
     /// The home said a turn is under way, and when it said so, in
     /// milliseconds.
     pub running: bool,
@@ -201,13 +208,7 @@ impl Engine {
     pub fn project_never(&self, id: &str) -> Result<Vec<String>, Error> {
         let ids = self.ids()?;
         let state = self.folder.peek()?;
-        if !items::is_project_id(id) {
-            return Ok(Vec::new());
-        }
-        Ok(state
-            .mirror(kinds::PROJECT.kind, id)
-            .filter(|mirror| !mirror.gone && !mirror.held_newer())
-            .and_then(|mirror| items::winning(&kinds::PROJECT, id, &mirror.body, &ids))
+        Ok(projects::fields_of(&state, &ids, id)
             .and_then(|item| items::project_record(id, &item))
             .map(|project| project.never)
             .unwrap_or_default())
@@ -509,6 +510,7 @@ impl Engine {
             fields.insert("last_turn".into(), opt_u64(session.last_turn));
             fields.insert("home".into(), home.clone());
             fields.insert("work".into(), opt_str(&session.work));
+            fields.insert("starter".into(), opt_str(&session.starter));
             let state_now = if session.running { "running" } else { "idle" };
             let held_state = locked
                 .state
@@ -595,7 +597,10 @@ impl Engine {
     }
 
     /// The sessions of the user's other machines in projects whose
-    /// `project` record has `sync` on, newest turn first.
+    /// `project` record has `sync` on, newest turn first. A session another
+    /// session started is left out while its starter is among them from
+    /// the same machine and in the same project: the starter's row stands
+    /// for the sessions it started.
     pub fn elsewhere(&self) -> Result<Vec<Elsewhere>, Error> {
         let device = self.this_device()?;
         let ids = self.ids()?;
@@ -615,9 +620,22 @@ impl Engine {
                 if one.home == device || !project_syncs(&state, &ids, &one.project) {
                     return None;
                 }
-                Some(one.with_records(work.as_deref(), &state, &ids))
+                let mut one = one.with_records(work.as_deref(), &state, &ids);
+                one.project = projects::id_now(&state, &ids, &one.project);
+                Some(one)
             })
             .collect();
+        let starters: Vec<(String, Id, String)> = found
+            .iter()
+            .map(|one| (one.token.clone(), one.home, one.project.clone()))
+            .collect();
+        found.retain(|one| {
+            one.starter.as_ref().is_none_or(|starter| {
+                !starters.iter().any(|(token, home, project)| {
+                    token == starter && *home == one.home && *project == one.project
+                })
+            })
+        });
         found.sort_by(|a, b| {
             let at = |one: &Elsewhere| one.last_turn.or(one.started).unwrap_or(0);
             at(b).cmp(&at(a)).then_with(|| a.token.cmp(&b.token))
@@ -649,7 +667,7 @@ impl Engine {
     ) -> Result<bool, Error> {
         let device = self.this_device()?.to_string();
         let off = |item: &Fields| {
-            text(item, "project").is_some_and(|project| project_off(state, ids, &project))
+            text(item, "project").is_some_and(|project| projects::off(state, ids, &project))
         };
         let mut marked: Vec<(&Kind, String)> = Vec::new();
         for (key, item) in ours(state, ids, &kinds::SESSION, "home", &device, off) {
@@ -761,49 +779,22 @@ impl Engine {
 /// project and its machine, its state names that machine, and its fields
 /// have their shapes. With it, the id of the `work` record it names.
 fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<String>)> {
-    let token = text(item, "token")?;
-    if !is_valid_record_id(&token) || ids.id(&kinds::SESSION, &token) != id {
+    let read = Session::read(item)?;
+    if ids.id(&kinds::SESSION, &read.token) != id {
         return None;
     }
-    let project = text(item, "project")?;
-    let home: Id = text(item, "home")?.parse().ok()?;
-    let held_state = item.get("state");
-    if let Some(held) = held_state {
-        let said = held.get("device").and_then(Value::as_str)?;
-        if said != home.to_string() {
-            return None;
-        }
-    }
-    let optional_text = |field: &str| -> Option<Option<String>> {
-        match item.get(field) {
-            None => Some(None),
-            Some(Value::String(text)) => Some(Some(text.clone())),
-            Some(_) => None,
-        }
-    };
-    let optional_number = |field: &str| -> Option<Option<u64>> {
-        match item.get(field) {
-            None => Some(None),
-            Some(value) => value.as_u64().map(Some),
-        }
-    };
-    let work = optional_text("work")?;
     let one = Elsewhere {
-        token,
-        project,
-        title: optional_text("title")?.map(|title| title.chars().take(TITLE_MOST).collect()),
-        harness: optional_text("harness")?,
-        harness_account: optional_text("harness_account")?,
-        started: optional_number("started")?,
-        last_turn: optional_number("last_turn")?,
-        home,
-        running: held_state
-            .and_then(|held| held.get("state"))
-            .and_then(Value::as_str)
-            == Some("running"),
-        state_at: held_state
-            .and_then(|held| held.get("at"))
-            .and_then(Value::as_u64),
+        token: read.token,
+        project: read.project,
+        title: read.title,
+        harness: read.harness,
+        harness_account: read.harness_account,
+        started: read.started,
+        last_turn: read.last_turn,
+        home: read.home,
+        starter: read.starter,
+        running: read.running,
+        state_at: read.state_at,
         work: None,
         work_at: None,
         worktree: None,
@@ -812,7 +803,7 @@ fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<S
         work_since: None,
         notes: NotesHere::default(),
     };
-    Some((one, work))
+    Some((one, read.work))
 }
 
 impl Elsewhere {
@@ -827,7 +818,8 @@ impl Elsewhere {
         if let Some((item, at)) = work_id.and_then(|work| {
             let mirror = live(&kinds::WORK, work)?;
             let item = items::winning(&kinds::WORK, work, &mirror.body, ids)?;
-            let same = text(&item, "project").as_deref() == Some(self.project.as_str())
+            let same = text(&item, "project")
+                .is_some_and(|project| projects::same(state, ids, &project, &self.project))
                 && text(&item, "device").as_deref() == Some(self.home.to_string().as_str());
             let at = mirror
                 .body
@@ -854,7 +846,10 @@ impl Elsewhere {
         let note_id = ids.id(&kinds::NOTE, &self.token);
         self.notes = live(&kinds::NOTE, &note_id)
             .and_then(|mirror| items::winning(&kinds::NOTE, &note_id, &mirror.body, ids))
-            .filter(|note| text(note, "project").as_deref() == Some(self.project.as_str()))
+            .filter(|note| {
+                text(note, "project")
+                    .is_some_and(|project| projects::same(state, ids, &project, &self.project))
+            })
             .and_then(|note| notes_of(&note))
             .unwrap_or_default();
         self
@@ -943,35 +938,9 @@ fn mark_deleting(state: &mut State, marked: Vec<(&Kind, String)>, now: u64) -> b
     any
 }
 
-/// Whether the project `id` has a `project` record that this machine
-/// reads and that does not sync: switched off, or deleted. A project with
-/// no record here, or one written by a newer Chord, is not known to be off.
-fn project_off(state: &State, ids: &Ids, id: &str) -> bool {
-    let Some(mirror) = state.mirror(kinds::PROJECT.kind, id) else {
-        return false;
-    };
-    if mirror.held_newer() {
-        return false;
-    }
-    if mirror.gone {
-        return true;
-    }
-    items::winning(&kinds::PROJECT, id, &mirror.body, ids)
-        .and_then(|item| item.get("sync").and_then(Value::as_bool))
-        .is_some_and(|sync| !sync)
-}
-
 /// Whether the project `id` has a `project` record with `sync` on.
 pub(super) fn project_syncs(state: &State, ids: &Ids, id: &str) -> bool {
-    if !items::is_project_id(id) {
-        return false;
-    }
-    state
-        .mirror(kinds::PROJECT.kind, id)
-        .filter(|mirror| !mirror.gone && !mirror.held_newer())
-        .and_then(|mirror| items::winning(&kinds::PROJECT, id, &mirror.body, ids))
-        .and_then(|item| item.get("sync").and_then(Value::as_bool))
-        .unwrap_or(false)
+    projects::sync_of(state, ids, id) == Some(true)
 }
 
 /// Stamps each of `fields` whose value differs from the one the record

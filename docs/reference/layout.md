@@ -137,9 +137,13 @@ keyboard on it there.
 
 ## The status bar
 
-The status bar is the row along the window's foot, and it carries the
-what the account has left, so the pane headers carry only names and
-what is theirs to act on. From the left it names the branch checked out in
+The status bar is the row along the window's foot, and it carries where the
+session runs and what the account has left, so the pane headers carry only
+names and what is theirs to act on. From the left, for a session on another
+machine, it names that machine after a small laptop, in full ink, since the
+branch, the account and the allowance after it are that machine's; its hover
+says `Runs on` the machine and whether through the relay or ssh. A session
+on this machine has no such word. Then it names the branch checked out in
 the session's folder, after a small icon, then `account:` and the account
 it runs under, shown only once there is more than one account, then
 `profile:` and the [Codex profile](sessions.md#codex-profiles) where the
@@ -215,7 +219,8 @@ Short of room, the bar lets its parts go in this order: the words
 `account:` and `profile:`, then every figure but the one nearest its end,
 then the branch, then that figure's reset time. It measures what fits rather than going by
 the window's width, and only after all four is the account's name cut
-short. What waits for you, while it is drawn, is never cut. The word in
+short. The machine's name is cut only once the account's has no room
+left. What waits for you, while it is drawn, is never cut. The word in
 passing takes no room in that measure, so nothing gives way for it: where
 the space before the end of the bar is shorter than the word, the word is drawn
 over the parts before it until it goes.

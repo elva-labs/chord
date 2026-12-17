@@ -1,7 +1,7 @@
 <script lang="ts">
   import { core } from "$lib/core";
   import { runnable } from "$lib/bang";
-  import { arrived, saidBlocks, settled } from "$lib/media.svelte";
+  import { arrived, saidBlocks, settled } from "$lib/markdown";
   import { mount, tick, unmount, untrack } from "svelte";
   import Copy from "./Copy.svelte";
   import Run from "./Run.svelte";

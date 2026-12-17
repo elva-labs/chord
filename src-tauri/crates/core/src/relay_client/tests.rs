@@ -5,7 +5,11 @@
 
 use std::collections::HashMap;
 
+use serde_json::json;
+
 use super::*;
+use crate::account_crypto::relay::ProtocolRange;
+use crate::account_crypto::wire::RelayState;
 use crate::relay_host::test_support::id;
 
 fn heard(openable: bool, online: bool, oldest: u32, newest: u32) -> Heard {
@@ -164,21 +168,6 @@ fn the_relays_state_reads_as_the_window_shows_it() {
     assert_eq!(Standing::SignedOut.json()["state"], "signed_out");
 }
 
-#[test]
-fn a_here_on_a_new_connection_probes_unless_it_renews_one() {
-    use crate::account_crypto::wire::here_flags::{ANSWER, OPENABLE};
-    // The first heard, and the same connection again.
-    assert!(!run::probes(None, 7, true, OPENABLE | ANSWER));
-    assert!(!run::probes(Some(7), 7, true, OPENABLE | ANSWER));
-    // A new connection asking every device to answer: a new start, or a
-    // connection made again after it dropped.
-    assert!(run::probes(Some(7), 8, true, OPENABLE | ANSWER));
-    // A renewal, to every device without asking: the same run.
-    assert!(!run::probes(Some(7), 8, true, OPENABLE));
-    // An answer to this device alone never asks, and does not say renewal.
-    assert!(run::probes(Some(7), 8, false, OPENABLE));
-}
-
 #[cfg(unix)]
 mod through_the_broker {
     use std::sync::{Arc, Mutex};
@@ -190,8 +179,8 @@ mod through_the_broker {
     use super::super::*;
     use crate::account_crypto::device::DeviceKeys;
     use crate::account_crypto::wire::{
-        DeviceList, RelayConfig, RemovalPage, RemovalStatement, SigningPublicKey, MAX_FRAME_BYTES,
-        TOPIC_PREFIX,
+        DeviceList, RelayConfig, RelayState, RemovalPage, RemovalStatement, SigningPublicKey,
+        MAX_BYTES_PER_SECOND, MAX_FRAME_BYTES, MAX_PUBLISHES_PER_SECOND, TOPIC_PREFIX,
     };
     use crate::client::Connection;
     use crate::daemon::Served;
@@ -610,7 +599,7 @@ mod through_the_broker {
         // The host answers the probe its new connection prompted, so the
         // session outlives the time it had to.
         let back = Instant::now();
-        while back.elapsed() <= 2 * run::PROBE_WAIT {
+        while back.elapsed() <= 2 * PROBE_WAIT {
             assert!(connection.is_alive(), "the session ended");
             std::thread::park_timeout(Duration::from_millis(50));
         }
@@ -688,6 +677,47 @@ mod through_the_broker {
     }
 
     #[test]
+    fn the_head_of_a_host_only_a_forged_removal_names_is_waited_for() {
+        use crate::account_crypto::removals::RemovalLog;
+        use crate::relay_host::{load_removals, save_removals, KeptRemovals};
+
+        let mut world = world_with(RelayState::On, |host, _| {
+            vec![removal(&machine(0x02, &ask(9)), &host.id)]
+        });
+        until("the client is connected", || {
+            world.client.standing() == Standing::Connected
+        });
+        // The host holds a removal the server leaves out, and says so when
+        // it connects again.
+        if let Some(handle) = world.handle.take() {
+            handle.stop();
+        }
+        let aspk = ask(1).public();
+        let mut log = RemovalLog::default();
+        let statement = removal(&world.host, &id(0x77));
+        log.take(&account(), std::slice::from_ref(&aspk), &[statement]);
+        let head = log.head();
+        let kept = KeptRemovals {
+            log,
+            device: world.host.id,
+            aspks: vec![aspk],
+            wanted: Default::default(),
+        };
+        let scratch = &world._scratch;
+        let path = crate::relay_host::removals_path(scratch.path());
+        save_removals(&path, &account(), &kept).unwrap();
+        let handle = start_host(&world.host, world.port, &world.devices, scratch);
+
+        let path = super::removals_path(scratch.path());
+        until("the client waits for the host's head", || {
+            load_removals(&path, &account())
+                .is_some_and(|kept| kept.wanted.get(&world.host.id) == Some(&head))
+        });
+        assert!(!world.client.heard().contains_key(&world.host.id));
+        world.handle = Some(handle);
+    }
+
+    #[test]
     fn waking_connects_again_at_once_and_the_session_goes_on() {
         let world = world(RelayState::On);
         world.heard_host();
@@ -725,6 +755,63 @@ mod through_the_broker {
             )
             .unwrap();
         (world, connection)
+    }
+
+    /// `bytes` that do not compress, the same for a seed.
+    fn incompressible(bytes: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed | 1;
+        (0..bytes)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// Carries a pack of `bytes` on the host through the relay, as taking
+    /// carries one, and checks it came across whole.
+    fn carry_through_the_relay(bytes: usize) {
+        use base64::Engine;
+        let (_world, connection) = opened_world();
+        let pack = incompressible(bytes, bytes as u64);
+        let mut id: Option<String> = None;
+        for chunk in pack.chunks(1 << 20) {
+            let data = base64::engine::general_purpose::STANDARD.encode(chunk);
+            id = Some(crate::take_work::write_piece(id.as_deref(), &data).unwrap());
+        }
+        let id = id.unwrap();
+        let mut carried = Vec::new();
+        let read = |method: &str, params: Value| connection.call_within(method, params, PATIENCE);
+        let outcome = crate::take_work::carry(
+            &id,
+            bytes as u64,
+            &read,
+            &|_| false,
+            &|| false,
+            &mut |piece| {
+                let piece = base64::engine::general_purpose::STANDARD
+                    .decode(piece)
+                    .unwrap();
+                carried.extend_from_slice(&piece);
+                Ok(())
+            },
+        );
+        let _ = crate::take_work::drop_pack(&id);
+        outcome.unwrap();
+        assert!(carried == pack, "the pack came across changed");
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_pack_of_a_few_hundred_kilobytes_comes_across_the_relay() {
+        carry_through_the_relay(330 * 1024);
+    }
+
+    #[test]
+    fn a_pack_of_a_few_megabytes_comes_across_the_relay() {
+        carry_through_the_relay(5 * 1024 * 1024);
     }
 
     #[test]
@@ -807,6 +894,7 @@ mod through_the_broker {
         /// What the hosting desktop's window hears from its core and hub.
         window: Arc<crate::events::testing::Recorder>,
         served: Arc<Served>,
+        devices: DeviceList,
     }
 
     impl Drop for Desktops {
@@ -819,13 +907,24 @@ mod through_the_broker {
     const HERE_MACHINE: &str = "machine-of-the-desktop";
 
     fn desktops() -> Desktops {
+        desktops_beside(None)
+    }
+
+    /// The desktops, and the account listing `host` too, which may connect
+    /// to the broker as [`start_host`] connects one.
+    fn desktops_beside(host: Option<&Machine>) -> Desktops {
         let ask = ask(1);
         let here = machine(0x41, &ask);
         let there = machine(0xd2, &ask);
         let broker = Broker::start(false);
         broker.allow(account(), here.id, "here-token");
         broker.allow(account(), there.id, "there-token");
-        let devices = listed(&[&here, &there]);
+        let mut machines = vec![&here, &there];
+        if let Some(host) = host {
+            broker.allow(account(), host.id, "host-token");
+            machines.push(host);
+        }
+        let devices = listed(&machines);
         let scratch = Scratch::new("relay-desktops");
 
         crate::scratch::isolate();
@@ -878,6 +977,7 @@ mod through_the_broker {
             sink,
             window,
             served,
+            devices,
         }
     }
 
@@ -1075,7 +1175,7 @@ mod through_the_broker {
         BufReader::new(reader).read_line(&mut answer).unwrap();
         let answer: Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(answer["id"], 7, "{answer}");
-        assert_eq!(answer["error"], super::run::DESKTOP_UPDATES, "{answer}");
+        assert_eq!(answer["error"], super::DESKTOP_UPDATES, "{answer}");
         end();
 
         // The desktop still hosts and answers a hello as before.
@@ -1161,10 +1261,127 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_large_request_outlives_the_frames_the_broker_drops_while_the_host_renews() {
+        // The renewed connection is subscribed only after the broker took
+        // the client id over, and the frames of the request it had for the
+        // host meanwhile are dropped: the host hears them again once it
+        // says it is here.
+        a_large_request_outlives(6_000_000, |world| {
+            world
+                ._broker
+                .subscribe_late(world.here.id, Duration::from_millis(500));
+            world.hosting.woke();
+        });
+    }
+
+    #[test]
+    fn a_request_outlives_the_frames_the_broker_drops_while_a_busy_host_renews() {
+        // The host renews while a large event goes out from it, and the
+        // frames of a request the broker had for it before its renewed
+        // connection was subscribed are dropped. The client sends them
+        // again once it hears the host is here, which must come before
+        // the host gives up on the gap they left.
+        let world = desktops();
+        world.host();
+        let (connection, events) = world.open();
+        let big = noise(4_000_000);
+        let request = json!({ "blob": noise(2_000_000) });
+        use crate::events::Sink;
+        world.sink.emit(
+            crate::show::CONDUCT_REQUEST,
+            json!({ "id": "c-1", "tool": "show", "arguments": { "blob": big }, "cwd": "/srv", "session": "s" }),
+        );
+        std::thread::sleep(Duration::from_millis(3000));
+        let sending = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || connection.call("ping", request)
+        });
+        std::thread::sleep(Duration::from_millis(1000));
+        world
+            ._broker
+            .subscribe_late(world.here.id, Duration::from_millis(500));
+        world.hosting.woke();
+        let answer = sending.join().unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
+        assert!(connection.is_alive());
+        until("the event arrives whole", || {
+            events.lock().unwrap().iter().any(|(event, call)| {
+                event == crate::show::CONDUCT_REQUEST && call["arguments"]["blob"] == json!(big)
+            })
+        });
+    }
+
+    #[test]
     fn a_large_request_outlives_a_probe_that_waits_behind_it() {
         // Heard on a new connection, the host is probed, and the probe
         // goes out once the request has.
         a_large_request_outlives(6_000_000, |world| world.hosting.reannounce());
+    }
+
+    #[test]
+    fn a_desktop_that_hosts_and_opens_another_keeps_to_one_connections_pace() {
+        // The hosting desktop sends a large event to the desktop attached
+        // to it while it sends a large request to a machine it opened, both
+        // on its one connection.
+        let far = machine(0x43, &ask(1));
+        let world = desktops_beside(Some(&far));
+        let far_host = start_host(&far, world._broker.port, &world.devices, &world._scratch);
+        world.host();
+        let (_hosted, events) = world.open();
+        until("the hosting desktop hears the machine", || {
+            world
+                .hosting
+                .heard()
+                .get(&far.id)
+                .is_some_and(|h| h.openable && h.online)
+        });
+        let opened = Connection::unopened(Box::new(|_, _| {}));
+        opened.reopen_carried(world.hosting.open(far.id).unwrap());
+        opened
+            .hello(
+                json!({ "protocol": [RANGE.oldest, RANGE.newest] }),
+                PATIENCE,
+            )
+            .unwrap();
+
+        let before = world.hosting.published().len();
+        let big = noise(1_500_000);
+        use crate::events::Sink;
+        world.sink.emit(
+            crate::show::CONDUCT_REQUEST,
+            json!({ "id": "c-1", "tool": "show", "arguments": { "blob": big }, "cwd": "/srv", "session": "s" }),
+        );
+        let answer = opened.call("ping", json!({ "blob": noise(1_500_000) }));
+        assert!(answer.is_ok(), "{answer:?}");
+        until("the event arrives whole", || {
+            events.lock().unwrap().iter().any(|(event, call)| {
+                event == crate::show::CONDUCT_REQUEST && call["arguments"]["blob"] == json!(big)
+            })
+        });
+        opened.close();
+        far_host.stop();
+
+        let went = &world.hosting.published()[before..];
+        let mut sent = 0;
+        for (last, &(at, _)) in went.iter().enumerate() {
+            let second: Vec<usize> = went[..=last]
+                .iter()
+                .filter(|(then, _)| at.duration_since(*then) < Duration::from_secs(1))
+                .map(|&(_, bytes)| bytes)
+                .collect();
+            let bytes: usize = second.iter().sum();
+            assert!(
+                second.len() <= MAX_PUBLISHES_PER_SECOND as usize,
+                "{} publishes in a second",
+                second.len()
+            );
+            assert!(
+                bytes <= MAX_BYTES_PER_SECOND as usize,
+                "{bytes} bytes in a second"
+            );
+            sent += went[last].1;
+        }
+        assert!(sent > 2_000_000, "only {sent} bytes went");
     }
 
     #[test]
@@ -1212,5 +1429,129 @@ mod through_the_broker {
         let heard = online();
         again.stop();
         assert!(heard, "still listed offline after waking");
+    }
+
+    #[test]
+    fn a_desktop_that_does_not_host_answers_a_check_with_no_version() {
+        use crate::account_crypto::relay::{open, SessionEnds};
+        use crate::account_crypto::wire::{CloseReason, FrameHeader, FrameKind, Purpose, Topic};
+        use crate::relay::mqtt::{ConnectOptions, Connection as Mqtt, Heard as Got};
+        use crate::relay::records::{Incoming, Outgoing};
+        use crate::relay::session::{handshake_frame, End, Opening};
+
+        let ask = ask(1);
+        let here = machine(0x42, &ask);
+        let asking = machine(0xd3, &ask);
+        let broker = Broker::start(false);
+        broker.allow(account(), here.id, "here-token");
+        broker.allow(account(), asking.id, "asking-token");
+        let devices = listed(&[&here, &asking]);
+        let scratch = Scratch::new("relay-desktop-check");
+        let client = RelayClient::start(
+            Arc::new(fake(
+                &here,
+                "here-token",
+                broker.port,
+                RelayState::On,
+                devices,
+            )),
+            vec![Carrier::PlainTcp],
+            map_path(scratch.path()),
+            super::removals_path(scratch.path()),
+            Arc::new(|| {}),
+        );
+        until("the desktop is connected", || {
+            client.standing() == Standing::Connected
+        });
+
+        let mut mqtt = Mqtt::connect(&ConnectOptions {
+            host: "127.0.0.1".into(),
+            port: broker.port,
+            websocket_path: "/mqtt".into(),
+            carrier: Carrier::PlainTcp,
+            account: account(),
+            device: asking.id,
+            chord_version: "1.0.0".into(),
+            token: "asking-token".into(),
+            connection: 1,
+            timeout: PATIENCE,
+        })
+        .unwrap();
+        let heard = mqtt.take_heard();
+        let next = |kinds: &[FrameKind]| -> (FrameHeader, Vec<u8>) {
+            loop {
+                match heard
+                    .recv_timeout(PATIENCE)
+                    .expect("a frame from the desktop")
+                {
+                    Got::Frame {
+                        topic: Topic::Device { from, .. },
+                        frame,
+                    } if from == here.id => {
+                        let (header, body) = FrameHeader::parse(&frame).unwrap();
+                        if kinds.contains(&header.kind) {
+                            return (header, body.to_vec());
+                        }
+                    }
+                    Got::Ended(ending) => panic!("the connection ended: {ending:?}"),
+                    _ => {}
+                }
+            }
+        };
+
+        let session = id(0x5c);
+        let ends = SessionEnds {
+            account: account(),
+            client: asking.id,
+            host: here.id,
+            session,
+        };
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let (pending, body) = open(
+            &asking.keys,
+            &ends,
+            &here.keys.dxk_public(),
+            unix,
+            Purpose::Check,
+            RANGE,
+        )
+        .unwrap();
+        mqtt.publish(
+            Some(here.id),
+            handshake_frame(FrameKind::Open, session, &body),
+        )
+        .unwrap();
+        let (_, accept) = next(&[FrameKind::Accept]);
+        let (mut check, _) = Opening::new(pending, Instant::now())
+            .finish(&here.keys.dsk_public(), &accept, Instant::now())
+            .unwrap();
+        let question = r#"{"check":1,"records":[{"kind":"agent","id":"4f2c"}]}"#;
+        for frame in check
+            .send(&Outgoing::Message(question.into()), Instant::now())
+            .unwrap()
+        {
+            mqtt.publish(Some(here.id), frame).unwrap();
+        }
+        let mut lines = Vec::new();
+        let end = loop {
+            let (header, body) = next(&[FrameKind::Data, FrameKind::Close]);
+            let received = check.receive(&header, &body, Instant::now());
+            lines.extend(received.incoming);
+            if let Some(end) = received.end {
+                break end;
+            }
+        };
+        client.stop();
+        let [Incoming::Line(answer)] = lines.as_slice() else {
+            panic!("one answer: {lines:?}");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(answer).unwrap(),
+            json!({"check": 1, "records": [{"kind": "agent", "id": "4f2c"}]})
+        );
+        assert_eq!(end, End::Closed(CloseReason::Done));
     }
 }

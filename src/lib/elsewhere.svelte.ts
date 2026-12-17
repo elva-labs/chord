@@ -11,6 +11,7 @@
  * from its notes: a fresh session of the same harness in this project,
  * briefed with what its notes said as they reached the account.
  */
+import { apart } from "$lib/relay.svelte";
 import {
   ACCOUNT_SHOWN,
   chordAccount,
@@ -26,13 +27,25 @@ import {
   type ContinueWaitingRun,
   type ProjectInfo,
   type SessionHereRow,
+  type SessionSyncRow,
   type WorkState,
 } from "$lib/core";
 import { continuing, runGone } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
 import { hostOf } from "$lib/remotePath";
-import { create, isLive, lastActive, midTurn, named, rowName, sessions, type Session } from "$lib/sessions.svelte";
+import { outsideFolder } from "$lib/senders.svelte";
+import {
+  create,
+  isLive,
+  lastActive,
+  midTurn,
+  named,
+  rowName,
+  sessions,
+  starterTokenOf,
+  type Session,
+} from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 /** How often the card's times are said again, in milliseconds. */
@@ -252,7 +265,7 @@ export function opensByItself(list: ElsewhereSession[]): boolean {
     machines were listed. A tag of the machine is drawn only once it has
     its name. */
 export function machineName(one: ElsewhereSession): string {
-  return one.machine ?? "another machine";
+  return one.machine === null ? "another machine" : apart(one.machine);
 }
 
 /** The name a session of another machine is shown by. */
@@ -617,7 +630,7 @@ export function stillRunningWords(one: ElsewhereSession): string {
 /** What the changes pane says in its place while another machine's
     session is on screen. */
 export function awayWords(one: ElsewhereSession): string {
-  const whose = one.machine === null ? "another machine's" : `${one.machine}'s`;
+  const whose = `${machineName(one)}'s`;
   const work = one.work === null ? "Its work is not known here yet." : "Its work is on the card.";
   return `This is ${whose} session. ${work}`;
 }
@@ -652,8 +665,15 @@ export async function goOnFromNotes(token: string, project: string): Promise<Ses
   }
 }
 
+/** The token of the session that started this one, for the core; none for
+    an agent the workbench did not start, which no record can stand for. */
+function sessionStarter(session: Session): string | null {
+  const starter = starterTokenOf(session);
+  return starter === null || outsideFolder(starter) !== null ? null : starter;
+}
+
 /** What the core is told of a session this window holds. */
-export function rowOf(session: Session): SessionHereRow {
+export function rowOf(session: Session): SessionSyncRow {
   return {
     token: session.token,
     project: session.project,
@@ -665,18 +685,20 @@ export function rowOf(session: Session): SessionHereRow {
     lastTurn: lastActive(session),
     running: midTurn(session),
     cwd: session.startIn ?? session.cwd,
+    starter: sessionStarter(session),
   };
 }
 
-/** Tells the core of every session this window holds whenever they
-    change; the core decides what it writes and when. Says the time again
-    every [`TICK_MS`] for the card's times. Answers the way to stop. */
-export function followSessionsHere(): () => void {
+/** Tells the core of every session this window holds, each as `rowFor`
+    says it, whenever they change; the core decides what it writes and
+    when. Says the time again every [`TICK_MS`] for the card's times.
+    Answers the way to stop. */
+export function followSessionsHere(rowFor: (session: Session) => SessionHereRow): () => void {
   let last = "";
   const tick = setInterval(() => (elsewhere.now = Date.now()), TICK_MS);
   const stop = $effect.root(() => {
     $effect(() => {
-      const rows = sessions.all.filter((session) => session.status !== "failed").map(rowOf);
+      const rows = sessions.all.filter((session) => session.status !== "failed").map(rowFor);
       const said = JSON.stringify(rows);
       if (said === last) return;
       last = said;

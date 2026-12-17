@@ -612,6 +612,7 @@ code of their own. The rest of this page is what each does within it.
 | Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt | The conversation's title, else its preview |
 | Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  | Nothing |
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start | A new conversation's system message from its first-prompt hook; in Chord, appended to its system prompt through the message that opens the conversation |
+| Chord's tools | `--allowedTools mcp__chord__<tool>…` for those that run without asking, see [the agent's tools](hooks.md#the-agents-tools) | An approval of each one's own in the server's entry | Approved by the hook before a tool |
 | Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review | `--mode=<mode>`, or `agentMode` in the session's own `--settings` for Default |
 
 ### Accounts

@@ -175,7 +175,7 @@ impl World {
     /// A machine signed in as device `device`, with the account's keys.
     pub fn machine(&self, device: u8) -> Machine {
         let home = Scratch::new(&format!("account-sync-{device}"));
-        let store = AccountStore::new(MemoryKeychain::default(), &home);
+        let store = AccountStore::new(MemoryKeychain::default(), &crate::home::dir(&home));
         store.enter(&id(1)).unwrap();
         let mut key_bytes = self.key;
         let key = AccountKey::from_bytes(&mut key_bytes);

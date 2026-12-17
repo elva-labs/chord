@@ -5,8 +5,9 @@
 use std::time::{Duration, Instant};
 
 use super::bridge::{incoming_line, outgoing};
-use super::host::{Host, Identity, Out, Peers};
+use super::host::{Host, Out};
 use super::test_support::{account, ask, id, listed, machine, removal, to_host, Machine, UNIX};
+use super::{Identity, Peers};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::relay::{sign_here, Here, ProtocolRange};
 use crate::account_crypto::removals::RemovalLog;
@@ -471,25 +472,84 @@ fn a_check_of_record_versions_is_answered_with_no_version_and_closed() {
     );
 }
 
+/// Opens a check from the world's client, with no question asked yet, and
+/// hands back the client's side of it.
+fn checking(world: &mut World, session: Id) -> Session {
+    let (opening, frame) = super::test_support::opening_for(
+        &world.client,
+        &world.host_machine,
+        session,
+        world.t0,
+        UNIX,
+        RANGE,
+        crate::account_crypto::wire::Purpose::Check,
+    );
+    let topic = to_host(&world.client, &world.host_machine);
+    let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+    let sent = published(&out);
+    assert_eq!(sent[0].1.kind, FrameKind::Accept);
+    let (client, _) = opening
+        .finish(&world.host_machine.keys.dsk_public(), &sent[0].2, world.t0)
+        .unwrap();
+    client
+}
+
+/// How the host ended the check the client holds, from what it sent.
+fn check_ended(client: &mut Session, out: &[Out], now: Instant) -> crate::relay::session::End {
+    let sent = published(out);
+    let [(_, header, body)] = sent.as_slice() else {
+        panic!("one close: {} frames", sent.len());
+    };
+    assert_eq!(header.kind, FrameKind::Close);
+    client
+        .receive(header, body, now)
+        .end
+        .expect("the check ends")
+}
+
 #[test]
-fn a_check_question_that_does_not_read_gets_no_answer() {
-    use super::host::{check_answer, CHECK_RECORDS};
-    assert_eq!(check_answer("not json"), None);
-    assert_eq!(check_answer(r#"{"check":2,"records":[]}"#), None);
+fn a_held_check_is_closed_with_the_sessions_of_its_device() {
+    use crate::relay::session::End;
+    let now = Instant::now() + Duration::from_secs(1);
+
+    // The asking device leaves the list.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x61));
+    let list = listed(&[&held.host_machine]);
+    let left = peers(&held.ask, &list, RemovalLog::default());
+    let out = held.host.set_peers(left, false, now);
     assert_eq!(
-        check_answer(r#"{"check":1,"records":[{"kind":"agent"}]}"#),
-        None
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::NotAllowed)
     );
-    let many: Vec<_> = (0..=CHECK_RECORDS)
-        .map(|n| serde_json::json!({"kind": "agent", "id": n.to_string()}))
-        .collect();
+
+    // The server withholds a removal another device holds.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x62));
+    let out = held.host.withhold(now);
     assert_eq!(
-        check_answer(&serde_json::json!({"check": 1, "records": many}).to_string()),
-        None
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::NotAllowed)
     );
+
+    // The person at the machine disconnects the device.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x63));
+    let out = held
+        .host
+        .close_device(&held.client.id, CloseReason::Done, now);
     assert_eq!(
-        check_answer(r#"{"check":1,"records":[]}"#).as_deref(),
-        Some(r#"{"check":1,"records":[]}"#)
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::Done)
+    );
+
+    // The machine signs out.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x64));
+    let out = held.host.close_all(CloseReason::Removed, now);
+    assert_eq!(
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::Removed)
     );
 }
 
@@ -531,4 +591,230 @@ fn news_of_the_machine_goes_to_every_session_at_once() {
         deliver(&mut client, &out, now),
         vec![Incoming::Line(line.to_string())]
     );
+}
+
+#[test]
+fn the_head_of_a_device_only_an_unverified_removal_names_is_read_and_no_more() {
+    let mut world = world();
+    let list = listed(&[&world.host_machine, &world.client]);
+    let here = Here {
+        flags: here_flags::ANSWER,
+        frames_oldest: 1,
+        frames_newest: 1,
+        protocol: RANGE,
+        chord_version: "1.0.0".into(),
+        time: UNIX,
+        removals: RemovalHead {
+            seq: 3,
+            hash: chord_account_wire::Fixed::from([0u8; 32]),
+        },
+    };
+    let body = sign_here(&world.client.keys, &account(), &world.client.id, 9, &here);
+    let frame = FrameHeader {
+        kind: FrameKind::Here,
+        session: NO_SESSION,
+        counter: 9,
+    }
+    .frame(&body)
+    .unwrap();
+    let topic = Topic::All {
+        account: account(),
+        from: world.client.id,
+    };
+    // One forged under a key the host does not know, then one that verifies.
+    for (key, read) in [(ask(9), true), (ask(1), false)] {
+        let mut log = RemovalLog::default();
+        let statement = removal(&machine(0x02, &key), &world.client.id);
+        let taken = log.take(&account(), &[world.ask.public()], &[statement]);
+        assert_eq!(taken.added, 1);
+        let peers = peers(&world.ask, &list, log);
+        world.host.set_peers(peers, false, world.t0);
+        let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+        let expected = Out::ReadRemovals {
+            from: world.client.id,
+            head: here.removals,
+        };
+        assert_eq!(out.contains(&expected), read);
+        assert!(published(&out).is_empty(), "it is not answered");
+    }
+}
+
+/// A `here` from the world's client on `connection`, asking nothing.
+fn client_here(world: &World, connection: u64) -> Vec<u8> {
+    let here = Here {
+        flags: 0,
+        frames_oldest: 1,
+        frames_newest: 1,
+        protocol: RANGE,
+        chord_version: "1.0.0".into(),
+        time: UNIX,
+        removals: RemovalHead::default(),
+    };
+    let body = sign_here(
+        &world.client.keys,
+        &account(),
+        &world.client.id,
+        connection,
+        &here,
+    );
+    FrameHeader {
+        kind: FrameKind::Here,
+        session: NO_SESSION,
+        counter: connection,
+    }
+    .frame(&body)
+    .unwrap()
+}
+
+fn frames(out: &[Out]) -> Vec<(Option<Id>, Vec<u8>)> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Publish { to, frame } => Some((*to, frame.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn what_went_to_a_device_lately_goes_again_when_either_side_is_on_a_new_connection() {
+    let mut world = world();
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    // The host sends once it heard from the client.
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    let mut lines = Vec::new();
+    for n in 1..=2 {
+        let out = world
+            .host
+            .send(session_id, &format!(r#"{{"id":{n},"ok":{{}}}}"#), now);
+        let sent = frames(&out);
+        assert_eq!(sent.len(), 1);
+        lines.push(sent[0].clone());
+        deliver(&mut client, &out, now);
+    }
+    let all = Topic::All {
+        account: account(),
+        from: world.client.id,
+    };
+
+    // The client's first `here`, and one again on the same connection,
+    // send nothing again.
+    let here = client_here(&world, 9);
+    assert!(frames(&world.host.heard(&all, &here, now, UNIX)).is_empty());
+    assert!(frames(&world.host.heard(&all, &here, now, UNIX)).is_empty());
+
+    // On a new connection, the frames sent to it go again, the latest
+    // first, ahead of the accept before them; the client reads them once.
+    let out = world.host.heard(&all, &client_here(&world, 10), now, UNIX);
+    let again = frames(&out);
+    assert_eq!(again[..2], [lines[1].clone(), lines[0].clone()]);
+    assert_eq!(
+        FrameHeader::parse(&again[2].1).unwrap().0.kind,
+        FrameKind::Accept
+    );
+    assert!(deliver(&mut client, &out, now).is_empty());
+
+    // The host on a new connection of its own says it is here first, and
+    // then sends them again as well.
+    let out = world.host.connected(2, UNIX, true, now);
+    let again = frames(&out);
+    assert_eq!(again[0].0, None, "its here");
+    assert_eq!(
+        FrameHeader::parse(&again[0].1).unwrap().0.kind,
+        FrameKind::Here
+    );
+    assert_eq!(again[1..3], [lines[1].clone(), lines[0].clone()]);
+}
+
+#[test]
+fn a_host_on_a_new_connection_says_it_is_here_before_what_waits_for_the_pace() {
+    let mut world = world();
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    // More than the pace lets go in a second waits to go.
+    let line = format!(r#"{{"id":1,"ok":"{}"}}"#, "x".repeat(2_000_000));
+    world.host.send(session_id, &line, now);
+
+    let out = world.host.connected(2, UNIX, true, now);
+    let sent = frames(&out);
+    assert_eq!(sent[0].0, None);
+    assert_eq!(
+        FrameHeader::parse(&sent[0].1).unwrap().0.kind,
+        FrameKind::Here
+    );
+}
+
+#[test]
+fn what_went_on_a_session_that_ended_does_not_go_again() {
+    let mut world = world();
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    world.host.send(session_id, r#"{"id":1,"ok":{}}"#, now);
+    world.host.client_gone(session_id, now);
+
+    // Only the close, sent once the session ended, goes again.
+    let out = world.host.connected(2, UNIX, true, now);
+    let again: Vec<FrameKind> = frames(&out)[1..]
+        .iter()
+        .map(|(_, frame)| FrameHeader::parse(frame).unwrap().0.kind)
+        .collect();
+    assert_eq!(again, [FrameKind::Close]);
+}
+
+#[test]
+fn closing_every_session_on_a_shared_connection_publishes_the_closes_ahead_of_what_waits() {
+    let world = world();
+    let mut world = World {
+        host: world.host.on_shared_connection(),
+        ..world
+    };
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let (opening, frame) = opening(&world.client, &world.host_machine, session_id, world.t0);
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &frame, world.t0, UNIX);
+    let (_, accept) = world.host.take_waiting(world.t0).unwrap();
+    let (header, body) = FrameHeader::parse(&accept).unwrap();
+    assert_eq!(header.kind, FrameKind::Accept);
+    let (mut client, _) = opening
+        .finish(&world.host_machine.keys.dsk_public(), body, world.t0)
+        .unwrap();
+    let now = world.t0 + Duration::from_millis(10);
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    while world.host.take_waiting(now).is_some() {}
+    let line = format!(r#"{{"id":1,"ok":"{}"}}"#, "x".repeat(200_000));
+    world.host.send(session_id, &line, now);
+    let waited = world.host.waiting();
+    assert!(waited.is_some());
+
+    let out = world.host.close_all(CloseReason::NotAllowed, now);
+    let sent: Vec<(Option<Id>, FrameKind)> = published(&out)
+        .into_iter()
+        .map(|(to, header, _)| (to, header.kind))
+        .collect();
+    assert_eq!(sent, [(Some(world.client.id), FrameKind::Close)]);
+    assert_eq!(world.host.waiting(), waited);
 }

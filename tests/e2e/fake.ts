@@ -1242,7 +1242,8 @@ export async function installFakeCore(
       // The Chord account's overview and the window's handler for it. A
       // test sets an overview, or fields of one over the signed-out
       // default, with `__setAccountOverview`, the account's machines with
-      // `__setAccountMachines`, and what the next sign-out answers with
+      // `__setAccountMachines`, whether a removal of one is signed with
+      // `__setRemovalSigned`, and what the next sign-out answers with
       // `__setAccountSignOut`. How setting up and the account key answer
       // is set with `__setAccountKey`: the key, whether the system's check
       // passes, whether saving does, what typing a key answers, the code a
@@ -1283,6 +1284,7 @@ export async function installFakeCore(
         pairingBlockedUntil: null,
         requests: [],
         answers: [],
+        phone: null,
         waiting: [],
         met: [],
         kept: [],
@@ -1320,6 +1322,8 @@ export async function installFakeCore(
       type HeldAccount = {
         overview: Record<string, unknown>;
         machines: { id: string; current?: boolean }[];
+        /** Whether a machine's removal is signed. */
+        removalSigned: boolean;
         signOut: Record<string, unknown>;
         seq: number;
         /** The changes answered, by digest, so an answer can be taken back. */
@@ -1332,6 +1336,7 @@ export async function installFakeCore(
       const heldAccount: HeldAccount = {
         overview: { ...signedOut(), seq: 0 },
         machines: [],
+        removalSigned: true,
         signOut: { outcome: "signedOut", removed: true, revoked: true },
         seq: 0,
         answered: new Map(),
@@ -1393,8 +1398,33 @@ export async function installFakeCore(
       (window as unknown as Record<string, unknown>).__setAccountMachines = (
         machines: { id: string }[],
       ) => (heldAccount.machines = machines);
+      let renameFails: string | null = null;
+      (window as unknown as Record<string, unknown>).__setRenameFails = (text: string | null) => (renameFails = text);
+      // `__holdRename` keeps the next renames on their way until
+      // `__releaseRename`.
+      let renameHeld: Promise<void> | null = null;
+      let releaseRename = () => {};
+      (window as unknown as Record<string, unknown>).__holdRename = () =>
+        (renameHeld = new Promise((resolve) => (releaseRename = resolve)));
+      (window as unknown as Record<string, unknown>).__releaseRename = () => {
+        renameHeld = null;
+        releaseRename();
+      };
+      (window as unknown as Record<string, unknown>).__setRemovalSigned = (signed: boolean) =>
+        (heldAccount.removalSigned = signed);
       (window as unknown as Record<string, unknown>).__setAccountKey = (fields: Partial<AccountKey>) =>
         (heldAccount.key = { ...heldAccount.key, ...fields });
+      // Adding a phone: `__phone` changes what is shown of it, as the core
+      // does when a phone uses the code, finishes or goes. With
+      // `noPhones` set the account's service takes none.
+      const heldPhone = (fields: Record<string, unknown> | null) => {
+        const before = heldAccount.overview.phone as Record<string, unknown> | null;
+        heldAccount.set({ ...heldAccount.overview, phone: fields === null ? null : { ...before, ...fields } });
+        return heldAccount.overview;
+      };
+      let noPhones = false;
+      (window as unknown as Record<string, unknown>).__phone = heldPhone;
+      (window as unknown as Record<string, unknown>).__noPhones = (none: boolean) => (noPhones = none);
       (window as unknown as Record<string, unknown>).__setAccountSignOut = (
         answer: Record<string, unknown>,
       ) => (heldAccount.signOut = answer);
@@ -1669,6 +1699,8 @@ export async function installFakeCore(
           commit: "abcd1234",
           osVersion: "27.2",
           run: fakeRun,
+          // The run before this one that ended in order, as a test says.
+          updateRun: localStorage.getItem("fake.updateRun"),
         }),
         pickProject: async () => null,
         // What the file picker hands back: what a test put in `__picked`,
@@ -1771,9 +1803,20 @@ export async function installFakeCore(
           const fake = window as unknown as { __chimes?: number };
           fake.__chimes = (fake.__chimes ?? 0) + 1;
         },
-        // A start never answers while a test sets `__startHeld`.
+        // A start never answers while a test sets `__startHeld`, waits for
+        // `__startGate` while a test sets one, and is refused, as the core
+        // refuses it, under a token in `__resumingElsewhere`: a session
+        // another device is starting again.
         integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => {
-          if ((window as unknown as { __startHeld?: boolean }).__startHeld) return new Promise<never>(() => {});
+          const w = window as unknown as {
+            __startHeld?: boolean;
+            __startGate?: Promise<void>;
+            __resumingElsewhere?: string[];
+          };
+          if (w.__startHeld) return new Promise<never>(() => {});
+          if (w.__startGate !== undefined) await w.__startGate;
+          if (options.token !== undefined && w.__resumingElsewhere?.includes(options.token))
+            throw new Error(`the session ${options.token} is being started again on another device`);
           const started = integrated().start(options);
           const ready = integrated().events.findLast(
             (event) => event.id === started.id && event.type === "ready",
@@ -1832,7 +1875,13 @@ export async function installFakeCore(
           id: string,
           settings: Parameters<FakeIntegrated["configure"]>[1],
         ) => integrated().configure(id, settings),
+        // A test that sets `__snapshotsAsked` reads there the runs asked
+        // for, those the core no longer runs among them, and one that sets
+        // `__snapshotGate` holds the answers until it resolves.
         integratedSnapshot: async (id: string) => {
+          const w = window as unknown as { __snapshotsAsked?: string[]; __snapshotGate?: Promise<void> };
+          w.__snapshotsAsked?.push(id);
+          if (w.__snapshotGate !== undefined) await w.__snapshotGate;
           const unreached = unreachable();
           if (unreached !== null) throw new Error(unreached);
           const away = awayHost();
@@ -3235,12 +3284,19 @@ export async function installFakeCore(
         // loaded while one is away: a test puts it in `fake.remoteStates`
         // before it loads.
         remoteStates: async () => JSON.parse(localStorage.getItem("fake.remoteStates") ?? "[]"),
+        // Every listener hears each change, as with the app's events.
         onRemoteState: async (handler: (state: unknown) => void) => {
-          (window as unknown as Record<string, unknown>).__remoteState = (news: Standing) => {
+          const w = window as unknown as { __remoteState?: unknown; __remoteStateHandlers?: ((news: unknown) => void)[] };
+          const handlers = (w.__remoteStateHandlers ??= []);
+          handlers.push(handler);
+          w.__remoteState = (news: Standing) => {
             stood(news);
-            handler(news);
+            for (const each of handlers) each(news);
           };
-          return () => {};
+          return () => {
+            const at = handlers.indexOf(handler);
+            if (at >= 0) handlers.splice(at, 1);
+          };
         },
         onIdleStopped: async (handler: (stopped: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__idleStopped =
@@ -4051,6 +4107,24 @@ export async function installFakeCore(
           if (heldAccount.machines.some((machine) => machine.id === id && machine.current === true))
             throw new Error("this machine cannot be removed from here");
           heldAccount.machines = heldAccount.machines.filter((machine) => machine.id !== id);
+          return { machines: heldAccount.machines, signed: heldAccount.removalSigned };
+        },
+        // As the core: the name is taken trimmed and refused where it is
+        // empty, over 63 bytes or holds a control character; otherwise
+        // this machine takes it, in the list and the overview. A failure
+        // set with `__setRenameFails` is thrown instead, after any hold.
+        accountMachineRename: async (name: string) => {
+          accountCalls.push(["machineRename", name]);
+          const trimmed = name.trim();
+          if (trimmed === "") throw new Error("a machine needs a name");
+          if (new TextEncoder().encode(trimmed).length > 63) throw new Error("that name is too long");
+          if (/\p{Cc}/u.test(trimmed)) throw new Error("a name can't hold line breaks or tabs");
+          if (renameHeld !== null) await renameHeld;
+          if (renameFails !== null) throw new Error(renameFails);
+          heldAccount.machines = heldAccount.machines.map((machine) =>
+            machine.current === true ? { ...machine, label: trimmed } : machine,
+          );
+          heldAccount.set({ ...heldAccount.overview, machineName: trimmed });
           return heldAccount.machines;
         },
         accountSwitch: async (part: "look" | "agentsAndPreferences" | "sessions", on: boolean) => {
@@ -4065,6 +4139,23 @@ export async function installFakeCore(
         accountSessionsHere: async (rows: unknown[]) => {
           const w = window as unknown as { __sessionsHere?: unknown[][] };
           (w.__sessionsHere ??= []).push(rows);
+        },
+        // The read marks sent to the machine a session runs on are kept in
+        // `__readMarksSent`.
+        sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
+          const w = window as unknown as { __readMarksSent?: unknown[] };
+          (w.__readMarksSent ??= []).push({ project, token, turn });
+        },
+        // Another device's read mark is heard through `__sessionsHeldRead`.
+        onSessionsHeldRead: async (handler: (event: { token: string; host?: string }) => void) => {
+          (window as unknown as Record<string, unknown>).__sessionsHeldRead = handler;
+          return () => {};
+        },
+        // What another machine says changed among the sessions it holds is
+        // heard through `__sessionsHeld`.
+        onSessionsHeld: async (handler: (event: { rows: unknown[]; gone: string[]; host?: string }) => void) => {
+          (window as unknown as Record<string, unknown>).__sessionsHeld = handler;
+          return () => {};
         },
         // The tokens of sessions archived or closed for good are kept in
         // `__sessionsGone`.
@@ -4551,6 +4642,38 @@ export async function installFakeCore(
           const answers = heldAccount.overview.answers as { pairing: string }[];
           heldAccount.set({ ...heldAccount.overview, answers: answers.filter((answer) => answer.pairing !== pairing) });
           return heldAccount.overview;
+        },
+        accountPhoneStart: async () => {
+          accountCalls.push(["phoneStart"]);
+          return heldPhone({
+            status: noPhones ? "unsupported" : "open",
+            pairing: noPhones ? "" : "pair-1",
+            code: noPhones ? null : "HX4F 9KQ2",
+            qr: noPhones ? null : { size: 25, path: "M0 0h7v7h-7zM18 0h7v7h-7zM0 18h7v7h-7zM9 9h7v7h-7z" },
+            expires: Math.floor(Date.now() / 1000) + 300,
+            name: null,
+            platform: null,
+            version: null,
+            digits: null,
+            asked: null,
+            device: null,
+            suggestNewKey: false,
+            error: null,
+          });
+        },
+        accountPhoneCancel: async (pairing: string) => {
+          accountCalls.push(["phoneCancel", pairing]);
+          return heldPhone(null);
+        },
+        accountPhoneAdd: async (pairing: string, password?: string) => {
+          accountCalls.push(withPassword(["phoneAdd", pairing], password));
+          checkPassword(password, true);
+          if (!heldAccount.key.passes) return null;
+          return heldPhone({ status: "adding" });
+        },
+        accountPhoneNotMe: async (pairing: string) => {
+          accountCalls.push(["phoneNotMe", pairing]);
+          return heldPhone({ status: "notMe" });
         },
         accountNewKeyPlan: async () => {
           accountCalls.push(["newKeyPlan"]);

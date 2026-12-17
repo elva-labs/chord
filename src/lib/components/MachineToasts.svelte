@@ -14,6 +14,7 @@
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
   import { machines, putAway, putToastAway, restartingOn, stateOf, updateCommands } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, runningOn, tryNow, whatRuns } from "$lib/reconnect.svelte";
+  import { atStart } from "$lib/relay.svelte";
   import { openRemoteMachines } from "$lib/settings.svelte";
 
   type Kind = "waiting" | "restart" | "update" | "newer" | "restarting";
@@ -39,9 +40,9 @@
     const name = machineName(host);
     if (kind === "waiting") return `Update waiting on ${name}`;
     if (kind === "restarting") return `Restarting Chord on ${name}`;
-    if (kind === "restart") return `${name} needs a restart`;
+    if (kind === "restart") return `${atStart(name)} needs a restart`;
     if (kind === "update") return `Chord on ${name} is too old`;
-    return `${name} runs a newer Chord`;
+    return `${atStart(name)} runs a newer Chord`;
   }
 
   function factOf(host: string, kind: Kind): string {
@@ -61,8 +62,8 @@
         runs === null ? "" : ` Its ${runs.what} ${verb(runs.what, "keeps", "keep")} running meanwhile.`;
       return `It runs Chord ${version}, too old for this app; ${waiting} is there and starts on Restart.${keep}`;
     }
-    if (kind === "update") return `${name} has Chord ${version}, too old for this app. Run this on ${name} to update it:`;
-    return `${name} runs Chord ${version}, newer than this app. Update Chord here to use it.`;
+    if (kind === "update") return `${atStart(name)} has Chord ${version}, too old for this app. Run this on ${name} to update it:`;
+    return `${atStart(name)} runs Chord ${version}, newer than this app. Update Chord here to use it.`;
   }
 
   /** What stops, said while it does. */

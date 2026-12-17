@@ -18,14 +18,16 @@
  * which side needs updating, with no line under its projects. A machine the
  * user asked to restart for an update says Restarting while it is away,
  * and once it is back each conversation that ran there is taken up again
- * on the new build, and what ended says it stopped for the update. The
- * conversations here that ran as Chord quit say the same of the restart
- * once they are taken up again.
+ * on the new build, and what ended says it stopped for the update. So does
+ * one updated from Settings. The conversations here that ran as Chord quit
+ * say the same of the restart once they are taken up again. A session
+ * whose turn the update cut goes on with it by itself, and its row says
+ * so, or why it could not.
  */
 
 import { untrack } from "svelte";
 import { core, type IdleStopped, type RemoteState } from "$lib/core";
-import { activeSession, ended as sessionEnded, retakeTerminals, sessions } from "$lib/sessions.svelte";
+import { activeSession, byKey, ended as sessionEnded, retakeTerminals, sessions, type Session } from "$lib/sessions.svelte";
 import { ended as shellEnded, retakeShells, terminals } from "$lib/terminals.svelte";
 import {
   dropKept,
@@ -42,12 +44,13 @@ import { refresh as refreshFiles } from "$lib/files.svelte";
 import { projectLabel, refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
 import { CHORD, hostOf, machineName } from "$lib/remote.svelte";
-import { lastSeenLine, relay, relayMachine } from "$lib/relay.svelte";
+import { atStart, lastSeenLine, relay, relayMachine } from "$lib/relay.svelte";
 import { openChordAccount, openRemoteMachines } from "$lib/settings.svelte";
 import { machineBack } from "$lib/secrets.svelte";
+import { goOnInTerminal, goOnWithTurn, turnDone, turnGoesOn, type Going } from "$lib/cutTurn.svelte";
 import { adoptFrom } from "$lib/clients.svelte";
 import { othersNamed, othersOn } from "$lib/computers.svelte";
-import { machines, restartingOn, stateOf, type MachineState } from "$lib/machines.svelte";
+import { machines, restartingOn, stateOf, type MachineState, type Restarting } from "$lib/machines.svelte";
 
 /** A machine whose connection is not up. One that is up has none. */
 export type Standing =
@@ -67,8 +70,13 @@ export type Standing =
   | { state: "disconnected" };
 
 /** Why a session's row ended while its machine was away from the window,
-    or, for `restart`, why a row here stopped as Chord restarted. */
-export type Away = { why: "away" } | { why: "idle"; limit: number } | { why: "update" } | { why: "restart" };
+    or, for `restart`, why a row here stopped as Chord restarted. `going`:
+    how the turn an update cut went on by itself, once that is known. */
+export type Away =
+  | { why: "away" }
+  | { why: "idle"; limit: number }
+  | { why: "update"; going?: Going }
+  | { why: "restart" };
 
 export const reconnect = $state({
   /** By host, `chord://<machine id>`. */
@@ -223,7 +231,7 @@ export function blockedFoot(path: string): BlockedFoot | null {
   if (blocked === "newer")
     return {
       host,
-      text: `${name} runs a newer Chord than this app.`,
+      text: `${atStart(name)} runs a newer Chord than this app.`,
       more: "This session keeps running there. Update Chord here to use it.",
       action: null,
     };
@@ -246,7 +254,7 @@ export function terminalOff(ptyId: string | null): string | null {
   const why = relayWhy(host);
   if (why !== null) return relayTerminal(why, name);
   const blocked = blockedOn(host);
-  if (blocked === "newer") return `${name} runs a newer Chord than this app. Typing is off.`;
+  if (blocked === "newer") return `${atStart(name)} runs a newer Chord than this app. Typing is off.`;
   if (blocked !== null) return `Chord on ${name} is too old for this app. Typing is off.`;
   return off === "reconnecting"
     ? `Reconnecting to ${name}. Typing is off until it is back.`
@@ -376,17 +384,17 @@ function keepPutAway(host: string) {
 /** What the composer of a machine out of reach for a reason of the
     relay's says. */
 function relayComposer(why: RelayWhy, name: string): string {
-  if (why.why === "asleep") return `${name} is asleep. You can write once it wakes.`;
-  if (why.why === "offline") return `${name} is offline. You can write once it is back.`;
-  if (why.why === "closed") return `${name} doesn't let other machines open it. You can write once it does.`;
+  if (why.why === "asleep") return `${atStart(name)} is asleep. You can write once it wakes.`;
+  if (why.why === "offline") return `${atStart(name)} is offline. You can write once it is back.`;
+  if (why.why === "closed") return `${atStart(name)} doesn't let other machines open it. You can write once it does.`;
   return "Opening machines through your Chord account is off here. You can write once it is on.";
 }
 
 /** What a terminal of such a machine says along its foot. */
 function relayTerminal(why: RelayWhy, name: string): string {
-  if (why.why === "asleep") return `${name} is asleep. Typing is off until it wakes.`;
-  if (why.why === "offline") return `${name} is offline. Typing is off until it is back.`;
-  if (why.why === "closed") return `${name} doesn't let other machines open it. Typing is off.`;
+  if (why.why === "asleep") return `${atStart(name)} is asleep. Typing is off until it wakes.`;
+  if (why.why === "offline") return `${atStart(name)} is offline. Typing is off until it is back.`;
+  if (why.why === "closed") return `${atStart(name)} doesn't let other machines open it. Typing is off.`;
   return "Opening machines through your Chord account is off here. Typing is off.";
 }
 
@@ -402,17 +410,17 @@ function relayReach(host: string, why: RelayWhy, name: string, trying: boolean):
   switch (why.why) {
     case "asleep":
       return reach(
-        `${name} is asleep. Its sessions wait there and come back when it wakes.`,
+        `${atStart(name)} is asleep. Its sessions wait there and come back when it wakes.`,
         lastSeenLine(why.since, reconnect.now),
       );
     case "offline":
       return reach(
-        `${name} is offline. Once it is on and Chord runs there, its sessions come back here.`,
+        `${atStart(name)} is offline. Once it is on and Chord runs there, its sessions come back here.`,
         lastSeenLine(why.since, reconnect.now),
       );
     case "closed":
       return reach(
-        `${name} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+        `${atStart(name)} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
         null,
       );
   }
@@ -436,9 +444,15 @@ function relayReach(host: string, why: RelayWhy, name: string, trying: boolean):
 export function awayNote(key: string): string | null {
   const away = reconnect.away[key];
   if (away === undefined) return null;
-  if (away.why === "update") return "Stopped for the update";
+  if (away.why === "update") return away.going?.on === true ? null : stoppedForUpdate(away.going);
   if (away.why === "restart") return "Stopped for the restart";
   return away.why === "away" ? "Ended while disconnected" : `Stopped after ${hours(away.limit)} idle`;
+}
+
+/** What the row of a turn an update cut says while it has not gone on,
+    with why it could not where that is known. */
+function stoppedForUpdate(going: Going | undefined): string {
+  return going === undefined || going.on ? "Stopped for the update" : `Stopped for the update. ${going.why}`;
 }
 
 /** What an ended conversation's foot says, for one that ended while its
@@ -448,7 +462,7 @@ export function awayFoot(key: string, path: string): string | null {
   const host = hostOf(path);
   if (away === undefined || host === null || away.why === "restart") return null;
   const name = machineName(host);
-  if (away.why === "update") return `Stopped on ${name} for the update.`;
+  if (away.why === "update") return away.going?.on === true ? null : `Stopped on ${name} for the update.`;
   return away.why === "away"
     ? `Ended on ${name} while Chord was away.`
     : `Stopped on ${name} after ${hours(away.limit)} with no window open.`;
@@ -619,7 +633,7 @@ export function restartQuestion(host: string): { title: string; fact: string; af
     counts.working > 0 ? `${counts.working} ${counts.working === 1 ? "is" : "are"} working` : null,
     counts.waiting > 0 ? `${counts.waiting} ${counts.waiting === 1 ? "is" : "are"} waiting on you` : null,
   ].filter((part) => part !== null);
-  if (doing.length > 0) facts.push(`${doing.join(" and ")}; a running turn stops where it is.`);
+  if (doing.length > 0) facts.push(`${doing.join(" and ")}; a running turn stops, and goes on once Chord is back.`);
   const others = othersOn(host);
   if (others.length > 0 && runs !== null)
     facts.push(`${othersNamed(host)} ${others.length === 1 ? "is" : "are"} following them too.`);
@@ -636,6 +650,41 @@ export function restartQuestion(host: string): { title: string; fact: string; af
   };
 }
 
+/** What a restart of a machine would stop, as the window counts it now. */
+function stoppingOn(host: string): Pick<Restarting, "sessions" | "shells" | "busy" | "goes"> {
+  const { sessions: live, shells } = onHost(host);
+  const there = sessions.all.filter(
+    (session) => hostOf(session.project) === host && (session.status === "running" || session.status === "starting"),
+  );
+  return {
+    sessions: live,
+    shells,
+    busy: there.filter((session) => session.kind === "integrated" && (session.working || session.needs !== null)).map((session) => session.key),
+    goes: there.filter(turnGoesOn).map((session) => session.key),
+  };
+}
+
+/** A machine restarts on the build `to`. The core asks for the restart only
+    from openings that start within RESTART_HOLD; past it the rows say what
+    they would without it. Whether the machine was restarted is said by the
+    opening that connects. */
+function restartsFor(host: string, to: string, stopping: ReturnType<typeof stoppingOn>, updated = false) {
+  const asked = (restartAsks += 1);
+  machines.restarting[host] = { to, ...stopping, asked, ...(updated ? { updated } : {}) };
+  setTimeout(() => {
+    const restarting = machines.restarting[host];
+    if (restarting?.asked === asked) restarting.overdue = true;
+  }, RESTART_HOLD);
+}
+
+/** A machine is asked to update itself from Settings, which restarts it on
+    the build it puts in place: what that stops is counted now, and what is
+    answered is called with that build once the machine says it. */
+export function updatingThere(host: string): (to: string) => void {
+  const stopping = stoppingOn(host);
+  return (to) => restartsFor(host, to, stopping, true);
+}
+
 /** The restart question was answered. Yes stops everything on the
     machine and starts the newer build there. */
 export async function answerRestart(yes: boolean) {
@@ -643,32 +692,8 @@ export async function answerRestart(yes: boolean) {
   machines.asking = null;
   machines.askedThere = null;
   if (!yes || host === null) return;
-  const counts = onHost(host);
   const heard = machines.heard[host];
-  const busy = sessions.all
-    .filter(
-      (session) =>
-        hostOf(session.project) === host &&
-        session.kind === "integrated" &&
-        (session.status === "running" || session.status === "starting") &&
-        (session.working || session.needs !== null),
-    )
-    .map((session) => session.key);
-  const asked = (restartAsks += 1);
-  machines.restarting[host] = {
-    to: heard?.waiting ?? heard?.version ?? "",
-    sessions: counts.sessions,
-    shells: counts.shells,
-    busy,
-    asked,
-  };
-  // The core asks for the restart only from openings that start within
-  // RESTART_HOLD; past it the rows say what they would without it. Whether
-  // the machine was restarted is said by the opening that connects.
-  setTimeout(() => {
-    const restarting = machines.restarting[host];
-    if (restarting?.asked === asked) restarting.overdue = true;
-  }, RESTART_HOLD);
+  restartsFor(host, heard?.waiting ?? heard?.version ?? "", stoppingOn(host));
   try {
     await core().remoteRestart(host);
   } catch {
@@ -763,10 +788,12 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
   const why: Away = restarted === undefined ? { why: "away" } : { why: "update" };
   for (const id of news.ended) {
     const row = sessions.all.find((session) => session.ptyId === id);
-    if (row !== undefined) reconnect.away[row.key] = why;
+    if (row !== undefined) reconnect.away[row.key] = { ...why };
+    const goes = row !== undefined && restarted !== undefined && cutThere(row, restarted.goes);
     const shell = terminals.all.find((one) => one.ptyId === id);
     if (shell !== undefined && restarted !== undefined) reconnect.closed[shell.key] = true;
     if (!sessionEnded({ id, code: null, clean: false })) shellEnded({ id, code: null, clean: false });
+    if (goes) void goOnInTerminal(row.key, (going) => wentAfterUpdate(row.key, going));
   }
   if (restarted !== undefined) takeUpAfterRestart(host, restarted, news);
   else if (!news.resumed) {
@@ -794,30 +821,51 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
 /** Whether the opening that brought a machine back restarted its daemon,
     as its daemon event said just before, and what that stopped as the
     window counted it when it asked. A restart that did not happen, as on
-    a try already under way when the user asked, is no restart here. */
-function restartedBy(host: string): { to: string; busy: string[] } | undefined {
+    a try already under way when the user asked, is no restart here. A
+    machine asked to update itself restarted where it is back on the build
+    it said. */
+function restartedBy(host: string): RestartedThere | undefined {
   const asked = machines.restarting[host];
   delete machines.restarting[host];
   const heard = machines.heard[host];
-  if (heard?.restarted !== true) return undefined;
+  const updated = asked?.updated === true && heard?.version === asked.to;
+  if (heard === undefined || (heard.restarted !== true && !updated)) return undefined;
   // Said once, for this opening.
   heard.restarted = false;
-  return { to: heard.version, busy: asked?.busy ?? [] };
+  return { to: heard.version, busy: asked?.busy ?? [], goes: asked?.goes ?? [] };
+}
+
+/** What a restart of a machine left: the build it is back on, the
+    conversations whose turn was under way or waited on the user, and the
+    sessions whose turn goes on by itself, as counted when it was asked. */
+interface RestartedThere {
+  to: string;
+  busy: string[];
+  goes: string[];
+}
+
+/** Whether a machine's restart cut a turn of the row's that goes on by
+    itself: one under way when the window last heard from there. */
+function cutThere(session: Session, goes: string[]): boolean {
+  return turnGoesOn(session) || (goes.includes(session.key) && !turnDone(session));
 }
 
 /** After a restart the window asked for: each conversation that ran on
     the machine is taken up again on the new build as Resume would, with a
     line in its thread, those kept while the machine refused this app
-    among them. One that runs there still is read again, or taken up as a
-    kept one is. */
-function takeUpAfterRestart(host: string, restarted: { to: string; busy: string[] }, news: Extract<RemoteState, { state: "connected" }>) {
+    among them, and goes on with a turn the restart cut. One that runs
+    there still is read again, or taken up as a kept one is. */
+function takeUpAfterRestart(host: string, restarted: RestartedThere, news: Extract<RemoteState, { state: "connected" }>) {
   const running = new Set((news.sessions?.integrated ?? []).map((entry) => entry.id));
   const line = `Stopped for the update · restarted on ${machineName(host)} with Chord ${restarted.to}`;
   for (const session of sessions.all) {
     if (session.kind !== "integrated" || hostOf(session.project) !== host) continue;
     const handle = handleOf(session.key);
     const keptAs = handle === null ? keptHandle(session.key) : null;
-    if (handle === null && keptAs === null) continue;
+    // A turn's run may be heard to end before its machine goes away.
+    const heardEnd = handle === null && keptAs === null;
+    if (heardEnd && !(restarted.goes.includes(session.key) && sessionOver(session))) continue;
+    const goes = cutThere(session, restarted.goes);
     if (handle !== null && running.has(handle)) {
       void readAgain(session.key, handle, null);
       continue;
@@ -826,16 +874,42 @@ function takeUpAfterRestart(host: string, restarted: { to: string; busy: string[
     if (handle !== null) endedAway(session.key);
     else dropKept(session.key);
     updateLine(session.key, line);
-    if (restarted.busy.includes(session.key)) reconnect.away[session.key] = { why: "update" };
+    if (goes || restarted.busy.includes(session.key)) reconnect.away[session.key] = { why: "update" };
     void resume(session.key);
+    if (goes) goOnAfterUpdate(session.key);
   }
 }
 
+function sessionOver(session: Session): boolean {
+  return session.status === "exited" || session.status === "crashed";
+}
+
 /** A row that stopped for an update, or for a restart of Chord here, says
-    so until it is opened. */
+    so until it is opened. One that went on after the update says that
+    instead, until it has something of its own to say: it asks, or left a
+    line nobody has read. */
 export function updateNote(key: string): string | null {
-  const why = reconnect.away[key]?.why;
-  return why === "update" ? "Stopped for the update" : why === "restart" ? "Stopped for the restart" : null;
+  const away = reconnect.away[key];
+  if (away?.why === "restart") return "Stopped for the restart";
+  if (away?.why !== "update") return null;
+  if (away.going?.on !== true) return stoppedForUpdate(away.going);
+  const row = byKey(key);
+  if (row !== null && (row.needs !== null || (row.unread && row.note !== null))) return null;
+  return "Went on after the update";
+}
+
+/** Has a row that starts again after an update go on with the turn the
+    update cut. `since`: from when a message of the user's comes first. */
+export function goOnAfterUpdate(key: string, since?: number) {
+  goOnWithTurn(key, (going) => wentAfterUpdate(key, going), since);
+}
+
+/** How a turn an update cut went on: its row says so, and where it did not,
+    its thread too. */
+function wentAfterUpdate(key: string, going: Going) {
+  const away = reconnect.away[key];
+  if (away?.why === "update") away.going = going;
+  if (!going.on) updateLine(key, `The turn did not go on by itself. ${going.why}`);
 }
 
 /** A conversation here that ran as Chord quit, taken up again as it

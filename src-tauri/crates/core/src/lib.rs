@@ -9,10 +9,10 @@
 
 pub mod account;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_api;
-pub mod account_crypto;
+pub use chord_link::account_api;
+pub use chord_link::account_crypto;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_devices;
+pub use chord_link::account_devices;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
@@ -20,12 +20,16 @@ pub mod account_devices;
 pub mod account_here;
 pub mod account_home;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_join;
+pub use chord_link::account_join;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_keys;
+pub use chord_link::account_keys;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub mod account_signin;
-pub mod account_store;
+pub use chord_link::account_phone;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use chord_link::account_removals;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use chord_link::account_signin;
+pub use chord_link::account_store;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
@@ -110,6 +114,7 @@ pub(crate) mod json_text;
 pub mod judge;
 pub mod kept_asks;
 pub mod known;
+pub mod last_end;
 pub mod limits;
 pub mod manifest;
 pub mod manifest_harness;
@@ -134,7 +139,7 @@ pub mod project;
 pub mod protocol;
 pub mod pty;
 pub mod records;
-pub mod relay;
+pub use chord_link::relay;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
@@ -162,12 +167,14 @@ pub mod secrets;
 pub mod selection;
 pub mod served;
 pub mod session_store;
+pub mod sessions_held;
 pub mod settings;
 pub mod setup;
 pub mod shell;
 pub(crate) mod short_lived;
 pub mod show;
 pub mod sign_in;
+pub mod ssh_alias;
 pub mod ssh_leftovers;
 mod stores;
 mod stream_bytes;

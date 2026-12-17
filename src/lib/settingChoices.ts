@@ -2,8 +2,9 @@ import type { Conversation } from "$lib/conversation.svelte";
 import type { AgentSetting, AgentValues, HarnessId, Workflow } from "$lib/core";
 import type { Agent } from "$lib/agents.svelte";
 import { agentEffort, configure, linkOf } from "$lib/integrated.svelte";
-import { choose as keepChoice, chooseOwn as keepOwnChoice } from "$lib/lastChosen.svelte";
-import { modeAbout, standing } from "$lib/modeFit";
+import { asksFirst, choose as keepChoice, chooseOwn as keepOwnChoice } from "$lib/lastChosen.svelte";
+import { harnessDescriptor } from "$lib/harness.svelte";
+import { asksUserInSandbox, modeAbout, reviewed, standing, unguarded } from "$lib/modeFit";
 import { modelLabel } from "$lib/models";
 import { byKey, cannotDirect } from "$lib/sessions.svelte";
 import { switches } from "$lib/switches.svelte";
@@ -74,16 +75,13 @@ export function modeName(conversation: Conversation, mode: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** Where a harness's mode that asks for nothing stands. */
-const UNGUARDED = 5;
-
 /** The icon that says how far a mode goes: a lock where it changes
     nothing, a warning where it runs anything unasked, and a shield where it
     asks or keeps to some bound. A mode the harness does not describe, such
     as a Codex approval policy and sandbox, goes by its sandbox. */
 export function modeIcon(harness: HarnessId, mode: string): "lock" | "shield" | "warn" {
   const at = standing(harness, mode);
-  if (at === UNGUARDED || (at === null && /\bdanger-full-access$/.test(mode))) return "warn";
+  if (unguarded(harness, mode)) return "warn";
   return at === 0 || /\bread-only$/.test(mode) ? "lock" : "shield";
 }
 
@@ -130,6 +128,69 @@ export function modeChoices(conversation: Conversation, harness: HarnessId): Cho
       return { ...choice, icon, ...(icon === "warn" ? { warns: true } : {}) };
     })
     .sort((one, other) => (standing(harness, one.value) ?? -1) - (standing(harness, other.value) ?? -1));
+}
+
+/** The mode the session works in while it reads only, where its harness
+    holds it to that by a mode of its own, else null. */
+export function readsOnlyMode(harness: HarnessId): string | null {
+  const hold = harnessDescriptor(harness)?.readsOnly;
+  return hold?.by === "mode" ? hold.mode : null;
+}
+
+/** The mode the chip names beside Reads only: the one the session works
+    in meanwhile, or null where that is the one that asks first, which the
+    row leaves out. */
+export function readsOnlyWord(conversation: Conversation, harness: HarnessId, mode: string): string | null {
+  const runs = readsOnlyMode(harness) ?? mode;
+  return asksFirst(harness, runs) ? null : modeWord(conversation, runs);
+}
+
+/** The switch at the foot of the mode menu: what reading only does in the
+    mode the session is in. `warns` where the mode lets more through than
+    reading only says, and `off` where it would not hold at all. */
+export interface ReadsOnlySwitch {
+  about: string;
+  warns: boolean;
+  off: boolean;
+}
+
+/** Where a mode that asks before each edit stands at most. */
+const ASKS_EDITS = 1;
+
+export function readsOnlySwitch(
+  conversation: Conversation,
+  harness: HarnessId,
+  mode: string,
+  on: boolean,
+): ReadsOnlySwitch {
+  const by = harnessDescriptor(harness)?.readsOnly?.by ?? "edits";
+  const name = modeName(conversation, mode);
+  const says = (about: string, warns = false, off = false) => ({ about, warns, off });
+  const held = readsOnlyMode(harness);
+  if (held !== null) {
+    const product = harnessDescriptor(harness)?.name ?? harness;
+    const runs = modeName(conversation, held);
+    if (!on) return says(`${product} works in ${runs} while this is on, and changes nothing.`);
+    return says(`${product} works in ${runs} while it reads only.${held === mode ? "" : ` ${name} comes back when it ends.`}`);
+  }
+  if (by === "asks" && (standing(harness, mode) ?? Infinity) > ASKS_EDITS)
+    return on
+      ? says(`${name} edits files without asking, so reads only does not hold in it: only what the agent is told does.`, true)
+      : says(`${name} edits files without asking, so reads only would not hold in it.`, false, true);
+  if (!on) return says("Refuses file edits and tells the agent to change nothing, whichever mode it is in.");
+  if (by === "sandbox") {
+    if (!asksUserInSandbox(harness, mode)) return says(`The sandbox is read only, and ${name} asks for nothing: a command that needs more fails.`, true);
+    const approver = reviewed(harness, mode) ? `you, not ${harnessDescriptor(harness)?.name ?? "its"}'s reviewer` : "you";
+    return says(
+      `Edits are refused and the sandbox is read only. Approvals come to ${approver}, and a command that needs the network asks.`,
+    );
+  }
+  if (unguarded(harness, mode))
+    return says(
+      `Edits are refused, but ${modeWord(conversation, mode)} runs every command unasked: only what the agent is told keeps them from changing files.`,
+      true,
+    );
+  return says(`File edits are refused and the agent is told to change nothing. Commands go by ${name}.`);
 }
 
 /** What an effort is called, and a line on what it does where the agent

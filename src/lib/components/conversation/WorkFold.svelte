@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { TextPart, ToolCall } from "$lib/conversation.svelte";
   import { openFolds, toggle } from "$lib/folds";
-  import { foldKey, workSummary } from "$lib/thread";
+  import { workSummary } from "$lib/thread";
   import Icon from "./Icon.svelte";
   import Step from "./Step.svelte";
 
@@ -12,15 +12,16 @@
    */
   interface Props {
     parts: (ToolCall | TextPart)[];
+    /** The key the line opens and shuts by. */
+    fold: string;
     root: string | null;
     /** The work is a review's. */
     review?: boolean;
   }
 
-  let { parts, root, review = false }: Props = $props();
+  let { parts, fold, root, review = false }: Props = $props();
 
   const folds = openFolds();
-  let fold = $derived(foldKey("work", parts[0]));
   let open = $derived(folds().has(fold));
   let now = $state(Date.now());
 

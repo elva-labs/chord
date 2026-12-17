@@ -24,6 +24,8 @@ The dot says how recently the session was active and what it waits on:
 
 A row's time is when the session was last active: when you last wrote to it or its agent last worked a turn. Bringing a session back, a quit and a start, and moving it between projects do not change it. A working session breathes and reads `now`, and the other states above win over the colour of the age.
 
+A session running on another machine has a small laptop after its name, and its hover names the machine.
+
 When the agent leaves a line for you, it shows under the row's name, with the model the session runs on and the Codex profile it runs under, if any. A session you have not looked at since it changed is marked unread. With the window in the background, a system notification says when a session starts waiting for you ([notifications](settings.md#notifications)). <kbd>Cmd</kbd><kbd>.</kbd> goes to the next session that needs you.
 
 How well the dot keeps up depends on the harness and on whether [hooks](hooks.md) are on: [what a row says](reference/sessions.md#what-a-row-says) has the detail.
@@ -40,7 +42,7 @@ A project you have not used for a week folds under Inactive at the foot of the p
 
 Under the live sessions sit the ones you ran in the project lately. Click one to resume it. A session not active for more than 14 days folds there at once, unless it is unread or running, or one it started is. Once a project has more than three rows with nothing running, the rest fold into a quiet line at its end, such as `Earlier · 8`, which counts the older sessions too, including ones run from a plain terminal. A row that is unread stays out of the fold until you read it. Opened, it shows the folded rows and a row that opens a searchable list of the older ones. See [past sessions](reference/sessions.md#past-sessions).
 
-When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. Each session on this machine that was running when the app quit or stopped unexpectedly resumes by itself, with a line in its thread saying it was stopped for the restart. A question or permission a session waited on comes back on its card, with what was picked and typed; its answer then goes to the agent as your message. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
+When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. Each session on this machine that was running when the app quit or stopped unexpectedly resumes by itself, with a line in its thread saying it was stopped for the restart. When Chord was quit with a newer version already installed, as after `brew upgrade`, a turn the agent was at work on goes on by itself: Chord sends the agent one message asking it to, and the row says `Went on after the update`. A question or permission a session waited on comes back on its card, with what was picked and typed; its answer then goes to the agent as your message. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
 
 ## Chats
 
@@ -106,7 +108,8 @@ alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
 A Claude Code, Codex or Antigravity CLI session from another machine
-shows in its project under On other machines, and its card continues it
+shows in its project under On other machines, a session another session
+started there only through its starter, and its card continues it
 here, an Antigravity CLI one only where the project is in the same
 folder on both machines: the conversation and its work are placed in
 this checkout or a new worktree, and it opens in Chord with one line

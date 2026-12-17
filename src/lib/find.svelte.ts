@@ -1,7 +1,7 @@
 import type { Conversation } from "$lib/conversation.svelte";
-import { saidBlocks, sentHtml } from "$lib/media.svelte";
+import { saidBlocks, sentHtml } from "$lib/markdown";
 import { sentParts, type Sent } from "$lib/mention";
-import { endedWith, entryPrint, heldIn, heldWaiting, type Held, type HeldOptions } from "$lib/thread";
+import { endedWith, entryPrint, heldIn, heldWaiting, liveRun, type Held, type HeldOptions } from "$lib/thread";
 
 /**
  * Find in a conversation.
@@ -247,7 +247,8 @@ export class Finder {
   /** What each entry held when last read, by its key, with its print. */
   #entries = new Map<string, { print: unknown[]; items: Held[] }>();
   /** Everything the thread held when last read, and what it was read at. */
-  #read: { conversation: Conversation; root: string | null; revision: number; items: Held[] } | null = null;
+  #read: { conversation: Conversation; root: string | null; revision: number; live: string | null; items: Held[] } | null =
+    null;
   #run = 0;
   /** The words the count shown is for. */
   #counted: string | null = null;
@@ -379,8 +380,15 @@ export class Finder {
     const options = this.#options();
     const root = options.root ?? null;
     const revision = conversation.revision;
+    const live = liveRun(conversation, options.stalled);
     const read = this.#read;
-    if (read !== null && read.conversation === conversation && read.root === root && read.revision === revision)
+    if (
+      read !== null &&
+      read.conversation === conversation &&
+      read.root === root &&
+      read.revision === revision &&
+      read.live === live
+    )
       return read.items;
     if (read !== null && (read.conversation !== conversation || read.root !== root)) this.#entries.clear();
     const ended = endedWith(conversation);
@@ -390,19 +398,19 @@ export class Finder {
       if (!(await breathe())) return null;
       keys.add(entry.key);
       if (entry.key === ended) continue;
-      const print = entryPrint(conversation, entry);
+      const print = entryPrint(conversation, entry, live);
       const kept = this.#entries.get(entry.key);
       if (kept !== undefined && samePrint(kept.print, print)) {
         for (const item of kept.items) items.push(item);
         continue;
       }
-      const fresh = heldIn(conversation, entry, options);
+      const fresh = heldIn(conversation, entry, options, live);
       this.#entries.set(entry.key, { print, items: fresh });
       for (const item of fresh) items.push(item);
     }
     for (const item of heldWaiting(conversation, options)) items.push(item);
     for (const key of this.#entries.keys()) if (!keys.has(key)) this.#entries.delete(key);
-    this.#read = { conversation, root, revision, items };
+    this.#read = { conversation, root, revision, live, items };
     return items;
   }
 

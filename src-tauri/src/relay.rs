@@ -343,7 +343,7 @@ impl Relay {
 
     /// The machine `machine` said it is going to sleep: it is listed asleep
     /// until it is there again.
-    pub fn slept(&self, app: &AppHandle, machine: &str) {
+    pub fn slept<R: tauri::Runtime>(&self, app: &AppHandle<R>, machine: &str) {
         let Some(client) = self.client.get() else {
             return;
         };

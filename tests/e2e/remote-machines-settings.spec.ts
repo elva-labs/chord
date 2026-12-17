@@ -342,3 +342,135 @@ test.describe("the machines in Settings › Chord account", () => {
     await expect(page.getByTestId("settings-machines")).toBeVisible();
   });
 });
+
+test.describe("this machine's name", () => {
+  const field = (page: Page) => page.getByTestId("machine-name-field");
+  const renames = (page: Page) =>
+    page.evaluate(() =>
+      ((window as unknown as { __accountCalls: unknown[][] }).__accountCalls ?? []).filter(([call]) => call === "machineRename"),
+    );
+
+  test("Rename turns the name into a field, and Return keeps the new one", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    const name = page.getByTestId("this-machine-name");
+    await expect(name).toHaveText("MacBook Air");
+    await expect(page.getByTestId("machine-name-line")).toContainText("Your other machines know this");
+
+    await page.getByTestId("machine-rename").click();
+    await expect(field(page)).toBeFocused();
+    await expect(field(page)).toHaveValue("MacBook Air");
+    await expect(page.getByTestId("machine-name-line")).toHaveText("Return keeps it, Escape leaves it as it was");
+    await expect(page.getByTestId("machine-rename")).toHaveCount(0);
+    // The field sits where the name was, in the row, at the top of the group.
+    const head = (await page.getByTestId("this-machine").locator(".s-title").boundingBox())!;
+    const box = (await field(page).boundingBox())!;
+    expect(box.y).toBeGreaterThan(head.y + head.height);
+    expect(box.y).toBeLessThan((await page.getByTestId("host-open").boundingBox())!.y);
+
+    // The whole name is chosen, so what is typed replaces it.
+    await page.keyboard.type("  Home MacBook ");
+    await expect(field(page)).toHaveValue("  Home MacBook ");
+    await page.keyboard.press("Enter");
+    await expect(field(page)).toHaveCount(0);
+    await expect(name).toHaveText("Home MacBook");
+    await expect(page.getByTestId("machine-rename")).toBeFocused();
+    await expect(page.getByTestId("settings-machines")).toBeVisible();
+    expect(await renames(page)).toEqual([["machineRename", "Home MacBook"]]);
+  });
+
+  test("Escape leaves the name as it was and keeps Settings open", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    await page.getByTestId("machine-rename").click();
+    await page.keyboard.type("Something else");
+    await page.keyboard.press("Escape");
+    await expect(field(page)).toHaveCount(0);
+    await expect(page.getByTestId("machine-rename")).toBeFocused();
+    await expect(page.getByTestId("this-machine-name")).toHaveText("MacBook Air");
+    await expect(page.getByTestId("settings-machines")).toBeVisible();
+    expect(await renames(page)).toEqual([]);
+  });
+
+  test("says under the field why a name is refused, and why the account did not take one", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    await page.getByTestId("machine-rename").click();
+    const wide = (await field(page).boundingBox())!.width;
+    await field(page).fill("   ");
+    await field(page).press("Enter");
+    const error = page.getByTestId("machine-name-error");
+    await expect(error).toHaveText(/^Give this (Mac|PC|computer) a name\.$/);
+    await expect(error).toBeVisible();
+    await expect(field(page)).toHaveAttribute("aria-invalid", "true");
+    expect(await renames(page)).toEqual([]);
+    // Under the field, not beside it, and the field as wide as it was.
+    const f = (await field(page).boundingBox())!;
+    expect(f.width).toBe(wide);
+    expect((await error.boundingBox())!.y).toBeGreaterThanOrEqual(f.y + f.height - 1);
+
+    await field(page).fill("x".repeat(64));
+    await field(page).press("Enter");
+    await expect(error).toHaveText("That name is too long. Make it shorter.");
+
+    // Typing again clears it.
+    await field(page).fill("Home MacBook");
+    await expect(error).toHaveCount(0);
+
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, (text?: string) => void>;
+      w.__setRenameFails("the account service did not answer");
+      w.__holdRename();
+    });
+    await page.keyboard.press("Enter");
+    // On its way, the field takes no typing and keeps the focus.
+    await expect(page.getByTestId("machine-name-line")).toHaveText("Renaming…");
+    await expect(field(page)).toHaveAttribute("readonly", "");
+    await expect(field(page)).toBeFocused();
+    await page.evaluate(() => (window as unknown as { __releaseRename: () => void }).__releaseRename());
+    await expect(error).toHaveText("The name didn't change: the account service did not answer.");
+    await expect(field(page)).toHaveValue("Home MacBook");
+    // The field kept the focus through the rename, so the keyboard still
+    // reaches it: Escape closes the field and not Settings.
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(field(page)).toHaveCount(0);
+    await expect(page.getByTestId("settings-machines")).toBeVisible();
+    await expect(page.getByTestId("this-machine-name")).toHaveText("MacBook Air");
+  });
+
+  test("a click away keeps a new name, and leaves an empty or unchanged one as it was", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    const away = page.getByTestId("this-machine").locator(".s-title");
+    await page.getByTestId("machine-rename").click();
+    await page.keyboard.type("Home MacBook");
+    await away.click();
+    await expect(field(page)).toHaveCount(0);
+    await expect(page.getByTestId("this-machine-name")).toHaveText("Home MacBook");
+
+    await page.getByTestId("machine-rename").click();
+    await away.click();
+    await expect(field(page)).toHaveCount(0);
+    await page.getByTestId("machine-rename").click();
+    await page.keyboard.press("Backspace");
+    await away.click();
+    await expect(field(page)).toHaveCount(0);
+    await expect(page.getByTestId("this-machine-name")).toHaveText("Home MacBook");
+    expect(await renames(page)).toEqual([["machineRename", "Home MacBook"]]);
+  });
+
+  test("opens closed again after Settings closed with the field open", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    await page.getByTestId("machine-rename").click();
+    await page.keyboard.type("x".repeat(64));
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("machine-name-error")).toBeVisible();
+    await page.getByTestId("settings-close").click();
+    await openTab(page);
+    await expect(field(page)).toHaveCount(0);
+    await expect(page.getByTestId("machine-name-error")).toHaveCount(0);
+    await expect(page.getByTestId("this-machine-name")).toHaveText("MacBook Air");
+  });
+});

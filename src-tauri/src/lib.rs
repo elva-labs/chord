@@ -15,6 +15,7 @@ mod browser;
 mod browser_keys;
 mod browser_page;
 mod chrome;
+mod earlier;
 mod ending;
 #[cfg(target_os = "macos")]
 mod frame_ipc;
@@ -2990,6 +2991,29 @@ async fn worktree_remove(
 /// How long packing a session's work, or taking it, may take on a host.
 const TAKING_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// How long carrying a pack waits for a connection that broke off to be
+/// back before it gives up.
+const CARRY_BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether the connection to `host` is up, waiting for it while it is
+/// being reconnected, at most [`CARRY_BACK_WAIT`]. A host the user let go
+/// of is not waited for.
+fn back(remotes: &Remotes, host: &str) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if remotes
+            .connection(host)
+            .is_ok_and(|connection| connection.is_alive())
+        {
+            return true;
+        }
+        if remotes.let_go(host) || start.elapsed() >= CARRY_BACK_WAIT {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 /// Takes the work of the session whose checkout is at `from` into a new
 /// worktree of the project at `into`. The work is packed where the session
 /// runs and taken where the project is; between two machines the app
@@ -3008,22 +3032,30 @@ async fn take_work(
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     blocking(move || {
-        let call = |at: &Route, method: &str, params: Value| -> Result<Value, String> {
+        // The opening of the connection the last call went out on, so a
+        // failed read tells a broken connection from the machine's refusal.
+        let opening: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
+        let raw_call = |at: &Route, method: &str, params: Value| -> Result<Value, String> {
             match at {
                 Route::Local(_) => {
                     chord_core::protocol::dispatch(&core, method, params, |_| Box::new(|_| true))
                 }
-                Route::Remote { host, .. } => remotes
-                    .connection(host)?
-                    .call_within(method, params, TAKING_WAIT)
-                    .map_err(|error| {
-                        if error.contains(chord_core::protocol::NO_SUCH_METHOD) {
-                            "The Chord on the other machine is too old to hand over work; update it there".to_string()
-                        } else {
-                            error
-                        }
-                    }),
+                Route::Remote { host, .. } => {
+                    let connection = remotes.connection(host)?;
+                    opening.set(Some(connection.opening()));
+                    connection.call_within(method, params, TAKING_WAIT)
+                }
             }
+        };
+        let call = |at: &Route, method: &str, params: Value| -> Result<Value, String> {
+            raw_call(at, method, params).map_err(|error| {
+                if error.contains(chord_core::protocol::NO_SUCH_METHOD) {
+                    "The Chord on the other machine is too old to hand over work; update it there"
+                        .to_string()
+                } else {
+                    error
+                }
+            })
         };
         let rest = |at: &Route| match at {
             Route::Local(path) | Route::Remote { rest: path, .. } => path.clone(),
@@ -3039,30 +3071,41 @@ async fn take_work(
         // a failed carry or a take lost in transport left is dropped here.
         let mut copy: Option<String> = None;
         if host(&source) != host(&target) {
-            let carried = (|| {
-                let mut at = 0u64;
-                loop {
-                    let piece = call(
-                        &source,
-                        "work_pack_read",
-                        json!({ "pack": made, "from": at }),
-                    )?;
-                    let piece = piece.as_str().unwrap_or_default();
-                    if piece.is_empty() {
-                        break;
-                    }
-                    at += (piece.len() / 4 * 3) as u64
-                        - piece.bytes().rev().take_while(|b| *b == b'=').count() as u64;
+            let bytes = packed["bytes"].as_u64().unwrap_or(0);
+            let read = |method: &str, params: Value| {
+                opening.set(None);
+                raw_call(&source, method, params)
+            };
+            let broke_off = |_: &str| match &source {
+                Route::Local(_) => false,
+                Route::Remote { host, .. } => !remotes
+                    .live_connection(host)
+                    .is_some_and(|connection| opening.get() == Some(connection.opening())),
+            };
+            let back = || match &source {
+                Route::Local(_) => false,
+                Route::Remote { host, .. } => back(&remotes, host),
+            };
+            let carried = chord_core::take_work::carry(
+                &made,
+                bytes,
+                &read,
+                &broke_off,
+                &back,
+                &mut |piece| {
                     let written = call(
                         &target,
                         "work_pack_write",
                         json!({ "pack": copy, "data": piece }),
                     )?;
                     copy = written.as_str().map(str::to_string);
-                }
+                    Ok(())
+                },
+            )
+            .and_then(|()| {
                 copy.clone()
                     .ok_or_else(|| "The session's work came across empty".to_string())
-            })();
+            });
             let _ = call(&source, "work_pack_drop", json!({ "pack": made }));
             match carried {
                 Ok(carried) => packed["pack"] = json!(carried),
@@ -3582,6 +3625,14 @@ async fn account_machine_remove(core: State<'_, Arc<Core>>, id: String) -> Resul
     blocking(move || value(core.account()?.remove_machine(&id)?)).await
 }
 
+/// Gives this machine a new name in the account, and lists the machines
+/// again.
+#[tauri::command]
+async fn account_machine_rename(core: State<'_, Arc<Core>>, name: String) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.rename_machine(&name)?)).await
+}
+
 #[tauri::command]
 async fn account_switch(
     core: State<'_, Arc<Core>>,
@@ -3641,13 +3692,40 @@ async fn account_storage_evict(
     blocking(move || value(core.account()?.evict_storage(older_than)?)).await
 }
 
+/// Marks the session `token` of `project` read as of its turn at `turn`
+/// on the machine that holds it, this one or another.
+#[tauri::command]
+async fn sessions_held_read(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    turn: Option<u64>,
+) -> Result<Value, String> {
+    let said = token.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_read",
+        move |_| json!({ "token": said, "turn": turn }),
+        move |core, _| core.sessions_held_read(&token, turn),
+    )
+    .await
+}
+
 #[tauri::command]
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
-    rows: Vec<chord_core::account_here::SessionRow>,
+    rows: Vec<chord_core::sessions_held::HeldRow>,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
-    blocking(move || core.account()?.sessions_here(rows)).await
+    blocking(move || {
+        let synced = rows.iter().map(Into::into).collect();
+        core.sessions_held_here(rows);
+        core.account()?.sessions_here(synced)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4086,6 +4164,55 @@ async fn account_answer_dismiss(
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     blocking(move || value(core.account()?.dismiss_answer(&pairing))).await
+}
+
+/// Shows a code for a phone to join the account with.
+#[tauri::command]
+async fn account_phone_start(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.phone_start()?)).await
+}
+
+/// Hides the code, or forgets how adding a phone ended.
+#[tauri::command]
+async fn account_phone_cancel(
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.phone_cancel(&pairing)?)).await
+}
+
+/// Adds the phone that asks, once the operating system's check of who is
+/// at the machine passed; null when it did not. `password` is as for
+/// [`account_key_show`].
+#[tauri::command]
+async fn account_phone_add(
+    window: tauri::Window,
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+    password: Option<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let password = password.map(zeroize::Zeroizing::new);
+    blocking(move || {
+        value(account_key::add_phone(
+            &window,
+            core.account()?,
+            &pairing,
+            password,
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_phone_not_me(
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.phone_not_me(&pairing)?)).await
 }
 
 #[tauri::command]
@@ -4696,9 +4823,11 @@ fn clear_ssh() {
     }
 }
 
-/// Says a move of the earlier install that did not go through, in a
-/// dialog, once the window is there.
-fn tell_move_failed(app: &tauri::AppHandle, error: &str) {
+/// The dialog that says a move of the earlier install did not go through.
+fn move_failed(
+    app: &tauri::AppHandle,
+    error: &str,
+) -> tauri_plugin_dialog::MessageDialogBuilder<tauri::Wry> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     let mut message = error.to_string();
     if let Some(first) = message.get(..1) {
@@ -4708,15 +4837,21 @@ fn tell_move_failed(app: &tauri::AppHandle, error: &str) {
         .message(format!("{message}."))
         .title("Moving to Chord's names")
         .kind(MessageDialogKind::Warning)
-        .show(|_| {});
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context: tauri::Context = tauri::generate_context!();
+    if let Some(halt) = earlier::still_open() {
+        return earlier::say(halt, None, context);
+    }
     let registry =
         chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let moved = migrate(&registry);
     clear_ssh();
+    if let Some(halt) = earlier::bring_window_data(&context.config().identifier) {
+        return earlier::say(halt, moved, context);
+    }
     let builder = tauri::Builder::default();
     // The single instance plugin has to be the first one registered. A
     // debug build goes without: it has the installed app's identifier, and
@@ -4780,7 +4915,7 @@ pub fn run() {
                 );
                 std::thread::spawn(move || ensure_daemon_here(&handle, &core, &daemon));
                 if let Err(error) = moved {
-                    tell_move_failed(app.handle(), error);
+                    move_failed(app.handle(), error).show(|_| {});
                 }
             }
             let relay = Arc::new(relay::Relay::new(served, keep_awake::power()));
@@ -4835,6 +4970,7 @@ pub fn run() {
             // The main window gone holds no sessions.
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
                 if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
+                    core.sessions_held_here(Vec::new());
                     if let Ok(account) = core.account() {
                         account.window_closed();
                     }
@@ -4978,6 +5114,7 @@ pub fn run() {
             account_export_cancel,
             account_machines,
             account_machine_remove,
+            account_machine_rename,
             account_switch,
             account_project_sync,
             account_project_never,
@@ -4985,6 +5122,7 @@ pub fn run() {
             account_storage_retention,
             account_storage_evict,
             account_sessions_here,
+            sessions_held_read,
             account_sessions_gone,
             account_elsewhere_briefing,
             account_continue_checks,
@@ -5015,6 +5153,10 @@ pub fn run() {
             account_request_approve,
             account_request_not_me,
             account_answer_dismiss,
+            account_phone_start,
+            account_phone_cancel,
+            account_phone_add,
+            account_phone_not_me,
             account_new_key_plan,
             account_new_key_make,
             plugin_sources,
@@ -5100,7 +5242,7 @@ pub fn run() {
             browser_page::browser_type,
             browser_page::browser_screenshot
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(launch::on_event);
 }

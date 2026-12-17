@@ -79,6 +79,10 @@ one shows its folders, and Open this folder opens the one shown as a project.
 Where there is no machine to list, the dialog says why, with a way to the
 Chord account when this app is signed out.
 
+The account's phones are in neither this list nor the one in Settings, since a
+phone runs no sessions. They are listed in Settings › Chord account, where one
+is [added](reference/settings.md#adding-a-phone).
+
 Settings › Remote machines says at its head whether the relay is on for the
 account and, when it is not, why. Under it are the account's machines with
 where each stands, its Chord version, what runs there and what to do, as
@@ -95,6 +99,34 @@ device id, which changes each time it signs in again, so the desktop keeps the
 device it last heard each machine id as in
 `~/.chord/remote/relay-machines.json`, learned from the `machine` in each
 `hello` answer.
+
+### A machine's name
+
+A machine is named everywhere in the window by its name in the Chord account,
+from the device list: in the dialog that opens a project there, in Settings,
+on a project there, in a session's hover and on the status bar while one of
+its sessions is on screen. The name starts as the computer's own when the
+machine first signs in. A machine whose name is the same as this one's reads
+`the other` before its name, so the two are never taken for each other, and
+its row in Settings says it has this machine's name and that renaming this
+machine tells them apart.
+
+This machine's name is first under This machine at the foot of Settings ›
+Remote machines, with Rename. Rename turns the name into a field with the
+whole name chosen, so typing replaces it. Return keeps the name typed, as
+does a click away unless the field is empty or unchanged, and Escape leaves
+the name as it was. A name that is empty,
+longer than 63 bytes or holds a line break or tab is refused before anything
+is sent. The reason shows under the field, as does the reason the account
+did not take a name. The account keeps the name sealed with its keys, so
+only machines of the account read it. The new name is everywhere in this
+window at once, and the account's other machines show it once they next read
+the device list, as each does when that dialog or Settings › Remote machines
+opens and when a machine of the account comes or goes.
+
+A machine renames only itself, since the account takes a new name from a
+machine for that machine alone. A desktop is renamed from its own Settings;
+a machine with no window keeps the name it signed in with.
 
 ### A project with an ssh:// path
 
@@ -118,10 +150,17 @@ run commands here. That is off until turned on, and kept for the machine alone
 in `~/.chord/remote/hosting.json`, outside the settings, so settings sync
 never carries it to another machine. While it is on and the app runs, the
 desktop's connection to the relay says it may be opened, and any device of the
-account may open it on the same terms as a machine with no window. The relay
-takes one connection per device, so the desktop hosts on the connection it
-opens other machines with. Turning it off closes every session other machines
-have open to it.
+account, a phone included, may open it on the same terms as a machine with no
+window. The relay takes one connection per device, so the desktop hosts on the
+connection it opens other machines with. Every device paces what it sends on
+its connection to 80 publishes and 409,600 bytes in any second, below what
+the relay allows one connection. A few frames, such as the `here` a device
+says on connecting, go without waiting but still count. A desktop that hosts
+counts what it sends as a host and as a client against that one limit, and
+while both have something waiting they go a frame each in turn, so a large
+transfer on one side never stops the other. Turning hosting off closes every
+session other machines have open to it; the closes go without waiting, and
+what the host had waiting is dropped.
 
 The desktop's core then has a hub in front of it, as a daemon's does. The
 core's events go to the window and to the hub, and a terminal the window
@@ -139,25 +178,94 @@ machine](#several-computers-on-one-machine).
 
 The desktop knows which machines are attached, since when and how many
 sessions each has open. While any is, the status bar names it, or says how
-many, and its popover and the Attached now list in Settings each can
-disconnect one, which closes its sessions now; it may open them again, and
-shutting a machine out for good is removing it from the account. When the app
-quits, each attached machine is told before the connection closes. When the
-system is going to sleep, each attached machine is told so it can show the
-desktop asleep rather than offline, until it is heard again; nothing is said
-when none is attached. macOS says so before it sleeps, Windows through a
-suspend notification, and Linux through logind, which the app holds back with
-a delay lock until the machines are told. A second setting, also off until
-turned on and kept in the same file, keeps the machine from sleeping on its
-own while a machine is attached: a power assertion on macOS, the thread's
-execution state on Windows, and an idle inhibitor lock through
-`systemd-inhibit` on Linux where there is one. It is let go when the last
-machine leaves, and never stops a sleep the person asks for.
+many, counting phones apart, and its popover and the Attached now list in
+Settings each can disconnect one, which closes its sessions now; it may open
+them again, and shutting a machine out for good is removing it from the
+account. When the app quits, each attached machine is told before the
+connection closes. When the system is going to sleep, each attached machine is
+told so it can show the desktop asleep rather than offline, until it is heard
+again; nothing is said when none is attached. macOS says so before it sleeps,
+Windows through a suspend notification, and Linux through logind, which the
+app holds back with a delay lock until the machines are told. A second
+setting, also off until turned on and kept in the same file, keeps the machine
+from sleeping on its own while a machine is attached: a power assertion on
+macOS, the thread's execution state on Windows, and an idle inhibitor lock
+through `systemd-inhibit` on Linux where there is one. It is let go when the
+last machine leaves, and never stops a sleep the person asks for.
 
 A session of such a desktop that another machine lists under On other
 machines opens live from its card there, with Open on the desktop's name,
 as [opening a session on its
 machine](reference/sessions.md#opening-a-session-on-its-machine) says.
+
+### The sessions a machine holds
+
+Another device of the account that follows a machine's sessions asks it for
+`sessions_held`, which answers every session, and hears a `sessions_held`
+event each time they change, with the sessions that changed and the tokens
+of those that went. Each session comes with its token, project, title,
+harness, conversation, harness account, when it started and last had a
+turn, whether a turn runs where that is known, where it works, the id of its
+run while one is up, its model, the mode it runs in where that is known,
+whether it is unread, whether it runs in a terminal, and whether it waits on
+a question, a permission or nothing.
+
+A desktop answers from what its window holds. The window tells its core of
+every session row it holds whenever one changes, the same report the
+account's [sessions sync](sessions.md) writes from, and the core keeps the
+sessions of the projects on this machine, leaving those of projects on other
+machines to them. With the window closed it holds none. A machine with no
+window, such as one running `chord-remote`, answers from the agents it runs,
+with the token, project and title its session store keeps for each where its
+start did not say them, and from each conversation its store keeps that no
+longer runs, with no run, as a window lists a session that ended, under the
+account whose directory holds it. A terminal that did not say its
+conversation takes the newest its store keeps under its token. No session
+there is unread, one that runs names no last turn, and whether a terminal's
+turn runs, its mode and what it waits on are not known. While a device is
+connected it looks every two seconds whether what it holds changed, as long
+as something runs, ran at the last look, or its session store or settings
+were written since.
+
+A session that no longer runs is started again from its conversation with
+`sessions_held_resume` and its token, as its row says it: the same harness,
+account, folder, model, mode, effort and Codex profile, reading only if it
+did. A session that ended on a machine with no window keeps no effort or
+profile, so it starts at its harness's own, and it reads only unless the
+machine kept that it ran writing. It starts only a session the machine holds
+that has a conversation and no run, never a new one, and never one that runs
+or is being started there whatever its row last said, or one that went on on
+another machine.
+
+Every client of the machine is told of the start as that device's, by the
+session's token, and a device whose hello named no client is told as another
+device. A window that holds the session follows the new run in the row it
+already has: its conversation, its state, what it waits on, and where its
+messages go. While a device starts a session again, the machine refuses a
+window's start of the same session. A window whose own start came up as the
+device's did stops its own run and follows the device's, and a row that
+follows a run another device or computer started again stops the run it
+leaves, so a session never runs twice.
+
+Read marks are shared, between desktops as well as with any other device. A
+device that read a session marks it read with `sessions_held_read`, its
+token, and when the last turn it saw was, as the session's rows said it: the
+time is the machine's own, so no two clocks are compared. Every window that
+holds the session marks it read, as if it had been looked at, unless the
+session had a turn after that one, which stays unread. A session read in a
+window is told as read with the window's next report. A window that reads a
+session of a project on another machine sends that machine the mark the same
+way, naming the last turn as that machine's `sessions_held` events last said
+it, or none where none said it since the window began listening or since
+that machine came back unable to send all it said while away, as no turn it
+was not told of is taken for the last. A mark another machine sends of its
+own session is weighed against that session's last turn as that machine told
+it, so every time compared is that machine's. A window that hears from
+another machine that a session it held unread was read there marks it read
+too; a machine with no window holds none unread, so it never does.
+
+A machine that answers `sessions_held` as a method it does not know runs a
+build from before it, and has none of this.
 
 ## The pieces
 
@@ -212,13 +320,43 @@ by, a session's title, the end of watching, is asked of every open connection.
 
 A device of the account may open a machine when the device list shows it with
 a certificate under the account signing key the machine trusts and no removal
-the machine verified names it. The machine reads the account's signed removals
+the machine holds names it. The machine reads the account's signed removals
 itself, verifying each statement's chain and signatures, keeps what it
-verified in `~/.chord/remote/removals.json`, and refuses a removed device
+read in `~/.chord/remote/removals.json`, and refuses a removed device
 whatever the device list says, closing its sessions at once. When another
 device says it holds a removal the server does not give this machine, or a
 different one at the same place in the log, the machine accepts no session
-until the log it reads holds what that device holds.
+until the log it reads holds what that device holds, also after a restart.
+
+A device that removes another, or signs itself out, signs a removal that
+continues the log it holds. It keeps the signed removal before sending it,
+sends the same one again while the log stands where it did, and holds one the
+account took whatever the server's log says later. When the server's log is
+not the one the device holds, or leaves out a removal another device holds,
+the device is removed at the server without a signed removal, and the other
+devices learn of it from the device list.
+
+A machine that joined after the account rotated its signing key cannot verify
+the removals signed under the keys before it. Until it has read one it can
+verify, it checks only that such a statement continues the log, reads on past
+it, and refuses the device it names. After one it can verify it takes no
+statement it cannot, since a rotation certifies every device again. What a
+device named only by such a statement says it holds still counts.
+
+A server could make such a statement up. With it, it can keep a device from
+opening the machine, or leave the machine with a log that differs from the
+other devices', so that it accepts no session. It gains no access. Signing the
+machine out and in again reads the log from the start.
+
+Every device of the account answers a check of record versions on the same
+terms, whether it lets itself be opened or not. A check is a session through
+the relay in which another device asks which version of some records this one
+has read from the account. The device answers once and closes the session. A
+computer names each record back with no version, which says it does not follow
+that kind of record; a phone gives the highest version it has read of the
+projects, sessions, look and themes it follows, 0 for one it does not hold,
+and no version for any other kind. A device that does not let itself be opened
+refuses every other session at once, saying so.
 
 When the account rotates its signing key, the machine follows the chain of
 rotation statements from the key it trusts to the new one, takes devices
@@ -391,7 +529,12 @@ through the relay the daemon stops what it runs and ends. Either way the
 service starts the build on the disk and the desktop connects to it again.
 
 The conversations that ran there stay on record through a restart, to be
-resumed on the new daemon; the shells there close.
+resumed on the new daemon; the shells there close. A turn the restart cut
+goes on by itself once the machine is back, where the desktop stayed open
+meanwhile; see [after a restart](reference/sessions.md#after-a-restart).
+After Update there that holds for the projects opened through the relay. In
+a project of the same machine opened over SSH, the desktop sees only that
+the connection was lost, and a turn the update cut waits for the user.
 
 ## Versions
 
@@ -521,6 +664,15 @@ its token runs out says so, and is not probed: it is the same daemon, and its
 connection before was open throughout. A renewal on waking, or one tried again
 after a renewal failed, asks every device to answer instead, as the connection
 before may have dropped and missed who came online meanwhile.
+
+The relay drops what reaches a machine while its new connection is being
+made, and what its connection before had yet to send. So when a machine is
+heard on a new connection, each device sends it again what it sent it in the
+last three seconds, and a machine on a new connection of its own sends again
+what it sent in that time. That machine says it is here before anything else
+it has to send, so the others hear it and send theirs again before the gap
+they left ends a session. A frame that arrives twice is read once, so a
+session goes on across the change, a large request among it.
 
 A daemon its service stops or restarts, or that is stopped with Ctrl+C,
 closes its sessions over the relay first, saying it is quitting, so each

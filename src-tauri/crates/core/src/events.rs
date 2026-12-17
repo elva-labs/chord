@@ -7,6 +7,8 @@
 
 use std::sync::Arc;
 
+pub use chord_link::protocol::Output;
+
 /// Named events with a JSON payload, the shape the window listens to.
 pub trait Sink: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
@@ -27,17 +29,37 @@ impl Sink for Both {
     }
 }
 
-/// A pty's output as it arrives, raw: a read can land in the middle of a
-/// UTF-8 sequence and the terminal's decoder is the one that handles that.
-/// Returns false once nobody is listening any more, which ends the reader.
-pub type Output = Box<dyn FnMut(&[u8]) -> bool + Send>;
-
 /// Serializes and emits, dropping a payload that will not serialize: none
 /// of them can, and an event is not worth a panic.
 pub fn emit<T: serde::Serialize>(sink: &Arc<dyn Sink>, event: &str, payload: &T) {
     if let Ok(value) = serde_json::to_value(payload) {
         sink.emit(event, value);
     }
+}
+
+/// Whether `event` tells of its machine itself, as its settings, its look
+/// and its Chord account are: a window follows these from the machine it
+/// runs on only, and drops them when a machine it reaches says them.
+pub fn of_its_machine(event: &str) -> bool {
+    if [
+        crate::settings::SETTINGS_CHANGED,
+        crate::settings::SETTINGS_MISSING,
+        crate::styles::USER_STYLES_CHANGED,
+    ]
+    .contains(&event)
+    {
+        return true;
+    }
+    // A build with no account of its own (the musl daemon) has no
+    // account event to drop.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    if event == crate::account_here::ACCOUNT_CHANGED {
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -122,6 +144,21 @@ pub mod testing {
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].0, "session_ended");
             assert_eq!(events[0].1["id"], "p-1");
+        }
+    }
+
+    #[test]
+    fn a_machines_own_settings_look_and_account_stay_on_it() {
+        for event in [
+            "settings_changed",
+            "settings_missing",
+            "user_styles_changed",
+            "account_changed",
+        ] {
+            assert!(of_its_machine(event), "{event}");
+        }
+        for event in ["session_ended", "git_changed", "integrated_event"] {
+            assert!(!of_its_machine(event), "{event}");
         }
     }
 }

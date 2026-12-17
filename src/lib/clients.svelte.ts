@@ -17,7 +17,7 @@
 
 import { core, type About, type By, type ClientsNews, type RunningEntry } from "$lib/core";
 import { clients, heardSized, here, resetSizes } from "$lib/computers.svelte";
-import { handleOf, readAgain, reattach } from "$lib/integrated.svelte";
+import { followElsewhere, handleOf, reattach } from "$lib/integrated.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import { reopened, sessions, takeUpTerminal, takingUpPty } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
@@ -65,7 +65,7 @@ function adoptSession(
       return "adopted";
     }
     // Started again elsewhere: the row follows the new run, laid again.
-    void readAgain(holding.key, handle, null);
+    void followElsewhere(holding.key, handle);
     return "relinked";
   }
   const id = conversation ?? about.id ?? null;

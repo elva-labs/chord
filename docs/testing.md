@@ -5,7 +5,7 @@ Four tiers, cheapest first. `npm run verify` runs the first three.
 | Tier | Command | Covers |
 | --- | --- | --- |
 | Unit and component | `npm run test:unit` | The frontend's stores and components, in jsdom |
-| Rust | `npm run test:rust` | The core crate and the app: environment capture, PATH lookup, the agent seam, ptys, git against repositories built on the fly, the wire protocol, the daemon over stdio |
+| Rust | `npm run test:rust` | The core and link crates and the app: environment capture, PATH lookup, the agent seam, ptys, git against repositories built on the fly, the wire protocol, the daemon over stdio |
 | Browser | `npm run test:e2e` | The real frontend in a real browser against a fake core: layout, focus, theme, persistence, the dialogs |
 | Real app | `npm run test:driver` | The actual binary, driven over WebDriver, with fake harnesses on PATH |
 
@@ -362,6 +362,39 @@ harness ends PASS or FAIL with what it found.
 own build's server in the scratch project's `.agents` folder, as `chord-dev`,
 and leaves `~/.gemini` as it is. The trust the check gives each harness for
 the scratch folder stays in the harness's own configuration.
+
+## Pairing a phone with a running account service
+
+The tests of a phone's pairing run both sides against a fake of the account
+service. The `phone_pairing` example runs them against a real one, such as a
+development stage: it is the desktop and the phone in one program, pairs by
+the QR code's link and by the typed code, gets the phone's tokens with a wrong
+clock and a lost answer, and checks that a removed phone is refused. It runs
+on macOS and Linux.
+
+```
+cd src-tauri
+export CHORD_ACCOUNT_ISSUER=https://<the stage's domain>/
+cargo run -p chord-link --example phone_pairing -- sign-in <folder>
+cargo run -p chord-link --example phone_pairing -- run <folder>
+```
+
+`sign-in` is done once, and prints a link to sign in with GitHub in a
+browser. It keeps the account's keys and tokens in files in the folder, so the
+account is one made for testing and the folder is outside any repository.
+`run` needs nobody and cleans up after itself. An account takes ten pairings
+an hour and a run uses three. No part of the example runs against production.
+
+To pair a phone that runs on its own, such as an emulator, `offer` is the
+desktop alone. It takes the folder `sign-in` filled, shows the code to type
+and the link and QR code to scan, then the phone's name and the six digits,
+and adds the phone when `y` is typed. The phone has to be built for the same
+account service. It stays in the account afterwards, until it is removed from
+a desktop signed in to it, and each offer counts towards the ten.
+
+```
+cargo run -p chord-link --example phone_pairing -- offer <folder>
+```
 
 ## The placement probe
 

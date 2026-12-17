@@ -28,6 +28,8 @@
     thread: Thread | null;
     /** The folder paths in the thread are shown from. */
     root: string | null;
+    /** The session's machine is out of reach, so no run is live. */
+    stalled?: boolean;
     /** The session is on screen in the pane. */
     active: boolean;
     /** The view the bar stands in, which the keyboard goes back into. */
@@ -36,7 +38,7 @@
     open?: boolean;
   }
 
-  let { conversation, thread, root, active, host, open = $bindable(false) }: Props = $props();
+  let { conversation, thread, root, stalled = false, active, host, open = $bindable(false) }: Props = $props();
   const id = $props.id();
 
   /** A message's words as its bubble shows them. */
@@ -48,7 +50,7 @@
 
   const finder = new Finder(
     () => conversation,
-    () => ({ root, words }),
+    () => ({ root, stalled, words }),
   );
 
   let field = $state<HTMLInputElement | null>(null);

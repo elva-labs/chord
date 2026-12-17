@@ -291,8 +291,29 @@ pub struct Description {
     /// which the thread draws as a check. False where it says only that the
     /// goal is met, and for a harness that runs no goals of its own.
     pub goal_met_checked: bool,
+    /// How a session of it is held to reading only.
+    pub reads_only: ReadsOnlyHold,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
+}
+
+/// How a harness holds a session to reading only, which the window words the
+/// switch by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "by", rename_all = "camelCase")]
+pub enum ReadsOnlyHold {
+    /// Its tools that edit files are refused whatever the mode, and the
+    /// mode decides on a command.
+    Edits,
+    /// Its turns run in a read-only sandbox, and what it asks to do beyond
+    /// that comes to the user, where the mode asks at all.
+    Sandbox,
+    /// It is switched to a mode of its own that never edits the project,
+    /// and back to the one chosen once reading only ends.
+    Mode { mode: Cow<'static, str> },
+    /// Every edit it asks about is refused, so it holds only in a mode that
+    /// asks before each edit.
+    Asks,
 }
 
 /// What the window calls a harness's profiles and their files. Empty for a
@@ -634,6 +655,9 @@ pub struct ClaudeCodeStart {
     /// A terminal session's file naming the tool server, which it reads its
     /// server configuration from.
     pub server_file: Option<PathBuf>,
+    /// Whether Claude Code's own configuration for a terminal session's
+    /// folder already points at the workbench's tool server.
+    pub configured: bool,
 }
 
 /// What a start gives Codex alone.
@@ -666,6 +690,7 @@ static NO_CLAUDE_CODE_START: ClaudeCodeStart = ClaudeCodeStart {
     spending: Vec::new(),
     instructions_file: None,
     server_file: None,
+    configured: false,
 };
 
 static NO_CODEX_START: CodexStart = CodexStart {
@@ -748,8 +773,7 @@ pub struct TerminalCtx<'a> {
     /// The tool server named on the command line, as in [`LaunchCtx`].
     pub server: Option<&'a Path>,
     /// The tool server where the harness's own configuration for the
-    /// directory already points at it, asked for a session that follows a
-    /// workflow or a harness that names its server's variables.
+    /// directory already points at it. None where there is no home.
     pub configured: Option<&'a Path>,
     /// Writes a file of the session's own, with the extension and the text
     /// given, which goes when the session does, and answers with where it
@@ -804,6 +828,28 @@ pub const CLAUDE_SUBAGENT_TOOLS: &[&str] = &[
     "ListAgents",
     "RemoteTrigger",
 ];
+
+/// Claude Code's flag that lets each tool of [`crate::mcp::RUN_UNASKED`]
+/// run without asking, and the rules it is given, one for each tool by its
+/// full name, where the session's server of that name is the workbench's
+/// own (`attached`); none otherwise, since a server of the project's own
+/// may then go by the same name. No other tool of the server is named, so
+/// the rest ask as the session's mode and the user's rules say, and a rule
+/// of the user's that asks or denies still wins. Plan mode refuses the
+/// tools whatever the rules say. The list is ended by the flag that
+/// follows it, by `--` before the prompt, or by the end of the arguments.
+pub fn claude_unasked(attached: bool) -> Vec<String> {
+    if !attached {
+        return Vec::new();
+    }
+    std::iter::once("--allowedTools".to_string())
+        .chain(
+            crate::mcp::RUN_UNASKED
+                .iter()
+                .map(|tool| format!("mcp__{SERVER_NAME}__{tool}")),
+        )
+        .collect()
+}
 
 /// The settings that take Codex's own subagent tools away. The second
 /// takes spawn_agent, send_message, wait_agent, list_agents,
@@ -1026,14 +1072,6 @@ pub trait Harness: Send + Sync {
     /// default.
     fn watch_terminal(&self, _ctx: WatchCtx) -> Option<Watch> {
         None
-    }
-
-    /// Whether the agent passes its tool server only the variables the
-    /// server's entry names, so a session's server that its configuration
-    /// names is named again on the command line with the session's
-    /// variables.
-    fn names_server_vars(&self) -> bool {
-        false
     }
 }
 
@@ -1789,9 +1827,12 @@ impl Harness for ClaudeCode {
     fn launch(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
         let workflow = claude_workflow(ctx);
         let compaction = claude_compaction(ctx);
+        let own = ClaudeCodeStart::of(ctx.start);
+        let unasked = claude_unasked(own.server_file.is_some() || own.configured);
         let mut args = vec!["--session-id", session];
         args.extend(workflow.iter().map(String::as_str));
         args.extend(compaction.iter().map(String::as_str));
+        args.extend(unasked.iter().map(String::as_str));
         args.extend(claude_mode(ctx)?);
         self.command(ctx, &with_prompt(ctx, args))
     }
@@ -1799,9 +1840,12 @@ impl Harness for ClaudeCode {
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
         let workflow = claude_workflow(ctx);
         let compaction = claude_compaction(ctx);
+        let own = ClaudeCodeStart::of(ctx.start);
+        let unasked = claude_unasked(own.server_file.is_some() || own.configured);
         let mut args = vec!["--resume", session];
         args.extend(workflow.iter().map(String::as_str));
         args.extend(compaction.iter().map(String::as_str));
+        args.extend(unasked.iter().map(String::as_str));
         args.extend(claude_mode(ctx)?);
         self.command(ctx, &with_prompt(ctx, args))
     }
@@ -1825,17 +1869,19 @@ impl Harness for ClaudeCode {
             spending: claude_spending(ctx.vars, &settings, ctx.model, ctx.cache_ttl),
             instructions_file: None,
             server_file: None,
+            configured: false,
         }))
     }
 
     /// A workflow's instructions and the server named, each in a file of
-    /// the session's own, so no line of either is on the command line.
+    /// the session's own, so no line of either is on the command line, and
+    /// whether its own configuration already names the server.
     fn terminal_start(&self, start: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
-        let (Some(own), Some(text), Some(write)) = (
-            start.get_mut::<ClaudeCodeStart>(),
-            ctx.instructions,
-            ctx.write,
-        ) else {
+        let Some(own) = start.get_mut::<ClaudeCodeStart>() else {
+            return Ok(());
+        };
+        own.configured = ctx.configured.is_some();
+        let (Some(text), Some(write)) = (ctx.instructions, ctx.write) else {
             return Ok(());
         };
         own.instructions_file = Some(write("md", text)?);
@@ -2017,10 +2063,6 @@ impl Harness for Codex {
         Some(&crate::limits::CODEX_LIMITS)
     }
 
-    fn names_server_vars(&self) -> bool {
-        true
-    }
-
     /// The settings of the profile named, from the account's Codex home.
     fn start(&self, ctx: &StartCtx) -> Result<Start, String> {
         let profile = match ctx.profile.filter(|name| !name.is_empty()) {
@@ -2107,6 +2149,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
     goal_met_checked: false,
+    reads_only: ReadsOnlyHold::Edits,
     caps: Caps {
         resumable: true,
         acp: true,
@@ -2830,6 +2873,19 @@ mod tests {
             .collect()
     }
 
+    /// A Claude Code command line without the rules that let the server's
+    /// own tools run unasked, which it holds once, in one piece.
+    fn unasked_dropped(args: &[String]) -> Vec<String> {
+        let rules = claude_unasked(true);
+        let at = args
+            .windows(rules.len())
+            .position(|held| held == rules.as_slice())
+            .unwrap_or_else(|| panic!("no rules in {args:?}"));
+        let rest = [&args[..at], &args[at + rules.len()..]].concat();
+        assert!(!rest.iter().any(|arg| arg == "--allowedTools"), "{args:?}");
+        rest
+    }
+
     fn fake_claude(label: &str) -> Scratch {
         let dir = Scratch::new(label);
         let bin = dir.join("claude");
@@ -3390,10 +3446,13 @@ mod tests {
             .to_vec()
         };
         let launched = argv(ClaudeCode.launch(&ctx, "abc").unwrap());
-        assert_eq!(launched[1..], claude_after("--session-id"));
+        assert_eq!(
+            unasked_dropped(&launched)[1..],
+            claude_after("--session-id")
+        );
         assert!(launched.iter().all(|arg| !arg.contains(['\n', '"'])));
         assert_eq!(
-            argv(ClaudeCode.resume(&ctx, "abc").unwrap())[1..],
+            unasked_dropped(&argv(ClaudeCode.resume(&ctx, "abc").unwrap()))[1..],
             claude_after("--resume")
         );
         assert_eq!(
@@ -3820,6 +3879,114 @@ mod tests {
         }
     }
 
+    /// Claude Code is given an allow rule for each tool of
+    /// [`crate::mcp::RUN_UNASKED`] by its full name, and for no other tool of
+    /// the server, at every terminal start and resume in each mode it starts
+    /// in, and in none, where the server named `chord` is the workbench's:
+    /// named in the session's own file, or where Claude Code's configuration
+    /// for the folder points at it. Elsewhere the name may be a server of
+    /// the project's own, and it is given none. The list is ended before the
+    /// prompt, so the prompt is never read as a rule.
+    #[test]
+    fn claude_code_runs_only_the_listed_tools_of_the_workbench_without_asking() {
+        assert!(claude_unasked(false).is_empty());
+        let rules = claude_unasked(true);
+        assert_eq!(rules[0], "--allowedTools");
+        let named: Vec<&str> = rules[1..].iter().map(String::as_str).collect();
+        let expected: Vec<String> = crate::mcp::RUN_UNASKED
+            .iter()
+            .map(|tool| format!("mcp__chord__{tool}"))
+            .collect();
+        assert_eq!(named, expected);
+        for tool in crate::mcp::ASK_AS_POLICY_SAYS {
+            let full = format!("mcp__chord__{tool}");
+            assert!(!named.contains(&full.as_str()), "{tool}");
+        }
+        assert!(!named.contains(&"mcp__chord"));
+
+        let dir = fake_claude("adapter-claude-unasked");
+        let vars = vars_with_path(&dir);
+        let chosen = crate::integrated::AgentValues::new();
+        let daemon = Path::new("/home/ada/.chord/bin/chord-remote");
+        let started = |configured: Option<&Path>| {
+            let mut start = Start::new(ClaudeCodeStart::default());
+            ClaudeCode
+                .terminal_start(
+                    &mut start,
+                    TerminalCtx {
+                        instructions: None,
+                        server: None,
+                        configured,
+                        write: None,
+                        env: None,
+                        settings: &chosen,
+                    },
+                )
+                .unwrap();
+            start
+        };
+        let named_in_file = Start::new(ClaudeCodeStart {
+            server_file: Some(PathBuf::from("/home/ada/.chord/sessions/abc.json")),
+            ..Default::default()
+        });
+        let starts = [
+            (started(Some(daemon)), true),
+            (named_in_file, true),
+            (started(None), false),
+            (Start::default(), false),
+        ];
+        let modes: Vec<Option<&str>> = std::iter::once(None)
+            .chain(
+                CLAUDE_CODE_HARNESS
+                    .modes
+                    .iter()
+                    .filter(|mode| mode.startable)
+                    .map(|mode| Some(mode.id.as_ref())),
+            )
+            .collect();
+        assert!(modes.contains(&Some("default")) && modes.contains(&Some("plan")));
+        for (start, attached) in &starts {
+            for mode in &modes {
+                let ctx = LaunchCtx {
+                    project: Path::new("/tmp"),
+                    env: &vars,
+                    config_dir: None,
+                    session: Some("abc"),
+                    token: None,
+                    prompt: Some("Name this row"),
+                    model: None,
+                    mode: *mode,
+                    orchestrator: false,
+                    instructions: None,
+                    start_only: false,
+                    server: None,
+                    wakes: false,
+                    effort: None,
+                    start,
+                };
+                for surface in [
+                    ClaudeCode.launch(&ctx, "abc").unwrap(),
+                    ClaudeCode.resume(&ctx, "abc").unwrap(),
+                ] {
+                    let Surface::Pty(command) = surface;
+                    let argv: Vec<String> = command
+                        .get_argv()
+                        .iter()
+                        .map(|arg| arg.to_string_lossy().to_string())
+                        .collect();
+                    let rest = if *attached {
+                        unasked_dropped(&argv)
+                    } else {
+                        assert!(!argv.iter().any(|arg| arg == "--allowedTools"), "{argv:?}");
+                        argv
+                    };
+                    let end = &rest[rest.len() - 2..];
+                    assert_eq!(end, ["--", "Name this row"], "{mode:?} {attached}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn finds_the_binary_on_the_given_path() {
         let dir = fake_claude("adapter-detect");
@@ -4240,10 +4407,12 @@ mod tests {
             ..configured
         };
         let Surface::Pty(command) = ClaudeCode.launch(&claude, "abc").unwrap();
-        assert!(command
+        let argv: Vec<String> = command
             .get_argv()
             .iter()
-            .all(|arg| !arg.to_string_lossy().contains("mcp")));
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert!(argv.iter().all(|arg| !arg.contains("mcp")));
     }
 
     #[cfg(unix)]

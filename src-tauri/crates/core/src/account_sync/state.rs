@@ -35,7 +35,7 @@ use serde_json::{Map, Value};
 
 use super::body::Body;
 use super::clock::Clock;
-use super::kinds::{Kind, KINDS, SCHEMA};
+use super::kinds::{Kind, KINDS, PROJECT, SCHEMA};
 use crate::account_crypto::wire::is_valid_record_id;
 use crate::account_crypto::wire::Id;
 use crate::home;
@@ -291,6 +291,12 @@ pub struct State {
 pub struct KindsRead {
     pub kinds: Vec<String>,
     pub feed: u64,
+    /// Whether the `project` records read were taken under any id an
+    /// earlier account key drew. A build that takes them only under the id
+    /// its own key draws leaves this out when it moves the feed, and the
+    /// projects count as unread.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub any_project_id: bool,
 }
 
 fn no_delete_retry(retry: &(Option<u64>, u32)) -> bool {
@@ -386,17 +392,23 @@ impl State {
     /// read up to the position kept that this build knows as well, none
     /// when what was read up to it is not known.
     pub fn read_feed_to(&mut self, feed: u64) {
-        let kinds = match &self.kinds_read {
-            Some(read) if read.feed == self.feed => read
-                .kinds
-                .iter()
-                .filter(|kind| super::kinds::find(kind).is_some())
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
+        let (kinds, any_project_id) = match &self.kinds_read {
+            Some(read) if read.feed == self.feed => (
+                read.kinds
+                    .iter()
+                    .filter(|kind| super::kinds::find(kind).is_some())
+                    .cloned()
+                    .collect(),
+                read.any_project_id,
+            ),
+            _ => (Vec::new(), false),
         };
         self.feed = feed;
-        self.kinds_read = Some(KindsRead { kinds, feed });
+        self.kinds_read = Some(KindsRead {
+            kinds,
+            feed,
+            any_project_id,
+        });
     }
 
     /// Moves the feed position to `feed` once every kind this build knows
@@ -417,27 +429,32 @@ impl State {
     /// those already read up to it.
     pub fn read_kinds(&mut self, kinds: &[&'static Kind]) {
         let unread = self.kinds_unread();
-        let kinds = KINDS
+        let kinds: Vec<String> = KINDS
             .iter()
             .filter(|kind| !unread.contains(kind) || kinds.contains(kind))
             .map(|kind| kind.kind.to_string())
             .collect();
         self.kinds_read = Some(KindsRead {
+            any_project_id: kinds.iter().any(|kind| kind == PROJECT.kind),
             kinds,
             feed: self.feed,
         });
     }
 
     /// The kinds this build knows that the feed was not read for up to
-    /// the position kept: every kind when what was read is not known.
+    /// the position kept: every kind when what was read is not known, and
+    /// `project` when it was not read under every id.
     pub fn kinds_unread(&self) -> Vec<&'static Kind> {
-        let read: &[String] = match &self.kinds_read {
-            Some(read) if read.feed == self.feed => &read.kinds,
-            _ => &[],
+        let (read, any_project_id): (&[String], bool) = match &self.kinds_read {
+            Some(read) if read.feed == self.feed => (&read.kinds, read.any_project_id),
+            _ => (&[], false),
         };
         KINDS
             .iter()
-            .filter(|kind| !read.iter().any(|known| known == kind.kind))
+            .filter(|kind| {
+                !read.iter().any(|known| known == kind.kind)
+                    || (kind.kind == PROJECT.kind && !any_project_id)
+            })
             .collect()
     }
 

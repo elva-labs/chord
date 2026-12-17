@@ -163,6 +163,42 @@ test("a project that syncs lists other machines' sessions and shows one as a rea
   await expect(rows).toHaveCount(2);
 });
 
+test("a session on a machine named the same as this one reads as the other one in its header", async ({ page }) => {
+  await setup(page);
+  await setOverview(page, {
+    signedIn: true,
+    login: "maja-lind",
+    keys: "held",
+    sync: { state: "running" },
+    lastSynced: Date.now(),
+    machineName: "Mac mini",
+    projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
+    elsewhere: [running, idle],
+  });
+
+  const rows = page.getByTestId("elsewhere-row");
+  await expect(rows.first().getByTestId("elsewhere-row-machine")).toHaveText("the other Mac mini");
+  await rows.first().click();
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("the other Mac mini");
+});
+
+test("a fold closed by hand stays closed after a reload", async ({ page }) => {
+  await setup(page);
+  const fold = page.getByTestId("elsewhere-fold");
+  const rows = page.getByTestId("elsewhere-row");
+  await expect(rows).toHaveCount(2);
+  await fold.click();
+  await expect(rows).toHaveCount(0);
+
+  await setup(page);
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(rows).toHaveCount(0);
+
+  await fold.click();
+  await setup(page);
+  await expect(rows).toHaveCount(2);
+});
+
 test("going on from its notes starts a fresh session named as it was", async ({
   page,
 }) => {

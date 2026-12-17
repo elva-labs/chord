@@ -6,14 +6,17 @@
  *
  * The list is read when the window starts and again each time the app says
  * it changed. Nothing is listed while the relay is not on for the account.
+ * The account's phones run no sessions, so they are kept apart from the
+ * machines, for the name of one that is attached here.
  */
 
 import { core, type RelayMachine, type RelayStanding } from "$lib/core";
-import { PLATFORM_NAMES, seenWords } from "$lib/chordAccount.svelte";
+import { PLATFORM_NAMES, chordAccount, isPhone, seenWords } from "$lib/chordAccount.svelte";
 
 export const relay = $state({
   standing: { state: "starting" } as RelayStanding,
   machines: [] as RelayMachine[],
+  phones: [] as RelayMachine[],
   /** Each machine id's name, kept across the list emptying, so a project
       on a machine keeps its name while the relay is away. */
   names: {} as Record<string, string>,
@@ -47,8 +50,9 @@ export async function readRelay() {
   try {
     const read = await core().relayMachines();
     relay.standing = read.relay;
-    relay.machines = read.machines;
-    for (const machine of read.machines) {
+    relay.machines = read.machines.filter((machine) => !isPhone(machine.platform));
+    relay.phones = read.machines.filter((machine) => isPhone(machine.platform));
+    for (const machine of relay.machines) {
       if (machine.machine !== null && machine.name !== null) relay.names[machine.machine] = machine.name;
     }
   } catch {
@@ -66,9 +70,37 @@ export async function lookAgain() {
   }
 }
 
-/** The name of the machine with this id, as the device list has it. */
+/** The name of the machine with this id, as the device list has it and
+    as the window shows it: see `apart`. */
 export function relayName(machine: string): string | null {
-  return relay.names[machine] ?? null;
+  const name = relay.names[machine];
+  return name === undefined ? null : apart(name);
+}
+
+/** Whether another machine's name is the same as this machine's, so the
+    two cannot be told apart by name. */
+export function sameAsThis(name: string): boolean {
+  const here = chordAccount.overview.machineName.trim().toLowerCase();
+  return here !== "" && name.trim().toLowerCase() === here;
+}
+
+/** Another machine's name as the window shows it everywhere: one the same
+    as this machine's reads "the other <name>". */
+export function apart(name: string): string {
+  return sameAsThis(name) ? `the other ${name}` : name;
+}
+
+/** `apart`, for the start of a sentence. */
+export function apartAtStart(name: string): string {
+  const shown = apart(name);
+  return shown.charAt(0).toUpperCase() + shown.slice(1);
+}
+
+/** A machine as the window names it, for the start of a sentence: "the
+    other <name>" and "another machine" take a capital, and a name keeps
+    its own case. */
+export function atStart(words: string): string {
+  return /^(the other |another machine$)/.test(words) ? words.charAt(0).toUpperCase() + words.slice(1) : words;
 }
 
 /** The listed machine with this machine id, where the relay lists it. */
@@ -155,6 +187,7 @@ export function stateWords(machine: RelayMachine, now: number): string {
 export function resetRelay() {
   relay.standing = { state: "starting" };
   relay.machines = [];
+  relay.phones = [];
   relay.names = {};
   following = null;
   signedIn = null;

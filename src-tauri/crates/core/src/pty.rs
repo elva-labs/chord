@@ -22,7 +22,7 @@ use crate::events::{self, Output, Sink};
 /// in a handful of syscalls rather than hundreds.
 const READ_BUFFER: usize = 64 * 1024;
 
-pub const SESSION_ENDED: &str = "session_ended";
+pub use chord_link::protocol::SESSION_ENDED;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

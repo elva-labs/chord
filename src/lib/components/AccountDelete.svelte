@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import { chordAccount } from "$lib/chordAccount.svelte";
+  import { chordAccount, countMachines, isPhone } from "$lib/chordAccount.svelte";
   import {
     canCloseDelete,
     closeDelete,
@@ -61,6 +61,8 @@
       return "Every machine is signed out, and this one forgets the account key. Settings and sessions on them stay as they are.";
     if (machines.length === 1)
       return "This machine is signed out and forgets the account key. Its settings and sessions stay as they are.";
+    if (machines.some((one) => isPhone(one.platform)))
+      return `${countMachines(machines, " and ")} are signed out, and this machine forgets the account key. Settings and sessions on them stay as they are.`;
     return `All ${machines.length} machines are signed out, and this one forgets the account key. Settings and sessions on them stay as they are.`;
   }
 

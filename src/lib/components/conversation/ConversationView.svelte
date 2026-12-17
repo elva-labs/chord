@@ -417,7 +417,7 @@
 
   async function openAt(id: string | null) {
     const call = id === null ? null : conversation.call(id);
-    const where = id === null ? null : locate(conversation, id);
+    const where = id === null ? null : locate(conversation, id, offLine !== null);
     if (call === null || where === null || where.entry === null || thread === null) return;
     for (const fold of [...where.folds, foldKey("step", call)]) conversation.opened.add(fold);
     await tick();
@@ -702,7 +702,7 @@
       </div>
     </div>
   {:else}
-    <FindBar bind:open={finding} {conversation} {thread} root={folder} {active} host={view} />
+    <FindBar bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
     <Thread
       bind:this={thread}
       room={finding ? 28 : 0}

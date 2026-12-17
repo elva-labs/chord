@@ -106,6 +106,7 @@
   import { loadNotices } from "$lib/notice.svelte";
   import { loadZoom, zoomed } from "$lib/zoom.svelte";
   import { loadStartedFolds } from "$lib/startedFolds.svelte";
+  import { loadElsewhereFolds } from "$lib/elsewhereFolds.svelte";
   import { loadEarlier } from "$lib/earlier.svelte";
   import { handle as handleDrag } from "$lib/drops.svelte";
   import { stash } from "$lib/exits";
@@ -155,6 +156,7 @@
   import { attention, badge, followFocus, tabFocused, windowFocused } from "$lib/attention.svelte";
   import { askForSession, followLimits, lookAtWork } from "$lib/limitsPoll";
   import { followSessionsHere } from "$lib/elsewhere.svelte";
+  import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
   import { followContinuing } from "$lib/continuing.svelte";
   import { primeChime } from "$lib/chime";
   import { announce, clicked, seen } from "$lib/notify.svelte";
@@ -217,6 +219,10 @@
     togglePane,
     toggleTerminal,
   } from "$lib/layout.svelte";
+  import { hostThreads } from "$lib/threadHost";
+  import { deskThreads } from "$lib/deskThreads";
+
+  hostThreads(deskThreads);
 
   let viewport = $state(1200);
   let stack = $state(800);
@@ -228,6 +234,7 @@
   loadZoom();
   loadEditorSize();
   loadStartedFolds();
+  loadElsewhereFolds();
   loadEarlier();
 
   // What is on screen, on record for the agent's tools and for the core
@@ -452,7 +459,12 @@
     );
     offs.push(followFocus());
     offs.push(followLimits());
-    offs.push(followSessionsHere());
+    offs.push(followSessionsHere(heldRowOf));
+    // Another device that read a session here marks it read here too, and
+    // a session of another machine read here is marked read there.
+    const reads = followReadMarks();
+    offs.push(() => void reads.then((stop) => stop()));
+    offs.push(shareReadMarks());
     offs.push(followContinuing());
     offs.push(primeChime());
     onWaiting(announce);

@@ -16,13 +16,59 @@ of the agent's tools, where a connection to another machine stands).
 Tests install a fake behind that seam and drive the real frontend without
 Tauri, which is how the browser tier works.
 
-The Rust side is two crates. The **core** has no window attached: ptys, git,
+The seam's shapes are kept apart from its calls, so the parts of the
+frontend another device of the account can reuse import only the shapes and
+the calls that device answers: the drawing of a conversation, a permission
+or a question waiting on the user, and the painting of the theme. The window
+gives them what they need from it beyond that: its sessions' names and the
+way to each, what it kept of the messages sent from it, and where an answer
+goes.
+
+The Rust side is three crates. The **core** has no window attached: ptys, git,
 the watcher, file reads and writes, the transcript indexes, the hooks, the
 session log and the plugin processes, with an event sink and a per-pty output
 that whoever holds the core provides. The **app** is the window: thin Tauri
 commands over one core object, the native menu, the window chrome, and the
 routing that sends a command to the core here or to the same core on another
 machine.
+
+The **link** is what any device of the user's Chord account needs to be one,
+and nothing of the desktop: the account's cryptography, its keys held in the
+platform's keychain, signing in, the account's devices and the keys they
+are added and replaced with, the relay's frames and its connection to the
+broker, the messages of the protocol a window speaks to a core over it, and
+the relay's client, which finds the account's machines and opens sessions
+to them. The connection that speaks the protocol over such a session is the
+link's too: it matches answers to requests, and opened again after a drop it
+goes on from the last event and the last byte of each terminal it had. The
+core adds running a child process as the stream of one. The client takes the
+device's hosting as something plugged into it: the desktop plugs in its own,
+which lets the account's other machines open it over the same connection, and
+a phone plugs in one that never hosts. Whatever is plugged in, the client
+answers another device's check of which record versions it has read, from what
+the device follows. It also opens the records the account syncs and reads
+their bodies, while what most kinds of record hold and keeping a machine's
+records in sync stay in the core. For a phone, which writes no records, the
+link has a reader of the account's projects, sessions, look and themes. It
+asks the account for what changed, keeps the records on the phone sealed as
+they came, and opens them in memory only. Which project a record is of, and
+the id a record must be under, are checked by the same code on a phone and in
+the core, so both read the same projects and sessions. A phone can also change
+its own name, and it takes up a new account key from the account as a computer
+does. One that was removed, or left out of a new key, deletes its keys and the
+records with them. The core builds on the link and gives it to
+the rest of the code under the same names, so the core's hosting, sync and
+terminals use it as they would their own. A phone signs in by proving its
+device key, since it holds no refresh token: it asks the account for a ticket
+it signs with both halves of that key and trades the ticket for an access
+token, one renewal at a time however many callers ask. A phone app builds on
+the link alone. It has no git, ptys, file watching or databases, on any
+platform, which CI checks along with builds for Android and iOS. The account's
+files, its lock and the log of token refreshes, go in a folder its caller
+names: the app's folder in the user's home on the desktop, the app's own data
+folder on a phone. Nothing in it initialises the platform when it loads; on
+Android the app gives the keychain and the trust store its context before the
+first call.
 
 The git the core runs, for projects and for plugins, always works on the
 repository in the folder it is run in. It clears the variables that name a

@@ -42,9 +42,9 @@ their own kind of machine, which the hooks and the agents' tools run. The
 daemons for other machines are attached beside the bundles.
 
 1. Set the version in `package.json`, `tauri.conf.json` and the Cargo
-   manifests of the app and the core, let the lock files follow, add the
-   release's row to the core's table of releases and the protocol each
-   speaks, and commit. The core's tests fail until the row is there.
+   manifests of the app, the core and the link, let the lock files follow,
+   add the release's row to the core's table of releases and the protocol
+   each speaks, and commit. The core's tests fail until the row is there.
 2. Tag it: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The release workflow builds the daemons, then the bundles on all four
    targets, and opens a draft release for the tag with everything attached.
@@ -249,9 +249,9 @@ missing, as workflow artifacts, for trying the workflow out.
 ## The casks and formulas under the app's earlier name
 
 The app was called Agent Workbench, and its casks were `agent-workbench`
-and `agent-workbench@beta`. Chord keeps the bundle identifier, so either of
-those installs the same app under its old name, sharing Chord's settings
-and stored state. Each Chord cask names the other Chord cask as a conflict,
+and `agent-workbench@beta`. Either of those installs an app that keeps its
+settings and sessions in the same folder as Chord, so the two are never
+installed together. Each Chord cask names the other Chord cask as a conflict,
 and the old cask that the tap does not rename to it: `chord@beta` names
 `chord` and `agent-workbench`, and `chord` names `chord@beta` and
 `agent-workbench@beta`. Neither names the old cask renamed to it, since
@@ -322,8 +322,8 @@ release notes of the first Chord release say:
 - On macOS the app's tile in the Dock points at the app it was pinned
   from, so after the move it is pinned again. A Mac that has the app from
   a disk image keeps the copy under the earlier name beside the new one;
-  quit it and delete it before opening Chord, since the two are the same
-  app to macOS and the first one open is the one both open into.
+  quit it and delete it before opening Chord, which does not open while
+  that one is.
 - On Windows the setup installer runs the old install's uninstaller, which
   takes its shortcuts away and unpins them from the taskbar and Start, so
   Chord's shortcut is pinned again.
@@ -333,6 +333,33 @@ release notes of the first Chord release say:
   installing it takes the old package out. The desktop entry takes the
   new name too, and GNOME's and KDE's favourites name the entry, so a
   favourite of the app is added again.
+
+## The bundle identifier
+
+The identifier is `com.elvalabs.chord`, the one the phone apps use. Up to
+1.0.0-beta.26 it was `com.elva-labs.agent-workbench`. What an update across
+that change brings over, and what macOS asks again, is in
+[settings](reference/settings.md#an-install-from-before-the-identifier-comelvalabschord).
+The packaging keeps an update from going in beside the earlier app:
+
+- On Windows the setup installer finds an install by the product's name and
+  the publisher's, and Tauri takes a publisher that is not set from the
+  identifier. The publisher is therefore set, to `elva-labs`, and the MSI's
+  upgrade code is too. Neither may change: an update would then miss the
+  folder the user chose, or install a second copy. The setup installer also
+  gives the shortcuts it finds the new identifier, since Windows shows an
+  app's notifications only where its Start menu shortcut carries it.
+- On Linux the package's name has nothing of the identifier. The polkit
+  actions are `com.elvalabs.chord.show-account-key` and
+  `com.elvalabs.chord.add-phone`, in a file of the identifier's name, and
+  the package manager removes the earlier file as it upgrades the package. A
+  polkit rule an administrator wrote for an earlier action has to name the
+  new one.
+- On macOS the casks' `zap` deletes what both identifiers kept.
+
+The names of the keychain items and of the background service that
+`chord-remote` installs are not made from the identifier, and stay as they
+are so that what is kept under them is found.
 
 ## The repository's earlier address
 

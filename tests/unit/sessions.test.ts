@@ -17,12 +17,12 @@ import { register, resetScreens } from "$lib/screens";
 import { bodyFor } from "$lib/notify.svelte";
 import { going, lineageOf, resetGoingOn } from "$lib/goingOn.svelte";
 import { keepRun, ranOn } from "$lib/sessionModels";
+import { ago } from "$lib/thread";
 import { earlier, inEarlier, moveToEarlier, resetEarlier } from "$lib/earlier.svelte";
 import {
   activeSession,
   adoptPastSessions,
   aged,
-  ago,
   historyFor,
   reopened,
   setPastSessions,

@@ -27,17 +27,26 @@
 //! A named thing's record id is drawn from its kind and its name, keyed
 //! with the account's epoch 1 key, which every machine of the account
 //! holds for as long as the account has keys: 16 bytes of HKDF-SHA256,
-//! in hex. A machine that does not hold epoch 1 draws no ids. So a name has the same record on every machine, two machines
-//! that create the same name write the one record and merge by field, and
-//! the server, which sees ids, cannot tell names apart from them. A rename
-//! is the old name's record deleted and the new name's created. Names are
-//! taken as the settings compare them: an agent's title, a team's name and
-//! a workflow's name without ASCII case or the space around them, a
-//! theme's name as it is.
+//! in hex. A machine that does not hold epoch 1 draws no ids. So a name has
+//! the same record on every machine, two machines that create the same name
+//! write the one record and merge by field, and the server, which sees ids,
+//! cannot tell names apart from them. A rename is the old name's record
+//! deleted and the new name's created. Names are taken as the settings
+//! compare them: an agent's title, a team's name and a workflow's name
+//! without ASCII case or the space around them, a theme's name as it is.
+//!
+//! The ids of `session`, `note` and `work` records are drawn the same way,
+//! from the session's token and the checkout. A `project` record's id is
+//! drawn from its identity with the account key, which a new account key
+//! replaces, and stays the record's id from then on. Once the account has
+//! had a new key, an id no longer tells which identity it was drawn from,
+//! so a `project` record is known by the identity in its sealed body; see
+//! [`projects`](super::projects).
 
 use std::collections::BTreeMap;
 
-use hkdf::Hkdf;
+use chord_link::account_sync::ids;
+pub use chord_link::account_sync::ids::is_project_id;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -46,15 +55,11 @@ use super::kinds::{Kind, Shape, MAIN};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::wire::Id;
-use crate::account_crypto::ProjectIdKey;
 use crate::project::ProjectIdentity;
 use crate::settings::{self, Settings};
 
 /// A record's fields as this machine holds them.
 pub type Fields = Map<String, Value>;
-
-/// What a record id is drawn with.
-const ID_INFO: &[u8] = b"chord record id v1";
 
 /// The name the one style sheet goes by.
 pub const STYLE_NAME: &str = "user";
@@ -111,7 +116,8 @@ pub struct Here {
 /// A synced project record, read from its mirror.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRecord {
-    /// The record id, a keyed hash of `identity`.
+    /// The record id, a keyed hash of `identity` under the account key the
+    /// record was made with.
     pub id: String,
     /// The structured normalised remote and optional subfolder path.
     pub identity: ProjectIdentity,
@@ -125,22 +131,14 @@ pub struct ProjectRecord {
     pub never: Vec<String>,
 }
 
-/// Draws named records' ids.
-pub struct Ids {
-    key: [u8; 32],
-    project: Option<ProjectIdKey>,
-}
+/// Draws records' ids, as [`ids::Ids`] does for every device.
+pub struct Ids(ids::Ids);
 
 impl Ids {
     /// None when `keys` do not hold epoch 1, which every settings-named id is
     /// drawn from.
     pub fn new(keys: &EpochKeys, account: &Id) -> Option<Self> {
-        let first = keys.iter().find(|key| key.epoch() == 1)?;
-        let mut key = [0u8; 32];
-        Hkdf::<Sha256>::new(Some(account.as_bytes()), first.as_bytes())
-            .expand(ID_INFO, &mut key)
-            .expect("32 bytes is a valid HKDF-SHA256 length");
-        Some(Ids { key, project: None })
+        ids::Ids::new(keys, account).map(Ids)
     }
 
     /// Named ids together with the project id key derived from `account_key`.
@@ -149,42 +147,18 @@ impl Ids {
         account_key: &AccountKey,
         account: &Id,
     ) -> Option<Self> {
-        let mut ids = Self::new(keys, account)?;
-        ids.project = Some(account_key.project_id_key(account));
-        Some(ids)
+        ids::Ids::with_account_key(keys, account_key, account).map(Ids)
     }
 
-    /// The `project` record id for a structured project identity, derived from
-    /// the account key over a length-delimited encoding of its parts.
+    /// The id a new `project` record for `identity` is made under.
     pub fn project_id(&self, identity: &ProjectIdentity) -> String {
-        self.project
-            .as_ref()
-            .expect("project ids require the account key")
-            .id(identity)
+        self.0.project_id(identity)
     }
 
     /// The record id of the thing of `kind` called `name`.
     pub fn id(&self, kind: &Kind, name: &str) -> String {
         debug_assert!(kind.shape != Shape::Project);
-        let name = same_name(kind, name);
-        let mut info = Vec::with_capacity(ID_INFO.len() + kind.kind.len() + name.len() + 8);
-        info.extend_from_slice(ID_INFO);
-        for part in [kind.kind.as_bytes(), name.as_bytes()] {
-            info.extend_from_slice(&(part.len() as u32).to_be_bytes());
-            info.extend_from_slice(part);
-        }
-        let mut out = [0u8; 16];
-        Hkdf::<Sha256>::from_prk(&self.key)
-            .expect("32 bytes is a valid HKDF-SHA256 key")
-            .expand(&info, &mut out)
-            .expect("16 bytes is a valid HKDF-SHA256 length");
-        out.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-}
-
-impl Drop for Ids {
-    fn drop(&mut self) {
-        self.key = [0u8; 32];
+        self.0.id(kind.kind, &same_name(kind, name))
     }
 }
 
@@ -355,16 +329,21 @@ pub fn harness_held_back(here: &Here, ids: &Ids, id: &str) -> bool {
         .is_some_and(|(name, file)| file.text.is_none() || built_in(here, name))
 }
 
-/// Whether a `project` record body carries a valid structured identity whose
-/// keyed hash matches `id`.
-pub fn valid_project_body(id: &str, body: &Body, ids: &Ids) -> bool {
-    let Some(entry) = body.fields.get("identity") else {
-        return false;
-    };
-    let Some(identity) = ProjectIdentity::from_value(&entry.value) else {
-        return false;
-    };
-    ids.project_id(&identity) == id
+/// The valid structured identity a `project` record body carries.
+pub fn identity_in(body: &Body) -> Option<ProjectIdentity> {
+    ProjectIdentity::from_value(&body.fields.get("identity")?.value)
+}
+
+/// Whether `id` can be the id of a `project` record of `identity`; see
+/// [`ids::Ids::draws`].
+pub fn draws(id: &str, identity: &ProjectIdentity, ids: &Ids) -> bool {
+    ids.0.draws(id, identity)
+}
+
+/// The identity of the `project` record `id` with `body`, when it carries a
+/// valid one that [`draws`] its id.
+pub fn project_identity(id: &str, body: &Body, ids: &Ids) -> Option<ProjectIdentity> {
+    identity_in(body).filter(|identity| draws(id, identity, ids))
 }
 
 /// The fields of a `session` record, as the sessions design names them.
@@ -386,6 +365,7 @@ pub const SESSION_FIELDS: &[&str] = &[
     "stream",
     "moved",
     "asks",
+    "starter",
 ];
 
 /// The fields of a `note` record.
@@ -409,17 +389,12 @@ pub const WORK_FIELDS: &[&str] = &[
     "kept",
 ];
 
-/// Whether a project record id is well formed: 32 lowercase hex digits.
-pub fn is_project_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Whether a record of a kind kept in the mirror alone reads as one: a
-/// `project` record's identity draws its id, and a `session`, `note` or
+/// `project` record's identity [`draws`] its id, and a `session`, `note` or
 /// `work` record names a project by a well formed id.
 pub fn valid_mirrored_body(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> bool {
     match kind.shape {
-        Shape::Project => valid_project_body(id, body, ids),
+        Shape::Project => project_identity(id, body, ids).is_some(),
         Shape::Session | Shape::Note | Shape::Work => body
             .fields
             .get("project")

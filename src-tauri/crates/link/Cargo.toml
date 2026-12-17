@@ -1,0 +1,99 @@
+[package]
+name = "chord-link"
+version = "1.0.0-beta.27"
+license = "MIT"
+description = "Chord link: the account, its keys and devices, and the relay between its machines, with nothing of the desktop"
+edition = "2021"
+
+[lib]
+name = "chord_link"
+
+# The test fakes of the account's API and the relay's broker, and scratch
+# folders, for the tests of this crate and of the crates built on it.
+[features]
+test-support = ["dep:bytes", "dep:tungstenite", "dep:uuid"]
+
+# Nothing here may need the desktop: no git, ptys, file watching or SQLite.
+# The CI job that builds this crate for Android and iOS holds it to that.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.23"
+url = "2.5.8"
+# The account's cryptography, in the crates the account design names.
+chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.4.0" }
+hkdf = "0.13.0"
+hmac = "0.13.0"
+sha2 = "0.11.3"
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
+curve25519-dalek = "5.1.0"
+hpke = { version = "=0.15.2", default-features = false, features = ["x25519", "mlkem", "chacha", "hkdfsha2", "alloc"] }
+x-wing = { version = "=0.1.1", features = ["zeroize"] }
+# Not used directly: pinned here so that the ML-KEM-768 inside X-Wing is the
+# version the account design names.
+ml-kem = "=0.3.4"
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+spake2 = { version = "=0.4.0", default-features = false }
+# The random number traits spake2 0.4 takes, which predate rand_core 0.10.
+rand_core_06 = { package = "rand_core", version = "0.6.4" }
+zstd = { version = "0.14.5", default-features = false }
+getrandom = { version = "0.4.3", features = ["sys_rng"] }
+rand_core = "0.10.1"
+zeroize = { version = "1.9.2", features = ["derive"] }
+subtle = "2.6.1"
+# The MQTT broker the relay's connection is tested against: MQTT's packets
+# from the client crate's own codec, over TCP and over WebSockets.
+bytes = { version = "1.12.2", optional = true }
+# The names of scratch folders.
+uuid = { version = "1", features = ["v4"], optional = true }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The client that signs in to the account and the relay's connection, on the
+# desktop, in the daemon against musl as well, and on a phone.
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
+# The account issuer's client: blocking HTTPS over rustls with ring, checked
+# against the operating system's trust store and with no bundled roots.
+# `_ring` is the half of ureq's `rustls` feature that picks ring without
+# `webpki-roots`. On Android the platform verifier needs the app to have
+# initialised it before the first connection.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
+# The relay's MQTT 5 client, on rustls with ring and no OpenSSL, over TLS
+# with ALPN or over WebSockets; its TLS is this crate's own configuration,
+# checked against the operating system's trust store.
+rumqttc = { package = "rumqttc-v5-next", version = "0.34.0", default-features = false, features = ["use-rustls-ring", "websocket"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+# The operating system's keychain, which holds the account's keys in the app
+# and, where it can be used, in a signed-in daemon.
+keyring-core = "1.1.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+security-framework = "3.7.0"
+
+# The data protection keychain, the only one iOS has.
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["protected"] }
+security-framework = "3.7.0"
+
+# The Keystore and the app's shared preferences, which the app gives the
+# store its context for before the first call.
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "2.0.0"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = "5.2.0"
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+
+[dev-dependencies]
+chord-link = { path = ".", features = ["test-support"] }
+hex = "0.4.3"
+# Draws the QR code the pairing example prints.
+qrcode = { version = "0.15.0", default-features = false }

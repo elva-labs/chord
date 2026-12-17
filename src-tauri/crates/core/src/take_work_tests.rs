@@ -388,6 +388,164 @@ fn refuses_work_of_another_repository() {
     assert!(gone(&packed));
 }
 
+/// The ssh configuration of the session's machine in the tests below: the
+/// alias `github.com-work` leads to GitHub and `gitlab-work` to GitLab.
+fn their_ssh(asked: &ssh_alias::Lookup) -> Option<ssh_alias::Endpoint> {
+    let hostname = match asked.host {
+        "github.com-work" => "github.com",
+        "gitlab-work" => "gitlab.com",
+        _ => return None,
+    };
+    Some(ssh_alias::Endpoint {
+        hostname: hostname.into(),
+        port: 22,
+        user: "someone".into(),
+    })
+}
+
+/// A starter's machine whose ssh configuration holds no alias.
+fn no_ssh(_: &ssh_alias::Lookup) -> Option<ssh_alias::Endpoint> {
+    None
+}
+
+#[test]
+fn takes_work_whose_remote_names_an_ssh_host_alias() {
+    let two = two("alias");
+    git(
+        &two.there,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com-work:example/demo.git",
+        ],
+    );
+    let packed = pack_resolving(&two.there, &their_ssh).unwrap();
+    assert_eq!(packed.remote.as_deref(), Some("github.com/example/demo"));
+    let taken = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), &no_ssh).unwrap();
+    assert_eq!(taken.branch, "fix-it-taken");
+}
+
+#[test]
+fn refuses_work_whose_ssh_host_alias_leads_to_another_repository() {
+    let two = two("alias-other");
+    git(
+        &two.there,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@gitlab-work:example/demo.git",
+        ],
+    );
+    let packed = pack_resolving(&two.there, &their_ssh).unwrap();
+    assert_eq!(packed.remote.as_deref(), Some("gitlab.com/example/demo"));
+    let error = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), &no_ssh).unwrap_err();
+    assert!(error.contains("another repository"), "{error}");
+}
+
+/// Both checkouts name the remote through the same alias: the same machine,
+/// or two whose configurations agree. They match whether or not ssh can
+/// resolve the alias.
+#[test]
+fn takes_work_when_both_remotes_name_the_same_alias() {
+    for (name, resolve) in [
+        ("alias-both", &their_ssh as &Resolve),
+        ("alias-unresolved", &no_ssh as &Resolve),
+    ] {
+        let two = two(name);
+        for dir in [&two.there, &two.here] {
+            git(
+                dir,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "git@github.com-work:example/demo.git",
+                ],
+            );
+        }
+        let packed = pack_resolving(&two.there, resolve).unwrap();
+        let taken = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), resolve);
+        assert_eq!(taken.unwrap().branch, "fix-it-taken", "{name}");
+    }
+}
+
+/// The starter's clone names its remote through an alias and the session's
+/// does not.
+#[test]
+fn takes_work_into_a_project_whose_remote_names_an_alias() {
+    let two = two("alias-here");
+    git(
+        &two.here,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com-work:example/demo.git",
+        ],
+    );
+    let packed = pack_resolving(&two.there, &no_ssh).unwrap();
+    let taken = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), &their_ssh);
+    assert_eq!(taken.unwrap().branch, "fix-it-taken");
+}
+
+/// Two clones naming the same alias, packed where ssh resolves it and taken
+/// where it cannot.
+#[test]
+fn takes_work_naming_the_same_alias_where_only_the_session_resolves_it() {
+    let two = two("alias-there-only");
+    for dir in [&two.there, &two.here] {
+        git(
+            dir,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "git@github.com-work:example/demo.git",
+            ],
+        );
+    }
+    let packed = pack_resolving(&two.there, &their_ssh).unwrap();
+    assert_eq!(packed.remote.as_deref(), Some("github.com/example/demo"));
+    assert_eq!(
+        packed.remote_as_written.as_deref(),
+        Some("git@github.com-work/~/example/demo.git")
+    );
+    let taken = take_resolving(&two.here, &asked(packed, Uncommitted::Leave), &no_ssh);
+    assert_eq!(taken.unwrap().branch, "fix-it-taken");
+}
+
+/// One alias name that leads to GitHub on the session's machine and to
+/// GitLab on the starter's.
+#[test]
+fn refuses_the_same_alias_leading_to_different_repositories() {
+    let two = two("alias-differs");
+    for dir in [&two.there, &two.here] {
+        git(
+            dir,
+            &["remote", "set-url", "origin", "git@work:example/demo.git"],
+        );
+    }
+    let to = |hostname: &'static str| {
+        move |_: &ssh_alias::Lookup| {
+            Some(ssh_alias::Endpoint {
+                hostname: hostname.into(),
+                port: 22,
+                user: "git".into(),
+            })
+        }
+    };
+    let packed = pack_resolving(&two.there, &to("github.com")).unwrap();
+    let error = take_resolving(
+        &two.here,
+        &asked(packed, Uncommitted::Leave),
+        &to("gitlab.com"),
+    )
+    .unwrap_err();
+    assert!(error.contains("another repository"), "{error}");
+}
+
 #[test]
 fn refuses_a_project_with_no_remote_to_tell_it_by() {
     let two = two("no-remote");
@@ -488,4 +646,238 @@ fn refuses_a_folder_for_packs_others_can_reach() {
     let link = root.join("link");
     std::os::unix::fs::symlink(&open, &link).unwrap();
     assert!(private_folder(&link).unwrap_err().contains("not a folder"));
+}
+
+#[test]
+fn a_part_of_a_pack_is_answered_in_one_frame_of_the_relay() {
+    use crate::relay::records::{Outgoing, Packer};
+    let part = base64::engine::general_purpose::STANDARD.encode(vec![0xa5; PART_BYTES]);
+    let answer = serde_json::json!({ "id": u64::MAX, "result": part }).to_string();
+    let mut packer = Packer::default();
+    packer.push(&Outgoing::Message(answer).encode());
+    assert_eq!(packer.take_all().len(), 1);
+}
+
+/// Which reads fail, by the method, where it reads from and the call's
+/// number, and with what error.
+type Fails = Box<dyn Fn(&str, u64, usize) -> Option<String>>;
+
+/// A machine holding `pack`, answering reads as a Chord with parts does,
+/// or without them, and failing the reads `fails` says to.
+struct Holder {
+    pack: Vec<u8>,
+    parts: bool,
+    calls: std::cell::RefCell<Vec<(String, u64)>>,
+    fails: Fails,
+    /// What a read answers in place of the piece, by where it reads from.
+    answers: Box<dyn Fn(u64) -> Option<serde_json::Value>>,
+    /// How many times the carry waited for the connection to be back.
+    waits: std::cell::Cell<usize>,
+}
+
+impl Holder {
+    fn new(bytes: usize, parts: bool) -> Self {
+        Holder {
+            pack: (0..bytes).map(|at| (at % 251) as u8).collect(),
+            parts,
+            calls: Default::default(),
+            fails: Box::new(|_, _, _| None),
+            answers: Box::new(|_| None),
+            waits: Default::default(),
+        }
+    }
+
+    fn read(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        let from = params["from"].as_u64().unwrap();
+        let mut calls = self.calls.borrow_mut();
+        calls.push((method.to_string(), from));
+        if let Some(error) = (self.fails)(method, from, calls.len()) {
+            return Err(error);
+        }
+        if let Some(answer) = (self.answers)(from) {
+            return Ok(answer);
+        }
+        let most = match method {
+            "work_pack_part" if self.parts => PART_BYTES,
+            "work_pack_read" => PIECE_BYTES,
+            other => return Err(format!("{}: {other}", crate::protocol::NO_SUCH_METHOD)),
+        };
+        let from = (from as usize).min(self.pack.len());
+        let to = (from + most).min(self.pack.len());
+        Ok(serde_json::json!(
+            base64::engine::general_purpose::STANDARD.encode(&self.pack[from..to])
+        ))
+    }
+
+    /// Carries the pack, with `broke_off` telling a broken connection, and
+    /// the connection back each time it is waited for.
+    fn carry(&self, broke_off: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, String> {
+        self.carry_of(self.pack.len() as u64, broke_off)
+    }
+
+    /// [`Holder::carry`] of a pack said to be `bytes` long.
+    fn carry_of(&self, bytes: u64, broke_off: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, String> {
+        let mut carried = Vec::new();
+        carry(
+            "pack",
+            bytes,
+            &|method, params| self.read(method, params),
+            broke_off,
+            &|| {
+                self.waits.set(self.waits.get() + 1);
+                true
+            },
+            &mut |piece| {
+                carried.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(piece)
+                        .unwrap(),
+                );
+                Ok(())
+            },
+        )?;
+        Ok(carried)
+    }
+
+    fn methods(&self) -> Vec<String> {
+        let mut methods: Vec<String> = self.calls.borrow().iter().map(|(m, _)| m.clone()).collect();
+        methods.dedup();
+        methods
+    }
+}
+
+const BROKE_OFF: &str = "the connection closed: the session through the relay broke off";
+
+#[test]
+fn carrying_reads_a_pack_part_by_part() {
+    let holder = Holder::new(3 * PART_BYTES + 10, true);
+    assert_eq!(holder.carry(&|_| false).unwrap(), holder.pack);
+    assert_eq!(holder.methods(), ["work_pack_part"]);
+    assert_eq!(
+        holder.calls.borrow().len(),
+        5,
+        "four parts and the empty end"
+    );
+}
+
+#[test]
+fn carrying_reads_a_part_again_once_the_connection_is_back() {
+    let mut holder = Holder::new(3 * PART_BYTES, true);
+    holder.fails = Box::new(|_, from, call| {
+        (from == PART_BYTES as u64 && call <= 3).then(|| BROKE_OFF.to_string())
+    });
+    assert_eq!(
+        holder.carry(&|error| error == BROKE_OFF).unwrap(),
+        holder.pack
+    );
+}
+
+#[test]
+fn carrying_gives_up_when_a_part_keeps_breaking_off() {
+    let mut holder = Holder::new(3 * PART_BYTES, true);
+    holder.fails = Box::new(|_, from, _| (from > 0).then(|| BROKE_OFF.to_string()));
+    assert_eq!(holder.carry(&|_| true).unwrap_err(), BROKE_OFF);
+    assert_eq!(holder.calls.borrow().len(), 2 + CARRY_TRIES as usize);
+}
+
+#[test]
+fn carrying_does_not_read_again_what_the_machine_refused() {
+    let mut holder = Holder::new(PART_BYTES, true);
+    holder.fails = Box::new(|_, _, _| Some("That pack of work is gone".into()));
+    assert_eq!(
+        holder.carry(&|_| false).unwrap_err(),
+        "That pack of work is gone"
+    );
+    assert_eq!(holder.calls.borrow().len(), 1);
+}
+
+#[test]
+fn carrying_from_a_chord_without_parts_reads_it_in_pieces() {
+    let holder = Holder::new(PIECE_BYTES + 10, false);
+    assert_eq!(holder.carry(&|_| false).unwrap(), holder.pack);
+    assert_eq!(holder.methods(), ["work_pack_part", "work_pack_read"]);
+}
+
+#[test]
+fn carrying_a_large_pack_from_a_chord_without_parts_says_to_update_it_when_it_breaks_off() {
+    let mut holder = Holder::new(312 * 1024, false);
+    holder.fails =
+        Box::new(|method, _, _| (method == "work_pack_read").then(|| BROKE_OFF.to_string()));
+    let error = holder.carry(&|_| true).unwrap_err();
+    assert!(
+        error.contains("too old to hand over work of 312 KB; update it there"),
+        "{error}"
+    );
+    assert!(error.contains(BROKE_OFF), "{error}");
+    assert_eq!(holder.calls.borrow().len(), 2, "a piece is not read again");
+    assert_eq!(holder.waits.get(), 0, "nor waited for");
+}
+
+#[test]
+fn carrying_gives_up_when_the_connection_is_not_back() {
+    let mut holder = Holder::new(3 * PART_BYTES, true);
+    holder.fails = Box::new(|_, from, _| (from > 0).then(|| BROKE_OFF.to_string()));
+    let error = carry(
+        "pack",
+        holder.pack.len() as u64,
+        &|method, params| holder.read(method, params),
+        &|_| true,
+        &|| false,
+        &mut |_| Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(error, BROKE_OFF);
+    assert_eq!(holder.calls.borrow().len(), 2, "not read again");
+}
+
+#[test]
+fn carrying_says_so_when_the_work_comes_across_short() {
+    let holder = Holder::new(2 * PART_BYTES, true);
+    let error = holder
+        .carry_of(2 * PART_BYTES as u64 + 1, &|_| false)
+        .unwrap_err();
+    assert!(error.contains("came across short"), "{error}");
+}
+
+#[test]
+fn carrying_says_so_when_the_work_comes_across_long() {
+    let holder = Holder::new(2 * PART_BYTES, true);
+    let error = holder
+        .carry_of(PART_BYTES as u64 + 1, &|_| false)
+        .unwrap_err();
+    assert!(error.contains("came across long"), "{error}");
+}
+
+#[test]
+fn carrying_says_so_when_a_part_is_longer_than_asked() {
+    let mut holder = Holder::new(4 * PART_BYTES, true);
+    holder.answers = Box::new(|from| {
+        (from == 0).then(|| {
+            serde_json::json!(
+                base64::engine::general_purpose::STANDARD.encode(vec![1u8; PART_BYTES + 1])
+            )
+        })
+    });
+    let error = holder.carry(&|_| false).unwrap_err();
+    assert!(error.contains("came across long"), "{error}");
+}
+
+#[test]
+fn carrying_says_so_when_a_part_is_not_data() {
+    let mut holder = Holder::new(PART_BYTES, true);
+    holder.answers = Box::new(|_| Some(serde_json::json!({ "pack": "else" })));
+    let error = holder.carry(&|_| false).unwrap_err();
+    assert!(error.contains("came across garbled"), "{error}");
+}
+
+#[test]
+fn carrying_from_a_chord_without_parts_passes_on_what_it_refused() {
+    let mut holder = Holder::new(312 * 1024, false);
+    holder.fails = Box::new(|method, _, _| {
+        (method == "work_pack_read").then(|| "That pack of work is gone".to_string())
+    });
+    assert_eq!(
+        holder.carry(&|_| false).unwrap_err(),
+        "That pack of work is gone"
+    );
 }

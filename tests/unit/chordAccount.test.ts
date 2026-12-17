@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { SIGNED_OUT, type AccountMachine, type AccountOverview, type AccountWaiting } from "$lib/core";
+import { SIGNED_OUT, type AccountMachine, type AccountOverview, type AccountPhone, type AccountWaiting } from "$lib/core";
 import {
   adoptOverview,
   agoWords,
@@ -18,6 +18,17 @@ import {
   projectIdentityKey,
   projectIdentityWhyCopy,
   removeMachine,
+  addPhone,
+  countMachines,
+  hidePhone,
+  leftWords,
+  newKeyAfterPhone,
+  otherMachinesName,
+  phoneLine,
+  phoneNotMe,
+  phoneSaid,
+  phonesToRemoveWith,
+  startPhone,
   reset,
   said,
   setPart,
@@ -88,6 +99,9 @@ const fake = {
   handler: null as ((overview: AccountOverview) => void) | null,
   signOut: { outcome: "signedOut", removed: true, revoked: true } as unknown,
   machines: [] as AccountMachine[],
+  /** The ids whose removal goes unsigned, and those whose removal fails. */
+  unsigned: [] as string[],
+  removalFails: [] as string[],
   failing: false,
   calls: [] as unknown[][],
   /** The key the system's check gives, or null when it is cancelled. */
@@ -164,8 +178,32 @@ vi.mock("$lib/core", async (original) => ({
     },
     accountMachineRemove: async (id: string) => {
       fake.calls.push(["remove", id]);
+      if (fake.removalFails.includes(id)) throw new Error("offline");
       fake.machines = fake.machines.filter((machine) => machine.id !== id);
-      return fake.machines;
+      return { machines: fake.machines, signed: !fake.unsigned.includes(id) };
+    },
+    accountPhoneStart: async () => {
+      fake.calls.push(["phoneStart"]);
+      if (fake.failing) throw new Error("the account service did not answer");
+      fake.overview = signedIn({ phone: phone({ status: "open" }) });
+      return told(fake.overview);
+    },
+    accountPhoneCancel: async (pairing: string) => {
+      fake.calls.push(["phoneCancel", pairing]);
+      fake.overview = signedIn({ phone: null });
+      return told(fake.overview);
+    },
+    accountPhoneAdd: async (pairing: string, password?: string) => {
+      fake.calls.push(["phoneAdd", pairing]);
+      checkPassword(password);
+      if (fake.key === null) return null;
+      fake.overview = signedIn({ phone: phone({ status: "adding" }) });
+      return told(fake.overview);
+    },
+    accountPhoneNotMe: async (pairing: string) => {
+      fake.calls.push(["phoneNotMe", pairing]);
+      fake.overview = signedIn({ phone: phone({ status: "notMe" }) });
+      return told(fake.overview);
     },
     accountSwitch: async (part: string, on: boolean) => {
       fake.calls.push(["switch", part, on]);
@@ -338,6 +376,8 @@ beforeEach(() => {
   fake.handler = null;
   fake.signOut = { outcome: "signedOut", removed: true, revoked: true };
   fake.machines = [];
+  fake.unsigned = [];
+  fake.removalFails = [];
   fake.failing = false;
   fake.calls = [];
   fake.key = "CHORD-TEST";
@@ -628,6 +668,7 @@ describe("the calls", () => {
     await removeMachine("b");
     expect(fake.calls).toEqual([["remove", "b"]]);
     expect(chordAccount.machines?.map((machine) => machine.id)).toEqual(["a"]);
+    expect(chordAccount.removedUnsigned).toEqual([]);
     fake.failing = true;
     await loadMachines();
     expect(chordAccount.machinesError).toBe("offline");
@@ -1181,6 +1222,193 @@ describe("making a new key", () => {
   });
 });
 
+/** A phone being added. */
+function phone(fields: Partial<AccountPhone> = {}): AccountPhone {
+  return {
+    status: "request",
+    pairing: "pair-1",
+    code: null,
+    qr: null,
+    expires: NOW / 1000 + 272,
+    name: "Pixel 9",
+    platform: "android",
+    version: "1.0.0",
+    digits: "482 913",
+    asked: NOW / 1000 - 5,
+    device: null,
+    suggestNewKey: false,
+    error: null,
+    ...fields,
+  };
+}
+
+function device(id: string, platform: AccountMachine["platform"], fields: Partial<AccountMachine> = {}): AccountMachine {
+  return { id, label: id, platform, version: "1.0.0", registered: 0, lastSeen: 0, current: false, ...fields };
+}
+
+describe("adding a phone", () => {
+  it("shows a code, and hides it by its pairing", async () => {
+    adoptOverview(told(signedIn()));
+    await startPhone();
+    expect(chordAccount.overview.phone?.status).toBe("open");
+    await hidePhone();
+    expect(chordAccount.overview.phone).toBeNull();
+    expect(fake.calls).toEqual([["phoneStart"], ["phoneCancel", "pair-1"]]);
+  });
+
+  it("says why no code was made, until the next try", async () => {
+    adoptOverview(told(signedIn()));
+    fake.failing = true;
+    await startPhone();
+    expect(chordAccount.phoneError).toContain("The account service did not answer");
+    expect(chordAccount.phoneBusy).toBeNull();
+    fake.failing = false;
+    await startPhone();
+    expect(chordAccount.phoneError).toBeNull();
+  });
+
+  it("adds it once the check passed, and leaves it asking when the check was cancelled", async () => {
+    adoptOverview(told(signedIn({ phone: phone() })));
+    fake.key = null;
+    await addPhone();
+    expect(chordAccount.overview.phone?.status).toBe("request");
+    expect(chordAccount.phoneError).toBeNull();
+    fake.key = "CHORD-TEST";
+    await addPhone();
+    expect(chordAccount.overview.phone?.status).toBe("adding");
+  });
+
+  it("asks for the computer's password where the system cannot ask", async () => {
+    adoptOverview(told(signedIn({ phone: phone() })));
+    fake.password = "right";
+    const adding = addPhone();
+    await vi.waitFor(() => expect(chordAccount.keyAsk?.action).toBe("add"));
+    answerKeyAsk("wrong");
+    await vi.waitFor(() => expect(chordAccount.keyAsk?.wrong).toBe(true));
+    expect(chordAccount.overview.phone?.status).toBe("request");
+    answerKeyAsk("right");
+    await adding;
+    expect(chordAccount.keyAsk).toBeNull();
+    expect(chordAccount.overview.phone?.status).toBe("adding");
+  });
+
+  it("puts the password ask away when the phone stops asking", async () => {
+    adoptOverview(told(signedIn({ phone: phone() })));
+    fake.password = "right";
+    const adding = addPhone();
+    await vi.waitFor(() => expect(chordAccount.keyAsk?.action).toBe("add"));
+    adoptOverview(told(signedIn({ phone: phone({ status: "gone" }) })));
+    await adding;
+    expect(chordAccount.keyAsk).toBeNull();
+    expect(chordAccount.overview.phone?.status).toBe("gone");
+  });
+
+  it("turns it away", async () => {
+    adoptOverview(told(signedIn({ phone: phone() })));
+    await phoneNotMe();
+    expect(fake.calls).toEqual([["phoneNotMe", "pair-1"]]);
+    expect(phoneSaid(chordAccount.overview.phone!)?.title).toBe("The phone was turned away");
+  });
+
+  it("reads the machines again once it is added", async () => {
+    adoptOverview(told(signedIn({ phone: phone({ status: "adding" }) })));
+    fake.machines = [device("pixel", "android")];
+    adoptOverview(told(signedIn({ phone: phone({ status: "added" }) })));
+    await vi.waitFor(() => expect(chordAccount.machines?.map((one) => one.id)).toEqual(["pixel"]));
+  });
+
+  it("puts how it ended away before the list for a new key opens", async () => {
+    adoptOverview(told(signedIn({ phone: phone({ status: "unfinished", suggestNewKey: true }) })));
+    await newKeyAfterPhone();
+    expect(chordAccount.overview.phone).toBeNull();
+    expect(chordAccount.newKey?.stage).toBe("plan");
+  });
+
+  it("says who asks, and how long a code has left", () => {
+    expect(phoneLine(phone(), NOW)).toBe("Pixel 9 · Android · sent its key just now");
+    expect(phoneLine(phone({ name: null, platform: "ios", asked: null }), NOW)).toBe("iOS");
+    expect(leftWords(NOW / 1000 + 272, NOW)).toBe("4:32");
+    expect(leftWords(NOW / 1000 + 5, NOW)).toBe("0:05");
+    expect(leftWords(NOW / 1000 - 5, NOW)).toBe("0:00");
+  });
+
+  it("offers a new key only when the phone may have the old one", () => {
+    for (const status of ["gone", "unfinished", "notMe", "failed"] as const) {
+      expect(phoneSaid(phone({ status }))?.buttons).toEqual(["close"]);
+      expect(phoneSaid(phone({ status, suggestNewKey: true }))?.buttons).toEqual(["later", "makeNewKey"]);
+    }
+    expect(phoneSaid(phone({ status: "failed", error: "the service said no." }))?.body).toBe("The service said no.");
+    for (const status of ["open", "request", "expired", "unsupported"] as const)
+      expect(phoneSaid(phone({ status }))).toBeNull();
+  });
+
+  it("is said on the mark while it asks", () => {
+    expect(said(signedIn({ phone: phone() }), NOW)).toMatchObject({ state: "phone", words: "A phone asks to join" });
+    expect(said(signedIn({ phone: phone({ status: "open" }) }), NOW).state).not.toBe("phone");
+  });
+});
+
+describe("phones among the machines", () => {
+  const here = device("here", "macos", { current: true });
+  const mini = device("mini", "macos");
+
+  it("are counted apart", () => {
+    expect(countMachines([here])).toBe("1 machine");
+    expect(countMachines([here, mini, device("p", "ios")])).toBe("2 machines, 1 phone");
+    expect(countMachines([here, device("p", "ios"), device("q", "android")], " and ")).toBe("1 machine and 2 phones");
+  });
+
+  it("are no machine whose settings are in use elsewhere", () => {
+    chordAccount.machines = [here, mini, device("p", "ios")];
+    expect(otherMachinesName()).toBe("mini");
+  });
+
+  it("go with a machine when it added them, or nobody on the account did", () => {
+    const all = [
+      here,
+      mini,
+      device("by-mini", "ios", { addedBy: "mini" }),
+      device("by-here", "ios", { addedBy: "here" }),
+      device("by-gone", "android", { addedBy: "gone" }),
+      device("by-unknown", "android", { addedBy: null }),
+    ];
+    expect(phonesToRemoveWith(mini, all).map((one) => one.id)).toEqual(["by-mini", "by-gone", "by-unknown"]);
+    expect(phonesToRemoveWith(all[2], all)).toEqual([]);
+  });
+
+  it("are removed after the machine", async () => {
+    fake.machines = [here, mini, device("p", "ios", { addedBy: "mini" })];
+    await removeMachine("mini", ["p"]);
+    expect(fake.calls).toEqual([
+      ["remove", "mini"],
+      ["remove", "p"],
+    ]);
+    expect(chordAccount.machines).toEqual([here]);
+  });
+
+  it("are each named when removed unsigned, whatever comes of the next", async () => {
+    const [p, q] = [device("p", "ios"), device("q", "ios")];
+    fake.machines = [here, mini, p, q];
+    await loadMachines();
+    fake.unsigned = ["mini"];
+    await removeMachine("mini", ["p"]);
+    expect(chordAccount.removedUnsigned).toEqual([mini]);
+
+    // Neither one that fails nor a later removal takes them away.
+    fake.machines = [here, mini, p, q];
+    await loadMachines();
+    fake.unsigned = ["p"];
+    fake.removalFails = ["q"];
+    await removeMachine("p", ["q"]);
+    expect(chordAccount.machinesError).toBe("offline");
+    expect(chordAccount.removedUnsigned).toEqual([mini, p]);
+
+    // Removed again, with a signed statement.
+    await removeMachine("mini");
+    expect(chordAccount.removedUnsigned).toEqual([p]);
+  });
+});
+
 describe("the words of setting up", () => {
   it("reads a code out in two groups of three", () => {
     expect(codeWords("482913")).toBe("482 913");
@@ -1254,7 +1482,10 @@ describe("the words of setting up", () => {
 
   it("says why a machine is left out, and when one was added", () => {
     expect(leftOutWords("certificate")).toBe("Its certificate does not verify");
-    expect(leftOutWords("removed")).toBe('Removed with "Remove"');
+    expect(leftOutWords("removed")).toBe("Removed from your account");
+    expect(leftOutWords("removedUnverified")).toBe(
+      "Removed from your account. This machine can't verify the removal.",
+    );
     expect(addedWords(new Date(2026, 2, 2).getTime() / 1000, NOW)).toMatch(/^Added /);
     expect(addedWords(new Date(2024, 2, 2).getTime() / 1000, NOW)).toContain("2024");
   });

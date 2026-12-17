@@ -1,5 +1,5 @@
 import type { ChangedFile, GitRange, ReviewTarget, ReviewTargets } from "$lib/core";
-import { ago } from "$lib/sessions.svelte";
+import { ago } from "$lib/thread";
 
 /**
  * Code review in a conversation whose agent reviews when asked: what the

@@ -25,7 +25,10 @@ vi.mock("$lib/core", () => ({
   }),
 }));
 
-const { followRelay, platformWord, relay, relayName, resetRelay, stateWords } = await import("$lib/relay.svelte");
+const { apart, apartAtStart, atStart, followRelay, platformWord, relay, relayName, resetRelay, sameAsThis, stateWords } = await import(
+  "$lib/relay.svelte"
+);
+const { chordAccount } = await import("$lib/chordAccount.svelte");
 
 function machine(over: Partial<RelayMachine>): RelayMachine {
   return {
@@ -43,6 +46,7 @@ function machine(over: Partial<RelayMachine>): RelayMachine {
 
 beforeEach(() => {
   resetRelay();
+  chordAccount.overview.machineName = "Ada's MacBook Pro";
   fake.read = { relay: { state: "off" }, machines: [] };
   fake.looks = 0;
 });
@@ -65,6 +69,16 @@ describe("the relay list", () => {
     fake.changed!();
     await vi.waitFor(() => expect(relay.machines).toEqual([]));
     expect(relayName("m-lab")).toBe("lab");
+  });
+
+  it("keeps the account's phones apart from the machines", async () => {
+    fake.read = {
+      relay: { state: "connected" },
+      machines: [machine({}), machine({ device: "d-pixel", machine: null, name: "Pixel 9", platform: "android", state: "closed" })],
+    };
+    await followRelay();
+    expect(relay.machines.map((one) => one.device)).toEqual(["d-lab"]);
+    expect(relay.phones.map((one) => one.device)).toEqual(["d-pixel"]);
   });
 
   it("looks again on a sign-in, not on the first overview", async () => {
@@ -98,5 +112,35 @@ describe("what the picker says of a machine", () => {
       "Asleep, last seen 40 min ago",
     );
     expect(stateWords(machine({ state: "asleep", lastSeen: now / 1000 }), now)).toBe("Asleep");
+  });
+});
+
+describe("another machine's name", () => {
+  it("reads as the other one where it is the same as this machine's", () => {
+    expect(sameAsThis("Ada's MacBook Pro")).toBe(true);
+    expect(sameAsThis(" ada's macbook pro ")).toBe(true);
+    expect(apart("Ada's MacBook Pro")).toBe("the other Ada's MacBook Pro");
+    expect(apartAtStart("Ada's MacBook Pro")).toBe("The other Ada's MacBook Pro");
+  });
+
+  it("stays as it is where it differs", () => {
+    expect(sameAsThis("Home MacBook")).toBe(false);
+    expect(apart("Home MacBook")).toBe("Home MacBook");
+    expect(apartAtStart("lab")).toBe("Lab");
+  });
+
+  it("takes a capital at a sentence's start only where the window's words lead it", () => {
+    expect(atStart("the other Ada's MacBook Pro")).toBe("The other Ada's MacBook Pro");
+    expect(atStart("another machine")).toBe("Another machine");
+    expect(atStart("lab")).toBe("lab");
+  });
+
+  it("is shown apart wherever the device list's name is", async () => {
+    fake.read = { relay: { state: "connected" }, machines: [machine({ name: "Ada's MacBook Pro" })] };
+    await followRelay();
+    expect(relayName("m-lab")).toBe("the other Ada's MacBook Pro");
+    // Renamed here, the other machine's name is its own again.
+    chordAccount.overview.machineName = "Studio";
+    expect(relayName("m-lab")).toBe("Ada's MacBook Pro");
   });
 });

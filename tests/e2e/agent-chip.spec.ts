@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, fromPlus, installFakeCore, leaveRow, startNew } from "./fake";
+import { PROJECT, installFakeCore, startNew } from "./fake";
 
 // The composer's agent chip: a list of agents beside the model, effort
 // and mode, which runs the session as the one picked from the next
@@ -79,7 +79,7 @@ test("lists the agents before the first message, narrows them as the user types,
   // The mode chip says the session reads only, with the lock.
   await expect(chip(page, "mode")).toHaveText("Reads only");
   await expect(chip(page, "mode")).toHaveAttribute("data-reads-only", "");
-  await expect(chip(page, "mode")).toHaveAttribute("title", /Set by Reviewer\. Reads only: .* A command it runs is left to Default\.$/);
+  await expect(chip(page, "mode")).toHaveAttribute("title", /^Set by Reviewer\. Reads only, in Default\. .* Commands go by Default\.$/);
   // The model chip names the model as the workbench does where the harness
   // offers none by that name.
   await expect(chip(page, "model")).toHaveText("Opus");
@@ -107,7 +107,7 @@ test("lists the agents before the first message, narrows them as the user types,
   );
 });
 
-test("offers only agents mid-session, from the next message, and picking a mode ends reading only", async ({ page }) => {
+test("offers only agents mid-session, from the next message, and picking a mode leaves reading only on", async ({ page }) => {
   await open(page);
   await openAgents(page);
   await page.getByTestId("agent-option").filter({ hasText: /^Reviewer/ }).click();
@@ -132,16 +132,9 @@ test("offers only agents mid-session, from the next message, and picking a mode 
   await page.getByTestId("agent-option").filter({ hasText: /^Security reviewer/ }).click();
   await expect(chip(page, "mode")).toHaveText("Reads only");
   await chip(page, "mode").click();
-  await page.getByTestId("mode-option").filter({ hasText: "Default" }).click();
-  expect((await calls(page)).filter((call) => call.method === "configure").at(-1)).toMatchObject({
-    settings: { readsOnly: false },
-  });
-  // Default goes behind the plus once the row is left, and is read there.
-  await leaveRow(page);
-  await expect(chip(page, "mode")).toHaveCount(0);
-  await fromPlus(page, "Mode");
-  await expect(chip(page, "mode")).toHaveText("Default");
-  await expect(chip(page, "mode")).not.toHaveAttribute("data-reads-only");
+  await page.getByTestId("mode-option").filter({ hasText: "Auto" }).click();
+  expect((await calls(page)).filter((call) => call.method === "configure").at(-1)?.settings).toEqual({ mode: "auto" });
+  await expect(chip(page, "mode")).toHaveText("Reads only · Auto");
 });
 
 test("opens Settings on a new agent from the list", async ({ page }) => {

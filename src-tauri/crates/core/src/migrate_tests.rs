@@ -386,6 +386,7 @@ const MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
     goal_met_checked: false,
+    reads_only: crate::adapter::ReadsOnlyHold::Edits,
 };
 static MOVED: Moved = Moved;
 const MOVED_SETTINGS: &str = ".moved/settings.json";
@@ -548,6 +549,7 @@ const TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
     goal_met_checked: false,
+    reads_only: crate::adapter::ReadsOnlyHold::Edits,
 };
 static TWIN: Twin = Twin;
 

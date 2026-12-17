@@ -92,6 +92,20 @@ describe("what is said of the machines attached", () => {
     expect(attachedWords()).toBe("2 machines attached");
   });
 
+  it("names a phone attached, and counts it apart", () => {
+    const phone = { machine: null, state: "closed", choosable: false, chordVersion: "1.0.0", lastSeen: 0 } as const;
+    relay.phones = [
+      { ...phone, device: "d-pixel", name: "Pixel 9", platform: "android" },
+      { ...phone, device: "d-ios", name: null, platform: "ios" },
+    ];
+    hosting.attached = [{ device: "d-pixel", sessions: 1, since: 0 }];
+    expect(attachedWords()).toBe("Pixel 9 is attached");
+    expect(attachedLine(hosting.attached[0])).toBe("Android · 1 session");
+    expect(attachedName("d-ios")).toBe("A phone of your account");
+    hosting.attached.push({ device: "d-lab", sessions: 1, since: 0 });
+    expect(attachedWords()).toBe("1 machine and 1 phone attached");
+  });
+
   it("says since when a machine is attached", () => {
     const since = new Date(2026, 11, 13, 14, 2).getTime() / 1000;
     const line = attachedLine({ device: "d-x", sessions: 1, since });

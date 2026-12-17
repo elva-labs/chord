@@ -2,12 +2,32 @@ import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
 import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
+import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { withoutArrowControls } from "$lib/strayKeys";
 import { dirFor, dirsFor } from "$lib/accounts.svelte";
-import { carriedBy, carries, filesBackNote, ownImages, spoken, typedWords, unansweredNote } from "$lib/instructions";
+import {
+  agentNoteSaysReadsOnly,
+  carriedBy,
+  carries,
+  filesBackNote,
+  ownImages,
+  readsOnlyLine,
+  type CommandsGoBy,
+  spoken,
+  typedWords,
+  unansweredNote,
+} from "$lib/instructions";
+import {
+  forgetReadsOnlyRow,
+  goesByAgent,
+  readsOnlyByHand,
+  readsOnlyIdentified,
+  tellReadsOnly,
+  turnedByHand,
+} from "$lib/readsOnly.svelte";
 import {
   agentAhead,
   agentAheadBack,
@@ -33,11 +53,11 @@ import { leftOut, leftOutOf, senderOf, sentAt, sentBy, sentFrom, starterOf, type
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
 import { keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
-import { modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
+import { asksUserInSandbox, modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
 import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
 import { limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
-import { capsOf, harnessLabel } from "$lib/harness.svelte";
+import { capsOf, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 import { heardCatalog } from "$lib/modelCatalog.svelte";
 import { goesAsCommand, readsAsCommand } from "$lib/slash";
 import { offeredModel, thoughtAnswers } from "$lib/thread";
@@ -191,13 +211,6 @@ export interface Attached {
   from: string | null;
 }
 
-/** What the user has given of a question so far: per question, the
-    options picked and their own words. */
-export interface QuestionDraft {
-  picked: string[][];
-  own: string[];
-}
-
 /** Where a sign-in the user asked for stands: none running, one waiting
     on the browser under the id the core knows it by, or one that failed,
     with why. */
@@ -289,6 +302,9 @@ export class Link {
   held: IntegratedEventBody[] | null = null;
   /** An attach on its way, for a start to wait on. */
   attaching: Promise<boolean> | null = null;
+  /** The run of the session another device or computer started, while
+      the row is taking it up. */
+  takingUp: string | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
   /** The message that carried the first prompt. */
@@ -396,6 +412,15 @@ const byHandle = new Map<string, string>();
 const early = new Map<string, { at: number; events: IntegratedEventBody[] }>();
 /** Ids this window stopped, whose last events are let go. */
 const stopped = new Set<string>();
+
+/** Stops a run no row follows, letting its last events go. */
+export function letGo(handle: string) {
+  stopped.add(handle);
+  claim(handle);
+  core()
+    .integratedStop(handle)
+    .catch(() => {});
+}
 /** What waits on the end of a run this window stopped, by the core's id. */
 const ending = new Map<string, () => void>();
 
@@ -441,6 +466,46 @@ export function linkOf(key: string): Link | null {
 /** The core's id for a row's session, while it runs. */
 export function handleOf(key: string): string | null {
   return links.get(key)?.handle ?? null;
+}
+
+/** The mode a session runs in now, where the window knows it: an
+    integrated session's as its agent says, and a terminal's as its hooks
+    last said, since a mode chosen in it is seen only through them. A
+    terminal whose hooks do not say its mode has none known: the mode it
+    was started in may have been narrowed since. Null where none is known. */
+export function modeNow(session: Session): string | null {
+  if (session.kind === "integrated") return linkOf(session.key)?.conversation.settings.mode ?? null;
+  return capsOf(session.agent).reportsMode ? session.modeSeen : null;
+}
+
+/** The effort a session runs at, or last ran at, where it is known. */
+export function effortNow(session: Session): string | null {
+  const now = session.kind === "integrated" ? (linkOf(session.key)?.conversation.settings.effort ?? null) : null;
+  if (now !== null) return now;
+  return session.id === null ? null : (ranOn(session.id, session.agent)?.effort ?? null);
+}
+
+/** Whether the session's next start reads only, as a start here decides
+    it, or null to leave it to the core. */
+export function readsOnlyNext(session: Session): boolean | null {
+  return readsOnlyAtStart(session) ?? null;
+}
+
+/** What a session waits on from the user: a question its agent asked, a
+    permission request, or nothing. A question is said over a permission
+    request. A terminal's questions are not seen, only the permission its
+    hooks say it is blocked on. */
+export function waitsOn(session: Session): "question" | "permission" | null {
+  if (session.kind !== "integrated") return session.needs;
+  const open = linkOf(session.key)?.conversation.open ?? [];
+  if (open.some((request) => request.asked.type === "questionAsked")) return "question";
+  return open.some((request) => request.asked.type === "permissionAsked") ? "permission" : null;
+}
+
+/** The id of a session's run while one is up: the pty's for a terminal,
+    the core's for an integrated session. */
+export function runIdOf(session: Session): string | null {
+  return session.kind === "integrated" ? handleOf(session.key) : session.ptyId;
 }
 
 /** Listens to every integrated session's events for as long as the window
@@ -799,6 +864,7 @@ function identify(session: Session, id: string) {
   adopt(session.project, id);
   identified(session.key, id);
   agentIdentified(session.key, id, before);
+  readsOnlyIdentified(session.key, id, before);
   // A conversation that went on from another goes by the row's name.
   keepName(session);
 }
@@ -862,7 +928,7 @@ export function lastWords(entries: Conversation["entries"]): string | null {
 }
 
 function lastSaid(parts: Part[]): string | null {
-  const thoughts = thoughtAnswers(parts);
+  const thoughts = thoughtAnswers(parts, true);
   for (let at = parts.length - 1; at >= 0; at--) {
     const part = parts[at];
     if (part.kind !== "text" && !(part.kind === "thinking" && thoughts.has(part))) continue;
@@ -1056,9 +1122,9 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     effort,
     configDir: dirFor(starting.account, starting.agent),
     account: dirsFor(starting.account),
-    // A row with no agent known leaves it to the core, which keeps a member
-    // that reads only reading only.
-    readsOnly: switches.agents ? agentOfRow(key, starting.id)?.readsOnly : undefined,
+    // A row with neither a switch turned by hand nor an agent known leaves
+    // it to the core, which keeps a member that reads only reading only.
+    readsOnly: readsOnlyAtStart(starting),
     ...(runsAs === null ? {} : { harnessAgent: runsAs }),
     profile: starting.profile ?? undefined,
     ...told,
@@ -1072,6 +1138,22 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(fork === null ? {} : { fork }),
     ...(forked === null ? {} : { forked }),
   });
+  // Another device or computer started the session again as this start was
+  // on its way, and the row follows that run: this one is let go, so the
+  // session never runs twice.
+  const other = link.takingUp ?? link.handle;
+  if (other !== null && other !== started.id) {
+    // Only once that run is taken up: where it was gone, or the machine
+    // was not reached ("failed"), the row keeps this one, so it never stops
+    // the only run it knows works.
+    const began = link.beganIt;
+    const up = link.handle !== null || (link.attaching !== null && (await link.attaching));
+    if (up && link.handle !== started.id) {
+      letGo(started.id);
+      return;
+    }
+    link.beganIt = began;
+  }
   link.busy = false;
   if (link.beganIt) link.announced = started.sessionId;
   if (run.fromHere === true) startedFromHere(starting.token);
@@ -1189,8 +1271,23 @@ export function onForks(hooks: ForkHooks) {
   forks = hooks;
 }
 
+/** What the core answers, in part, for a start of a session another
+    device is starting again at that moment. */
+const STARTED_ELSEWHERE = "being started again on another device";
+
 function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
+  // The core tells of the other device's run before it lets the start
+  // that lost go: a row already taking that run up follows it, and fails
+  // only where the run it took up was gone.
+  if (message(error).includes(STARTED_ELSEWHERE) && (link.takingUp !== null || link.handle !== null)) {
+    const attaching = link.handle === null ? link.attaching : null;
+    if (attaching !== null)
+      void attaching.then((up) => {
+        if (!up && link.handle === null && byKey(key) !== null) failed(key, message(error));
+      });
+    return;
+  }
   if (byKey(key) === null || forks.failed(key, message(error))) return;
   if (isUntrusted(error)) {
     link.untrusted = true;
@@ -1966,6 +2063,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
   const attempt = (async (): Promise<Reattached> => {
     if (link.handle !== null) return "up";
     link.busy = true;
+    link.takingUp = handle;
     byHandle.set(handle, key);
     link.held = claim(handle);
     // What the run said while the window was away is not known here.
@@ -2043,6 +2141,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       return gone ? "gone" : "failed";
     } finally {
       link.busy = false;
+      if (link.takingUp === handle) link.takingUp = null;
     }
   })();
   const attaching = attempt.then((how) => how === "up");
@@ -2066,7 +2165,27 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
  * that was cut off answered.
  */
 export async function readAgain(key: string, handle: string, line: string | null): Promise<Reattached> {
+  return layAgain(key, handle, line, false);
+}
+
+/**
+ * Has a row follow the run another client started its session again on,
+ * laid anew from it. The run the row leaves is stopped once the new one
+ * is taken up, so the session never runs twice; where the new run was
+ * gone, the row keeps the run and the thread it had.
+ */
+export async function followElsewhere(key: string, handle: string): Promise<Reattached> {
+  const had = linkFor(key).handle;
+  const how = await layAgain(key, handle, null, true);
+  if (how === "up" && had !== null && had !== handle) letGo(had);
+  return how;
+}
+
+async function layAgain(key: string, handle: string, line: string | null, keeps: boolean): Promise<Reattached> {
   const link = linkFor(key);
+  const had = link.handle;
+  const beganIt = link.beganIt;
+  const announced = link.announced;
   if (link.handle !== null && byHandle.get(link.handle) === key) byHandle.delete(link.handle);
   link.handle = null;
   const was = link.conversation;
@@ -2077,6 +2196,17 @@ export async function readAgain(key: string, handle: string, line: string | null
   link.conversation = fresh;
   const how = await reattach(key, handle);
   if (how === "up" && line !== null) fresh.readAgainAt(said, line);
+  if (how !== "up" && keeps && had !== null && link.handle === null) {
+    link.handle = had;
+    byHandle.set(had, key);
+    link.conversation = was;
+    link.beganIt = beganIt;
+    link.announced = announced;
+    // What `had` sent while it was off `byHandle` waits among the early
+    // events.
+    for (const body of claim(had)) deliver(key, link, body);
+    return how;
+  }
   if (how === "gone") {
     const session = byKey(key);
     if (session !== null) endedThere(session, link);
@@ -2191,13 +2321,14 @@ function settleNotes(key: string, link: Link | undefined) {
 }
 
 /** Whether a message from the user to this session waits for its agent to
-    take it. */
-export function userWaiting(key: string): boolean {
+    take it, of those sent from `since` on where that is given. */
+export function userWaiting(key: string, since: number | null = null): boolean {
   const conversation = links.get(key)?.conversation;
   if (conversation === undefined) return false;
   return Object.values(conversation.messages).some(
     (message) =>
       (message.state === "sending" || message.state === "queued" || message.state === "sent") &&
+      (since === null || (message.at !== null && message.at >= since)) &&
       senderOf(message) === null,
   );
 }
@@ -2285,6 +2416,19 @@ export function send(
     link.picked = null;
   }
   const agent = from === null && !command && switches.agents ? agentAhead(key) : null;
+  // Reading only turned on or off by hand is told there too, where the
+  // agent's own note does not say it.
+  const turned =
+    from === null && !command
+      ? tellReadsOnly(
+          key,
+          session.id,
+          readsNow(link, session),
+          agent === null ? null : agentNoteSaysReadsOnly(agent),
+          briefing !== null,
+        )
+      : null;
+  const turnedLine = turned?.line === true ? readsOnlyLine(readsNow(link, session), commandsGoBy(link, session)) : null;
   // The user's messages a usage limit left unanswered go with the next
   // message, whoever sends it, word for word with their images: what a
   // message that carried them held, and what the user typed of each. Only
@@ -2316,7 +2460,7 @@ export function send(
   // A session continued from another machine is told so ahead of the
   // first message the user sends it that reaches the agent.
   const continued = from === null && !command ? takeLine(session.token, id) : null;
-  const text = [continued, briefing, unanswered, agent, told, note?.text ?? null, words]
+  const text = [continued, briefing, unanswered, agent, turnedLine, told, note?.text ?? null, words]
     .filter((part) => part !== null)
     .join("\n\n");
   const sent = [...carried.flatMap((said) => said.images), ...images];
@@ -2327,7 +2471,7 @@ export function send(
   for (const said of went) link.conversation.wentWith(said);
   link.backSaid = null;
   if (files.length > 0) link.filesBack = [];
-  if (note !== null || files.length > 0 || continued !== null) {
+  if (note !== null || files.length > 0 || continued !== null || turned !== null) {
     const token = session.token;
     notes.set(id, {
       key,
@@ -2337,10 +2481,12 @@ export function send(
       },
       lost: () => {
         tellFilesAgain(link, files);
+        turned?.back();
         if (continued !== null) lineBack(token, id);
       },
       untold: () => {
         note?.untold?.();
+        turned?.back();
         tellFilesAgain(link, files);
       },
     });
@@ -3808,10 +3954,11 @@ function refusedWhy(link: Link, project: string, error: string): string {
 }
 
 /** Switches the model, the mode or the effort the session runs on: the
-    user's choice, unless `chosen` says it is the workbench's own. */
-export async function configure(key: string, change: Change, chosen = true) {
+    user's choice, unless `chosen` says it is the workbench's own. Answers
+    whether the run took it, or will once it is up. */
+export async function configure(key: string, change: Change, chosen = true): Promise<boolean> {
   const link = links.get(key);
-  if (link === undefined) return;
+  if (link === undefined) return false;
   if (chosen && change.mode !== undefined) link.modeChosen = true;
   if (chosen && change.effort !== undefined) link.effortChosen = true;
   if (chosen && change.model !== undefined) link.modelChosen = true;
@@ -3823,21 +3970,23 @@ export async function configure(key: string, change: Change, chosen = true) {
       keepMode(id, change.mode, true);
       link.conversation.settings = { ...link.conversation.settings, mode: change.mode };
     }
-    return;
+    return false;
   }
   const handle = link.handle;
   if (handle === null) {
     const session = byKey(key);
     // Made on the new run once it is up, as one asked while the first run
     // starts is.
-    if (link.restarting || (link.busy && session?.status === "starting"))
+    if (link.restarting || (link.busy && session?.status === "starting")) {
       link.after = {
         ...link.after,
         ...change,
         ...(change.agent === undefined ? {} : { agent: { ...link.after?.agent, ...change.agent } }),
       };
-    else if (session !== null && unbegun(link, session)) setChosenBeforeStart(link, session, change);
-    return;
+      return true;
+    }
+    if (session !== null && unbegun(link, session)) setChosenBeforeStart(link, session, change);
+    return false;
   }
   link.configureError = null;
   link.unanswered.add(change);
@@ -3846,11 +3995,74 @@ export async function configure(key: string, change: Change, chosen = true) {
     // A run since left behind answers for itself, not for the one now
     // behind the row.
     if (link.handle === handle) link.conversation.settings = settings;
+    return true;
   } catch (error) {
     if (link.handle === handle) link.configureError = message(error);
+    return false;
   } finally {
     link.unanswered.delete(change);
   }
+}
+
+/** The user turns reading only on or off for the session, whichever mode
+    it is in: at once in the run, and kept for its next ones. The agent is
+    told ahead of the user's next message. Nothing is kept of a switch the
+    core refuses, as it does one off in the lead of a team's run that holds
+    it. */
+export async function turnReadsOnly(key: string, on: boolean) {
+  const link = links.get(key);
+  if (link === undefined) return;
+  // A run a reopen is stopping takes nothing more: the switch is kept for
+  // the next one.
+  if (reopeningRow(key)) {
+    keepTurned(key, on);
+    link.conversation.readsOnly = on;
+    return;
+  }
+  const change: Change = { readsOnly: on };
+  turns.add(change);
+  if ((await configure(key, change, false)) && links.has(key)) keepTurned(key, on);
+}
+
+/** The changes asked of a run that are the user's own turn of reading
+    only. */
+const turns = new WeakSet<Change>();
+
+function keepTurned(key: string, on: boolean) {
+  turnedByHand(key, byKey(key)?.id ?? null, on, agentWaits(key));
+}
+
+/** Keeps a turn of reading only that the run being stopped has not
+    answered, unless an agent picked since decides it: the next run starts
+    on it. */
+function keepUnansweredTurn(key: string, link: Link) {
+  const last = [...link.unanswered].findLast((change) => change.readsOnly !== undefined);
+  if (last?.readsOnly !== undefined && turns.has(last)) keepTurned(key, last.readsOnly);
+}
+
+/** Whether the row's run starts reading only: as it was turned by hand,
+    else as its agent does, or undefined to leave it to the core. Turned
+    off by hand, the lead of a team still starts as its team says. */
+function readsOnlyAtStart(session: Session): boolean | undefined {
+  const hand = readsOnlyByHand(session.key, session.id);
+  if (hand !== null) return hand || session.team === null ? hand : undefined;
+  return switches.agents ? agentOfRow(session.key, session.id)?.readsOnly : undefined;
+}
+
+/** Whether the session reads only as its next message goes: as it starts,
+    which a run on its way up has not said yet, else as the run says. */
+function readsNow(link: Link, session: Session): boolean {
+  return readsOnlyAtStart(session) ?? link.conversation.readsOnly;
+}
+
+/** What decides on a command while the session reads only: the user, where
+    a read-only sandbox puts what needs more to them, else the mode its
+    harness holds it by or the one it is in. */
+function commandsGoBy(link: Link, session: Session): CommandsGoBy {
+  const hold = harnessDescriptor(session.agent)?.readsOnly;
+  const mode = hold?.by === "mode" ? hold.mode : link.conversation.settings.mode;
+  if (mode === null) return null;
+  return asksUserInSandbox(session.agent, mode) ? "user" : { mode: nameOfMode(session.agent, mode) };
 }
 
 /** The effort `agent` sets a session on `harness` to, or null for none:
@@ -3909,20 +4121,23 @@ function setChosenBeforeStart(link: Link, session: Session, change: Change) {
     effort where the session offers it, and reading only or not as the
     agent does. A session whose first run is still to be asked for starts
     on them. Leaving an agent for none leaves the model and the effort as
-    they are. The pick is the last for `purpose`, the composer's unless
-    another is named, and no purpose's where that is null. What a pick set
-    is taken back while agents are switched off, and set again once they
-    are on. An installed agent that runs as itself on the session's harness
-    sets none of them: the run is started as it, again where it runs
-    already, before the next message. */
+    they are, and reading only as the user turned it by hand. The pick is
+    the last for `purpose`, the composer's unless another is named, and no
+    purpose's where that is null. What a pick set is taken back while
+    agents are switched off, and set again once they are on. An installed
+    agent that runs as itself on the session's harness sets none of them:
+    the run is started as it, again where it runs already, before the next
+    message. */
 export function workAs(key: string, picked: Agent | null, purpose: AgentPurpose | null = "composer") {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
   const agent = picked === null ? null : agentOn(picked, session.agent);
+  // No agent says nothing of reading only, so a switch turned by hand stays.
+  if (agent !== null) goesByAgent(key, session.id);
   pickAgent(key, session.id, agent);
   if (purpose !== null) keepLastAgent(purpose, agent?.key ?? null);
-  const change: Change = { readsOnly: agent?.readsOnly ?? false };
+  const change: Change = { readsOnly: agent?.readsOnly ?? readsOnlyByHand(key, session.id) ?? false };
   // An agent's model is for its own harness: on another, the session keeps
   // its own.
   if (agent?.model != null && agent.model.harness === session.agent) change.model = agent.model.model;
@@ -3946,7 +4161,7 @@ export function workAs(key: string, picked: Agent | null, purpose: AgentPurpose 
 
 /** Agents are switched off or on: a pick still to be told sets nothing
     while they are off, the run back on the model and effort it had before
-    and reading only no longer, and sets the run again once they are on. A
+    and reading only no longer unless the user turned it on, and sets the run again once they are on. A
     run that started on the agent's model with none chosen before goes back
     to the one its harness runs by default. A session whose first run is
     still to be asked for starts as the switch then stands. A session
@@ -3964,11 +4179,12 @@ onAgentsSwitched((on) => {
       }
       continue;
     }
+    const hand = readsOnlyByHand(key, session.id);
     if (on) {
-      void configure(key, picked.change, false);
+      void configure(key, hand === null ? picked.change : { ...picked.change, readsOnly: hand }, false);
       continue;
     }
-    const back: Change = { readsOnly: false };
+    const back: Change = { readsOnly: hand ?? false };
     const ready = link.conversation.ready;
     const model =
       picked.before.model ?? (ready === null || ready.models.length === 0 ? null : defaultOffered(ready).value);
@@ -3988,6 +4204,7 @@ async function stop(session: Session): Promise<void> {
   reached.delete(session.key);
   compactedAtFigure.delete(session.key);
   forgetAgentRow(session.key);
+  forgetReadsOnlyRow(session.key);
   settleNotes(session.key, undefined);
   if (link?.handle === null || link === undefined) return;
   const handle = link.handle;
@@ -4015,6 +4232,7 @@ function halt(session: Session) {
   const asked: Change = Object.assign({}, ...link.unanswered);
   if (asked.mode !== undefined && session.id !== null && offers(link, asked.mode))
     keepMode(session.id, asked.mode, true);
+  keepUnansweredTurn(session.key, link);
   const handle = link.handle;
   core()
     .integratedStop(handle)

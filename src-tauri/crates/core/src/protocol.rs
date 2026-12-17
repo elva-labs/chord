@@ -5,10 +5,11 @@
 //! emit to a window of its own, plus one more for a pty's bytes. Method
 //! names and parameters are the desktop app's own command names and
 //! arguments, so the app can forward what its window asked for as it is.
+//! The messages and the protocol numbers are chord-link's, so a phone
+//! speaks them too; the dispatcher that answers them is here.
 
 use std::path::PathBuf;
 
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -16,100 +17,14 @@ use crate::account::Dirs;
 use crate::events::Output;
 use crate::Core;
 
-/// The event that carries a pty's bytes, base64 in `data`, since a line of
-/// JSON cannot hold them raw.
-pub const PTY_OUTPUT: &str = "pty_output";
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Request {
-    pub id: u64,
-    pub method: String,
-    #[serde(default)]
-    pub params: Value,
-}
-
-/// What the core sends: an answer to a request, or news.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum Message {
-    Response {
-        id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        result: Option<Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    Event {
-        event: String,
-        payload: Value,
-        /// The event's number where a hub numbered it: a client resumes
-        /// from the last one it applied.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        seq: Option<u64>,
-    },
-}
-
-impl Message {
-    pub fn ok(id: u64, result: Value) -> Self {
-        Message::Response {
-            id,
-            result: Some(result),
-            error: None,
-        }
-    }
-
-    pub fn err(id: u64, error: impl Into<String>) -> Self {
-        Message::Response {
-            id,
-            result: None,
-            error: Some(error.into()),
-        }
-    }
-
-    pub fn event(event: &str, payload: Value) -> Self {
-        Message::Event {
-            event: event.to_string(),
-            payload,
-            seq: None,
-        }
-    }
-
-    /// The event for a pty's bytes.
-    pub fn output(id: &str, bytes: &[u8]) -> Self {
-        Message::event(
-            PTY_OUTPUT,
-            json!({ "id": id, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }),
-        )
-    }
-}
-
-/// The bytes of a `pty_output` event, or None for anything else.
-pub fn output_bytes(event: &str, payload: &Value) -> Option<(String, Vec<u8>)> {
-    if event != PTY_OUTPUT {
-        return None;
-    }
-    let id = payload.get("id")?.as_str()?.to_string();
-    let data = payload.get("data")?.as_str()?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .ok()?;
-    Some((id, bytes))
-}
+pub use chord_link::protocol::{
+    agreed, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
+    NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST, PTY_OUTPUT,
+};
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before
 /// it is killed outright.
 const STOP_ALL_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// The protocol this build speaks best. It is its own number, not the
-/// app's version: it changes only when a method, an event or a field
-/// changes shape or goes, never when one is added.
-pub const PROTOCOL: u32 = 1;
-
-/// The oldest protocol this build still speaks, so that a machine nobody
-/// has updated for a while still connects.
-pub const PROTOCOL_OLDEST: u32 = 1;
-
-const _: () = assert!(PROTOCOL_OLDEST <= PROTOCOL);
 
 /// The newest protocol each release spoke, oldest release first. Setting
 /// a release's version adds its row, and a test holds `PROTOCOL_OLDEST` to
@@ -124,81 +39,11 @@ pub const RELEASES: &[(&str, u32)] = &[
     ("1.0.0-beta.24", 1),
     ("1.0.0-beta.25", 1),
     ("1.0.0-beta.26", 1),
+    ("1.0.0-beta.27", 1),
 ];
 
 /// The last release from before protocol numbers, which knows no `hello`.
 pub const UNNUMBERED_LAST: &str = "1.0.0-beta.20";
-
-/// The protocol a `hello` agreed, from its answer; None for any other
-/// method or a refusal.
-pub fn agreed(method: &str, answer: &Result<Value, String>) -> Option<u32> {
-    if method != "hello" {
-        return None;
-    }
-    let picked = answer.as_ref().ok()?.get("protocol")?.as_u64()?;
-    u32::try_from(picked).ok()
-}
-
-/// The start of the error for a method this core does not have. A caller
-/// of a method that a peer may not have yet reads it as "not there".
-pub const NO_SUCH_METHOD: &str = "no such method";
-
-/// Whether an error says the far end does not have the method asked for.
-pub fn unknown_method(error: &str) -> bool {
-    error.starts_with(NO_SUCH_METHOD)
-}
-
-/// The side of a connection that runs the build to update, when the two
-/// speak no protocol in common.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Behind {
-    /// The daemon on the machine reached.
-    Daemon,
-    /// The app that reached it.
-    App,
-}
-
-/// The protocol a daemon and an app speak, the highest number in both
-/// ranges, each given as its oldest and newest. Ranges that do not meet
-/// say which side is behind.
-pub fn pick(daemon: [u32; 2], app: [u32; 2]) -> Result<u32, Behind> {
-    let oldest = daemon[0].max(app[0]);
-    let newest = daemon[1].min(app[1]);
-    if oldest <= newest {
-        Ok(newest)
-    } else if daemon[1] < app[0] {
-        Err(Behind::Daemon)
-    } else {
-        Err(Behind::App)
-    }
-}
-
-/// Why a daemon and an app do not connect, as the app's user reads it:
-/// both ranges and the side to update.
-pub fn refusal(version: &str, daemon: [u32; 2], app: [u32; 2], behind: Behind) -> String {
-    let update = match behind {
-        Behind::Daemon => "update chord-remote there",
-        Behind::App => "update this app",
-    };
-    format!(
-        "chord-remote {version} there speaks protocol {} to {} and this app speaks {} to {}; {update}",
-        daemon[0], daemon[1], app[0], app[1]
-    )
-}
-
-/// The daemon's version and the side to update that a [`refusal`] names,
-/// read back from its words; None for any other error.
-pub fn refused(error: &str) -> Option<(String, Behind)> {
-    let (version, _) = error.strip_prefix("chord-remote ")?.split_once(' ')?;
-    let behind = if error.ends_with("; update chord-remote there") {
-        Behind::Daemon
-    } else if error.ends_with("; update this app") {
-        Behind::App
-    } else {
-        return None;
-    };
-    Some((version.to_string(), behind))
-}
 
 #[derive(Deserialize)]
 struct HelloParams {
@@ -919,6 +764,19 @@ struct IdParams {
 }
 
 #[derive(Deserialize)]
+struct TokenParams {
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct ReadParams {
+    token: String,
+    /// When the last turn the reader saw was, in milliseconds.
+    #[serde(default)]
+    turn: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct ProcessParams {
     id: String,
     pid: u32,
@@ -1527,6 +1385,16 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
+        "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
+        "sessions_held_resume" => {
+            let p: TokenParams = parse(params)?;
+            value(core.sessions_held_resume(&p.token)?)
+        }
+        "sessions_held_read" => {
+            let p: ReadParams = parse(params)?;
+            core.sessions_held_read(&p.token, p.turn)?;
+            Ok(Value::Null)
+        }
         "sessions_stop_all" => {
             // Every agent and terminal this core runs, for a desktop that
             // asked to stop what runs on the machine.
@@ -1949,6 +1817,10 @@ fn run(
             let p: WorkPieceParams = parse(params)?;
             value(crate::take_work::read_piece(&p.pack, p.from)?)
         }
+        "work_pack_part" => {
+            let p: WorkPieceParams = parse(params)?;
+            value(crate::take_work::read_part(&p.pack, p.from)?)
+        }
         "work_pack_write" => {
             let p: WorkWriteParams = parse(params)?;
             value(crate::take_work::write_piece(p.pack.as_deref(), &p.data)?)
@@ -1971,6 +1843,7 @@ mod tests {
     use super::*;
     use crate::events::testing::Recorder;
     use crate::scratch::Scratch;
+    use base64::Engine;
     use std::sync::Arc;
     #[cfg(unix)]
     use std::sync::Mutex;
@@ -2849,6 +2722,14 @@ mod tests {
     }
 
     #[test]
+    fn every_method_a_phone_calls_is_answered() {
+        let recorded: Vec<&str> = include_str!("protocol_methods.txt").lines().collect();
+        for method in PHONE_METHODS {
+            assert!(recorded.contains(method), "{method} is not answered");
+        }
+    }
+
+    #[test]
     fn a_hello_answer_gives_the_protocol_agreed() {
         let answer = Ok(json!({"protocol": 3, "version": "x"}));
         assert_eq!(agreed("hello", &answer), Some(3));
@@ -3523,7 +3404,7 @@ mod tests {
         )
         .expect_err("there is no repository there");
         assert!(refused.contains("not a git repository"), "{refused}");
-        for method in ["work_pack_read", "work_pack_drop"] {
+        for method in ["work_pack_read", "work_pack_part", "work_pack_drop"] {
             let refused = dispatch(&core(), method, json!({ "pack": "../x" }), no_output)
                 .expect_err("not a pack");
             assert!(refused.contains("not a pack"), "{method}: {refused}");
@@ -3544,6 +3425,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read, "aGk=");
+        let part = dispatch(
+            &core(),
+            "work_pack_part",
+            json!({ "pack": pack, "from": 1 }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(part, "aQ==");
         dispatch(
             &core(),
             "work_pack_drop",
@@ -3623,6 +3512,119 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(text.contains("marker-42"), "{text}");
+    }
+
+    #[test]
+    fn sessions_held_answers_the_window_s_rows_and_a_read_mark_reaches_the_window() {
+        let home = crate::scratch::Scratch::new("protocol-sessions-held");
+        let heard = Arc::new(Recorder::default());
+        let core = Core::in_home(heard.clone(), home.path().to_path_buf());
+
+        // With no window, nothing runs here and nothing is held.
+        let none = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
+        assert_eq!(none, json!({ "rows": [] }));
+
+        let row = |token: &str, project: &str| {
+            serde_json::from_value::<crate::sessions_held::HeldRow>(json!({
+                "token": token, "project": project, "title": "Fix the relay",
+                "harness": "claude", "conversation": "c-1", "harnessAccount": null,
+                "started": 1, "lastTurn": 2, "running": false, "cwd": null,
+                "run": "int-7", "model": "opus", "mode": "default", "unread": true,
+                "terminal": false, "waits": "question"
+            }))
+            .unwrap()
+        };
+        core.sessions_held_here(vec![
+            row("t-1", "/work/chord"),
+            row("t-2", "chord://m-2/srv"),
+        ]);
+        let held = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
+        let rows = held["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{held}");
+        assert_eq!(rows[0]["token"], "t-1");
+        assert_eq!(rows[0]["run"], "int-7");
+        assert_eq!(rows[0]["waits"], "question");
+        assert_eq!(rows[0]["unread"], true);
+
+        let refused = dispatch(
+            &core,
+            "sessions_held_read",
+            json!({ "token": "t-2" }),
+            no_output,
+        );
+        assert!(
+            refused.is_err(),
+            "a session of another machine is not held here"
+        );
+        dispatch(
+            &core,
+            "sessions_held_read",
+            json!({ "token": "t-1" }),
+            no_output,
+        )
+        .unwrap();
+        let held = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
+        assert_eq!(held["rows"][0]["unread"], false);
+
+        let events = heard.events.lock().unwrap().clone();
+        let told: Vec<&Value> = events
+            .iter()
+            .filter(|(event, _)| event == crate::sessions_held::SESSIONS_HELD)
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(
+            told.len(),
+            2,
+            "told when the window reported, and when read"
+        );
+        assert_eq!(told[0]["rows"][0]["unread"], true);
+        assert_eq!(told[1]["rows"][0]["unread"], false);
+        assert!(events.iter().any(|(event, payload)| {
+            event == crate::sessions_held::SESSIONS_HELD_READ && payload["token"] == "t-1"
+        }));
+
+        // The same rows again tell nothing more.
+        core.sessions_held_here(vec![row("t-1", "/work/chord")]);
+        core.sessions_held_read("t-1", None).unwrap();
+        let told_again = heard
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == crate::sessions_held::SESSIONS_HELD)
+            .count();
+        assert_eq!(told_again, 4, "the report's unread row, then read again");
+    }
+
+    #[test]
+    fn sessions_held_resume_starts_no_session_that_runs_lacks_a_conversation_or_is_not_held() {
+        let home = crate::scratch::Scratch::new("protocol-sessions-held-resume");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        let row = |token: &str, run: Option<&str>, conversation: Option<&str>| {
+            serde_json::from_value::<crate::sessions_held::HeldRow>(json!({
+                "token": token, "project": "/work/chord", "title": null,
+                "harness": "claude-code", "conversation": conversation,
+                "harnessAccount": null, "started": null, "lastTurn": null,
+                "running": false, "cwd": null, "run": run
+            }))
+            .unwrap()
+        };
+        core.sessions_held_here(vec![
+            row("t-runs", Some("int-1"), Some("c-1")),
+            row("t-fresh", None, None),
+        ]);
+        let resume = |token: &str| {
+            dispatch(
+                &core,
+                "sessions_held_resume",
+                json!({ "token": token }),
+                no_output,
+            )
+            .unwrap_err()
+        };
+        assert!(resume("t-runs").contains("runs already"));
+        assert!(resume("t-fresh").contains("no conversation"));
+        assert!(resume("t-gone").contains("no session held"));
     }
 
     #[test]

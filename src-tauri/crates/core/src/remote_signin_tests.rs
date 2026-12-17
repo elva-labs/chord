@@ -98,7 +98,10 @@ fn world(with_keys: bool) -> World {
     };
 
     let holder_home = Scratch::new("remote-signin-holder");
-    let holder_store = AccountStore::new(MemoryKeychain::default(), holder_home.path());
+    let holder_store = AccountStore::new(
+        MemoryKeychain::default(),
+        &crate::home::dir(holder_home.path()),
+    );
     holder_store.enter(&account).unwrap();
     let device_keys = DeviceKeys::generate();
     let certificate = certify(
@@ -138,13 +141,14 @@ fn world(with_keys: bool) -> World {
                 registered: 10,
                 last_seen: 10,
                 current: false,
+                added_by: None,
             },
         );
     }
     let holder = Client::new(BASE, fake.clone(), holder_store).unwrap();
 
     let home = Scratch::new("remote-signin");
-    let store = AccountStore::new(MemoryKeychain::default(), home.path());
+    let store = AccountStore::new(MemoryKeychain::default(), &crate::home::dir(home.path()));
     let client = Client::remote(BASE, fake.clone(), store.clone()).unwrap();
     World {
         _homes: vec![holder_home, home],
@@ -396,6 +400,14 @@ fn status_reads_the_store_and_sign_out_wipes_it() {
     assert!(describe_sign_out(&out).starts_with("Signed out."));
     assert!(w.store.load().unwrap().is_none());
     assert!(w.server.state().removed.contains(&id(9)));
+}
+
+#[test]
+fn the_daemons_store_is_kept_in_the_apps_folder() {
+    let home = Scratch::new("remote-store-folder");
+    let client = client(home.path()).unwrap();
+    assert_eq!(client.store().folder(), crate::home::dir(home.path()));
+    assert!(crate::account_store::remote_folder(&crate::home::dir(home.path())).is_dir());
 }
 
 #[test]

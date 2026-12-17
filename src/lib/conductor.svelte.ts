@@ -142,6 +142,7 @@ import {
   effortScale,
   handleOf,
   linkOf,
+  modeNow,
   notesFrom,
   offeredWaiting,
   onOfferedRan,
@@ -3435,16 +3436,6 @@ function startModeStands(agent: HarnessId): boolean {
     terminal of a harness whose start mode does not stand. */
 function modeUnknown(session: Session): boolean {
   return session.kind !== "integrated" && !startModeStands(session.agent);
-}
-
-/** The mode a session runs in now, where the window knows it: an
-    integrated session's as its agent says, and a terminal's as its hooks
-    last said, since a mode chosen in it is seen only through them. A
-    terminal whose hooks do not say its mode has none known: the mode it
-    was started in may have been narrowed since. Null where none is known. */
-function modeNow(session: Session): string | null {
-  if (session.kind === "integrated") return linkOf(session.key)?.conversation.settings.mode ?? null;
-  return capsOf(session.agent).reportsMode ? session.modeSeen : null;
 }
 
 /** The mode a session of `agent` that `starter` starts begins in: the

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { blobOf, heldFrom, load, type Loaded } from "$lib/media.svelte";
+  import { blobOf, load, type Loaded } from "$lib/media.svelte";
+  import { heldFrom } from "$lib/markdown";
   import { core } from "$lib/core";
   import { fences, renderDiagram, type Diagram } from "$lib/mermaid";
   import MediaPage from "$lib/components/MediaPage.svelte";

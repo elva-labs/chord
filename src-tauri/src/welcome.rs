@@ -386,11 +386,59 @@ pub async fn about_open(app: AppHandle) {
 /// under another run is from before the app last started.
 static RUN: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
+/// The app ends in order: this run is kept as one that did, with whether
+/// it ends for an update, for the next start to tell which turns an update
+/// cut.
+pub fn run_ends(app: &AppHandle, core: &Core) {
+    let Some(home) = core.home() else { return };
+    let disk = version_on_disk(app);
+    let end = chord_core::last_end::Ended {
+        run: RUN.clone(),
+        update: chord_core::last_end::updates(env!("CARGO_PKG_VERSION"), disk.as_deref()),
+    };
+    if let Err(error) = chord_core::last_end::ended(home, &end) {
+        eprintln!("the end of the app: {error}");
+    }
+}
+
+/// The version of the app in place on the disk, where it can have changed
+/// under the running one. On macOS the bundle says it.
+#[cfg(target_os = "macos")]
+fn version_on_disk(_app: &AppHandle) -> Option<String> {
+    chord_core::last_end::bundle_version(&std::env::current_exe().ok()?)
+}
+
+/// The version of the app in place on the disk, where a package was
+/// installed over the running one: the system then says the program it
+/// runs is deleted, and the daemon the package carries, which is of the
+/// app's version, says it. An AppImage runs from a mount of its own, which
+/// a newer file does not change.
+#[cfg(target_os = "linux")]
+fn version_on_disk(app: &AppHandle) -> Option<String> {
+    let running = std::fs::read_link("/proc/self/exe").ok()?;
+    if !running.to_string_lossy().ends_with(" (deleted)") {
+        return None;
+    }
+    let daemon = crate::local_daemon::bundled(&app.path().resource_dir().ok()?)?;
+    chord_core::daemon::on_disk(daemon)()
+}
+
+/// On Windows the program cannot be replaced while it runs.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn version_on_disk(_app: &AppHandle) -> Option<String> {
+    None
+}
+
 /// The app's version, the commit it was built from, the system with its
 /// version, and the processor, which About shows and copies for an issue,
-/// with this run of the app.
+/// with this run of the app and the last one where it ended for an update.
 #[tauri::command]
 pub fn about_info(app: AppHandle) -> serde_json::Value {
+    let updated = app
+        .try_state::<Arc<Core>>()
+        .and_then(|core| chord_core::last_end::last(core.home()?))
+        .filter(|end| end.update)
+        .map(|end| end.run);
     let os = match std::env::consts::OS {
         "macos" => "macOS",
         "windows" => "Windows",
@@ -408,6 +456,7 @@ pub fn about_info(app: AppHandle) -> serde_json::Value {
         "osVersion": chord_core::setup::system_version(),
         "arch": arch,
         "run": RUN.as_str(),
+        "updateRun": updated,
     })
 }
 

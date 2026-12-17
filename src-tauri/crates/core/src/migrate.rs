@@ -46,6 +46,11 @@
 //! left, each start tries again. A project's files are checked again when
 //! the project is opened, which also finds projects the first run could
 //! not, and what that changes is added to the note.
+//!
+//! What the window keeps under the desktop app's earlier identifier is
+//! brought over apart from this; see [`window_data`].
+
+pub mod window_data;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

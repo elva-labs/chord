@@ -227,8 +227,41 @@ newer version, with the version. A turn the
 quit cut short ends where it stood, its last steps stopped rather than
 failed, and its row says Stopped for the restart, or for the update, until
 it is opened. A terminal session starts again in its terminal, its row
-saying the same when its turn was cut. Shells are not started again. A row
-that came back from an earlier start and was never started since stays as
+saying the same when its turn was cut. Shells are not started again.
+
+A turn an update cut goes on by itself. Once the session is back, Chord
+sends its agent one message saying that the update cut the turn short and
+asking it to go on from where it stopped, looking first at any command or
+edit that may be half done. The message shows in the conversation as
+Chord's, and goes as any message does, in the mode the session last ran in
+and with the same permissions asked for. A session in a terminal is started
+with it as its prompt. It is the same for every harness. The row says Went
+on after the update until it is opened, or until the session asks something
+or has a line of its own to show.
+
+Only a turn the agent was at work on goes on. One that had ended, waited on
+an answer or a permission, or was being stopped by the user does not, and
+nothing is sent where the user writes first. Where a turn cannot go on,
+because the session does not start, the agent is not signed in or it does
+not take the message, the row says Stopped for the update with the reason,
+and so does the thread.
+
+Chord takes its end as one for an update when a newer version of it is
+already in place on the disk as it is quit or closed, as `brew upgrade` or
+a Linux package leaves one under the running app, and a newer version is
+what starts next. A turn cut by any other end waits for the user: a quit
+with the update installed only afterwards, a crash, or a kill. So does one
+cut by the installer on Windows, which ends Chord before it puts the new
+version in place, and one cut by going over to a newer AppImage, which
+Chord does not see while it runs.
+
+On another machine, a restart asked for with Restart or an update with
+Update there has the turns it cut go on in the same way, with the window
+open on the machine until it is back. Update there does so only for
+projects opened through the relay; see
+[remote](../remote.md#updating-it).
+
+A row that came back from an earlier start and was never started since stays as
 it was, starting when it is selected. Sessions on another machine run on
 there through the restart and are taken up again; see
 [remote](../remote.md). Reloading the window starts nothing again: what
@@ -309,6 +342,11 @@ as `now`; for a terminal session its hooks report the same. Bringing a
 session back, its run coming up or going down, reopening the window, a
 window taking up a run already going and moving the row change neither the
 time nor the dot, and both come back unchanged after a quit. A session
+that runs on another machine, in a project there or started there by
+another session, has a small laptop after its name in the row's faint ink,
+and the laptop's hover names the machine; the name is cut short before the
+laptop, which keeps its place, and the dot is unchanged. A session on this
+machine has no mark. A session
 the agent has left a line for, or one that started others, takes a second
 line: the agent's line, in the accent while it asks for a permission, or
 for a session that started others what those are doing; at its end is the
@@ -463,7 +501,12 @@ focus does, and while the user is in another session. It ends when the
 user comes back to the session after another session, or a project with
 none, has been on screen; when the user writes to the session, typing a
 prompt into its terminal or sending a message in its conversation; and
-with Mark as read in the same menu, which reads it without opening it. A
+with Mark as read in the same menu, which reads it without opening it;
+and when the session is read on another device of the account that
+follows it, such as another desktop, unless it had a turn after
+the last one that device saw, or, for a session of a project on another
+machine, when it is read in that machine's window, as [the sessions a
+machine holds](../remote.md#the-sessions-a-machine-holds) says. A
 message a session sends to a session it started does not end the user's
 mark, and nor does anything the agent does. The first news after a mark
 is said as it would be without one, and with its own line: the line the
@@ -1010,7 +1053,12 @@ not folded into work, whatever the run does next: it is drawn in sight
 under a label that calls it a summary of the agent's thinking, as an agent
 often puts its answer there, or where it stands before a wait, and keeps
 only a closing line, or nothing, for its words. Thinking with words or
-other work right after it stays folded.
+other work right after it stays folded, with one exception: once a run is
+over, which is when its turn ends or a message the user sent mid-turn
+starts the next run, a run that ends on work with no words after it draws
+the thinking its closing work follows under the line that work folds into,
+as the last thing the agent said there. Text before that work is already
+in sight where it was written.
 The session's row takes its line by the same rule. While a turn is only waiting, its foot says on what, in the
 wait's own words: waiting on a session by its name, or on the sessions it
 started. A plan is drawn
@@ -1324,16 +1372,36 @@ it at once; after, the run starts again on the same conversation before
 the next message goes, and the thread says so. A session started as such
 an agent elsewhere, by the palette, another session or a plugin, terminals
 included, starts as it, and so does every later run of the session.
-While the session reads only, the mode chip says Reads only with a lock
-ahead of it, and its title names the mode behind it and says that file
-edits are refused, the agent is told to change nothing, and a command it
-runs is left to the mode; picking a mode there ends it. See
-[sessions in Chord](../integrated.md#the-mode-a-session-starts-in) for what
-reading only refuses and what it asks. The agent each session
-works as is kept for the 500 sessions last given one; a session past that
-works as none, and reads only no more, once the app starts again. An agent and a workflow are not both
+The agent each session works as is kept for the 500 sessions last given
+one; a session past that works as none, and reads only no more unless the
+user turned it on, once the app starts again. An agent and a workflow are not both
 chosen: either one takes the other off the plus. The chip waits while the
 session is not ready.
+
+The mode menu ends in a Reads only switch, under a rule. It stands beside
+the mode: turning it leaves the mode ticked and the menu open, and picking
+a mode leaves it as it is. Its line says what it does in the mode the
+session is in, and under that which agent or team set it, where the user
+did not. It warns in a mode that runs anything unasked, and cannot be
+turned while the run of the team the session leads holds it on, nor turned
+on in a mode where the harness would not hold it. See
+[sessions in Chord](../integrated.md#the-mode-a-session-starts-in) for what
+reading only refuses and what it asks.
+
+While the session reads only, the mode chip has a lock and says Reads only
+with the mode after it, such as Reads only · Auto, or Reads only alone in
+the mode that asks first. On Antigravity CLI it names Plan, which the
+session works in meanwhile, and the menu says at Plan's end that it runs
+now, with the mode chosen still ticked. Where the row runs out of room the
+chip drops Reads only first, then its mode is cut short, and its lock never
+goes behind the plus.
+
+Reading only turned on or off by hand takes effect at once, and is kept
+with the conversation for when it is resumed or reopened, for the 500
+sessions last turned, until another agent is picked. The agent is told
+ahead of the user's next message, which then says under it Reads only from
+here, with the mode its commands go by, or Changes files from here. Turned
+back before a message is sent, nothing is told.
 
 A Codex session's plus also offers Speed, Summary and Web search, the
 settings of Codex's own that [sessions in
@@ -3039,18 +3107,30 @@ bound.
 
 ### Continuing a session here
 
-A session that ran on another machine, in a project switched on for sync,
-shows in its project under On other machines. Selecting it shows its card:
-the machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Sessions of Claude Code, Codex and Antigravity CLI
-can be continued. For any other the card says it cannot carry the
-conversation and offers to go on from its notes instead. It stays listed
-while that machine's project is open here through the relay, except in
-that project's own fold, where its row stands for it. It leaves the list
-once it was continued here, and while it runs live in this window, as it
-does once [opened on its machine](#opening-a-session-on-its-machine): a
-live row stands for it, so it is listed once. When its run stops or that
-project is closed here, it is listed again.
+A session that ran on another machine, in a project switched on for
+sync, shows in its project under On other machines. A session another
+session started there is not listed while its starter is listed from the
+same machine and in the same project: the starter's row stands for the
+sessions it started, as it holds them on its own machine. Otherwise it
+is listed on its own: when its starter was continued here or on a third
+machine, is no longer in the account, or is in another project. The
+list is this machine's own: a window with another machine's project
+open through the relay does not take that machine's list. The fold
+stands open by itself while one of those sessions runs on its machine or
+has work not pushed, or while its card shows the run of continuing it
+here. Once you open or close it, that project's fold stays as you left
+it, after a restart too. Selecting a session shows its card: the
+machine, the agent and its account, when it last ran, its notes and how
+its work stands there. Sessions of Claude Code, Codex and Antigravity
+CLI can be continued. For any other the card says it cannot carry the
+conversation and offers to go on from its notes instead. It stays
+listed while that machine's project is open here through the relay,
+except in that project's own fold, where its row stands for it. It
+leaves the list once it was continued here, and while it runs live in
+this window, as it does once [opened on its
+machine](#opening-a-session-on-its-machine): a live row stands for it,
+so it is listed once. When its run stops or that project is closed
+here, it is listed again.
 
 Antigravity CLI keeps a conversation bound to the folder it was started
 in, and runs its commands there wherever it is resumed. So its session is
