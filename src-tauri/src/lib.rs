@@ -3692,13 +3692,40 @@ async fn account_storage_evict(
     blocking(move || value(core.account()?.evict_storage(older_than)?)).await
 }
 
+/// Marks the session `token` of `project` read as of its turn at `turn`
+/// on the machine that holds it, this one or another.
+#[tauri::command]
+async fn sessions_held_read(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    turn: Option<u64>,
+) -> Result<Value, String> {
+    let said = token.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "sessions_held_read",
+        move |_| json!({ "token": said, "turn": turn }),
+        move |core, _| core.sessions_held_read(&token, turn),
+    )
+    .await
+}
+
 #[tauri::command]
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
-    rows: Vec<chord_core::account_here::SessionRow>,
+    rows: Vec<chord_core::sessions_held::HeldRow>,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
-    blocking(move || core.account()?.sessions_here(rows)).await
+    blocking(move || {
+        let synced = rows.iter().map(Into::into).collect();
+        core.sessions_held_here(rows);
+        core.account()?.sessions_here(synced)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4943,6 +4970,7 @@ pub fn run() {
             // The main window gone holds no sessions.
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
                 if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
+                    core.sessions_held_here(Vec::new());
                     if let Ok(account) = core.account() {
                         account.window_closed();
                     }
@@ -5094,6 +5122,7 @@ pub fn run() {
             account_storage_retention,
             account_storage_evict,
             account_sessions_here,
+            sessions_held_read,
             account_sessions_gone,
             account_elsewhere_briefing,
             account_continue_checks,

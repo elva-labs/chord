@@ -3232,12 +3232,19 @@ export async function installFakeCore(
         // loaded while one is away: a test puts it in `fake.remoteStates`
         // before it loads.
         remoteStates: async () => JSON.parse(localStorage.getItem("fake.remoteStates") ?? "[]"),
+        // Every listener hears each change, as with the app's events.
         onRemoteState: async (handler: (state: unknown) => void) => {
-          (window as unknown as Record<string, unknown>).__remoteState = (news: Standing) => {
+          const w = window as unknown as { __remoteState?: unknown; __remoteStateHandlers?: ((news: unknown) => void)[] };
+          const handlers = (w.__remoteStateHandlers ??= []);
+          handlers.push(handler);
+          w.__remoteState = (news: Standing) => {
             stood(news);
-            handler(news);
+            for (const each of handlers) each(news);
           };
-          return () => {};
+          return () => {
+            const at = handlers.indexOf(handler);
+            if (at >= 0) handlers.splice(at, 1);
+          };
         },
         onIdleStopped: async (handler: (stopped: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__idleStopped =
@@ -4080,6 +4087,23 @@ export async function installFakeCore(
         accountSessionsHere: async (rows: unknown[]) => {
           const w = window as unknown as { __sessionsHere?: unknown[][] };
           (w.__sessionsHere ??= []).push(rows);
+        },
+        // The read marks sent to the machine a session runs on are kept in
+        // `__readMarksSent`.
+        sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
+          const w = window as unknown as { __readMarksSent?: unknown[] };
+          (w.__readMarksSent ??= []).push({ project, token, turn });
+        },
+        // Another device's read mark is heard through `__sessionsHeldRead`.
+        onSessionsHeldRead: async (handler: (event: { token: string; host?: string }) => void) => {
+          (window as unknown as Record<string, unknown>).__sessionsHeldRead = handler;
+          return () => {};
+        },
+        // What another machine says changed among the sessions it holds is
+        // heard through `__sessionsHeld`.
+        onSessionsHeld: async (handler: (event: { rows: unknown[]; gone: string[]; host?: string }) => void) => {
+          (window as unknown as Record<string, unknown>).__sessionsHeld = handler;
+          return () => {};
         },
         // The tokens of sessions archived or closed for good are kept in
         // `__sessionsGone`.

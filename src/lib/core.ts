@@ -25,6 +25,8 @@ import { playChime } from "$lib/chime";
 export * from "$lib/coreTypes";
 import {
   ACCOUNT_CHANGED,
+  type SessionsHeldChanges,
+  type SessionsHeldRead,
   type AboutInfo,
   type AccountApproved,
   type AccountDeleted,
@@ -651,6 +653,13 @@ const tauriCore: Core = {
   accountMachineRename: (name) => invoke<AccountMachine[]>("account_machine_rename", { name }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
+  sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),
+  async onSessionsHeldRead(handler) {
+    return listen<SessionsHeldRead>("sessions_held_read", (event) => handler(event.payload));
+  },
+  async onSessionsHeld(handler) {
+    return listen<SessionsHeldChanges>("sessions_held", (event) => handler(event.payload));
+  },
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
   accountContinueChecks: (token, folders, into, account) =>
@@ -1394,6 +1403,13 @@ const detachedCore: Core = {
   },
   async accountSessionsHere() {},
   async accountSessionsGone() {},
+  async sessionsHeldRead() {},
+  async onSessionsHeldRead() {
+    return () => {};
+  },
+  async onSessionsHeld() {
+    return () => {};
+  },
   async accountElsewhereBriefing() {
     throw new Error("no core");
   },

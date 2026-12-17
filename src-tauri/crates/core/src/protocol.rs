@@ -19,7 +19,7 @@ use crate::Core;
 
 pub use chord_link::protocol::{
     agreed, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
-    NO_SUCH_METHOD, PROTOCOL, PROTOCOL_OLDEST, PTY_OUTPUT,
+    NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST, PTY_OUTPUT,
 };
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before
@@ -763,6 +763,19 @@ struct IdParams {
 }
 
 #[derive(Deserialize)]
+struct TokenParams {
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct ReadParams {
+    token: String,
+    /// When the last turn the reader saw was, in milliseconds.
+    #[serde(default)]
+    turn: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct ProcessParams {
     id: String,
     pid: u32,
@@ -1371,6 +1384,16 @@ fn run(
             Ok(Value::Null)
         }
         "running" => Ok(json!(core.running())),
+        "sessions_held" => Ok(json!({ "rows": core.sessions_held() })),
+        "sessions_held_resume" => {
+            let p: TokenParams = parse(params)?;
+            value(core.sessions_held_resume(&p.token)?)
+        }
+        "sessions_held_read" => {
+            let p: ReadParams = parse(params)?;
+            core.sessions_held_read(&p.token, p.turn)?;
+            Ok(Value::Null)
+        }
         "sessions_stop_all" => {
             // Every agent and terminal this core runs, for a desktop that
             // asked to stop what runs on the machine.
@@ -2698,6 +2721,14 @@ mod tests {
     }
 
     #[test]
+    fn every_method_a_phone_calls_is_answered() {
+        let recorded: Vec<&str> = include_str!("protocol_methods.txt").lines().collect();
+        for method in PHONE_METHODS {
+            assert!(recorded.contains(method), "{method} is not answered");
+        }
+    }
+
+    #[test]
     fn a_hello_answer_gives_the_protocol_agreed() {
         let answer = Ok(json!({"protocol": 3, "version": "x"}));
         assert_eq!(agreed("hello", &answer), Some(3));
@@ -3480,6 +3511,119 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(text.contains("marker-42"), "{text}");
+    }
+
+    #[test]
+    fn sessions_held_answers_the_window_s_rows_and_a_read_mark_reaches_the_window() {
+        let home = crate::scratch::Scratch::new("protocol-sessions-held");
+        let heard = Arc::new(Recorder::default());
+        let core = Core::in_home(heard.clone(), home.path().to_path_buf());
+
+        // With no window, nothing runs here and nothing is held.
+        let none = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
+        assert_eq!(none, json!({ "rows": [] }));
+
+        let row = |token: &str, project: &str| {
+            serde_json::from_value::<crate::sessions_held::HeldRow>(json!({
+                "token": token, "project": project, "title": "Fix the relay",
+                "harness": "claude", "conversation": "c-1", "harnessAccount": null,
+                "started": 1, "lastTurn": 2, "running": false, "cwd": null,
+                "run": "int-7", "model": "opus", "mode": "default", "unread": true,
+                "terminal": false, "waits": "question"
+            }))
+            .unwrap()
+        };
+        core.sessions_held_here(vec![
+            row("t-1", "/work/chord"),
+            row("t-2", "chord://m-2/srv"),
+        ]);
+        let held = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
+        let rows = held["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{held}");
+        assert_eq!(rows[0]["token"], "t-1");
+        assert_eq!(rows[0]["run"], "int-7");
+        assert_eq!(rows[0]["waits"], "question");
+        assert_eq!(rows[0]["unread"], true);
+
+        let refused = dispatch(
+            &core,
+            "sessions_held_read",
+            json!({ "token": "t-2" }),
+            no_output,
+        );
+        assert!(
+            refused.is_err(),
+            "a session of another machine is not held here"
+        );
+        dispatch(
+            &core,
+            "sessions_held_read",
+            json!({ "token": "t-1" }),
+            no_output,
+        )
+        .unwrap();
+        let held = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
+        assert_eq!(held["rows"][0]["unread"], false);
+
+        let events = heard.events.lock().unwrap().clone();
+        let told: Vec<&Value> = events
+            .iter()
+            .filter(|(event, _)| event == crate::sessions_held::SESSIONS_HELD)
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(
+            told.len(),
+            2,
+            "told when the window reported, and when read"
+        );
+        assert_eq!(told[0]["rows"][0]["unread"], true);
+        assert_eq!(told[1]["rows"][0]["unread"], false);
+        assert!(events.iter().any(|(event, payload)| {
+            event == crate::sessions_held::SESSIONS_HELD_READ && payload["token"] == "t-1"
+        }));
+
+        // The same rows again tell nothing more.
+        core.sessions_held_here(vec![row("t-1", "/work/chord")]);
+        core.sessions_held_read("t-1", None).unwrap();
+        let told_again = heard
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == crate::sessions_held::SESSIONS_HELD)
+            .count();
+        assert_eq!(told_again, 4, "the report's unread row, then read again");
+    }
+
+    #[test]
+    fn sessions_held_resume_starts_no_session_that_runs_lacks_a_conversation_or_is_not_held() {
+        let home = crate::scratch::Scratch::new("protocol-sessions-held-resume");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        let row = |token: &str, run: Option<&str>, conversation: Option<&str>| {
+            serde_json::from_value::<crate::sessions_held::HeldRow>(json!({
+                "token": token, "project": "/work/chord", "title": null,
+                "harness": "claude-code", "conversation": conversation,
+                "harnessAccount": null, "started": null, "lastTurn": null,
+                "running": false, "cwd": null, "run": run
+            }))
+            .unwrap()
+        };
+        core.sessions_held_here(vec![
+            row("t-runs", Some("int-1"), Some("c-1")),
+            row("t-fresh", None, None),
+        ]);
+        let resume = |token: &str| {
+            dispatch(
+                &core,
+                "sessions_held_resume",
+                json!({ "token": token }),
+                no_output,
+            )
+            .unwrap_err()
+        };
+        assert!(resume("t-runs").contains("runs already"));
+        assert!(resume("t-fresh").contains("no conversation"));
+        assert!(resume("t-gone").contains("no session held"));
     }
 
     #[test]

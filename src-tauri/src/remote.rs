@@ -247,6 +247,19 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
         chord_core::goals::GOAL_CHANGED | chord_core::goals::GOAL_CLEARED => {
             payload["host"] = Value::String(host.to_string());
         }
+        chord_core::sessions_held::SESSIONS_HELD => {
+            if let Some(rows) = payload.get_mut("rows").and_then(Value::as_array_mut) {
+                for row in rows.iter_mut() {
+                    put_back(row, "project", |path| with_host(host, path));
+                    put_back(row, "cwd", |path| with_host(host, path));
+                    put_back(row, "run", |id| with_host_id(host, id));
+                }
+            }
+            payload["host"] = Value::String(host.to_string());
+        }
+        chord_core::sessions_held::SESSIONS_HELD_READ => {
+            payload["host"] = Value::String(host.to_string());
+        }
         _ => {}
     }
     payload
@@ -1786,6 +1799,26 @@ mod tests {
         on_event(chord_core::styles::USER_STYLES_CHANGED, json!({}));
         on_event(chord_core::watch::GIT_CHANGED, json!({"root": "/srv/api"}));
         assert_eq!(*told.lock().unwrap(), vec![chord_core::watch::GIT_CHANGED]);
+    }
+
+    #[test]
+    fn the_sessions_a_machine_holds_come_home_with_its_host_on_their_paths_and_runs() {
+        let held = homeward(
+            "chord://box",
+            chord_core::sessions_held::SESSIONS_HELD,
+            json!({ "rows": [{ "token": "t-1", "project": "/srv/api", "cwd": null, "run": "int-4" }] }),
+        );
+        assert_eq!(held["host"], "chord://box");
+        assert_eq!(held["rows"][0]["project"], "chord://box/srv/api");
+        assert_eq!(held["rows"][0]["cwd"], Value::Null);
+        assert_eq!(held["rows"][0]["run"], "chord://box#int-4");
+        assert_eq!(held["rows"][0]["token"], "t-1");
+        let read = homeward(
+            "chord://box",
+            chord_core::sessions_held::SESSIONS_HELD_READ,
+            json!({ "token": "t-1" }),
+        );
+        assert_eq!(read, json!({ "token": "t-1", "host": "chord://box" }));
     }
 
     #[test]

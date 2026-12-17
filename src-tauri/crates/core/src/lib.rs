@@ -167,6 +167,7 @@ pub mod secrets;
 pub mod selection;
 pub mod served;
 pub mod session_store;
+pub mod sessions_held;
 pub mod settings;
 pub mod setup;
 pub mod shell;

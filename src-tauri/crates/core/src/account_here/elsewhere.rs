@@ -87,6 +87,25 @@ pub struct SessionRow {
     pub starter: Option<String>,
 }
 
+impl From<&crate::sessions_held::HeldRow> for SessionRow {
+    /// The part of a row the window holds that the account's sync writes.
+    fn from(row: &crate::sessions_held::HeldRow) -> Self {
+        SessionRow {
+            token: row.token.clone(),
+            project: row.project.clone(),
+            title: row.title.clone(),
+            harness: row.harness.clone(),
+            conversation: row.conversation.clone(),
+            harness_account: row.harness_account.clone(),
+            started: row.started,
+            last_turn: row.last_turn,
+            running: row.running.unwrap_or(false),
+            cwd: row.cwd.clone(),
+            starter: row.starter.clone(),
+        }
+    }
+}
+
 /// How a session's turn stands on its machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

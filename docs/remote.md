@@ -191,6 +191,65 @@ machines opens live from its card there, with Open on the desktop's name,
 as [opening a session on its
 machine](reference/sessions.md#opening-a-session-on-its-machine) says.
 
+### The sessions a machine holds
+
+Another device of the account that follows a machine's sessions asks it for
+`sessions_held`, which answers every session, and hears a `sessions_held`
+event each time they change, with the sessions that changed and the tokens
+of those that went. Each session comes with its token, project, title,
+harness, conversation, harness account, when it started and last had a
+turn, whether a turn runs where that is known, where it works, the id of its
+run while one is up, its model, the mode it runs in where that is known,
+whether it is unread, whether it runs in a terminal, and whether it waits on
+a question, a permission or nothing.
+
+A desktop answers from what its window holds. The window tells its core of
+every session row it holds whenever one changes, the same report the
+account's [sessions sync](sessions.md) writes from, and the core keeps the
+sessions of the projects on this machine, leaving those of projects on other
+machines to them. With the window closed it holds none. A machine with no
+window, such as one running `chord-remote`, answers from the agents it runs,
+with the token, project and title its session store keeps for each where its
+start did not say them, and from each conversation its store keeps that no
+longer runs, with no run, as a window lists a session that ended, under the
+account whose directory holds it. A terminal that did not say its
+conversation takes the newest its store keeps under its token. No session
+there is unread, one that runs names no last turn, and whether a terminal's
+turn runs, its mode and what it waits on are not known. While a device is
+connected it looks every two seconds whether what it holds changed, as long
+as something runs, ran at the last look, or its session store or settings
+were written since.
+
+A session that no longer runs is started again from its conversation with
+`sessions_held_resume` and its token, as its row says it: the same harness,
+account, folder, model, mode, effort and Codex profile, reading only if it
+did. A session that ended on a machine with no window keeps no effort or
+profile, so it starts at its harness's own, and it reads only unless the
+machine kept that it ran writing. It starts only a session the machine holds
+that has a conversation and no run, never a new one, and never one that runs
+or is being started there whatever its row last said, or one that went on on
+another machine.
+
+Read marks are shared, between desktops as well as with any other device. A
+device that read a session marks it read with `sessions_held_read`, its
+token, and when the last turn it saw was, as the session's rows said it: the
+time is the machine's own, so no two clocks are compared. Every window that
+holds the session marks it read, as if it had been looked at, unless the
+session had a turn after that one, which stays unread. A session read in a
+window is told as read with the window's next report. A window that reads a
+session of a project on another machine sends that machine the mark the same
+way, naming the last turn as that machine's `sessions_held` events last said
+it, or none where none said it since the window began listening or since
+that machine came back unable to send all it said while away, as no turn it
+was not told of is taken for the last. A mark another machine sends of its
+own session is weighed against that session's last turn as that machine told
+it, so every time compared is that machine's. A window that hears from
+another machine that a session it held unread was read there marks it read
+too; a machine with no window holds none unread, so it never does.
+
+A machine that answers `sessions_held` as a method it does not know runs a
+build from before it, and has none of this.
+
 ## The pieces
 
 **The core** is everything that does not need a window, as

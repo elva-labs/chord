@@ -1,0 +1,277 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { flushSync } from "svelte";
+import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
+import { byKey, create, lastActive, reset as resetSessions, started, type Session } from "$lib/sessions.svelte";
+import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
+import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
+import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
+import { keepRun } from "$lib/sessionModels";
+import type { RemoteState, SessionHereRow, SessionsHeldChanges } from "$lib/core";
+import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
+
+const A = "/home/ada/dev/one";
+const B = "chord://box/srv/api";
+
+let fake: FakeIntegrated;
+let stop = () => {};
+let readMark: (event: { token: string; turn?: number | null; host?: string }) => void = () => {};
+let remoteState: (news: RemoteState) => void = () => {};
+let heldChanged: (event: SessionsHeldChanges) => void = () => {};
+let sent: { project: string; token: string; turn: number | null }[] = [];
+
+async function integrated(): Promise<Session> {
+  const row = create(A, null, "claude-code", null, null, null, null, undefined, "integrated");
+  await launch(row.key);
+  return byKey(row.key)!;
+}
+
+function terminal(): Session {
+  const row = create(A, null, "claude-code", null, null, null, null, undefined, "terminal");
+  started(row.key, "pty-7", "id-7");
+  return byKey(row.key)!;
+}
+
+beforeEach(async () => {
+  resetSessions();
+  resetIntegrated();
+  resetWorkspace();
+  resetHarnesses();
+  localStorage.clear();
+  applyDetect(
+    { id: "claude-code", path: "/usr/local/bin/claude", caps: { resumable: true, titles: true, acp: false, integrated: true }, fromLoginShell: true },
+    true,
+  );
+  workspace.open.push({ path: A, name: "one", repository: A, isGit: true });
+  workspace.open.push({ path: B, name: "api", repository: B, isGit: true });
+  sent = [];
+  fake = fakeIntegrated();
+  (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
+    integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
+    integratedStop: async (id: string) => fake.stop(id),
+    onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
+    sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
+      sent.push({ project, token, turn });
+    },
+    onSessionsHeldRead: async (handler: typeof readMark) => {
+      readMark = handler;
+      return () => {};
+    },
+    onSessionsHeld: async (handler: typeof heldChanged) => {
+      heldChanged = handler;
+      return () => {};
+    },
+    onRemoteState: async (handler: typeof remoteState) => {
+      remoteState = handler;
+      return () => {};
+    },
+    projectInfo: async (path: string) => ({ path, name: "one", repository: path, isGit: true }),
+    transcriptsMany: async (projects: string[]) => projects.map(() => []),
+    kill: async () => {},
+    setWindowTitle: async () => {},
+  };
+  stop = await listenIntegrated();
+});
+
+afterEach(() => {
+  stop();
+  delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
+});
+
+describe("what the window tells its core of a session it holds", () => {
+  it("names an integrated session's run and says a question over a permission request", async () => {
+    const session = await integrated();
+    const handle = handleOf(session.key)!;
+    expect(heldRowOf(session)).toMatchObject({ run: handle, terminal: false, waits: null, unread: false });
+
+    fake.startTurn(handle);
+    fake.emit(handle, {
+      type: "permissionAsked",
+      request: "p-1",
+      call: null,
+      parent: null,
+      tool: "Bash",
+      input: { command: "ls" },
+      truncated: false,
+      description: null,
+      path: null,
+      readsOnly: false,
+      choices: [{ choice: "allow", remembers: null, message: false }],
+    });
+    flushSync();
+    expect(heldRowOf(session).waits).toBe("permission");
+    fake.emit(handle, {
+      type: "questionAsked",
+      request: "q-1",
+      call: null,
+      parent: null,
+      questions: [{ header: null, question: "Go on?", options: [], multiple: false, secret: false, other: true, optional: false }],
+    });
+    flushSync();
+    expect(heldRowOf(session).waits).toBe("question");
+  });
+
+  it("says the effort, profile and reading only another device starts it again on", () => {
+    const session = terminal();
+    expect(heldRowOf(session)).toMatchObject({ effort: null, profile: null, readsOnly: null });
+    keepRun("id-7", "claude-code", null, "high");
+    session.profile = "deep";
+    expect(heldRowOf(session)).toMatchObject({ effort: "high", profile: "deep" });
+  });
+
+  it("names a terminal's pty and what its hooks say it is blocked on", () => {
+    const session = terminal();
+    expect(heldRowOf(session)).toMatchObject({ run: "pty-7", terminal: true, waits: null, mode: null });
+    session.needs = "permission";
+    session.unread = true;
+    expect(heldRowOf(session)).toMatchObject({ waits: "permission", unread: true });
+  });
+
+  it("marks read a session another device read, and only that one", async () => {
+    const read = terminal();
+    const other = create(A, null, "claude-code", null, null, null, null, undefined, "terminal");
+    read.unread = true;
+    byKey(other.key)!.unread = true;
+    const stopReads = await followReadMarks();
+    readMark({ token: read.token });
+    expect(byKey(read.key)!.unread).toBe(false);
+    expect(byKey(other.key)!.unread).toBe(true);
+    stopReads();
+  });
+
+  it("leaves unread a session that had a turn after the one the mark names", async () => {
+    const session = terminal();
+    session.unread = true;
+    const stopReads = await followReadMarks();
+    readMark({ token: session.token, turn: lastActive(session) - 1 });
+    expect(byKey(session.key)!.unread).toBe(true);
+    readMark({ token: session.token, turn: lastActive(session) });
+    expect(byKey(session.key)!.unread).toBe(false);
+    stopReads();
+  });
+});
+
+describe("read marks sent to the machine a session runs on", () => {
+  it("sends the mark when a session of another machine is read here, and not one it sent", async () => {
+    const here = terminal();
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopShare = shareReadMarks();
+    const stopReads = await followReadMarks();
+    here.unread = true;
+    there.unread = true;
+    flushSync();
+    here.unread = false;
+    there.unread = false;
+    flushSync();
+    await Promise.resolve();
+    expect(sent).toEqual([{ project: B, token: there.token, turn: null }]);
+
+    there.unread = true;
+    flushSync();
+    readMark({ token: there.token, turn: null, host: "chord://box" });
+    flushSync();
+    expect(there.unread).toBe(false);
+    expect(sent).toHaveLength(1);
+    stopReads();
+    stopShare();
+  });
+
+  it("names the last turn as the machine running the session told it, by its clock", async () => {
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopShare = shareReadMarks();
+    const stopReads = await followReadMarks();
+    heldChanged({ rows: [theirRow(there.token, { lastTurn: 1_234, unread: false })], gone: [], host: "chord://box" });
+    there.unread = true;
+    flushSync();
+    there.unread = false;
+    flushSync();
+    await Promise.resolve();
+    expect(sent).toEqual([{ project: B, token: there.token, turn: 1_234 }]);
+    stopReads();
+    stopShare();
+  });
+
+  it("marks read here a session read on the machine it runs on, and not one that machine never held unread", async () => {
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopShare = shareReadMarks();
+    const stopReads = await followReadMarks();
+    there.unread = true;
+    flushSync();
+    heldChanged({ rows: [theirRow(there.token, { unread: false })], gone: [], host: "chord://box" });
+    expect(there.unread).toBe(true);
+    heldChanged({ rows: [theirRow(there.token, { unread: true })], gone: [], host: "chord://box" });
+    heldChanged({ rows: [theirRow(there.token, { unread: false })], gone: [], host: "chord://other" });
+    expect(there.unread).toBe(true);
+    heldChanged({ rows: [theirRow(there.token, { unread: false })], gone: [], host: "chord://box" });
+    expect(there.unread).toBe(false);
+    flushSync();
+    await Promise.resolve();
+    expect(sent).toEqual([]);
+    stopReads();
+    stopShare();
+  });
+
+  it("weighs a mark from the machine a session runs on against that machine's last turn", async () => {
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopReads = await followReadMarks();
+    heldChanged({ rows: [theirRow(there.token, { lastTurn: 5_000, unread: true })], gone: [], host: "chord://box" });
+    there.unread = true;
+    readMark({ token: there.token, turn: 4_000, host: "chord://box" });
+    expect(there.unread).toBe(true);
+    readMark({ token: there.token, turn: 5_000, host: "chord://other" });
+    expect(there.unread, "another machine's session of that token").toBe(true);
+    readMark({ token: there.token, turn: 5_000, host: "chord://box" });
+    expect(there.unread).toBe(false);
+    stopReads();
+  });
+
+  it("forgets the last turns a machine told once it is back with what it said away lost", async () => {
+    const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
+    const stopShare = shareReadMarks();
+    const stopReads = await followReadMarks();
+    heldChanged({ rows: [theirRow(there.token, { lastTurn: 1_234, unread: false })], gone: [], host: "chord://box" });
+    remoteState({ host: "chord://box", state: "connected", resumed: true, ended: [] });
+    there.unread = true;
+    flushSync();
+    there.unread = false;
+    flushSync();
+    await Promise.resolve();
+    expect(sent).toEqual([{ project: B, token: there.token, turn: 1_234 }]);
+
+    remoteState({ host: "chord://box", state: "connected", resumed: false, ended: [] });
+    there.unread = true;
+    flushSync();
+    there.unread = false;
+    flushSync();
+    await Promise.resolve();
+    expect(sent[1]).toEqual({ project: B, token: there.token, turn: null });
+    stopReads();
+    stopShare();
+  });
+});
+
+/** A row another machine tells of a session it holds. */
+function theirRow(token: string, said: Partial<SessionHereRow>): SessionHereRow {
+  return {
+    token,
+    project: B,
+    title: null,
+    harness: "claude-code",
+    conversation: null,
+    harnessAccount: null,
+    started: null,
+    lastTurn: null,
+    running: false,
+    cwd: null,
+    starter: null,
+    run: null,
+    model: null,
+    mode: null,
+    unread: false,
+    terminal: true,
+    waits: null,
+    effort: null,
+    profile: null,
+    readsOnly: null,
+    ...said,
+  };
+}

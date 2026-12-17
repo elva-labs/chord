@@ -158,6 +158,11 @@ pub struct SessionData {
     /// Where each conversation forked in Chord was forked from, by its id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forks: BTreeMap<String, Forked>,
+    /// Whether each conversation's session reads only, as the core last
+    /// ran it, by conversation id: kept by the core, so a session that
+    /// ended where no window holds it starts again as it ran.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reads_only: BTreeMap<String, bool>,
     /// Preserves top-level fields written by a newer version of Chord.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -191,6 +196,7 @@ impl Default for SessionData {
             gone_goals: BTreeMap::new(),
             goal_checks: BTreeMap::new(),
             forks: BTreeMap::new(),
+            reads_only: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -648,6 +654,13 @@ impl SessionData {
                 self.bump_version(id);
                 true
             }
+            Change::ReadsOnly { id, on } => {
+                if id.is_empty() || self.reads_only.get(id) == Some(on) {
+                    return false;
+                }
+                self.reads_only.insert(id.clone(), *on);
+                true
+            }
             Change::RemoveTokens { ids } => {
                 let mut changed = false;
                 for id in ids {
@@ -715,6 +728,9 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// Records whether a conversation's session reads only, as the core
+    /// runs it.
+    ReadsOnly { id: String, on: bool },
 }
 
 impl Change {
@@ -727,7 +743,8 @@ impl Change {
             | Change::SetToken { id, .. }
             | Change::Rebind { id, .. }
             | Change::Quarantine { id }
-            | Change::Fork { id, .. } => vec![id.as_str()],
+            | Change::Fork { id, .. }
+            | Change::ReadsOnly { id, .. } => vec![id.as_str()],
             Change::RemoveTokens { ids } => ids.iter().map(String::as_str).collect(),
         }
     }
@@ -1153,7 +1170,7 @@ impl SessionStore {
                     });
                 }
             }
-            Change::Quarantine { .. } | Change::Fork { .. } => {}
+            Change::Quarantine { .. } | Change::Fork { .. } | Change::ReadsOnly { .. } => {}
             Change::Rebind { id, .. } => {
                 // Another writer bound the id first and wins; the resumed run's token stays unsaved.
                 if !data.quarantined.contains(id) || base_version != Some(data.token_version_of(id))

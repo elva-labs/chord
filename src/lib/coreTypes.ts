@@ -3537,7 +3537,7 @@ export type ContinueOutcome =
 
 /** One session this window holds, as the core is told of it so it can
     write the sessions of projects that sync to the account. */
-export interface SessionHereRow {
+export interface SessionSyncRow {
   token: string;
   project: string;
   title: string | null;
@@ -3551,6 +3551,46 @@ export interface SessionHereRow {
   /** The token of the session that started it, for one another session
       started. */
   starter: string | null;
+}
+
+/** A session the window holds, as it tells the core: what the account's
+    sync writes, and what another device that follows it is told. */
+export interface SessionHereRow extends SessionSyncRow {
+  /** The id of its run while one is up: the pty's, or the integrated
+      session's. */
+  run: string | null;
+  model: string | null;
+  /** The permission mode it runs in, where it is known. */
+  mode: string | null;
+  unread: boolean;
+  /** It runs in a terminal, not integrated. */
+  terminal: boolean;
+  /** What it waits on from the user. */
+  waits: "question" | "permission" | null;
+  /** The effort it runs at, where it is known. */
+  effort: string | null;
+  /** The Codex profile it runs under. */
+  profile: string | null;
+  /** Whether it starts reading only; null leaves it to the core. */
+  readsOnly: boolean | null;
+}
+
+/** Another device marked the session `token` read as of its turn at
+    `turn`, in milliseconds, or whatever its turn where null; `host` names
+    the machine whose core said so, absent for this one. */
+export interface SessionsHeldRead {
+  token: string;
+  turn?: number | null;
+  host?: string;
+}
+
+/** What changed among the sessions a machine holds: each row that is new
+    or differs, and the tokens of those that went; `host` names the machine
+    whose core said so, absent for this one. */
+export interface SessionsHeldChanges {
+  rows: SessionHereRow[];
+  gone: string[];
+  host?: string;
 }
 
 /** A project known to the account's sync state. */
@@ -4855,6 +4895,13 @@ export interface Core {
   /** Tells the core the sessions `tokens` were archived or pruned off the
       list; their records leave the account. */
   accountSessionsGone(tokens: string[]): Promise<void>;
+  /** Marks the session `token` of `project` read as of its turn at
+      `turn` on the machine that holds it. */
+  sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;
+  /** Hears another device mark a session this window holds read. */
+  onSessionsHeldRead(handler: (event: SessionsHeldRead) => void): Promise<() => void>;
+  /** Hears the sessions a machine holds change, this one or another. */
+  onSessionsHeld(handler: (event: SessionsHeldChanges) => void): Promise<() => void>;
   /** The briefing a fresh session goes on from for another machine's
       session, from its notes as they reached the account. */
   accountElsewhereBriefing(token: string): Promise<string>;
