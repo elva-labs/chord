@@ -242,6 +242,7 @@ impl SnapWorld {
             last_turn,
             running,
             cwd: None,
+            starter: None,
         }
     }
 
@@ -1305,6 +1306,7 @@ fn conversation_world(name: &str) -> (SnapWorld, Arc<Engine>, String) {
         last_turn: Some(T0),
         running: false,
         work: None,
+        starter: None,
     };
     engine.sessions_here(&[session], &[], &[], T0).unwrap();
     (world, engine, project)
@@ -1787,6 +1789,7 @@ mod conversation_worker_fixture {
                     last_turn: Some(T0),
                     running,
                     work: None,
+                    starter: None,
                 }],
                 &[],
                 &[],

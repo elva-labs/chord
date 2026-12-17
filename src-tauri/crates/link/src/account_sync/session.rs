@@ -34,6 +34,8 @@ pub struct Session {
     pub state_at: Option<u64>,
     /// The `work` record id of the checkout it runs in.
     pub work: Option<String>,
+    /// The token of the session that started it, when another did.
+    pub starter: Option<String>,
 }
 
 impl Session {
@@ -83,6 +85,7 @@ impl Session {
                 .and_then(|state| state.get("at"))
                 .and_then(Value::as_u64),
             work: optional_text("work")?,
+            starter: optional_text("starter")?,
         })
     }
 
@@ -106,7 +109,7 @@ mod tests {
         fields(json!({
             "token": "tok-1", "project": "p", "home": home, "title": "Fix it",
             "harness": "claude", "harness_account": "Work", "conversation": "c-1",
-            "started": 5, "last_turn": 9, "work": "w",
+            "started": 5, "last_turn": 9, "work": "w", "starter": "tok-0",
             "state": {"state": "running", "device": home, "at": 8},
         }))
     }
@@ -129,6 +132,7 @@ mod tests {
                 running: true,
                 state_at: Some(8),
                 work: Some("w".into()),
+                starter: Some("tok-0".into()),
             }
         );
         assert_eq!(one.used(), 9);

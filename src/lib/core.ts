@@ -3562,6 +3562,9 @@ export interface SessionHereRow {
   lastTurn: number | null;
   running: boolean;
   cwd: string | null;
+  /** The token of the session that started it, for one another session
+      started. */
+  starter: string | null;
 }
 
 /** A project known to the account's sync state. */

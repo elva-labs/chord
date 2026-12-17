@@ -1334,8 +1334,8 @@ painted as the last one was before the file has been read. On a machine
 without the file, that copy is what the file is first written from.
 
 The plugins keep their own record, described in [plugins](../plugins.md). A
-window on a remote machine's project still follows the settings of the
-machine the window runs on, and the remote machine takes the
+window on a remote machine's project still follows the settings, look and
+Chord account of the machine the window runs on, and the remote machine takes the
 [notes](#keep-notes) and [agents](#agents-and-teams) switches from it.
 
 ## An install from before Chord
