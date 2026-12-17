@@ -536,6 +536,9 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Disconnect(device)) => self.host_disconnect(&device, now),
                 Ok(Event::Sleeping(done)) => {
                     self.host_sleeping(now);
+                    // The announcement goes, as far as the pace lets it,
+                    // before the machine may sleep.
+                    self.flush(now);
                     let _ = done.send(());
                 }
                 #[cfg(any(test, feature = "test-support"))]
