@@ -403,6 +403,34 @@ a desktop signed in to it, and each offer counts towards the ten.
 cargo run -p chord-link --example phone_pairing -- offer <folder>
 ```
 
+## The phone app on a device
+
+The device check drives the phone app's debug build on an Android emulator
+or phone through adb, and its page through the WebView's debugging port. It
+checks that a phone with no screen lock is asked for one and the app stays
+closed, that once a PIN is set the app asks for it and the PIN opens it, that
+a key is kept in the Keystore, that TLS succeeds against github.com and is
+refused by a server with a certificate no one trusts, that the screen going
+off locks the app and unlocking the phone asks again, that a restart starts
+locked and keeps the key, and that backups and device transfers leave every
+kind of the app's data out.
+
+It needs the debug build installed and no screen lock set, and it leaves
+the PIN 1590 set when it is done. It takes adb from the Android SDK, and
+with `CHORD_SCREENSHOTS` naming a folder it saves the lock screen there in
+light and dark.
+
+```
+npm run phone:tauri -- android build --debug --apk --target x86_64
+adb install -r <the universal debug APK>
+node phone/tests/device/check.mjs
+adb shell locksettings clear --old 1590
+```
+
+The merge queue and the release run it on an x86_64 emulator with Google
+APIs, on a Linux runner with KVM, and keep the lock screen's pictures for a
+week. A pull request does not run it.
+
 ## The placement probe
 
 A native view's place on screen cannot be read from the page it sits over,

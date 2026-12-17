@@ -32,4 +32,4 @@ npm run verify        # types, unit, Rust, end-to-end
 npm run test:driver   # the real binary, driven over WebDriver
 ```
 
-[Testing](testing.md) says what each tier covers. The phone app has its own type check, unit tests and browser tests, `npm run phone:check`, `npm run phone:test:unit` and `npm run phone:test:e2e`.
+[Testing](testing.md) says what each tier covers. The phone app has its own type check, unit tests and browser tests, `npm run phone:check`, `npm run phone:test:unit` and `npm run phone:test:e2e`. The device check runs its debug build on an emulator or phone; [Testing](testing.md#the-phone-app-on-a-device) says how.
