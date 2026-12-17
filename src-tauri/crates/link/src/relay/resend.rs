@@ -14,8 +14,9 @@ use crate::account_crypto::wire::{FrameHeader, Id, NO_SESSION};
 use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 
 /// How long a frame published is kept to publish again: longer than a
-/// connection made again takes to be subscribed.
-pub const RESEND_WINDOW: Duration = Duration::from_secs(10);
+/// connection made again takes to be subscribed and say it is here, and
+/// short, as all of it goes ahead of what waits, at the connection's pace.
+pub const RESEND_WINDOW: Duration = Duration::from_secs(3);
 
 /// The frames of sessions published to single devices within
 /// [`RESEND_WINDOW`], at most [`BEHIND_FRAMES`] of them and
