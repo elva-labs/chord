@@ -472,6 +472,87 @@ fn a_check_of_record_versions_is_answered_with_no_version_and_closed() {
     );
 }
 
+/// Opens a check from the world's client, with no question asked yet, and
+/// hands back the client's side of it.
+fn checking(world: &mut World, session: Id) -> Session {
+    let (opening, frame) = super::test_support::opening_for(
+        &world.client,
+        &world.host_machine,
+        session,
+        world.t0,
+        UNIX,
+        RANGE,
+        crate::account_crypto::wire::Purpose::Check,
+    );
+    let topic = to_host(&world.client, &world.host_machine);
+    let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+    let sent = published(&out);
+    assert_eq!(sent[0].1.kind, FrameKind::Accept);
+    let (client, _) = opening
+        .finish(&world.host_machine.keys.dsk_public(), &sent[0].2, world.t0)
+        .unwrap();
+    client
+}
+
+/// How the host ended the check the client holds, from what it sent.
+fn check_ended(client: &mut Session, out: &[Out], now: Instant) -> crate::relay::session::End {
+    let sent = published(out);
+    let [(_, header, body)] = sent.as_slice() else {
+        panic!("one close: {} frames", sent.len());
+    };
+    assert_eq!(header.kind, FrameKind::Close);
+    client
+        .receive(header, body, now)
+        .end
+        .expect("the check ends")
+}
+
+#[test]
+fn a_held_check_is_closed_with_the_sessions_of_its_device() {
+    use crate::relay::session::End;
+    let now = Instant::now() + Duration::from_secs(1);
+
+    // The asking device leaves the list.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x61));
+    let list = listed(&[&held.host_machine]);
+    let left = peers(&held.ask, &list, RemovalLog::default());
+    let out = held.host.set_peers(left, false, now);
+    assert_eq!(
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::NotAllowed)
+    );
+
+    // The server withholds a removal another device holds.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x62));
+    let out = held.host.withhold(now);
+    assert_eq!(
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::NotAllowed)
+    );
+
+    // The person at the machine disconnects the device.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x63));
+    let out = held
+        .host
+        .close_device(&held.client.id, CloseReason::Done, now);
+    assert_eq!(
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::Done)
+    );
+
+    // The machine signs out.
+    let mut held = world();
+    let mut client = checking(&mut held, id(0x64));
+    let out = held.host.close_all(CloseReason::Removed, now);
+    assert_eq!(
+        check_ended(&mut client, &out, now),
+        End::Closed(CloseReason::Removed)
+    );
+}
+
 #[test]
 fn disconnecting_a_device_closes_its_sessions_and_it_may_open_again() {
     let mut world = world();

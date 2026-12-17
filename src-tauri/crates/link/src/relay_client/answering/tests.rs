@@ -650,4 +650,48 @@ mod through_the_broker {
         assert_eq!((header.session, header.counter), (id(0x5e), 0));
         assert_eq!(CloseReason::from(body[0]), CloseReason::NotAllowed);
     }
+
+    impl World {
+        /// A check the desktop opened as `session` and the phone took, with
+        /// no question asked yet: the desktop's end of it.
+        fn held_check(&self, session: Id) -> Session {
+            let pending = self.open(session, Purpose::Check);
+            let (_, accept) = self.desktop.next(self.bench.device, &[FrameKind::Accept]);
+            let (session, _) = pending
+                .finish(&self.phone_dsk(), &accept, Instant::now())
+                .unwrap();
+            session
+        }
+
+        /// How the phone ended the check the desktop holds as `session`.
+        fn ended(&self, session: &mut Session) -> End {
+            let (header, body) = self.desktop.next(self.bench.device, &[FrameKind::Close]);
+            session
+                .receive(&header, &body, Instant::now())
+                .end
+                .expect("the check ends")
+        }
+    }
+
+    #[test]
+    fn a_held_check_is_closed_once_the_asking_device_leaves_the_account() {
+        let world = world();
+        let mut check = world.held_check(id(0x61));
+        {
+            let mut state = world.bench.desk.server.state();
+            state.devices.remove(&api_id(2));
+            state.devices_version += 1;
+        }
+        world.phone.look();
+        assert_eq!(world.ended(&mut check), End::Closed(CloseReason::Removed));
+    }
+
+    #[test]
+    fn a_held_check_is_closed_once_the_phone_signs_out() {
+        let world = world();
+        let mut check = world.held_check(id(0x62));
+        world.bench.reader.sign_out().unwrap();
+        world.phone.look();
+        assert_eq!(world.ended(&mut check), End::Closed(CloseReason::Removed));
+    }
 }
