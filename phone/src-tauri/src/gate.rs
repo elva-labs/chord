@@ -114,8 +114,18 @@ impl Gate {
                 gate.heard(change);
             }
         }));
-        let state = match followed.and_then(|()| self.platform.open()) {
-            Err(_) => State::Unavailable,
+        let opened = followed
+            .map_err(|error| format!("the phone's changes cannot be followed: {error}"))
+            .and_then(|()| {
+                self.platform
+                    .open()
+                    .map_err(|error| format!("the stores did not open: {error}"))
+            });
+        let state = match opened {
+            Err(why) => {
+                eprintln!("chord-phone: {why}");
+                State::Unavailable
+            }
             Ok(()) if !self.platform.secured() => State::NoScreenLock,
             Ok(()) => State::Locked,
         };

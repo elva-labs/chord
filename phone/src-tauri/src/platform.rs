@@ -13,6 +13,7 @@
 //! Keys pass through here only on their way into or out of the keystore,
 //! held in [`Zeroizing`] buffers. Nothing here answers the page.
 
+use std::fmt;
 use std::sync::Arc;
 
 use zeroize::Zeroizing;
@@ -76,6 +77,16 @@ pub enum PlatformError {
     KeyGone,
     /// The platform refused, in its own words, which never hold a key.
     Refused(String),
+}
+
+impl fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PlatformError::Unavailable => f.write_str("this phone or build does not provide it"),
+            PlatformError::KeyGone => f.write_str("the keystore no longer holds the key"),
+            PlatformError::Refused(why) => f.write_str(why),
+        }
+    }
 }
 
 /// Called with each change the platform reports.
