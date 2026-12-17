@@ -291,13 +291,15 @@ fn later_refreshes_read_only_what_changed() {
         version: 2,
         deleted: true,
     };
-    assert_eq!(reader.version(SESSION, &s_id).unwrap(), Some(deleted));
     let none = Version {
         version: 0,
         deleted: false,
     };
-    assert_eq!(reader.version(SESSION, "never").unwrap(), Some(none));
-    assert_eq!(reader.version("agent", "a").unwrap(), None);
+    let asked = [(SESSION, s_id.as_str()), (SESSION, "never"), ("agent", "a")];
+    assert_eq!(
+        reader.versions(&asked).unwrap(),
+        [Some(deleted), Some(none), None]
+    );
 }
 
 #[test]

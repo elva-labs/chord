@@ -30,24 +30,29 @@ fn id(byte: u8) -> Id {
 struct Follows;
 
 impl RecordVersions for Follows {
-    fn version(&self, kind: &str, id: &str) -> Option<Version> {
-        if kind != "agent" {
-            return None;
-        }
-        Some(match id {
-            "4f2c" => Version {
-                version: 7,
-                deleted: false,
-            },
-            "gone" => Version {
-                version: 3,
-                deleted: true,
-            },
-            _ => Version {
-                version: 0,
-                deleted: false,
-            },
-        })
+    fn versions(&self, records: &[(&str, &str)]) -> Vec<Option<Version>> {
+        records
+            .iter()
+            .map(|&(kind, id)| {
+                if kind != "agent" {
+                    return None;
+                }
+                Some(match id {
+                    "4f2c" => Version {
+                        version: 7,
+                        deleted: false,
+                    },
+                    "gone" => Version {
+                        version: 3,
+                        deleted: true,
+                    },
+                    _ => Version {
+                        version: 0,
+                        deleted: false,
+                    },
+                })
+            })
+            .collect()
     }
 }
 
@@ -76,6 +81,25 @@ fn a_check_is_answered_with_the_versions_read_and_none_for_kinds_not_followed() 
             {"kind": "theme", "id": "9a"},
         ]})
     );
+}
+
+/// Counts the times it is asked, and what.
+#[derive(Default)]
+struct Counted(std::sync::Mutex<Vec<usize>>);
+
+impl RecordVersions for Counted {
+    fn versions(&self, records: &[(&str, &str)]) -> Vec<Option<Version>> {
+        self.0.lock().unwrap().push(records.len());
+        Follows.versions(records)
+    }
+}
+
+#[test]
+fn a_check_asks_for_all_its_records_at_once() {
+    let counted = Counted::default();
+    let answer = check_answer(QUESTION, &counted).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&answer).unwrap(), answered());
+    assert_eq!(*counted.0.lock().unwrap(), [4]);
 }
 
 #[test]

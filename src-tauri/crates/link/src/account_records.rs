@@ -338,24 +338,27 @@ impl Reader {
         )
     }
 
-    /// The version held of the record `id` of `kind`, a deleted one's too.
-    /// None for a kind that is not kept here.
-    pub fn version(&self, kind: &str, id: &str) -> Result<Option<Version>, Error> {
-        if !KINDS.contains(&kind) {
-            return Ok(None);
-        }
+    /// The version held of each record of `records`, named by kind and id,
+    /// a deleted one's too, in the order asked. None for a kind that is not
+    /// kept here. The keys and the records are read once for all of them.
+    pub fn versions(&self, records: &[(&str, &str)]) -> Result<Vec<Option<Version>>, Error> {
         let record = keys::held(&self.client)?;
-        let held = self.kept(record.id()).and_then(|kept| {
-            let held = kept.records.get(&(kind.to_string(), id.to_string()))?;
-            Some(Version {
-                version: held.version,
-                deleted: held.deleted,
+        let kept = self.kept(record.id());
+        Ok(records
+            .iter()
+            .map(|&(kind, id)| {
+                if !KINDS.contains(&kind) {
+                    return None;
+                }
+                let held = kept
+                    .as_ref()
+                    .and_then(|kept| kept.records.get(&(kind.to_string(), id.to_string())));
+                Some(Version {
+                    version: held.map_or(0, |held| held.version),
+                    deleted: held.is_some_and(|held| held.deleted),
+                })
             })
-        });
-        Ok(Some(held.unwrap_or(Version {
-            version: 0,
-            deleted: false,
-        })))
+            .collect())
     }
 
     /// Deletes the records held, so that the next refresh lists them anew.

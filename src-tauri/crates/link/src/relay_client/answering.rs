@@ -30,11 +30,12 @@ pub const CHECK_RECORDS: usize = 100;
 /// What a device has read of the account's records, which it answers a
 /// check from.
 pub trait RecordVersions: Send + Sync {
-    /// The highest version of the record `id` of `kind` this device has
-    /// read from the account, a deleted one's too, with version 0 where it
-    /// follows `kind` and holds no such record. `None` where it does not
-    /// follow `kind`.
-    fn version(&self, kind: &str, id: &str) -> Option<Version>;
+    /// For each record of `records`, named by kind and id, the highest
+    /// version this device has read from the account, a deleted one's too,
+    /// with version 0 where it follows the kind and holds no such record,
+    /// and `None` where it does not follow the kind. One answer per record,
+    /// in the order asked. A check asks about all its records at once.
+    fn versions(&self, records: &[(&str, &str)]) -> Vec<Option<Version>>;
 }
 
 /// A device that follows no kind of record: it answers every check with
@@ -43,8 +44,8 @@ pub trait RecordVersions: Send + Sync {
 pub struct NoRecords;
 
 impl RecordVersions for NoRecords {
-    fn version(&self, _: &str, _: &str) -> Option<Version> {
-        None
+    fn versions(&self, records: &[(&str, &str)]) -> Vec<Option<Version>> {
+        vec![None; records.len()]
     }
 }
 
@@ -52,8 +53,8 @@ impl RecordVersions for NoRecords {
 /// version for the rest, and none at all while the reader cannot say, as
 /// when the phone no longer holds its keys.
 impl RecordVersions for Reader {
-    fn version(&self, kind: &str, id: &str) -> Option<Version> {
-        Reader::version(self, kind, id).ok().flatten()
+    fn versions(&self, records: &[(&str, &str)]) -> Vec<Option<Version>> {
+        Reader::versions(self, records).unwrap_or_else(|_| vec![None; records.len()])
     }
 }
 
@@ -69,19 +70,20 @@ pub fn check_answer(question: &str, versions: &dyn RecordVersions) -> Option<Str
     if asked.len() > CHECK_RECORDS {
         return None;
     }
-    let records = asked
+    let named = asked
         .iter()
-        .map(|record| {
-            let kind = record["kind"].as_str()?;
-            let id = record["id"].as_str()?;
-            Some(match versions.version(kind, id) {
-                Some(held) => json!({
-                    "kind": kind, "id": id, "version": held.version, "deleted": held.deleted,
-                }),
-                None => json!({ "kind": kind, "id": id }),
-            })
-        })
+        .map(|record| Some((record["kind"].as_str()?, record["id"].as_str()?)))
         .collect::<Option<Vec<_>>>()?;
+    let records: Vec<Value> = named
+        .iter()
+        .zip(versions.versions(&named))
+        .map(|(&(kind, id), version)| match version {
+            Some(held) => json!({
+                "kind": kind, "id": id, "version": held.version, "deleted": held.deleted,
+            }),
+            None => json!({ "kind": kind, "id": id }),
+        })
+        .collect();
     Some(json!({ "check": 1, "records": records }).to_string())
 }
 
