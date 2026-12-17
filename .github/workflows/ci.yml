@@ -163,6 +163,8 @@ jobs:
           cache: npm
       - run: npm ci
       - if: needs.gate.outputs.warm != 'true'
+        run: node scripts/core-seam.mjs
+      - if: needs.gate.outputs.warm != 'true'
         run: npm run check
       - if: needs.gate.outputs.warm != 'true'
         run: npm run test:unit

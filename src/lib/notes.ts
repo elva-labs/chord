@@ -5,7 +5,7 @@
  * them, where the session's project is, under the session's token; the
  * agent writes and reads them through the workbench's own tools.
  */
-import { core } from "./core";
+import { core } from "$lib/core";
 import { showMedia } from "./files.svelte";
 
 /** A session as the notes know it: the project it runs in and its token. */
