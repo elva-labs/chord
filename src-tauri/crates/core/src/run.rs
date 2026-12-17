@@ -2033,17 +2033,50 @@ pub fn join(
     })
 }
 
-/// The agents the team named `name` has in the settings under `home`. None
-/// where no settings file reads or no team in use has the name.
-fn members_now(
+/// What the settings have of the team of a run, found by its name, as a
+/// team has no other mark.
+enum Listed {
+    Has(Vec<team::Member>),
+    /// No team has the name: the run's was renamed or deleted.
+    Gone,
+    /// No settings file reads, or the team's entry in it does not.
+    Unread,
+}
+
+fn listed(registry: &crate::adapter::Registry, home: &Path, name: &str) -> Listed {
+    let Some(settings) = std::fs::read_to_string(crate::settings::settings_path(home))
+        .ok()
+        .and_then(|text| crate::settings::parse(registry, &text))
+    else {
+        return Listed::Unread;
+    };
+    if let Some(team) = settings.team_named(registry, name) {
+        return Listed::Has(team.members);
+    }
+    let unread = settings.unread_entries.iter().any(|entry| {
+        let of = entry.name.trim();
+        entry.field == "teams" && (of.is_empty() || of.eq_ignore_ascii_case(name.trim()))
+    });
+    if unread {
+        Listed::Unread
+    } else {
+        Listed::Gone
+    }
+}
+
+/// What the lead of a run is told when no team in the settings has the
+/// name of its run's any more; None while one has, or may have.
+pub(crate) fn team_gone(
     registry: &crate::adapter::Registry,
     home: &Path,
-    name: &str,
-) -> Option<Vec<team::Member>> {
-    let text = std::fs::read_to_string(crate::settings::settings_path(home)).ok()?;
-    crate::settings::parse(registry, &text)?
-        .team_named(registry, name)
-        .map(|team| team.members)
+    team: &Team,
+) -> Option<String> {
+    matches!(listed(registry, home, &team.name), Listed::Gone).then(|| {
+        format!(
+            "No team in the settings is named {} any more: it was renamed or deleted. This run keeps the agents it had, and no change to a team's agents reaches it.",
+            team::quoted(team.name.trim())
+        )
+    })
 }
 
 /// Takes the agents the team has in the settings now, with the models it
@@ -2067,8 +2100,8 @@ pub fn refresh(
         let Some(mut team) = runs.run(&lead)?.map(|run| run.team) else {
             return Ok(None);
         };
-        match members_now(registry, home, &team.name) {
-            Some(members) if members != team.members => {
+        match listed(registry, home, &team.name) {
+            Listed::Has(members) if members != team.members => {
                 team.members = members;
                 Ok(Some(team))
             }
@@ -2301,11 +2334,17 @@ pub fn start_outside(
     Ok(
         match agent.map(str::trim).filter(|agent| !agent.is_empty()) {
             Some(agent) if run.team.member(agent).is_some() => None,
-            Some(agent) => Some(format!(
+            Some(agent) => Some(match team_gone(registry, home, &run.team) {
+                Some(gone) => format!(
+                    "{agent} is not one of the agents this run may start. {gone} Name one of those: {}.",
+                    agents()
+                ),
+                None => format!(
             "{agent} is not one of {}'s agents; this session is in that team's run, which starts only the agents the team has now: {}. Once the user adds {agent} to the team in the settings, this run can start it.",
             run.team.name,
             agents()
-        )),
+        ),
+            }),
             None => Some(format!(
                 "This session is in {}'s run, which starts only its agents: name one of {}.",
                 run.team.name,

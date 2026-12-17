@@ -107,9 +107,13 @@ to an agent's models or text is not told. A lead that has handed its run
 over is not woken for it, and hears it with whatever reaches it next.
 
 A gate whose agent is taken off the team still holds: it takes the verdict
-of a session of that agent already in the run, or the user waives it. The
-run keeps the agents it last had where the team is renamed or removed, or
-the settings cannot be read.
+of a session of that agent already in the run, or the user waives it.
+
+A run finds its team by name. Where the team is renamed or deleted the run
+keeps the agents it last had, and later changes to the team's agents do not
+reach it. A refused start and the `gates` tool then say that no team has the
+name any more. The run keeps its agents too while the settings cannot be
+read.
 
 A member is named by the id of the conversation it is on, or by any id it
 went by in the run, such as the one it had before it went on as a fresh

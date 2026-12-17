@@ -7031,6 +7031,45 @@ fn a_runs_agents_are_kept_in_its_record_when_its_team_goes_or_the_settings_do_no
 }
 
 #[test]
+fn a_run_whose_team_is_renamed_keeps_its_agents_and_says_why() {
+    let (home, _dir) = started("renamed-team", QUICK_FIX, &[]);
+    let home = home.path();
+    with_quick_fix(home, &["Developer", "Reviewer"], &["Reviewer"]);
+    let began = reread(home, "lead");
+
+    let path = crate::settings::settings_path(home);
+    let mut settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let team = &mut settings["teams"][0];
+    team["name"] = "Quicker fix".into();
+    team["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({ "agent": "Designer" }));
+    std::fs::write(&path, settings.to_string()).unwrap();
+
+    assert_eq!(reread(home, "lead").run, began.run);
+    let start = |agent| test_start_outside(home, "lead", Some(agent), None).unwrap();
+    assert_eq!(start("Reviewer"), None);
+    assert_eq!(
+        start("Designer").unwrap(),
+        "Designer is not one of the agents this run may start. No team in the settings is named \"Quick fix\" any more: it was renamed or deleted. This run keeps the agents it had, and no change to a team's agents reaches it. Name one of those: Developer, Reviewer."
+    );
+
+    // A team whose entry does not read is not taken for renamed.
+    settings["teams"][0]["name"] = QUICK_FIX.into();
+    settings["teams"][0]["members"] = "Designer".into();
+    std::fs::write(&path, settings.to_string()).unwrap();
+    assert_eq!(reread(home, "lead").run, began.run);
+    let unread = start("Designer").unwrap();
+    assert!(!unread.contains("renamed or deleted"), "{unread}");
+
+    // Named as before, its agents reach the run again.
+    with_quick_fix(home, &["Developer", "Reviewer", "Designer"], &["Reviewer"]);
+    assert_eq!(start("Designer"), None);
+}
+
+#[test]
 fn an_agent_taken_out_of_the_team_starts_no_more_and_its_sessions_go_on() {
     let (home, dir) = started(
         "removed-agent",

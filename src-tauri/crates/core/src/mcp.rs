@@ -3252,7 +3252,7 @@ fn gates_call(
         return Ok(said(none));
     };
     let mut text = run_text(&state);
-    text.push_str(&format!("\n\n{}", agents_text(registry, &state)));
+    text.push_str(&format!("\n\n{}", agents_text(registry, home, &state)));
     if let Some(line) = own_folder_line(home, token, &state)? {
         text = format!("{line}\n{text}");
     }
@@ -3529,8 +3529,12 @@ fn binary_line(folder: &Path, approved: (&str, &str), now: (&str, &str)) -> Stri
 
 /// The agents the run may start now, each on its line with what it runs
 /// on, then those its plan, its building or a gate names that the team no
-/// longer has.
-fn agents_text(registry: &crate::adapter::Registry, state: &crate::run::State) -> String {
+/// longer has, and whether the team itself is no longer in the settings.
+fn agents_text(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    state: &crate::run::State,
+) -> String {
     let team = &state.run.team;
     let approvers: Vec<&str> = state
         .gates
@@ -3548,6 +3552,7 @@ fn agents_text(registry: &crate::adapter::Registry, state: &crate::run::State) -
             .iter()
             .map(|agent| crate::team::gone_line(agent)),
     );
+    lines.extend(crate::run::team_gone(registry, home, team));
     lines.join("\n")
 }
 
@@ -6640,6 +6645,19 @@ mod tests {
         assert!(now.contains("- \"Designer\", on the model its agent names."));
         assert!(!now.contains("- \"Reviewer\""), "{now}");
         assert!(now.contains("\"Reviewer\" is no longer one of the team's agents"));
+        assert!(!now.contains("renamed or deleted"));
+
+        std::fs::write(
+            crate::settings::settings_path(&home),
+            json!({ "teams": [crate::team::for_file(&team)] }).to_string(),
+        )
+        .unwrap();
+        let renamed = read();
+        assert!(renamed.contains("- \"Designer\""), "{renamed}");
+        assert!(
+            renamed.contains("No team in the settings is named \"Ship with checks\" any more"),
+            "{renamed}"
+        );
     }
 
     #[test]
