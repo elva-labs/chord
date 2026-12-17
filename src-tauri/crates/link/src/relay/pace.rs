@@ -1,6 +1,7 @@
 //! A connection's pace: under 80 publishes and 409,600 bytes in any
 //! second, below what IoT allows a connection, so that the broker never
-//! has to slow the sender down.
+//! has to slow the sender down. A device that hosts on its client's
+//! connection paces both sides with one pacer, each in turn.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -86,6 +87,75 @@ impl Pacer {
             }
             self.sent.pop_front();
             self.sent_bytes -= size;
+        }
+    }
+}
+
+/// One of the two sides that publish on a device's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The device as a client: sessions it opened and what it answers.
+    Client,
+    /// The device's hosting: sessions opened to it.
+    Host,
+}
+
+/// The pace of a connection the client and the hosting both publish on.
+/// While both have a frame waiting they take turns, a frame each, so a
+/// large transfer on one side holds the other back by one frame at most.
+#[derive(Debug, Default)]
+pub struct Turns {
+    pacer: Pacer,
+    /// Whose frame goes next while both have one waiting.
+    next: Option<Side>,
+}
+
+impl Turns {
+    /// Which side's frame goes at `now`, noted as published, given the size
+    /// of the frame each has waiting: `None` while neither may go.
+    pub fn take(
+        &mut self,
+        now: Instant,
+        client: Option<usize>,
+        host: Option<usize>,
+    ) -> Option<Side> {
+        let (side, bytes) = self.first(client, host)?;
+        if self.pacer.ready_at(now, bytes).is_some() {
+            return None;
+        }
+        self.pacer.sent(now, bytes);
+        self.next = Some(match side {
+            Side::Client => Side::Host,
+            Side::Host => Side::Client,
+        });
+        Some(side)
+    }
+
+    /// When the next frame of those waiting may go, as in [`Turns::take`].
+    pub fn due(
+        &mut self,
+        now: Instant,
+        client: Option<usize>,
+        host: Option<usize>,
+    ) -> Option<Instant> {
+        let (_, bytes) = self.first(client, host)?;
+        Some(self.pacer.due(now, bytes))
+    }
+
+    /// Notes a publish of `bytes` at `now` that went without waiting.
+    pub fn sent(&mut self, now: Instant, bytes: usize) {
+        self.pacer.sent(now, bytes);
+    }
+
+    fn first(&self, client: Option<usize>, host: Option<usize>) -> Option<(Side, usize)> {
+        match (client, host) {
+            (Some(client), Some(host)) => Some(match self.next {
+                Some(Side::Host) => (Side::Host, host),
+                _ => (Side::Client, client),
+            }),
+            (Some(client), None) => Some((Side::Client, client)),
+            (None, Some(host)) => Some((Side::Host, host)),
+            (None, None) => None,
         }
     }
 }

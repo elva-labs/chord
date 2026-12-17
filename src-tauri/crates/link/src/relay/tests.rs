@@ -11,7 +11,7 @@ use super::batch::{Batcher, BATCH_WINDOW};
 use super::connect::{connection_number, Backoff, TokenLife};
 use super::mqtt::Waiting;
 use super::order::{Gap, Reorder, HOLD_FRAMES, HOLD_TIME};
-use super::pace::{Pacer, BEHIND_BYTES, BEHIND_FRAMES};
+use super::pace::{Pacer, Side, Turns, BEHIND_BYTES, BEHIND_FRAMES};
 use super::records::UNIT_BYTES;
 use super::records::{
     data_plaintext, units, Incoming, Outgoing, Packer, Unpacker, FRAME_RECORDS_CAPACITY,
@@ -412,6 +412,94 @@ fn a_publish_held_back_is_due_at_once_when_its_time_has_passed() {
     // not never.
     let later = second + 5 * MS;
     assert_eq!(pacer.due(later, frame), later);
+}
+
+/// Publishes from two sides on one [`Turns`] for `seconds`, each side's
+/// frames of `client` and `host` bytes always waiting, and hands back what
+/// went: when, how large and whose.
+fn both_sides_publish(client: usize, host: usize, seconds: u32) -> Vec<(Instant, usize, Side)> {
+    let t0 = Instant::now();
+    let mut turns = Turns::default();
+    let mut went = Vec::new();
+    let mut now = t0;
+    while now < t0 + Duration::from_secs(u64::from(seconds)) {
+        while let Some(side) = turns.take(now, Some(client), Some(host)) {
+            let bytes = match side {
+                Side::Client => client,
+                Side::Host => host,
+            };
+            went.push((now, bytes, side));
+        }
+        now = turns
+            .due(now, Some(client), Some(host))
+            .expect("both have a frame waiting");
+    }
+    went
+}
+
+/// Asserts that no second of `went` holds more than a connection's pace.
+fn within_the_pace(went: &[(Instant, usize, Side)]) {
+    for (last, &(at, ..)) in went.iter().enumerate() {
+        let second: Vec<_> = went[..=last]
+            .iter()
+            .filter(|(then, ..)| at.duration_since(*then) < Duration::from_secs(1))
+            .collect();
+        let bytes: usize = second.iter().map(|(_, bytes, _)| bytes).sum();
+        assert!(second.len() <= 80, "{} publishes in a second", second.len());
+        assert!(bytes <= 409_600, "{bytes} bytes in a second");
+    }
+}
+
+#[test]
+fn a_client_and_a_host_on_one_connection_keep_to_its_pace_together() {
+    let went = both_sides_publish(MAX_FRAME_BYTES, MAX_FRAME_BYTES, 5);
+    within_the_pace(&went);
+    let bytes: usize = went.iter().map(|(_, bytes, _)| bytes).sum();
+    assert!(
+        bytes > 4 * 409_600 - MAX_FRAME_BYTES,
+        "only {bytes} bytes went"
+    );
+}
+
+#[test]
+fn neither_side_on_one_connection_is_starved_by_the_other() {
+    // The host's frames are full and the client's small: they still take
+    // turns, a frame each.
+    let went = both_sides_publish(200, MAX_FRAME_BYTES, 5);
+    within_the_pace(&went);
+    let host = went.iter().filter(|(.., side)| *side == Side::Host).count();
+    let client = went.len() - host;
+    assert!(host >= 10, "only {host} of the host's frames went");
+    assert!(client.abs_diff(host) <= 1, "client {client}, host {host}");
+    for pair in went.windows(2) {
+        assert_ne!(pair[0].2, pair[1].2, "a side went twice running");
+    }
+}
+
+#[test]
+fn one_side_alone_has_the_whole_pace() {
+    let t0 = Instant::now();
+    let mut turns = Turns::default();
+    for i in 0..80 {
+        assert_eq!(turns.take(t0, None, Some(100)), Some(Side::Host), "{i}");
+    }
+    assert_eq!(turns.take(t0, Some(100), Some(100)), None);
+    assert_eq!(
+        turns.due(t0, Some(100), None),
+        Some(t0 + Duration::from_secs(1))
+    );
+}
+
+#[test]
+fn a_publish_that_went_at_once_counts_against_both_sides() {
+    let t0 = Instant::now();
+    let mut turns = Turns::default();
+    for _ in 0..3 {
+        turns.sent(t0, MAX_FRAME_BYTES);
+    }
+    assert_eq!(turns.take(t0, Some(MAX_FRAME_BYTES), None), None);
+    assert_eq!(turns.take(t0, None, Some(MAX_FRAME_BYTES)), None);
+    assert_eq!(turns.take(t0, Some(1000), None), Some(Side::Client));
 }
 
 // Ordering, loss and duplicates.
