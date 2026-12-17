@@ -125,9 +125,11 @@ export async function pluginStartAsked(asked: PluginStartEvent): Promise<string 
 }
 
 /** A plugin turned off, removed or failed has no start of its own left to
-    ask: its cards, shown or waiting, are a no. */
+    ask: its cards, shown or waiting, are a no. A plugin on another machine
+    takes down only the cards for that machine's projects. */
 export function takeDownCardsOf(plugin: PluginStateEvent) {
-  if (plugin.state === "off" || plugin.state === "failed") withdrawPlugin(plugin.source, plugin.name);
+  if (plugin.state === "off" || plugin.state === "failed")
+    withdrawPlugin(plugin.source, plugin.name, plugin.host ?? null);
 }
 
 /** The agent a plugin's card starts on: for a review, the one last picked

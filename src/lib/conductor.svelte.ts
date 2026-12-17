@@ -5433,6 +5433,11 @@ export interface PluginAsk {
 const putBy = (ask: Ask, source: string, plugin: string) =>
   ask.plugin?.source === source && ask.plugin.plugin === plugin;
 
+/** Whether the plugin put the question for a project on `host`, the
+    machine it runs on, or for one here when `host` is null. */
+const putOn = (ask: Ask, source: string, plugin: string, host: string | null) =>
+  putBy(ask, source, plugin) && hostOf(ask.project) === host;
+
 /**
  * Puts a plugin's start to the user, always: a plugin never has a
  * standing answer, nor is given one. The question waits behind any other
@@ -5504,15 +5509,15 @@ function withdrawGone() {
 
 /** Takes down every question a plugin put, on screen or waiting, as no:
     one turned off or removed has nothing it asked for done. */
-export function withdrawPlugin(source: string, plugin: string) {
-  const its = queue.filter((item) => putBy(item.ask, source, plugin));
+export function withdrawPlugin(source: string, plugin: string, host: string | null = null) {
+  const its = queue.filter((item) => putOn(item.ask, source, plugin, host));
   if (its.length > 0) {
-    const others = queue.filter((item) => !putBy(item.ask, source, plugin));
+    const others = queue.filter((item) => !putOn(item.ask, source, plugin, host));
     queue.splice(0, queue.length, ...others);
     for (const item of its) item.settle("no");
   }
   const ask = conductor.asking;
-  if (ask === null || !putBy(ask, source, plugin)) return;
+  if (ask === null || !putOn(ask, source, plugin, host)) return;
   const settle = pending;
   conductor.asking = null;
   pending = null;

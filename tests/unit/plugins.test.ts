@@ -195,6 +195,21 @@ describe("the open projects", () => {
 });
 
 describe("a plugin", () => {
+  it("keeps this machine's row when the same plugin changes state on another machine", async () => {
+    await loadPlugins();
+    await enablePlugin("src-1", "github", true);
+    stateChanged({
+      source: "src-1",
+      name: "github",
+      state: "failed",
+      detail: "boom",
+      hello: null,
+      host: "chord://lab",
+    });
+    expect(plugins.sources[0].plugins[0].state).toBe("starting");
+    expect(plugins.sources[0].plugins[0].detail).toBeNull();
+  });
+
   it("is turned on through the core and follows the state the core tells", async () => {
     await loadPlugins();
     await enablePlugin("src-1", "github", true);

@@ -241,7 +241,9 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
             put_back(&mut payload, "id", |id| with_host_id(host, id))
         }
         chord_core::running::STARTED => payload = running_homeward(host, payload),
-        chord_core::hub::CLIENTS | chord_core::hub::CONDUCT_ASKING => {
+        chord_core::hub::CLIENTS
+        | chord_core::hub::CONDUCT_ASKING
+        | chord_core::plugins::PLUGIN_STATE => {
             payload["host"] = Value::String(host.to_string());
         }
         chord_core::goals::GOAL_CHANGED | chord_core::goals::GOAL_CLEARED => {
@@ -2540,6 +2542,14 @@ mod tests {
             json!({"id": "int-1", "about": {"project": "/r", "startIn": null}}),
         );
         assert_eq!(none["about"]["startIn"], Value::Null);
+    }
+
+    #[test]
+    fn a_remote_plugin_s_state_names_its_host() {
+        let state = json!({ "source": "s", "name": "github", "state": "running" });
+        let told = homeward("chord://lab", chord_core::plugins::PLUGIN_STATE, state);
+        assert_eq!(told["host"], json!("chord://lab"));
+        assert_eq!(told["name"], json!("github"));
     }
 
     #[test]
