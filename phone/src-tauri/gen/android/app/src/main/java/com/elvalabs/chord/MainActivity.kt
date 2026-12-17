@@ -1,5 +1,6 @@
 package com.elvalabs.chord
 
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -16,15 +17,43 @@ import androidx.core.view.WindowInsetsCompat
  * own theme. The bridge answers nothing else, and never a key or a token.
  *
  * The window starts shielded from the recent apps and screenshots, before the page draws anything; the app's lock
- * lifts the shield once it is open, through `SystemPlugin`.
+ * lifts the shield once it is open, through `SystemPlugin`. The recent apps never get a picture of the screen, which
+ * the system takes as the app leaves the foreground, before the lock can shield it: from Android 13 the activity
+ * turns the picture off, and before that the window is shielded while the app is paused.
  */
 class MainActivity : TauriActivity() {
   @Volatile private var insets = """{"top":0,"right":0,"bottom":0,"left":0}"""
+
+  /** Whether the lock holds the shield up. Read and written on the main thread. */
+  private var shielded = true
 
   override fun onCreate(savedInstanceState: Bundle?) {
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
+  }
+
+  override fun onPause() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+    super.onPause()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    if (!shielded) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+  }
+
+  /** Raises or lowers the shield. Called on the main thread. */
+  fun shield(on: Boolean) {
+    shielded = on
+    if (on) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {

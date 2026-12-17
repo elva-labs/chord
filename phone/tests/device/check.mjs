@@ -94,6 +94,17 @@ async function untrustedServer() {
   return server;
 }
 
+/** The capture time of the recent apps' picture of the app's task, and
+    whether it is of the screen itself rather than drawn from the app's
+    theme, or null while there is none. */
+function snapshot() {
+  const line = shell("dumpsys window")
+    .split("\n")
+    .find((each) => each.includes("TaskSnapshot{") && each.includes(`mTopActivityComponent=${APP}/`));
+  if (!line) return null;
+  return { time: line.match(/mCaptureTime=(\d+)/)[1], real: line.includes("mIsRealSnapshot=true") };
+}
+
 async function main() {
   shell(`pm clear ${APP}`);
 
@@ -122,6 +133,19 @@ async function main() {
   const refused = await page.invoke("probe_tls", { host: "10.0.2.2", port: server.address().port });
   server.close();
   if (!refused.Err) throw new Error(`a certificate no one trusts was accepted: ${JSON.stringify(refused)}`);
+
+  step("the recent apps get no picture of the open screen");
+  const before = snapshot()?.time;
+  shell("input keyevent KEYCODE_HOME");
+  let card;
+  await until("the recent apps' card", () => {
+    card = snapshot();
+    return card !== null && card.time !== before;
+  });
+  expect("a picture of the screen in the recent apps", card.real, false);
+  start();
+  await screen(page, "welcome");
+  await until("the shield lifted", () => !shielded());
 
   step("the screen going off locks the app");
   shell("input keyevent KEYCODE_SLEEP");

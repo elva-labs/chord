@@ -13,7 +13,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.provider.Settings
 import android.view.ViewTreeObserver
-import android.view.WindowManager
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
@@ -140,11 +139,7 @@ class SystemPlugin(private val activity: Activity) : Plugin(activity) {
   fun shield(invoke: Invoke) {
     val on = invoke.parseArgs(ShieldArgs::class.java).on
     activity.runOnUiThread {
-      if (on) {
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      } else {
-        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-      }
+      (activity as MainActivity).shield(on)
       invoke.resolve()
     }
   }
