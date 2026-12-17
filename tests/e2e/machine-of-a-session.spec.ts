@@ -352,6 +352,99 @@ test.describe("renaming another machine", () => {
     );
   });
 
+  const machinesPage = async (page: Page, read: unknown) => {
+    await open(page, { name: "Ada's MacBook Pro" });
+    await signedIn(page);
+    await page.evaluate((read) => (window as unknown as { __setRelay: (r: unknown) => void }).__setRelay(read), read);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-machines").click();
+  };
+  const twoMachines = {
+    relay: { state: "connected" },
+    machines: [
+      { device: "d-home", machine: "m-home", name: "Home MacBook", platform: "macos", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: NOW },
+      { device: "d-lab", machine: "m-lab", name: "Lab box", platform: "linux", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: NOW },
+    ],
+  };
+  const calls = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls.filter((call) => call[0] === "machineRename"));
+
+  test("a row that goes away while its name is typed sends nothing", async ({ page }) => {
+    await machinesPage(page, relayWith("Home MacBook"));
+    const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
+    await row.getByTestId("machine-row-rename").click();
+    await page.keyboard.type("Home Mac");
+    // The relay drops: no machine is listed while it is not connected.
+    await page.evaluate(() =>
+      (window as unknown as { __setRelay: (r: unknown) => void }).__setRelay({ relay: { state: "connecting" }, machines: [] }),
+    );
+    await expect(row).toHaveCount(0);
+    await page.evaluate((read) => (window as unknown as { __setRelay: (r: unknown) => void }).__setRelay(read), relayWith("Home MacBook"));
+    await expect(row.locator(".nm")).toHaveText("Home MacBook");
+    await expect(row.getByTestId("machine-name-field")).toHaveCount(0);
+    expect(await calls(page)).toEqual([]);
+  });
+
+  test("a name not taken from one row is said there while the next row's field stays open", async ({ page }) => {
+    await machinesPage(page, twoMachines);
+    await page.evaluate(() => {
+      const w = window as unknown as { __holdRename: () => void; __setRenameFails: (t: string) => void };
+      w.__holdRename();
+      w.__setRenameFails("too many renames, try again later");
+    });
+    const home = page.locator("[data-testid='machine-row'][data-device='d-home']");
+    const lab = page.locator("[data-testid='machine-row'][data-device='d-lab']");
+    await home.getByTestId("machine-row-rename").click();
+    await page.keyboard.type("Home Mac");
+    // Clicking the next Rename takes the focus away, which keeps the name.
+    await lab.getByTestId("machine-row-rename").click();
+    const field = lab.getByTestId("machine-name-field");
+    await expect(field).toBeFocused();
+    await page.keyboard.type("Lab");
+    await page.evaluate(() => (window as unknown as { __releaseRename: () => void }).__releaseRename());
+    await expect(home.getByTestId("machine-row-error")).toHaveText(
+      "The name didn't change: too many renames, try again later.",
+    );
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("Lab");
+    expect(await calls(page)).toEqual([["machineRename", "Home Mac", "d-home"]]);
+  });
+
+  test("a name taken from one row leaves the next row's field open and focused", async ({ page }) => {
+    await machinesPage(page, twoMachines);
+    await page.evaluate(() => {
+      (window as unknown as { __holdRename: () => void }).__holdRename();
+    });
+    const home = page.locator("[data-testid='machine-row'][data-device='d-home']");
+    const lab = page.locator("[data-testid='machine-row'][data-device='d-lab']");
+    await home.getByTestId("machine-row-rename").click();
+    await page.keyboard.type("Home Mac");
+    await page.keyboard.press("Enter");
+    await lab.getByTestId("machine-row-rename").click();
+    const field = lab.getByTestId("machine-name-field");
+    await expect(field).toBeFocused();
+    await page.evaluate(() => (window as unknown as { __releaseRename: () => void }).__releaseRename());
+    await expect(home.locator(".nm")).toHaveText("Home Mac");
+    await expect(field).toBeFocused();
+    await expect(field).toBeEditable();
+  });
+
+  test("a closed machine's field is drawn in full, and each Rename is named for its machine", async ({ page }) => {
+    await machinesPage(page, {
+      relay: { state: "connected" },
+      machines: [
+        { device: "d-home", machine: "m-home", name: "Home MacBook", platform: "macos", state: "closed", choosable: false, chordVersion: "1.0.0", lastSeen: NOW },
+      ],
+    });
+    const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
+    await expect(page.getByRole("button", { name: "Rename Home MacBook", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rename Ada's MacBook Pro", exact: true })).toBeVisible();
+    await expect(row.locator(".s-name")).toHaveCSS("opacity", "0.55");
+    await row.getByTestId("machine-row-rename").click();
+    await expect(row.locator(".s-name")).toHaveCSS("opacity", "1");
+    await expect(row.getByTestId("machine-name-field")).toHaveCSS("opacity", "1");
+  });
+
   test("a name changed on another machine shows without opening Settings once the core reads it", async ({ page }) => {
     await open(page, { name: "Ada's MacBook Pro" });
     await signedIn(page);

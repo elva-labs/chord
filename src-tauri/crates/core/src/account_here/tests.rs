@@ -2159,7 +2159,11 @@ fn renaming_this_machine_gives_every_machine_its_new_name() {
     let world = World::new(true);
     world.register(2);
     world.register(3);
-    let machines = world.here.rename_machine(None, "  Home MacBook  ").unwrap();
+    let machines = world
+        .here
+        .rename_machine(None, "  Home MacBook  ")
+        .unwrap()
+        .expect("listed");
     let this = machines.iter().find(|machine| machine.current).unwrap();
     assert_eq!(this.label.as_deref(), Some("Home MacBook"));
     let other = machines.iter().find(|machine| !machine.current).unwrap();
@@ -2208,7 +2212,8 @@ fn another_machine_is_renamed_by_its_id() {
     let machines = world
         .here
         .rename_machine(Some(&id(3).to_string()), " Home Mini ")
-        .unwrap();
+        .unwrap()
+        .expect("listed");
     let other = machines.iter().find(|machine| !machine.current).unwrap();
     assert_eq!(other.label.as_deref(), Some("Home Mini"));
     let this = machines.iter().find(|machine| machine.current).unwrap();
@@ -2341,4 +2346,34 @@ fn a_label_of_its_own_that_does_not_open_keeps_the_last_name_to_mend_with() {
     let machines = world.here.machines().unwrap();
     let this = machines.iter().find(|machine| machine.current).unwrap();
     assert_eq!(this.label.as_deref(), Some("Home MacBook"));
+}
+
+#[test]
+fn a_rename_whose_listing_after_fails_is_saved_and_known_here() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    world.server.state().unreachable.insert("devices".into());
+    assert_eq!(world.here.rename_machine(None, "Home MacBook"), Ok(None));
+    assert_eq!(world.here.overview().machine_name, "Home MacBook");
+    assert_eq!(
+        world
+            .here
+            .rename_machine(Some(&id(3).to_string()), "Home Mini"),
+        Ok(None)
+    );
+    assert_eq!(
+        world
+            .here
+            .inner()
+            .slot()
+            .labels
+            .get(&id(3))
+            .map(String::as_str),
+        Some("Home Mini")
+    );
+    assert!(
+        world.here.inner().slot().machines.wanted,
+        "listed again later"
+    );
 }

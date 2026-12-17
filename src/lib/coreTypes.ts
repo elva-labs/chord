@@ -4884,9 +4884,10 @@ export interface Core {
   accountMachineRemove(id: string): Promise<AccountMachineRemoved>;
   /** Gives a machine of the account a new name, this machine where `id`
       is left out, which every machine of the account reads, and answers
-      the machines. Refuses a name that is empty, too long or holds a
+      the machines, or null where the account took the name and they could
+      not be listed after. Refuses a name that is empty, too long or holds a
       control character, and a machine no longer in the account. */
-  accountMachineRename(name: string, id?: string): Promise<AccountMachine[]>;
+  accountMachineRename(name: string, id?: string): Promise<AccountMachine[] | null>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
   accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
   accountProjectNever?(identity: ProjectIdentity, never: string[]): Promise<AccountOverview>;

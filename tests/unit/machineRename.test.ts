@@ -10,6 +10,7 @@ const fake = {
   overviewWait: null as Promise<void> | null,
   lab: "lab",
   relayReads: 0,
+  unlisted: false,
 };
 
 function machines(): AccountMachine[] {
@@ -28,7 +29,7 @@ vi.mock("$lib/core", async (original) => ({
       if (fake.fails !== null) throw new Error(fake.fails);
       if (id === undefined) fake.name = name;
       else fake.lab = name;
-      return machines();
+      return fake.unlisted ? null : machines();
     },
     relayMachines: async () => {
       fake.relayReads += 1;
@@ -42,9 +43,18 @@ vi.mock("$lib/core", async (original) => ({
   }),
 }));
 
-const { NAME_BYTES, cancelRename, keepRename, leaveRename, nameRefused, renaming, renamingOn, resetRename, startRename } = await import(
-  "$lib/machineRename.svelte"
-);
+const {
+  NAME_BYTES,
+  cancelRename,
+  failedOn,
+  keepRename,
+  leaveRename,
+  nameRefused,
+  renaming,
+  renamingOn,
+  resetRename,
+  startRename,
+} = await import("$lib/machineRename.svelte");
 const { chordAccount } = await import("$lib/chordAccount.svelte");
 
 beforeEach(() => {
@@ -56,6 +66,8 @@ beforeEach(() => {
   fake.overviewWait = null;
   fake.lab = "lab";
   fake.relayReads = 0;
+  fake.unlisted = false;
+  resetRename();
   chordAccount.overview = { ...SIGNED_OUT, seq: 0, signedIn: true, machineName: fake.name };
   chordAccount.machines = machines();
   renaming.open = false;
@@ -299,5 +311,79 @@ describe("renaming another machine", () => {
     renaming.draft = "";
     expect(await keepRename("machine")).toBe(false);
     expect(renaming.error).toBe("Give this machine a name.");
+  });
+});
+
+describe("a rename that ends after another field opened", () => {
+  it("says a name not taken on its own machine's row, leaving the field opened since", async () => {
+    let release = () => {};
+    fake.wait = new Promise((resolve) => (release = resolve));
+    fake.fails = "too many renames, try again later";
+    startRename("d-lab", "lab");
+    renaming.draft = "Lab box";
+    const first = keepRename("machine");
+    startRename();
+    renaming.draft = "Home Mac";
+    release();
+    expect(await first).toBe(false);
+    expect(failedOn("d-lab")).toBe("The name didn't change: too many renames, try again later.");
+    expect(failedOn(null)).toBeNull();
+    expect(renamingOn(null)).toBe(true);
+    expect(renaming.error).toBeNull();
+    expect(renaming.saving).toBe(false);
+    expect(renaming.draft).toBe("Home Mac");
+    // Its own field opening again puts the reason away.
+    startRename("d-lab", "lab");
+    expect(failedOn("d-lab")).toBeNull();
+  });
+
+  it("leaves the field opened since open, and says it did not close its own", async () => {
+    let release = () => {};
+    fake.wait = new Promise((resolve) => (release = resolve));
+    startRename("d-lab", "lab");
+    renaming.draft = "Lab box";
+    const first = keepRename("machine");
+    startRename();
+    expect(renaming.saving).toBe(false);
+    release();
+    expect(await first).toBe(false);
+    expect(renamingOn(null)).toBe(true);
+    expect(chordAccount.machines?.find((machine) => machine.id === "d-lab")?.label).toBe("Lab box");
+  });
+
+  it("says nothing on a row once the page opened again", async () => {
+    let release = () => {};
+    fake.wait = new Promise((resolve) => (release = resolve));
+    fake.fails = "offline";
+    startRename("d-lab", "lab");
+    renaming.draft = "Lab box";
+    const first = keepRename("machine");
+    resetRename();
+    release();
+    await first;
+    expect(failedOn("d-lab")).toBeNull();
+  });
+});
+
+describe("a field whose row went away", () => {
+  it("closes and sends nothing", async () => {
+    startRename("d-lab", "lab");
+    renaming.draft = "Lab bo";
+    await leaveRename("machine", true);
+    expect(fake.calls).toEqual([]);
+    expect(renaming.open).toBe(false);
+  });
+});
+
+describe("a rename the account took whose machines were not read after", () => {
+  it("names the machine by it here and closes the field", async () => {
+    fake.unlisted = true;
+    startRename("d-lab", "lab");
+    renaming.draft = "Lab box";
+    expect(await keepRename("machine")).toBe(true);
+    expect(renaming.error).toBeNull();
+    expect(renaming.open).toBe(false);
+    expect(chordAccount.machines?.find((machine) => machine.id === "d-lab")?.label).toBe("Lab box");
+    expect(chordAccount.machines?.find((machine) => machine.current)?.label).toBe("Ada's MacBook Pro");
   });
 });

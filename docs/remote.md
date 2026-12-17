@@ -120,8 +120,13 @@ name typed, as does a click away unless the field is empty or unchanged, and
 Escape leaves the name as it was. A name that is empty, longer than 63 bytes
 or holds a line break or tab is refused before anything is sent. The reason
 shows under the field, as does the reason the account did not take a name,
-such as a machine no longer in the account. The account keeps the name
-sealed with its keys, so only machines of the account read it.
+such as a machine no longer in the account. Opening Rename on another row
+while a name is on its way leaves that name to finish on its own: where the
+account does not take it, the reason shows under that machine's name until
+its Rename is opened again. A field whose row goes away, as every row in
+the list does while the relay is not connected, closes and sends nothing.
+The account keeps the name sealed with its keys, so only machines of the
+account read it.
 
 The new name is everywhere in this window at once. The account's other
 machines show it once they next read the account's changes, which each does

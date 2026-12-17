@@ -36,6 +36,7 @@
   import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
   import {
     cancelRename,
+    failedOn,
     keepRename,
     leaveRename,
     renaming,
@@ -337,6 +338,15 @@
     node.select();
   }
 
+  /** Whether the row of the field open is no longer drawn: another
+      machine's goes while the relay is not connected, this machine's once
+      it is signed out. */
+  function renamingRowGone(): boolean {
+    const device = renaming.device;
+    if (device === null) return !signedIn;
+    return !relay.machines.some((machine) => machine.device === device);
+  }
+
   /** Return keeps the name typed and Escape leaves it as it was, without
       closing Settings. */
   async function onNameKey(e: KeyboardEvent) {
@@ -363,7 +373,7 @@
     bind:value={renaming.draft}
     oninput={() => (renaming.error = null)}
     onkeydown={onNameKey}
-    onblur={() => void leaveRename(kindOf(renaming.device))}
+    onblur={() => void leaveRename(kindOf(renaming.device), renamingRowGone())}
     readonly={renaming.saving}
     aria-busy={renaming.saving}
     spellcheck="false"
@@ -434,10 +444,11 @@
                 >{@render nameLine()}</span
               >
             {:else}
+              {@const failed = failedOn(machine.device)}
               <span class="s-name"
-                ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span>{name}</span><small
-                  data-testid="machine-line">{lineOf(machine, told)}</small
-                ></span
+                ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span>{name}</span
+                >{#if failed !== null}<small class="bad" role="alert" data-testid="machine-row-error">{failed}</small
+                  >{:else}<small data-testid="machine-line">{lineOf(machine, told)}</small>{/if}</span
               >
               <div class="s-ctl">
                 {#if told.word !== null}
@@ -447,6 +458,7 @@
                   class="s-btn"
                   bind:this={renameButtons[machine.device]}
                   onclick={() => startRename(machine.device, machine.name ?? "")}
+                  aria-label={`Rename ${name}`}
                   data-testid="machine-row-rename">Rename</button
                 >
               </div>
@@ -614,14 +626,23 @@
               {@render nameField(`This ${kind}'s name`)}
               {@render nameLine()}
             {:else}
-              <span data-testid="this-machine-name">{thisMachineName()}</span><small data-testid="machine-name-line"
-                >Your other machines know this {kind} by this name</small
-              >
+              {@const failed = failedOn(null)}
+              <span data-testid="this-machine-name">{thisMachineName()}</span>{#if failed !== null}<small
+                  class="bad"
+                  role="alert"
+                  data-testid="machine-row-error">{failed}</small
+                >{:else}<small data-testid="machine-name-line">Your other machines know this {kind} by this name</small
+                >{/if}
             {/if}
           </span>
           {#if !renamingOn(null)}
             <div class="s-ctl">
-              <button class="s-btn" bind:this={renameButton} onclick={() => startRename()} data-testid="machine-rename"
+              <button
+                class="s-btn"
+                bind:this={renameButton}
+                onclick={() => startRename()}
+                aria-label={`Rename ${thisMachineName()}`}
+                data-testid="machine-rename"
                 >Rename</button
               >
             </div>
@@ -732,8 +753,9 @@
     color: var(--del);
   }
 
-  /* A machine that cannot be opened from here is greyed. */
-  .dim .s-name {
+  /* A machine that cannot be opened from here is greyed, its name field
+     aside. */
+  .dim .s-name:not(.naming) {
     opacity: 0.55;
   }
 

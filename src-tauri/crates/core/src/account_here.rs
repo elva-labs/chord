@@ -1030,8 +1030,14 @@ impl AccountHere {
     /// the machines again. The name is taken without the space around it;
     /// one that is empty, longer than a label holds or has a control
     /// character in it is refused with nothing sent, as is an id that is
-    /// not a machine's.
-    pub fn rename_machine(&self, id: Option<&str>, name: &str) -> Result<Vec<MachineView>, String> {
+    /// not a machine's. A name the account took whose listing after fails
+    /// answers none: the machine is known here by the new name and the
+    /// machines are listed again later.
+    pub fn rename_machine(
+        &self,
+        id: Option<&str>,
+        name: &str,
+    ) -> Result<Option<Vec<MachineView>>, String> {
         let name = name.trim();
         if let Some(why) = name_refused(name) {
             return Err(why.to_string());
@@ -1044,15 +1050,22 @@ impl AccountHere {
             .transpose()?;
         self.inner.ask_keychain_again();
         let wiring = self.inner.wiring()?;
-        account_devices::rename(&wiring.client, device.as_ref(), name).map_err(
-            |error| match error {
-                account_devices::Error::Api(account_api::Error::NotFound) => {
-                    "that machine is no longer in the account".to_string()
+        let kept =
+            account_devices::rename(&wiring.client, device.as_ref(), name).map_err(|error| {
+                match error {
+                    account_devices::Error::Api(account_api::Error::NotFound) => {
+                        "that machine is no longer in the account".to_string()
+                    }
+                    error => error.to_string(),
                 }
-                error => error.to_string(),
-            },
-        )?;
-        self.inner.machines()
+            })?;
+        match self.inner.machines() {
+            Ok(machines) => Ok(Some(machines)),
+            Err(_) => {
+                self.inner.renamed_unlisted(device, &kept);
+                Ok(None)
+            }
+        }
     }
 
     /// Turns a part of what syncs on or off.
@@ -1782,6 +1795,40 @@ impl Inner {
             }
         }
         Ok(machines)
+    }
+
+    /// Knows the machine `device`, this one where it is none, by `name`,
+    /// which the account took but the listing after did not show, and
+    /// wants the machines listed again, told to the window as a device
+    /// change.
+    fn renamed_unlisted(&self, device: Option<Id>, name: &str) {
+        let this = self
+            .wiring()
+            .ok()
+            .and_then(|wiring| wiring.client.device().ok());
+        let device = device.or(this);
+        let own = device.is_some() && device == this;
+        {
+            let mut slot = self.slot();
+            if let Some(device) = device {
+                slot.labels.insert(device, name.to_string());
+            }
+            if own {
+                slot.this_label = Some(name.to_string());
+            }
+            slot.machines.wanted = true;
+            slot.machines.for_devices = true;
+            slot.poked = true;
+        }
+        self.poked.notify_all();
+        if own {
+            if let Ok(wiring) = self.wiring() {
+                if let Err(error) = kept_name::keep(wiring.store.folder(), kept_name::Of::App, name)
+                {
+                    eprintln!("account: this machine's name was not kept: {error}");
+                }
+            }
+        }
     }
 
     /// Writes this machine's name as its label where the account holds

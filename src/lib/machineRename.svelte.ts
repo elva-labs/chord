@@ -13,7 +13,9 @@ import { readRelay } from "$lib/relay.svelte";
  * was. One field is open at a time. A name is refused here before anything
  * is sent where it is empty, longer than the account holds or has a line
  * break or tab in it, and the reason shows under the field, as does a
- * rename the account did not take.
+ * rename the account did not take. A rename still on its way when another
+ * machine's field opens ends on its own row: a name the account did not
+ * take is said under that machine's name.
  */
 
 /** The most a name holds, in bytes of UTF-8, as the account's labels do. */
@@ -30,9 +32,23 @@ export const renaming = $state({
   draft: "",
   /** Why the last try was refused, shown under the field. */
   error: null as string | null,
-  /** A rename is on its way. */
+  /** A rename from the open field is on its way. */
   saving: false,
+  /** Why a rename sent from a field since put away was not taken, by the
+      machine's device id, "" for this machine, said on its row until its
+      field opens again. */
+  failed: {} as Record<string, string>,
 });
+
+function keyOf(device: string | null): string {
+  return device ?? "";
+}
+
+/** Why the last rename of the machine, this one where `device` is null,
+    was not taken, where it was sent from a field since put away. */
+export function failedOn(device: string | null): string | null {
+  return renaming.failed[keyOf(device)] ?? null;
+}
 
 /** Why a name is refused, worded for under the field, or null where it is
     taken. `kind` names this machine, as "Mac". */
@@ -45,8 +61,11 @@ export function nameRefused(name: string, kind: string): string | null {
 }
 
 /** Counts the times the field was put away, so a rename that ends after
-    it was does not open it again or leave its reason behind. */
+    it was does not close another field or take its focus. */
 let generation = 0;
+/** Counts the times the page opened, so a rename that ends after it closed
+    leaves nothing behind for the next time. */
+let page = 0;
 
 /** Opens the field with the machine's name in it: this machine's where
     `device` is null, else the other machine's, `name`. */
@@ -56,6 +75,8 @@ export function startRename(device: string | null = null, name = "") {
   renaming.was = device === null ? thisMachineName() : name;
   renaming.draft = renaming.was;
   renaming.error = null;
+  renaming.saving = false;
+  delete renaming.failed[keyOf(device)];
   renaming.open = true;
 }
 
@@ -76,19 +97,24 @@ export function cancelRename() {
     from a rename that ended after the page closed, starts closed. */
 export function resetRename() {
   generation += 1;
+  page += 1;
   renaming.open = false;
   renaming.device = null;
   renaming.error = null;
   renaming.draft = "";
+  renaming.saving = false;
+  renaming.failed = {};
 }
 
 /** The field losing focus, as by a click away: keeps the name typed, as
     Return does, unless it is empty or the one held, which leaves the name
-    as it was. */
-export async function leaveRename(kind: string): Promise<void> {
+    as it was. Where it lost the focus because its row went away, as a
+    machine's does while the relay is not connected, it closes and sends
+    nothing. */
+export async function leaveRename(kind: string, rowGone = false): Promise<void> {
   if (!renaming.open || renaming.saving) return;
   const name = renaming.draft.trim();
-  if (name === "" || name === renaming.was) {
+  if (rowGone || name === "" || name === renaming.was) {
     cancelRename();
     return;
   }
@@ -98,7 +124,9 @@ export async function leaveRename(kind: string): Promise<void> {
 /** Keeps the name typed: refused here with the reason under the field, or
     sent, the field closing once the account has it and the window names
     the machine by it. A name the same as the one the field opened with
-    closes the field without sending. Answers whether the field closed. */
+    closes the field without sending. Answers whether this field closed: a
+    rename that ends after another field opened leaves that one as it is,
+    and says a name not taken on its own machine's row. */
 export async function keepRename(kind: string): Promise<boolean> {
   if (renaming.saving) return false;
   const name = renaming.draft.trim();
@@ -112,17 +140,30 @@ export async function keepRename(kind: string): Promise<boolean> {
     return true;
   }
   const mine = generation;
+  const myPage = page;
   const device = renaming.device;
   renaming.saving = true;
   renaming.error = null;
   try {
-    chordAccount.machines =
+    const machines =
       device === null ? await core().accountMachineRename(name) : await core().accountMachineRename(name, device);
+    // The account took the name and its machines were not read after:
+    // the machine is named by it here until they are.
+    chordAccount.machines =
+      machines ??
+      chordAccount.machines?.map((machine) =>
+        (device === null ? machine.current : machine.id === device) ? { ...machine, label: name } : machine,
+      ) ??
+      null;
   } catch (error) {
-    renaming.saving = false;
-    if (mine !== generation) return false;
     const said = (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
-    renaming.error = `The name didn't change: ${said === "" ? "try again" : said}.`;
+    const why = `The name didn't change: ${said === "" ? "try again" : said}.`;
+    if (mine !== generation) {
+      if (myPage === page) renaming.failed[keyOf(device)] = why;
+      return false;
+    }
+    renaming.saving = false;
+    renaming.error = why;
     return false;
   }
   // The field closes once the window names the machine by the new name,
@@ -136,7 +177,8 @@ export async function keepRename(kind: string): Promise<boolean> {
     }
   }
   await readRelay();
+  if (mine !== generation) return false;
   renaming.saving = false;
-  if (mine === generation) renaming.open = false;
+  renaming.open = false;
   return true;
 }
