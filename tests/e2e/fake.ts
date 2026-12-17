@@ -2786,8 +2786,13 @@ export async function installFakeCore(
           };
           (w.__runReads ??= {})[token] = (w.__runReads[token] ?? 0) + 1;
           if (w.__runStateFails !== undefined) throw new Error(w.__runStateFails);
-          const run = w.__runs?.[token] as Record<string, unknown> | undefined;
-          return run === undefined ? null : { reasonMost: 500, ...run };
+          const run = w.__runs?.[token] as { run?: { team?: { name: string; members?: unknown } } } | undefined;
+          if (run === undefined) return null;
+          // Its agents are those the team has in the settings now.
+          const led = run.run?.team;
+          const current = teamsInUse().find((team) => team.name === led?.name) as typeof led;
+          if (led !== undefined && current?.members !== undefined) led.members = current.members;
+          return { reasonMost: 500, ...run };
         },
         // A run's end fails while a test sets `__runEndFails` to why, and
         // never answers while it sets `__runEndHeld`.

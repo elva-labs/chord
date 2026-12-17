@@ -350,9 +350,29 @@ export const atWorkLine = (names: string) => `${AT_WORK}${names}${AT_WORK_END}`;
     on the sessions a session started may begin with. */
 const LATER_LINE = /^Your .+ (?:went ahead|did not go ahead|may or may not have gone ahead): /;
 
+/** The line that tells a lead how the agents its run may start changed
+    while the run goes. The names come quoted, each on one line. */
+export function teamLine(team: string, added: string[], removed: string[], agents: string[]): string {
+  const list = (names: string[]) =>
+    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  const said = [
+    ...(added.length > 0
+      ? [`${list(added)} ${added.length > 1 ? "were" : "was"} added, and this run can start ${added.length > 1 ? "them" : "it"} from now on.`]
+      : []),
+    ...(removed.length > 0
+      ? [`${list(removed)} ${removed.length > 1 ? "were" : "was"} removed, and this run starts no new session of ${removed.length > 1 ? "them" : "it"}; those it has go on.`]
+      : []),
+  ];
+  const now = agents.length > 0 ? `The agents it can start now: ${list(agents)}.` : "It has no agents to start now.";
+  return `The team you lead, ${team}, changed: ${said.join(" ")} ${now}${TEAM_LINE_END}`;
+}
+const TEAM_LINE_END = " The gates tool says what each runs on.";
+const TEAM_LINE = /^The team you lead, ".*", changed: .+ The gates tool says what each runs on\.$/;
+
 const noteLine = (line: string) =>
   SESSION_LINE.test(line) ||
   LATER_LINE.test(line) ||
+  TEAM_LINE.test(line) ||
   line.startsWith(STILL_OUT) ||
   (line.startsWith(AT_WORK) && line.endsWith(AT_WORK_END));
 

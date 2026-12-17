@@ -627,7 +627,8 @@ nothing else the starter started at work, the wake goes three seconds after
 the last session came to rest. So does a wake for a session that failed or
 ended, since the starter may want to retry, resume or plan again at once,
 and one for a call answered early that is now done, counted from when the
-window saw it done. While others are still at work, it waits
+window saw it done. A lead of a team's run whose team gains or loses an
+agent is woken the same way, as [teams](teams.md#a-teams-run) describes. While others are still at work, it waits
 thirty seconds after the last for more to come along, and never more than
 two minutes after the first. A starter that has rested long enough for its
 prompt cache to lapse, an hour for Claude Code and Codex alike and

@@ -96,10 +96,20 @@ them. Sessions already started go on, and can be resumed, whatever becomes
 of their agent in the team. An agent whose description, model or effort
 changes is started as it is then, and its running sessions keep what they
 were started with. Who leads, plans and builds, and the gates with their
-rounds, stay as the run began. So a gate whose agent is taken off the team
-still holds: it takes the verdict of a session of that agent already in the
-run, or the user waives it. The run keeps the agents it last had where the
-team is renamed or removed, or the settings cannot be read.
+rounds, stay as the run began.
+
+The lead is told when the agents its run may start change: which were added
+or removed, and which it can start now. The news never interrupts a turn. It
+goes along with the user's next message, answers a wait the lead holds, or
+wakes the lead once it is [idle](orchestrator.md#when-it-is-idle). An agent
+added and taken off again before the lead has heard is no news, and a change
+to an agent's models or text is not told. A lead that has handed its run
+over is not woken for it, and hears it with whatever reaches it next.
+
+A gate whose agent is taken off the team still holds: it takes the verdict
+of a session of that agent already in the run, or the user waives it. The
+run keeps the agents it last had where the team is renamed or removed, or
+the settings cannot be read.
 
 A member is named by the id of the conversation it is on, or by any id it
 went by in the run, such as the one it had before it went on as a fresh

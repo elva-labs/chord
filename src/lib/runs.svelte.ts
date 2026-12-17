@@ -117,8 +117,17 @@ function readMoved() {
   }
 }
 
+let heardMoved: (lead: string) => void = () => {};
+
+/** Hears that the run of a lead moved, by the lead's token, as the core
+    says it. */
+export function onRunMoved(handler: (lead: string) => void) {
+  heardMoved = handler;
+}
+
 /** Hears the core say a run moved. */
 export function runMoved(lead: string) {
+  heardMoved(lead);
   if (moved === null) {
     moved = new Set();
     setTimeout(readMoved, BURST);
