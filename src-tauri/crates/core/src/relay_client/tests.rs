@@ -1248,6 +1248,20 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_large_request_outlives_the_frames_the_broker_drops_while_the_host_renews() {
+        // The renewed connection is subscribed only after the broker took
+        // the client id over, and the frames of the request it had for the
+        // host meanwhile are dropped: the host hears them again once it
+        // says it is here.
+        a_large_request_outlives(6_000_000, |world| {
+            world
+                ._broker
+                .subscribe_late(world.here.id, Duration::from_millis(500));
+            world.hosting.woke();
+        });
+    }
+
+    #[test]
     fn a_large_request_outlives_a_probe_that_waits_behind_it() {
         // Heard on a new connection, the host is probed, and the probe
         // goes out once the request has.

@@ -18,6 +18,7 @@ use crate::account_crypto::wire::{
 };
 use crate::relay::pace::Pacer;
 use crate::relay::records::Outgoing;
+use crate::relay::resend::Sent;
 use crate::relay::session::{refusal_frame, End, SeenOpens, Session};
 
 use super::bridge::{incoming_line, outgoing};
@@ -66,6 +67,11 @@ pub struct Host {
     seen: SeenOpens,
     pacer: Pacer,
     outbox: VecDeque<(Option<Id>, Vec<u8>)>,
+    /// The frames published lately, to publish again when a connection
+    /// changes.
+    sent: Sent,
+    /// The connection each device's last `here` came on.
+    connections: HashMap<Id, u64>,
     /// A device said it holds removals the server does not give this
     /// host: nothing is accepted until the log is read that far.
     withheld: bool,
@@ -84,6 +90,8 @@ impl Host {
             seen: SeenOpens::default(),
             pacer: Pacer::default(),
             outbox: VecDeque::new(),
+            sent: Sent::default(),
+            connections: HashMap::new(),
             withheld: false,
         }
     }
@@ -117,7 +125,9 @@ impl Host {
 
     /// A new connection is up with this number: say so to every device,
     /// asking each to answer unless `renewing`, when the connection before
-    /// it was still open and nothing was missed.
+    /// it was still open and nothing was missed. What the connection
+    /// before it published lately goes again, as it may not have reached
+    /// the broker.
     pub fn connected(
         &mut self,
         connection: u64,
@@ -125,6 +135,9 @@ impl Host {
         renewing: bool,
         now: Instant,
     ) -> Vec<Out> {
+        if self.connection != 0 && self.connection != connection {
+            self.send_again(None, now);
+        }
         self.connection = connection;
         let frame = self.here_frame(unix, !renewing);
         self.queue(None, frame);
@@ -193,7 +206,7 @@ impl Host {
         match (topic, header.kind) {
             (Topic::Server { .. }, FrameKind::Feed) => out.push(Out::ReadDevices),
             (Topic::All { from, .. } | Topic::Device { from, .. }, FrameKind::Here) => {
-                out.extend(self.here(*from, header.counter, body, unix));
+                out.extend(self.here(*from, header.counter, body, now, unix));
             }
             (Topic::Device { from, to, .. }, FrameKind::Open) if *to == self.me.device => {
                 out.extend(self.open(*from, header.session, body, now, unix));
@@ -366,7 +379,17 @@ impl Host {
 
     /// A `here` from `from`: answered when it asks and `from` may open this
     /// host, and its removals head checked against the log this host holds.
-    fn here(&mut self, from: Id, connection: u64, body: &[u8], unix: u64) -> Vec<Out> {
+    /// One on a new connection has what was published to `from` lately go
+    /// again, as the broker may have dropped it while the connection was
+    /// made.
+    fn here(
+        &mut self,
+        from: Id,
+        connection: u64,
+        body: &[u8],
+        now: Instant,
+        unix: u64,
+    ) -> Vec<Out> {
         let Some(certificate) = self.peers.counted(&from) else {
             return Vec::new();
         };
@@ -380,6 +403,10 @@ impl Host {
         ) else {
             return Vec::new();
         };
+        let before = self.connections.insert(from, connection);
+        if before.is_some_and(|before| before != connection) {
+            self.send_again(Some(from), now);
+        }
         let mut out = Vec::new();
         if !self.peers.removals().holds(&here.removals) {
             out.push(Out::ReadRemovals {
@@ -483,6 +510,14 @@ impl Host {
         vec![Out::Detach { session }]
     }
 
+    /// Publishes again, ahead of what waits, the frames lately published to
+    /// `to`, or to every device.
+    fn send_again(&mut self, to: Option<Id>, now: Instant) {
+        for (to, frame) in self.sent.again(now, to).into_iter().rev() {
+            self.outbox.push_front((Some(to), frame));
+        }
+    }
+
     fn queue(&mut self, to: Option<Id>, frame: Vec<u8>) {
         self.outbox.push_back((to, frame));
     }
@@ -502,6 +537,9 @@ impl Host {
             }
             let (to, frame) = self.outbox.pop_front().expect("there is a front");
             self.pacer.sent(now, frame.len());
+            if let Some(to) = to {
+                self.sent.sent(now, to, &frame);
+            }
             out.push(Out::Publish { to, frame });
         }
         out

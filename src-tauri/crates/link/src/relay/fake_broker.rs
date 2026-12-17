@@ -73,6 +73,9 @@ struct State {
     replaced: HashMap<String, Client>,
     /// The client ids whose replaced connection waits for a release.
     kept: HashSet<String>,
+    /// The client ids whose next connection to take one over is subscribed
+    /// only this long after it asks.
+    late: HashMap<String, Duration>,
 }
 
 pub struct Broker {
@@ -157,6 +160,17 @@ impl Broker {
     pub fn keep(&self, device: Id) {
         self.hold(device);
         self.state.lock().unwrap().kept.insert(device.to_string());
+    }
+
+    /// The next connection that takes `device`'s client id over is
+    /// subscribed only `delay` after it asks. What reaches the client id
+    /// meanwhile reaches no subscription and is dropped.
+    pub fn subscribe_late(&self, device: Id, delay: Duration) {
+        self.state
+            .lock()
+            .unwrap()
+            .late
+            .insert(device.to_string(), delay);
     }
 
     /// Sends what `device`'s replaced connection held, and the takeover.
@@ -334,6 +348,8 @@ fn serve(
     let mut me: Option<(String, u64)> = None;
     // Whether the connection ended so that its will is published.
     let mut will_goes = true;
+    // Whether this connection took its client id over from another.
+    let mut took_over = false;
     'serving: while let Ok(got) = link.read_into(&mut buffer) {
         while let (true, Ok(packet)) = (got, Packet::read(&mut buffer, None)) {
             match packet {
@@ -388,6 +404,7 @@ fn serve(
                         },
                     );
                     state.links.insert(connect.client_id.clone(), link_id);
+                    took_over = previous.is_some();
                     match previous {
                         Some(previous) if previous.held.is_some() => {
                             state.replaced.insert(connect.client_id.clone(), previous);
@@ -408,6 +425,12 @@ fn serve(
                 }
                 Packet::Subscribe(subscribe) => {
                     let Some((client_id, _)) = &me else { return };
+                    let late = took_over
+                        .then(|| state.lock().unwrap().late.remove(client_id))
+                        .flatten();
+                    if let Some(delay) = late {
+                        thread::sleep(delay);
+                    }
                     let state_of = state;
                     let mut state = state.lock().unwrap();
                     let client = state.clients.get_mut(client_id).unwrap();

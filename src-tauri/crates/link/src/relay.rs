@@ -20,6 +20,7 @@ pub mod mqtt;
 pub mod order;
 pub mod pace;
 pub mod records;
+pub mod resend;
 pub mod session;
 
 use std::io::{Read, Write};

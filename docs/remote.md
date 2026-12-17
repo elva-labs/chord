@@ -648,6 +648,13 @@ connection before was open throughout. A renewal on waking, or one tried again
 after a renewal failed, asks every device to answer instead, as the connection
 before may have dropped and missed who came online meanwhile.
 
+The relay drops what reaches a machine while its new connection is being
+made, and what its connection before had yet to send. So when a machine is
+heard on a new connection, each device sends it again what it sent it in the
+last ten seconds, and a machine on a new connection of its own sends again
+what it sent in that time. A frame that arrives twice is read once, so a
+session goes on across the change, a large request among it.
+
 A daemon its service stops or restarts, or that is stopped with Ctrl+C,
 closes its sessions over the relay first, saying it is quitting, so each
 desktop attached shows the machine's Chord quit at once.
