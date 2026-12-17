@@ -1050,7 +1050,10 @@ describe("the HTML a document may draw", () => {
     const markdown = `x ${"<b>".repeat(100_000)}${"</i>".repeat(100_000)}`;
     const started = performance.now();
     const html = render(markdown);
-    expect(performance.now() - started).toBeLessThan(1000);
+    // A walk back through the open tags for each closing one would take
+    // minutes here; a linear one takes about a tenth of a second, and the
+    // bound leaves room for a runner busy with several suites at once.
+    expect(performance.now() - started).toBeLessThan(5000);
     expect(html.match(/<b>/g)).toHaveLength(100);
   });
 
