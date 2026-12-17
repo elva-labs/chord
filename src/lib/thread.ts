@@ -1478,6 +1478,8 @@ export interface Held {
 export interface HeldOptions {
   /** The folder paths in the thread are shown from. */
   root?: string | null;
+  /** The session's machine is out of reach, so no run is live. */
+  stalled?: boolean;
   /** A message's words as its bubble shows them. */
   words?: (message: Message) => string;
 }
@@ -1489,10 +1491,32 @@ export interface HeldOptions {
     out. */
 export function held(conversation: Conversation, options: HeldOptions = {}): Held[] {
   const ended = endedWith(conversation);
+  const live = liveRun(conversation, options.stalled);
   return [
-    ...conversation.entries.flatMap((entry) => (entry.key === ended ? [] : heldIn(conversation, entry, options))),
+    ...conversation.entries.flatMap((entry) => (entry.key === ended ? [] : heldIn(conversation, entry, options, live))),
     ...heldWaiting(conversation, options),
   ];
+}
+
+/** The agent's last run in the running turn, where what it is doing now
+    is said: its entry's key, or null when no run is live. Every other run
+    is over, as nothing more comes into it. */
+export function liveRun(conversation: Conversation, stalled = false): string | null {
+  if (stalled || !conversation.working || conversation.ended !== null) return null;
+  // With no turn running the run that ended says how it ended; only a
+  // compaction or subagents still to report are said under it.
+  if (
+    conversation.current === null &&
+    !conversation.compacting &&
+    !conversation.tasks.some((task) => task.kind === "agent" && !task.ambient && task.status === "running")
+  )
+    return null;
+  for (let at = conversation.entries.length - 1; at >= 0; at--) {
+    const entry = conversation.entries[at];
+    if (entry.kind === "agent") return conversation.current === null || entry.turn === conversation.current ? entry.key : null;
+    if (entry.kind === "user") return null;
+  }
+  return null;
 }
 
 /** The error a session ended with, which is said where it offers to
@@ -1504,8 +1528,14 @@ export function endedWith(conversation: Conversation): string | null {
 
 const plainWords = (message: Message) => spoken(message.text, true).text;
 
-/** What one entry of the thread holds, as `held` gives it. */
-export function heldIn(conversation: Conversation, entry: Entry, options: HeldOptions = {}): Held[] {
+/** What one entry of the thread holds, as `held` gives it, with `live`
+    the key of the run that is live, as `liveRun` gives it. */
+export function heldIn(
+  conversation: Conversation,
+  entry: Entry,
+  options: HeldOptions = {},
+  live: string | null = liveRun(conversation, options.stalled),
+): Held[] {
   const root = options.root ?? null;
   const words = options.words ?? plainWords;
   const out: Held[] = [];
@@ -1516,8 +1546,8 @@ export function heldIn(conversation: Conversation, entry: Entry, options: HeldOp
       .filter((piece): piece is string => typeof piece === "string" && piece !== "")
       .map(shown)
       .join("\n");
-  const walk = (parts: Part[], around: string[]) => {
-    for (const segment of segments(parts)) {
+  const walk = (parts: Part[], around: string[], over = false) => {
+    for (const segment of segments(parts, over)) {
       if (segment.kind === "text" || segment.kind === "thought") add(segment.part.block, around, "", segment.part.text);
       else if (segment.kind === "plan") {
         const plan = segment.part;
@@ -1559,7 +1589,7 @@ export function heldIn(conversation: Conversation, entry: Entry, options: HeldOp
   } else if (entry.kind === "command") {
     const command = conversation.commands[entry.command];
     if (command !== undefined) out.push(...heldCommand(command, entry.key));
-  } else if (entry.kind === "agent") walk(entry.parts, []);
+  } else if (entry.kind === "agent") walk(entry.parts, [], entry.key !== live);
   else if (entry.kind === "note") add(entry.key, [], shown(entry.text));
   return out;
 }
@@ -1597,8 +1627,12 @@ export function heldWaiting(conversation: Conversation, options: HeldOptions = {
  * same. Cheap to take, so what was read from an entry can be kept until
  * its print changes.
  */
-export function entryPrint(conversation: Conversation, entry: Entry): unknown[] {
-  const out: unknown[] = [entry.kind];
+export function entryPrint(
+  conversation: Conversation,
+  entry: Entry,
+  live: string | null = liveRun(conversation),
+): unknown[] {
+  const out: unknown[] = [entry.kind, entry.key === live];
   const parts = (list: Part[]) => {
     out.push(list.length);
     for (const part of list) {
@@ -1628,6 +1662,6 @@ export function entryPrint(conversation: Conversation, entry: Entry): unknown[] 
 
 /** Where the thread holds a message, block or call: its entry and the
     folds around it. */
-export function locate(conversation: Conversation, id: string): Held | null {
-  return held(conversation).find((one) => one.id === id) ?? null;
+export function locate(conversation: Conversation, id: string, stalled = false): Held | null {
+  return held(conversation, { stalled }).find((one) => one.id === id) ?? null;
 }

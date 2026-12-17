@@ -116,6 +116,32 @@ describe("find in a conversation", () => {
     expect(finder.current).toBe(0);
   });
 
+  it("finds what a run that is over thought last where the thread draws it, under its work line", async () => {
+    const c = new Conversation(() => 0);
+    const events: IntegratedEventBody[] = [
+      { type: "message", message: "m-1", state: "sent", error: null, text: "Is it persisted?", images: [] },
+      { type: "turnStarted", messages: ["m-1"] },
+      { type: "thinking", block: "t-1", parent: null, text: "It is kept in local storage.", done: true },
+      { type: "toolStarted", call: "c-1", parent: null, name: "Bash", kind: "command" },
+      { type: "toolInput", call: "c-1", parent: null, delta: null, input: { command: "echo storage" }, truncated: false },
+      { type: "toolFinished", call: "c-1", parent: null, output: "storage", error: false, truncated: false, changes: [] },
+    ];
+    for (const event of events) c.apply(event);
+    const finder = new Finder(() => c);
+    finder.query = "storage";
+    await finder.search({});
+    flushSync();
+    // While the run goes on, the thinking is a step in the work line.
+    expect(finder.found.map((one) => one.held.key)).toEqual(["t-1", "c-1", "c-1:shows"]);
+    expect(finder.found[0].held.folds).toEqual(["work:t-1", "step:t-1"]);
+    c.apply({ type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 1000, usage: null });
+    await finder.search({});
+    flushSync();
+    // Once it is over, it is in sight after the work, in no fold.
+    expect(finder.found.map((one) => one.held.key)).toEqual(["c-1", "c-1:shows", "t-1"]);
+    expect(finder.found[2].held.folds).toEqual([]);
+  });
+
   it("matches what is drawn rather than the Markdown it is written in", async () => {
     expect((await find(conversation(), "**counter**")).total).toBe(0);
     expect((await find(conversation(), "the counter is in src")).total).toBe(1);

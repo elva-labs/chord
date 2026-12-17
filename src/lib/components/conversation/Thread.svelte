@@ -2,7 +2,7 @@
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { tick, untrack } from "svelte";
   import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
-  import { clock, commandEnd, drawnPart, lineCount, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, exactTime, dayName } from "$lib/thread";
+  import { clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
@@ -284,23 +284,7 @@
 
   /** The agent's last run in the running turn, where what it is doing now
       is said. */
-  let liveKey = $derived.by(() => {
-    if (stalled || !conversation.working || conversation.ended !== null) return null;
-    // With no turn running the run that ended says how it ended; only a
-    // compaction or subagents still to report are said under it.
-    if (
-      conversation.current === null &&
-      !conversation.compacting &&
-      !conversation.tasks.some((task) => task.kind === "agent" && !task.ambient && task.status === "running")
-    )
-      return null;
-    for (let at = conversation.entries.length - 1; at >= 0; at--) {
-      const entry = conversation.entries[at];
-      if (entry.kind === "agent") return conversation.current === null || entry.turn === conversation.current ? entry.key : null;
-      if (entry.kind === "user") return null;
-    }
-    return null;
-  });
+  let liveKey = $derived(liveRun(conversation, stalled));
 
   /** The last run of each turn, which says how the turn ended. */
   let lastOfTurn = $derived.by(() => {
