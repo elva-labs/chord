@@ -482,6 +482,10 @@ impl Sink for Overheard {
     }
 }
 
+/// The client a start of a held session again is told as, where the
+/// device that asked for it named none.
+const ANOTHER_DEVICE: &str = "another-device";
+
 /// An integrated session's start under way, by its token, for as long as
 /// the guard lives.
 struct Leading<'a> {
@@ -490,18 +494,33 @@ struct Leading<'a> {
 }
 
 impl<'a> Leading<'a> {
+    #[cfg(test)]
     fn new(leading: &'a std::sync::Mutex<Vec<String>>, token: Option<&str>) -> Self {
+        Self::claim(leading, token, |_| false).unwrap_or_else(|_| unreachable!())
+    }
+
+    /// Holds `token` as being started, or refuses with the token where
+    /// `held_elsewhere` says another start holds it, both under the lock
+    /// that a device's start again of a session checks this one under.
+    fn claim(
+        leading: &'a std::sync::Mutex<Vec<String>>,
+        token: Option<&str>,
+        held_elsewhere: impl FnOnce(&str) -> bool,
+    ) -> Result<Self, String> {
         let token = token
             .map(str::trim)
             .filter(|token| !token.is_empty())
             .map(str::to_string);
         if let Some(token) = &token {
-            leading
+            let mut leading = leading
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(token.clone());
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if held_elsewhere(token) {
+                return Err(token.clone());
+            }
+            leading.push(token.clone());
         }
-        Self { leading, token }
+        Ok(Self { leading, token })
     }
 }
 
@@ -2393,7 +2412,12 @@ impl Core {
             Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
             None => {}
         }
-        let _leading = Leading::new(&self.leading, run.token.as_deref());
+        // Never alongside another device's start of the same session: that
+        // start is the session's run, which the window then follows.
+        let _leading = Leading::claim(&self.leading, run.token.as_deref(), |token| {
+            self.sessions_held.resumed_elsewhere(token)
+        })
+        .map_err(|token| format!("the session {token} is being started again on another device"))?;
         let led_none = self.lead_again(&mut run)?;
         // A conversation held at the point it went back to goes on from
         // there.
@@ -4486,7 +4510,20 @@ impl Core {
             .find(|row| row.token == token)
             .ok_or_else(|| format!("no session held here has the token {token}"))?;
         let runs_already = || format!("the session {token} runs already");
-        let Some(_resuming) = self.sessions_held.resuming(token) else {
+        // Taken under the lock a window's start holds the token under, so
+        // that of the two only the first starts it.
+        let resuming = {
+            let leading = self
+                .leading
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if leading.iter().any(|lead| lead == token) {
+                None
+            } else {
+                self.sessions_held.resuming(token)
+            }
+        };
+        let Some(_resuming) = resuming else {
             return Err(runs_already());
         };
         if row.run.is_some() || self.token_live(token) {
@@ -4550,20 +4587,30 @@ impl Core {
             None,
             Default::default(),
         )?;
-        self.started(
-            "integrated",
-            &started.id,
-            serde_json::json!({
-                "kind": "integrated",
-                "agent": row.harness,
-                "id": conversation,
-                "token": token,
-                "project": row.project,
-                "startIn": row.cwd,
-                "model": row.model,
-                "account": row.harness_account,
-            }),
-        );
+        // A device whose hello named no client is told as another device,
+        // never as the window here, which then follows the run.
+        let by = crate::caller::current()
+            .filter(|by| !by.client.is_empty())
+            .unwrap_or_else(|| crate::caller::By {
+                client: ANOTHER_DEVICE.into(),
+                label: String::new(),
+            });
+        crate::caller::acting(Some(by), || {
+            self.started(
+                "integrated",
+                &started.id,
+                serde_json::json!({
+                    "kind": "integrated",
+                    "agent": row.harness,
+                    "id": conversation,
+                    "token": token,
+                    "project": row.project,
+                    "startIn": row.cwd,
+                    "model": row.model,
+                    "account": row.harness_account,
+                }),
+            )
+        });
         Ok(started)
     }
 
@@ -10010,6 +10057,417 @@ pub(crate) mod tests {
             .sessions_held_resume("t-held")
             .unwrap_err()
             .contains("runs already"));
+    }
+
+    /// A core whose window holds the ended session `t-held` of a project,
+    /// on a harness that runs `cat`: the core, its events and the project.
+    #[cfg(unix)]
+    fn held_by_a_window(name: &str) -> (Core, Arc<Recorder>, Scratch, PathBuf) {
+        let mut registry = crate::adapter::Registry::default();
+        let home = Scratch::new(name);
+        registry
+            .register(std::sync::Arc::new(Reforking(&REFORKING_HARNESS)))
+            .unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let core =
+            Core::at_home_with_registry(recorder.clone(), Some(home.to_path_buf()), registry);
+        core.session_store()
+            .unwrap()
+            .hand_over(crate::session_store::SessionData::default())
+            .unwrap();
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        core.sessions_held_here(vec![held_row(&project, None)]);
+        (core, recorder, home, project)
+    }
+
+    /// The window's row of `t-held`, with the run it follows.
+    #[cfg(unix)]
+    fn held_row(project: &Path, run: Option<&str>) -> crate::sessions_held::HeldRow {
+        serde_json::from_value(serde_json::json!({
+            "token": "t-held", "project": project, "title": "Fix the relay",
+            "harness": "reforking", "conversation": "c-1",
+            "harnessAccount": null, "started": null, "lastTurn": null,
+            "running": run.is_some(), "cwd": null, "run": run
+        }))
+        .unwrap()
+    }
+
+    /// The window's own start of `t-held` from its conversation, as a
+    /// message to the ended row makes.
+    #[cfg(unix)]
+    fn window_starts_it(core: &Core, project: &Path) -> Result<crate::integrated::Started, String> {
+        core.integrated_start(
+            "reforking",
+            project,
+            None,
+            Some("c-1".into()),
+            Some("t-held"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            LastChosen::default(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Default::default(),
+        )
+    }
+
+    /// The runs of `t-held` that run here.
+    #[cfg(unix)]
+    fn runs_of_held(core: &Core) -> Vec<String> {
+        let runs = core.runs.lock().unwrap().clone();
+        core.integrated
+            .ids()
+            .into_iter()
+            .filter(|id| core.integrated.running(id))
+            .filter(|id| runs.get(id).and_then(|run| run.token.as_deref()) == Some("t-held"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn phone() -> crate::caller::By {
+        crate::caller::By {
+            client: "c-phone".into(),
+            label: "Pixel".into(),
+        }
+    }
+
+    /// A phone starts a session the window holds again: every client is
+    /// told of the start by the session's token, as the phone's, so the
+    /// window's row follows the run; once the window says it does, the
+    /// phone reads the run back, may not start it again, and what it sends
+    /// the run reaches the window as the phone's.
+    #[cfg(unix)]
+    #[test]
+    fn a_window_is_told_of_a_session_a_phone_started_again_and_follows_it() {
+        let (core, recorder, _home, project) = held_by_a_window("api-held-phone");
+        let no_output = |_: &str| -> Output { Box::new(|_: &[u8]| true) };
+        let started = crate::protocol::dispatch_by(
+            &core,
+            "sessions_held_resume",
+            serde_json::json!({ "token": "t-held" }),
+            Some(phone()),
+            no_output,
+        )
+        .unwrap();
+        let id = started["id"].as_str().unwrap().to_string();
+        let told: Vec<serde_json::Value> = recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == crate::running::STARTED)
+            .map(|(_, payload)| payload.clone())
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["id"], id);
+        assert_eq!(told[0]["kind"], "integrated");
+        assert_eq!(told[0]["startedBy"]["client"], "c-phone");
+        assert_eq!(told[0]["about"]["token"], "t-held");
+        assert_eq!(told[0]["about"]["id"], "c-1");
+        assert_eq!(told[0]["about"]["agent"], "reforking");
+        assert_eq!(
+            told[0]["about"]["project"],
+            project.to_string_lossy().as_ref()
+        );
+        assert_eq!(runs_of_held(&core), vec![id.clone()]);
+
+        // The window has not said it follows the run yet; the core's own
+        // runs refuse another start from the phone, and the window's start
+        // is the run's to follow, which the window does on being told.
+        assert!(crate::protocol::dispatch_by(
+            &core,
+            "sessions_held_resume",
+            serde_json::json!({ "token": "t-held" }),
+            Some(phone()),
+            no_output,
+        )
+        .unwrap_err()
+        .contains("runs already"));
+        core.sessions_held_here(vec![held_row(&project, Some(&id))]);
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].run.as_deref(), Some(id.as_str()));
+
+        crate::integrated::tests::ready(&core.integrated, &id, "c-1");
+        recorder.events.lock().unwrap().clear();
+        crate::protocol::dispatch_by(
+            &core,
+            "integrated_send",
+            serde_json::json!({
+                "id": id,
+                "message": "00000000-0000-4000-8000-000000000001",
+                "text": "Sent from the phone",
+            }),
+            Some(phone()),
+            no_output,
+        )
+        .unwrap();
+        let message = || {
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(name, payload)| {
+                    name == crate::integrated::INTEGRATED_EVENT
+                        && payload["type"] == "message"
+                        && payload["text"] == "Sent from the phone"
+                })
+                .map(|(_, payload)| payload.clone())
+        };
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let sent = loop {
+            if let Some(sent) = message() {
+                break sent;
+            }
+            assert!(
+                std::time::Instant::now() < by,
+                "the window is told of the phone's message"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(sent["id"], id);
+        assert_eq!(sent["by"]["client"], "c-phone");
+        crate::integrated::stop(&core.integrated, &id).unwrap();
+    }
+
+    /// A device whose hello named no client is told as another device, so
+    /// the window here never takes its start for its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_that_named_no_client_is_told_as_another_device() {
+        let (core, recorder, _home, _project) = held_by_a_window("api-held-unnamed");
+        let started = crate::protocol::dispatch_by(
+            &core,
+            "sessions_held_resume",
+            serde_json::json!({ "token": "t-held" }),
+            Some(crate::caller::By::default()),
+            |_: &str| -> Output { Box::new(|_: &[u8]| true) },
+        )
+        .unwrap();
+        let told = recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| name == crate::running::STARTED)
+            .map(|(_, payload)| payload.clone())
+            .unwrap();
+        assert_eq!(told["startedBy"]["client"], ANOTHER_DEVICE);
+        crate::integrated::stop(&core.integrated, started["id"].as_str().unwrap()).unwrap();
+    }
+
+    /// The window's start of a session and another device's start of it
+    /// again, at the same moment: whichever comes first starts it, and the
+    /// other is refused, so it never runs twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_window_and_a_phone_starting_one_session_at_once_start_one_run() {
+        let (core, _recorder, _home, project) = held_by_a_window("api-held-race");
+        // The phone's start under way, on a thread of its own.
+        let (held, hold) = std::sync::mpsc::channel();
+        let (go, let_go) = std::sync::mpsc::channel::<()>();
+        let window = std::thread::scope(|scope| {
+            let core = &core;
+            scope.spawn(move || {
+                let _resuming = core.sessions_held.resuming("t-held").unwrap();
+                held.send(()).unwrap();
+                let_go.recv().unwrap();
+            });
+            hold.recv().unwrap();
+            let window = window_starts_it(core, &project);
+            go.send(()).unwrap();
+            window
+        });
+        assert!(
+            window
+                .as_ref()
+                .is_err_and(|why| why.contains("being started again on another device")),
+            "{:?}",
+            window.map(|started| started.id)
+        );
+        assert!(runs_of_held(&core).is_empty());
+
+        // The window's start under way refuses the phone's.
+        {
+            let _starting = Leading::new(&core.leading, Some("t-held"));
+            assert!(core
+                .sessions_held_resume("t-held")
+                .unwrap_err()
+                .contains("runs already"));
+        }
+
+        // Both at once, again and again: one run each time.
+        for _ in 0..20 {
+            let barrier = std::sync::Barrier::new(4);
+            let outcomes: Vec<bool> = std::thread::scope(|scope| {
+                let phones: Vec<_> = (0..3)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            crate::caller::acting(Some(phone()), || {
+                                core.sessions_held_resume("t-held").is_ok()
+                            })
+                        })
+                    })
+                    .collect();
+                barrier.wait();
+                let window = window_starts_it(&core, &project).is_ok();
+                let mut outcomes = vec![window];
+                outcomes.extend(phones.into_iter().map(|phone| phone.join().unwrap()));
+                outcomes
+            });
+            let runs = runs_of_held(&core);
+            assert!(
+                outcomes[1..].iter().filter(|ok| **ok).count() <= 1,
+                "two phones started it: {outcomes:?}"
+            );
+            if outcomes[0] && outcomes[1..].iter().any(|ok| *ok) {
+                // The window's start reached the core once the phone's run
+                // was up and told: the window's row follows that run and
+                // stops its own, which is the window's to do.
+                assert_eq!(runs.len(), 2, "{outcomes:?}");
+            } else {
+                assert_eq!(runs.len(), 1, "{outcomes:?} {runs:?}");
+            }
+            for id in runs {
+                crate::integrated::stop(&core.integrated, &id).unwrap();
+            }
+            let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !runs_of_held(&core).is_empty() {
+                assert!(std::time::Instant::now() < by, "the runs did not stop");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// On a machine with no window, such as `chord-remote`, a session a
+    /// phone started again is the same one row, now with its run, told to
+    /// other devices as changed; what it waits on is told too, phones
+    /// starting it at once start it once, and once it ends the row has no
+    /// run again.
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_with_no_window_holds_a_session_a_phone_started_again_as_one_row() {
+        let mut registry = crate::adapter::Registry::default();
+        let home = Scratch::new("api-held-headless-resume");
+        registry
+            .register(std::sync::Arc::new(Reforking(&REFORKING_HARNESS)))
+            .unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let core =
+            Core::at_home_with_registry(recorder.clone(), Some(home.to_path_buf()), registry);
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.to_string_lossy().to_string();
+        core.session_store_hand_over(crate::session_store::SessionData {
+            mine: [(path.clone(), vec!["c-work".to_string()])].into(),
+            tokens: [(
+                "c-work".to_string(),
+                crate::session_store::KeptToken {
+                    token: "t-work".into(),
+                    project: path.clone(),
+                    team: None,
+                    extra: Default::default(),
+                },
+            )]
+            .into(),
+            ..Default::default()
+        })
+        .unwrap();
+        core.settings()
+            .unwrap()
+            .set(
+                &serde_json::json!({ "accounts": { "list": { "Work": { "directories": {
+                "reforking": "~/.reforking-work"
+            } } } } }),
+            )
+            .unwrap();
+        let told = || {
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| name == crate::sessions_held::SESSIONS_HELD)
+                .map(|(_, payload)| payload.clone())
+                .collect::<Vec<_>>()
+        };
+        core.tell_sessions_held();
+        assert_eq!(told().len(), 1);
+
+        let barrier = std::sync::Barrier::new(3);
+        let started: Vec<String> = std::thread::scope(|scope| {
+            let phones: Vec<_> = (0..3)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        crate::caller::acting(Some(phone()), || core.sessions_held_resume("t-work"))
+                    })
+                })
+                .collect();
+            phones
+                .into_iter()
+                .filter_map(|phone| phone.join().unwrap().ok())
+                .map(|started| started.id)
+                .collect()
+        });
+        assert_eq!(started.len(), 1, "one phone starts it");
+        let id = started[0].clone();
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].token, "t-work");
+        assert_eq!(rows[0].run.as_deref(), Some(id.as_str()));
+        assert_eq!(rows[0].conversation.as_deref(), Some("c-work"));
+        assert_eq!(rows[0].running, Some(false));
+
+        core.tell_sessions_held();
+        let changed = told().last().cloned().unwrap();
+        assert_eq!(changed["rows"][0]["token"], "t-work");
+        assert_eq!(changed["rows"][0]["run"], id);
+        assert_eq!(changed["gone"], serde_json::json!([]));
+
+        crate::integrated::tests::ready(&core.integrated, &id, "c-work");
+        crate::integrated::tests::says(&core.integrated, &id, "question q-1");
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.sessions_held()[0].waits.is_none() {
+            assert!(std::time::Instant::now() < by, "the question was not told");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let rows = core.sessions_held();
+        assert_eq!(rows[0].waits, Some(crate::sessions_held::Waits::Question));
+        assert_eq!(rows[0].running, Some(true));
+
+        crate::integrated::stop(&core.integrated, &id).unwrap();
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.sessions_held()[0].run.is_some() {
+            assert!(std::time::Instant::now() < by, "the run did not end");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].token, "t-work");
     }
 
     /// A harness that forks, on an agent that makes its own ids.

@@ -302,6 +302,9 @@ export class Link {
   held: IntegratedEventBody[] | null = null;
   /** An attach on its way, for a start to wait on. */
   attaching: Promise<boolean> | null = null;
+  /** The run of the session another device or computer started, while
+      the row is taking it up. */
+  takingUp: string | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
   /** The message that carried the first prompt. */
@@ -409,6 +412,15 @@ const byHandle = new Map<string, string>();
 const early = new Map<string, { at: number; events: IntegratedEventBody[] }>();
 /** Ids this window stopped, whose last events are let go. */
 const stopped = new Set<string>();
+
+/** Stops a run no row follows, letting its last events go. */
+export function letGo(handle: string) {
+  stopped.add(handle);
+  claim(handle);
+  core()
+    .integratedStop(handle)
+    .catch(() => {});
+}
 /** What waits on the end of a run this window stopped, by the core's id. */
 const ending = new Map<string, () => void>();
 
@@ -1126,6 +1138,14 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(fork === null ? {} : { fork }),
     ...(forked === null ? {} : { forked }),
   });
+  // Another device or computer started the session again as this start was
+  // on its way, and the row follows that run: this one is let go, so the
+  // session never runs twice.
+  const other = link.takingUp ?? link.handle;
+  if (other !== null && other !== started.id) {
+    letGo(started.id);
+    return;
+  }
   link.busy = false;
   if (link.beganIt) link.announced = started.sessionId;
   if (run.fromHere === true) startedFromHere(starting.token);
@@ -2020,6 +2040,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
   const attempt = (async (): Promise<Reattached> => {
     if (link.handle !== null) return "up";
     link.busy = true;
+    link.takingUp = handle;
     byHandle.set(handle, key);
     link.held = claim(handle);
     // What the run said while the window was away is not known here.
@@ -2097,6 +2118,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       return gone ? "gone" : "failed";
     } finally {
       link.busy = false;
+      if (link.takingUp === handle) link.takingUp = null;
     }
   })();
   const attaching = attempt.then((how) => how === "up");

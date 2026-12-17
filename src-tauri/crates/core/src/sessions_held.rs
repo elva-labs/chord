@@ -21,8 +21,9 @@
 //! of a project on another machine sends that machine the mark, and marks
 //! one read that machine's [`SESSIONS_HELD`] says was read there.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::thread::ThreadId;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -332,13 +333,14 @@ type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 
 /// What the core keeps of the sessions held: the rows the window last
 /// told, none where no window told any, the rows last sent to other
-/// devices, and the tokens of those another device is starting again.
+/// devices, and the tokens of those another device is starting again,
+/// each with the thread that starts it.
 #[derive(Default)]
 pub struct Kept {
     window: Mutex<Option<Vec<HeldRow>>>,
     told: Mutex<Option<Vec<HeldRow>>>,
     stored: Mutex<Option<(StoredKey, StoredRead)>>,
-    resuming: Mutex<BTreeSet<String>>,
+    resuming: Mutex<BTreeMap<String, ThreadId>>,
 }
 
 /// A held session being started again, by its token, for as long as the
@@ -366,15 +368,29 @@ impl Kept {
     /// Holds the session `token` as being started again until the guard
     /// goes, or None where a start of it is under way already.
     pub fn resuming(&self, token: &str) -> Option<Resuming<'_>> {
-        let fresh = self
+        let mut resuming = self
             .resuming
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(token.to_string());
-        fresh.then(|| Resuming {
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if resuming.contains_key(token) {
+            return None;
+        }
+        resuming.insert(token.to_string(), std::thread::current().id());
+        Some(Resuming {
             kept: self,
             token: token.to_string(),
         })
+    }
+
+    /// Whether another device's start of the session `token` is under
+    /// way on a thread other than this one: the start a device asked for
+    /// runs on the thread that holds its guard.
+    pub fn resumed_elsewhere(&self, token: &str) -> bool {
+        self.resuming
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(token)
+            .is_some_and(|thread| *thread != std::thread::current().id())
     }
 
     /// The session store and the conversations found for it, read again

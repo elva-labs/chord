@@ -1803,9 +1803,20 @@ export async function installFakeCore(
           const fake = window as unknown as { __chimes?: number };
           fake.__chimes = (fake.__chimes ?? 0) + 1;
         },
-        // A start never answers while a test sets `__startHeld`.
+        // A start never answers while a test sets `__startHeld`, waits for
+        // `__startGate` while a test sets one, and is refused, as the core
+        // refuses it, under a token in `__resumingElsewhere`: a session
+        // another device is starting again.
         integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => {
-          if ((window as unknown as { __startHeld?: boolean }).__startHeld) return new Promise<never>(() => {});
+          const w = window as unknown as {
+            __startHeld?: boolean;
+            __startGate?: Promise<void>;
+            __resumingElsewhere?: string[];
+          };
+          if (w.__startHeld) return new Promise<never>(() => {});
+          if (w.__startGate !== undefined) await w.__startGate;
+          if (options.token !== undefined && w.__resumingElsewhere?.includes(options.token))
+            throw new Error(`the session ${options.token} is being started again on another device`);
           const started = integrated().start(options);
           const ready = integrated().events.findLast(
             (event) => event.id === started.id && event.type === "ready",

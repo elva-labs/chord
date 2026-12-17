@@ -17,7 +17,7 @@
 
 import { core, type About, type By, type ClientsNews, type RunningEntry } from "$lib/core";
 import { clients, heardSized, here, resetSizes } from "$lib/computers.svelte";
-import { handleOf, readAgain, reattach } from "$lib/integrated.svelte";
+import { handleOf, letGo, readAgain, reattach } from "$lib/integrated.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import { reopened, sessions, takeUpTerminal, takingUpPty } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
@@ -64,8 +64,10 @@ function adoptSession(
       void reattach(holding.key, handle);
       return "adopted";
     }
-    // Started again elsewhere: the row follows the new run, laid again.
+    // Started again elsewhere: the row follows the new run, laid again,
+    // and the run it leaves is stopped, so the session never runs twice.
     void readAgain(holding.key, handle, null);
+    if (was !== null) letGo(was);
     return "relinked";
   }
   const id = conversation ?? about.id ?? null;
