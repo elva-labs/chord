@@ -638,3 +638,145 @@ fn the_head_of_a_device_only_an_unverified_removal_names_is_read_and_no_more() {
         assert!(published(&out).is_empty(), "it is not answered");
     }
 }
+
+/// A `here` from the world's client on `connection`, asking nothing.
+fn client_here(world: &World, connection: u64) -> Vec<u8> {
+    let here = Here {
+        flags: 0,
+        frames_oldest: 1,
+        frames_newest: 1,
+        protocol: RANGE,
+        chord_version: "1.0.0".into(),
+        time: UNIX,
+        removals: RemovalHead::default(),
+    };
+    let body = sign_here(
+        &world.client.keys,
+        &account(),
+        &world.client.id,
+        connection,
+        &here,
+    );
+    FrameHeader {
+        kind: FrameKind::Here,
+        session: NO_SESSION,
+        counter: connection,
+    }
+    .frame(&body)
+    .unwrap()
+}
+
+fn frames(out: &[Out]) -> Vec<(Option<Id>, Vec<u8>)> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Publish { to, frame } => Some((*to, frame.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn what_went_to_a_device_lately_goes_again_when_either_side_is_on_a_new_connection() {
+    let mut world = world();
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    // The host sends once it heard from the client.
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    let mut lines = Vec::new();
+    for n in 1..=2 {
+        let out = world
+            .host
+            .send(session_id, &format!(r#"{{"id":{n},"ok":{{}}}}"#), now);
+        let sent = frames(&out);
+        assert_eq!(sent.len(), 1);
+        lines.push(sent[0].clone());
+        deliver(&mut client, &out, now);
+    }
+    let all = Topic::All {
+        account: account(),
+        from: world.client.id,
+    };
+
+    // The client's first `here`, and one again on the same connection,
+    // send nothing again.
+    let here = client_here(&world, 9);
+    assert!(frames(&world.host.heard(&all, &here, now, UNIX)).is_empty());
+    assert!(frames(&world.host.heard(&all, &here, now, UNIX)).is_empty());
+
+    // On a new connection, the frames sent to it go again, the latest
+    // first, ahead of the accept before them; the client reads them once.
+    let out = world.host.heard(&all, &client_here(&world, 10), now, UNIX);
+    let again = frames(&out);
+    assert_eq!(again[..2], [lines[1].clone(), lines[0].clone()]);
+    assert_eq!(
+        FrameHeader::parse(&again[2].1).unwrap().0.kind,
+        FrameKind::Accept
+    );
+    assert!(deliver(&mut client, &out, now).is_empty());
+
+    // The host on a new connection of its own says it is here first, and
+    // then sends them again as well.
+    let out = world.host.connected(2, UNIX, true, now);
+    let again = frames(&out);
+    assert_eq!(again[0].0, None, "its here");
+    assert_eq!(
+        FrameHeader::parse(&again[0].1).unwrap().0.kind,
+        FrameKind::Here
+    );
+    assert_eq!(again[1..3], [lines[1].clone(), lines[0].clone()]);
+}
+
+#[test]
+fn a_host_on_a_new_connection_says_it_is_here_before_what_waits_for_the_pace() {
+    let mut world = world();
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    // More than the pace lets go in a second waits to go.
+    let line = format!(r#"{{"id":1,"ok":"{}"}}"#, "x".repeat(2_000_000));
+    world.host.send(session_id, &line, now);
+
+    let out = world.host.connected(2, UNIX, true, now);
+    let sent = frames(&out);
+    assert_eq!(sent[0].0, None);
+    assert_eq!(
+        FrameHeader::parse(&sent[0].1).unwrap().0.kind,
+        FrameKind::Here
+    );
+}
+
+#[test]
+fn what_went_on_a_session_that_ended_does_not_go_again() {
+    let mut world = world();
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    world.host.send(session_id, r#"{"id":1,"ok":{}}"#, now);
+    world.host.client_gone(session_id, now);
+
+    // Only the close, sent once the session ended, goes again.
+    let out = world.host.connected(2, UNIX, true, now);
+    let again: Vec<FrameKind> = frames(&out)[1..]
+        .iter()
+        .map(|(_, frame)| FrameHeader::parse(frame).unwrap().0.kind)
+        .collect();
+    assert_eq!(again, [FrameKind::Close]);
+}

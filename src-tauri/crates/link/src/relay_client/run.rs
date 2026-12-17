@@ -23,6 +23,7 @@ use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got};
 use crate::relay::pace::Pacer;
 use crate::relay::records::Outgoing;
+use crate::relay::resend::Sent;
 use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, SeenOpens, Session};
 
 use super::answering::{self, Checks, RecordVersions};
@@ -158,6 +159,7 @@ pub(super) fn start<H: Hosts>(
                 pacer: Pacer::default(),
                 outbox: VecDeque::new(),
                 published: 0,
+                sent: Sent::default(),
                 host,
                 quitting: None,
             }
@@ -256,6 +258,9 @@ struct Running<H: Hosts> {
     outbox: VecDeque<(Id, Vec<u8>)>,
     /// How many frames have left the outbox, published or dropped with it.
     published: u64,
+    /// The frames published lately, to publish again when a connection
+    /// changes.
+    sent: Sent,
     /// The device's hosting.
     host: H,
     /// Who asked the client to quit, told once it has.
@@ -791,6 +796,9 @@ impl<H: Hosts> Running<H> {
     /// sessions held with it, as [`probes`] says.
     fn present(&mut self, from: Id, connection: u64, here: Here, to_all: bool, now: Instant) {
         let before = self.connections.insert(from, connection);
+        if before.is_some_and(|before| before != connection) {
+            self.send_again(Some(from), now);
+        }
         if probes(before, connection, to_all, here.flags) {
             self.probe(from, now);
         }
@@ -811,6 +819,22 @@ impl<H: Hosts> Running<H> {
         };
         if before.as_ref() != Some(&heard) {
             (self.changed)();
+        }
+    }
+
+    /// Publishes again, ahead of what waits, the frames lately published to
+    /// `to`, or to every device: a change of connection, `to`'s or this
+    /// device's, may have lost them.
+    fn send_again(&mut self, to: Option<Id>, now: Instant) {
+        let again = self.sent.again(now, to);
+        let count = again.len() as u64;
+        for frame in again.into_iter().rev() {
+            self.outbox.push_front(frame);
+        }
+        for held in self.sessions.values_mut() {
+            if let Some(Probe::Queued(left)) = &mut held.probed {
+                *left += count;
+            }
         }
     }
 
@@ -1030,6 +1054,7 @@ impl<H: Hosts> Running<H> {
         }
         let due = self.checks.poll(now);
         self.outbox.extend(due);
+        self.sent.forget_old(now);
     }
 
     /// Ends a session: a `close` goes when this side ends it, and the
@@ -1038,6 +1063,7 @@ impl<H: Hosts> Running<H> {
         let Some(mut held) = self.sessions.remove(&session) else {
             return;
         };
+        self.sent.forget_session(session);
         if let End::Close(reason) = end {
             let frame = held.session.close(reason);
             self.outbox.push_back((held.peer, frame));
@@ -1056,6 +1082,7 @@ impl<H: Hosts> Running<H> {
         self.checks.clear();
         self.published += self.outbox.len() as u64;
         self.outbox.clear();
+        self.sent = Sent::default();
         for heard in lock(&self.shared).heard.values_mut() {
             heard.online = false;
         }
@@ -1072,6 +1099,7 @@ impl<H: Hosts> Running<H> {
             let (to, frame) = self.outbox.pop_front().expect("there is a front");
             self.pacer.sent(now, frame.len());
             self.published += 1;
+            self.sent.sent(now, to, &frame);
             let _ = up.connection.publish(Some(to), frame);
         }
         for held in self.sessions.values_mut() {
@@ -1105,6 +1133,8 @@ impl<H: Hosts> Running<H> {
                 }
                 self.withheld = withheld;
                 self.peers = peers;
+                self.sent
+                    .keep_devices(|device| self.peers.allowed(device).is_ok());
                 let disallowed = {
                     let mut shared = lock(&self.shared);
                     let before = shared.heard.len();
@@ -1255,6 +1285,7 @@ impl<H: Hosts> Running<H> {
                 if let Some(old) = self.up.replace(up) {
                     self.replaced.push((old.seq, old.connection));
                 }
+                self.send_again(None, Instant::now());
                 self.say_here(number, renewing);
             }
             Err(_) => retry(&mut self.up),
