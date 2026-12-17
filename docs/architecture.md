@@ -16,6 +16,14 @@ of the agent's tools, where a connection to another machine stands).
 Tests install a fake behind that seam and drive the real frontend without
 Tauri, which is how the browser tier works.
 
+The seam's shapes are kept apart from its calls, so the parts of the
+frontend another device of the account can reuse import only the shapes and
+the calls that device answers: the drawing of a conversation, a permission
+or a question waiting on the user, and the painting of the theme. What they
+need of the desktop's window beyond that, its sessions' names and the way to
+one, what it kept of the messages sent from it, and where an answer goes, the
+window gives them.
+
 The Rust side is three crates. The **core** has no window attached: ptys, git,
 the watcher, file reads and writes, the transcript indexes, the hooks, the
 session log and the plugin processes, with an event sink and a per-pty output
