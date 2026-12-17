@@ -3220,12 +3220,19 @@ export async function installFakeCore(
         // loaded while one is away: a test puts it in `fake.remoteStates`
         // before it loads.
         remoteStates: async () => JSON.parse(localStorage.getItem("fake.remoteStates") ?? "[]"),
+        // Every listener hears each change, as with the app's events.
         onRemoteState: async (handler: (state: unknown) => void) => {
-          (window as unknown as Record<string, unknown>).__remoteState = (news: Standing) => {
+          const w = window as unknown as { __remoteState?: unknown; __remoteStateHandlers?: ((news: unknown) => void)[] };
+          const handlers = (w.__remoteStateHandlers ??= []);
+          handlers.push(handler);
+          w.__remoteState = (news: Standing) => {
             stood(news);
-            handler(news);
+            for (const each of handlers) each(news);
           };
-          return () => {};
+          return () => {
+            const at = handlers.indexOf(handler);
+            if (at >= 0) handlers.splice(at, 1);
+          };
         },
         onIdleStopped: async (handler: (stopped: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__idleStopped =
