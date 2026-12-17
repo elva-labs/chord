@@ -1,0 +1,36 @@
+[package]
+name = "chord-phone"
+version = "1.0.0-beta.27"
+license = "MIT"
+description = "Chord for phones: follow and answer your sessions"
+authors = ["Elva Labs"]
+edition = "2021"
+# A member of the workspace in src-tauri, so the lock file and the build
+# profiles are the desktop's.
+workspace = "../../src-tauri"
+
+[lib]
+# The `_lib` suffix keeps the library's name apart from a binary's, which
+# Windows needs; Android loads the cdylib, iOS links the staticlib.
+name = "chord_phone_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+# The platform's stand-in, for the tests of this crate.
+[features]
+test-support = []
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+# The phone builds on chord-link alone: the account, its keys and the
+# relay. Nothing of the desktop's core, which scripts/link-boundary.sh
+# holds it to.
+[dependencies]
+chord-link = { path = "../../src-tauri/crates/link" }
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-opener = "2.7.3"
+serde = { version = "1", features = ["derive"] }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+serde_json = "1"

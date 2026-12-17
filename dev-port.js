@@ -19,3 +19,16 @@ export function devPort(env = process.env) {
     );
   return { port, custom: true };
 }
+
+/**
+ * The phone app's dev server's port: ten above the desktop's, so a
+ * checkout that moves one moves both. Its HMR port is the one after it.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {number}
+ */
+export function phonePort(env = process.env) {
+  const port = devPort(env).port + 10;
+  if (port > 65534) throw new Error(`CHORD_DEV_PORT leaves no room for the phone's dev server at ${port}`);
+  return port;
+}

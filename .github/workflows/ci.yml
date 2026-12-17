@@ -2,10 +2,11 @@ name: CI
 
 # The merge queue runs the frontend and the real app on Linux, the core on
 # Linux and macOS and on Windows (split over two runners), and builds the
-# remote daemon against musl and the phone's crate for Android and iOS. A
-# pull request runs a lighter set: the same checks and builds and the
-# core's tests on Linux, and of the core on macOS and Windows only the
-# lint, so what only those platforms reject still fails on the pull request.
+# remote daemon against musl, chord-link for Android and iOS, and the phone
+# app for Android, whose page it checks as well. A pull request runs a
+# lighter set: the same checks and builds and the core's tests on Linux,
+# and of the core on macOS and Windows only the lint, so what only those
+# platforms reject still fails on the pull request.
 # The core's tests on macOS and Windows and the real app on Linux run in the
 # queue and the release only. The real app's Windows job takes far longer,
 # so it runs when the release workflow calls this one before it builds,
@@ -47,8 +48,13 @@ jobs:
   # when another workflow calls this one and says so; never for a push or
   # a pull request. A pull request also learns here which areas its changed
   # files touch, so the jobs they cannot affect are skipped; every other
-  # event, the merge queue and the release among them, runs everything. It
-  # also names the tests a pull request adds or changes, for the stress jobs.
+  # event, the merge queue and the release among them, runs everything, but
+  # the merge queue builds the phone's APK only when its merge commit
+  # changes what the APK is built from. A change to the shared frontend
+  # alone runs the phone's page job, which builds the page with the
+  # production bundler, and leaves the APK to the changes that reach its
+  # crate or its lock file. The gate also names the tests a pull request adds
+  # or changes, for the stress jobs.
   # A push to main is a warming run, and the jobs read that from here.
   gate:
     name: Gate
@@ -63,9 +69,12 @@ jobs:
       rust: ${{ steps.areas.outputs.rust }}
       frontend: ${{ steps.areas.outputs.frontend }}
       words: ${{ steps.areas.outputs.words }}
+      phone: ${{ steps.areas.outputs.phone }}
+      apk: ${{ steps.areas.outputs.apk }}
       stress_rust: ${{ steps.tests.outputs.rust_filter }}
       stress_rust_tests: ${{ steps.tests.outputs.rust_tests }}
       stress_unit: ${{ steps.tests.outputs.unit_files }}
+      stress_phone_unit: ${{ steps.tests.outputs.phone_unit_files }}
     # With pipefail, a script that fails here fails the gate instead of
     # leaving its outputs empty and the jobs they choose skipped.
     defaults:
@@ -107,6 +116,13 @@ jobs:
               --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt
             echo "Changed files: $(wc -l < changed.txt)"
             scripts/ci-areas.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = "merge_group" ]; then
+            # Everything runs apart from the APK build, which runs when the
+            # merge commit changes what the APK is built from.
+            git diff --name-only --no-renames HEAD^1 HEAD > changed.txt
+            echo "Changed files: $(wc -l < changed.txt)"
+            apk=$(scripts/ci-areas.sh < changed.txt | grep '^apk=')
+            { scripts/ci-areas.sh --all | grep -v '^apk='; echo "$apk"; } | tee -a "$GITHUB_OUTPUT"
           else
             scripts/ci-areas.sh --all | tee -a "$GITHUB_OUTPUT"
           fi
@@ -159,6 +175,8 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - if: needs.gate.outputs.warm != 'true'
+        run: node scripts/core-seam.mjs
       - if: needs.gate.outputs.warm != 'true'
         run: npm run check
       - if: needs.gate.outputs.warm != 'true'
@@ -216,9 +234,9 @@ jobs:
       - name: Image matches the locked Playwright version
         run: |
           locked=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
-          image=$(grep -oE 'mcr.microsoft.com/playwright:v[0-9.]+' .github/workflows/ci.yml | head -1 | sed 's/.*:v//')
-          if [ "$locked" != "$image" ]; then
-            echo "::error::package-lock.json resolves Playwright $locked but the browser job runs image v$image. Change the image tag in this job to v$locked-noble."
+          images=$(grep -oE 'mcr.microsoft.com/playwright:v[0-9.]+' .github/workflows/ci.yml | sed 's/.*:v//' | sort -u)
+          if [ "$images" != "$locked" ]; then
+            echo "::error::package-lock.json resolves Playwright $locked but the browser and phone jobs run image $(echo $images). Change their image tags to v$locked-noble."
             exit 1
           fi
       - uses: actions/setup-node@v7
@@ -234,6 +252,48 @@ jobs:
         with:
           name: playwright-report-${{ matrix.project }}-${{ matrix.part }}
           path: playwright-report
+          retention-days: 7
+
+  # The phone app's page: its types, its units, and its browser tests in
+  # Chromium at a phone's size, which is the engine of Android's WebView.
+  # The page takes the desktop's style sheets and shared components, so a
+  # change to those runs this too. It runs in the Playwright image, as the
+  # browser tests do, and a warming run skips it.
+  phone:
+    name: Phone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: gate
+    if: needs.gate.outputs.phone == 'true' && needs.gate.outputs.warm != 'true'
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --init --ipc=host
+    steps:
+      - uses: actions/checkout@v7
+      - name: Image matches the locked Playwright version
+        run: |
+          locked=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
+          images=$(grep -oE 'mcr.microsoft.com/playwright:v[0-9.]+' .github/workflows/ci.yml | sed 's/.*:v//' | sort -u)
+          if [ "$images" != "$locked" ]; then
+            echo "::error::package-lock.json resolves Playwright $locked but the browser and phone jobs run image $(echo $images). Change their image tags to v$locked-noble."
+            exit 1
+          fi
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run phone:check
+      - run: npm run phone:test:unit
+      - run: npm run phone:build
+      - run: npm run phone:test:e2e
+        env:
+          CI: true
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report-phone
+          path: phone/playwright-report
           retention-days: 7
 
   # The core on Linux and macOS: formatted, lint-clean, and its own tests
@@ -424,7 +484,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: gate
-    if: needs.gate.outputs.stress_unit != ''
+    if: needs.gate.outputs.stress_unit != '' || needs.gate.outputs.stress_phone_unit != ''
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -432,12 +492,22 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - env:
+      - if: needs.gate.outputs.stress_unit != ''
+        env:
           FILES: ${{ needs.gate.outputs.stress_unit }}
         run: |
           scripts/under-load.sh ' RUN ' \
             'npx vitest run' \
             'for run in $(seq 20); do echo "Run $run of 20"; npx vitest run $FILES || exit 1; done'
+      # The phone app's units run through its own Vitest config, under the
+      # desktop's units as the load.
+      - if: needs.gate.outputs.stress_phone_unit != ''
+        env:
+          FILES: ${{ needs.gate.outputs.stress_phone_unit }}
+        run: |
+          scripts/under-load.sh ' RUN ' \
+            'npx vitest run' \
+            'for run in $(seq 20); do echo "Run $run of 20"; npm run phone:test:unit -- $FILES || exit 1; done'
 
   # The account-contract crate is its own workspace, so the steps above never
   # build it. It runs when the Rust area does, which covers the crate and the
@@ -539,6 +609,52 @@ jobs:
       - if: needs.gate.outputs.warm == 'true' && runner.os == 'Linux'
         run: cargo test -p chord-link --no-run
         working-directory: src-tauri
+
+  # The phone app built for Android as the release builds it, an arm64 APK
+  # in the release profile, unsigned, which talks to production. It runs
+  # when the phone, chord-link or the workspace's lock file changes. The
+  # NDK is the one the app is built with, installed where the runner's
+  # image does not carry it. A warming run builds it too, saving the caches.
+  phone-apk:
+    name: Phone APK (arm64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.apk == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: phone-apk
+      - name: NDK 30
+        run: |
+          ndk="$ANDROID_HOME/ndk/30.0.16248370"
+          if [ ! -d "$ndk" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
+          fi
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run phone:tauri -- android build --apk --target aarch64 --ci
+      - uses: actions/upload-artifact@v7
+        if: needs.gate.outputs.warm != 'true'
+        with:
+          if-no-files-found: error
+          name: phone-apk
+          path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          retention-days: 7
 
   # The real binary under WebKitGTK, driven over WebDriver: the pty, the
   # environment capture, git2 and the watcher, with fake agents on PATH.
@@ -653,7 +769,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, phone, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, phone-apk, driver, driver-windows]
     if: always()
     steps:
       - env:
@@ -661,6 +777,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           WARM: ${{ needs.gate.outputs.warm }}
           OTHER: ${{ needs.gate.outputs.other }}
+          APK: ${{ needs.gate.outputs.apk }}
         run: |
           results=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS")
           echo "$results"
@@ -670,7 +787,8 @@ jobs:
             exit 1
           fi
           if [ "$EVENT" != "pull_request" ] && [ "$WARM" != "true" ]; then
-            required="gate signing frontend words browser core core-windows account-contract daemon link-mobile driver"
+            required="gate signing frontend words browser phone core core-windows account-contract daemon link-mobile driver"
+            [ "$APK" = "true" ] && required="$required phone-apk"
             [ "$OTHER" = "true" ] && required="$required driver-windows"
             for job in $required; do
               if ! grep -qx "$job success" <<< "$results"; then

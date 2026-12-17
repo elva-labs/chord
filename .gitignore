@@ -12,8 +12,13 @@ vite.config.ts.timestamp-*
 # tests
 /test-results
 /playwright-report
+/phone/test-results
+/phone/playwright-report
 /blob-report
 /coverage
 
 # The daemon builds the release workflow bundles into the app.
 src-tauri/resources/remote/*/chord-remote
+
+# The phone app's built page, which its Tauri build embeds.
+/phone/dist

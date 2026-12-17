@@ -20,9 +20,10 @@ tauri-build = { version = "2", features = [] }
 
 # The core, everything that does not need a window, is its own crate so the
 # remote daemon can build on it without linking a webview. What a phone
-# needs of it, the account and the relay, is a crate of its own under it.
+# needs of it, the account and the relay, is a crate of its own under it,
+# and the phone app builds on that alone.
 [workspace]
-members = ["crates/core", "crates/link"]
+members = ["crates/core", "crates/link", "../phone/src-tauri"]
 
 [dependencies]
 chord-core = { path = "crates/core" }
@@ -72,8 +73,8 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 # GTK layer of the app's own, and read their history from WebKitGTK. The
 # system going to sleep is heard from logind over D-Bus.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
-webkit2gtk = "2.0"
+gtk = "0.19"
+webkit2gtk = "3"
 zbus = "6"
 
 # Where polkit cannot ask, the login password is checked through the

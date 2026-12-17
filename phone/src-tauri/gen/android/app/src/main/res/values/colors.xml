@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The page's ground, the desktop's background token, shown before the page draws. -->
+    <color name="ground">#FFF4F6F5</color>
+</resources>

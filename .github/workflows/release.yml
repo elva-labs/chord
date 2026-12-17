@@ -63,6 +63,8 @@ jobs:
           src-tauri/Cargo.toml $(manifest src-tauri/Cargo.toml)
           src-tauri/crates/core/Cargo.toml $(manifest src-tauri/crates/core/Cargo.toml)
           src-tauri/crates/link/Cargo.toml $(manifest src-tauri/crates/link/Cargo.toml)
+          phone/src-tauri/tauri.conf.json $(node -p "require('./phone/src-tauri/tauri.conf.json').version")
+          phone/src-tauri/Cargo.toml $(manifest phone/src-tauri/Cargo.toml)
           VERSIONS
           exit $failed
 

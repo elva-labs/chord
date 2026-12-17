@@ -1,0 +1,38 @@
+//! The window's capability lets the page open web links and nothing else.
+//! The opener refuses a URL that no scope of `allow-open-url` allows, so
+//! the permission without a scope opens nothing.
+
+use serde_json::Value;
+
+fn capability() -> Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities/default.json");
+    let text = std::fs::read_to_string(path).expect("the capability file reads");
+    serde_json::from_str(&text).expect("the capability file is JSON")
+}
+
+#[test]
+fn open_url_is_scoped_to_web_links() {
+    let capability = capability();
+    let permissions = capability["permissions"]
+        .as_array()
+        .expect("the capability lists permissions");
+    assert!(
+        !permissions
+            .iter()
+            .any(|p| p.as_str() == Some("opener:allow-open-url")),
+        "allow-open-url without a scope opens nothing"
+    );
+    let open_url = permissions
+        .iter()
+        .find(|p| p["identifier"] == "opener:allow-open-url")
+        .expect("the page may open URLs");
+    let mut urls: Vec<&str> = open_url["allow"]
+        .as_array()
+        .expect("allow-open-url carries a scope")
+        .iter()
+        .map(|scope| scope["url"].as_str().expect("each scope names a url"))
+        .collect();
+    urls.sort_unstable();
+    assert_eq!(urls, ["http://*", "https://*"]);
+    assert!(open_url.get("deny").is_none());
+}
