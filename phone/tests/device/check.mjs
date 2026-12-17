@@ -31,44 +31,49 @@ function expect(what, actual, wanted) {
   if (!same) throw new Error(`${what}: wanted ${JSON.stringify(wanted)}, got ${JSON.stringify(actual)}`);
 }
 
+/** The window with the focus, or null when none has it, as just after the
+    phone wakes. */
 function focus() {
-  return shell("dumpsys window | grep mCurrentFocus");
+  return shell("dumpsys window").match(/mCurrentFocus=(Window\{[^}]*\})/)?.[1] ?? null;
 }
 
-/** Whether the system's prompt for the phone's code is in front of the
-    app. */
-function promptShown() {
-  return /\b(BiometricPrompt|ConfirmDeviceCredential)/.test(focus());
+/** The keyguard's window, and the system's prompt for the phone's code. */
+const KEYGUARD = /\bNotificationShade\b/;
+const PROMPT = /\b(BiometricPrompt|ConfirmDeviceCredential)/;
+
+/** Whether the window with the focus is one of `windows`. */
+function inFront(windows) {
+  return windows.test(focus() ?? "");
 }
 
-/** Wakes the phone and enters the PIN on the keyguard until it is gone. */
-async function unlockPhone() {
-  shell("input keyevent KEYCODE_WAKEUP");
-  await until("the keyguard gone", async () => {
-    if (!focus().includes("NotificationShade")) return true;
-    shell("wm dismiss-keyguard");
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    shell(`input text ${PIN}`);
-    shell("input keyevent KEYCODE_ENTER");
-    return false;
-  }, 60_000);
-}
-
-/** Types the PIN into the prompt until it goes. The prompt's field takes
-    keys only a moment after it shows, and says nothing of when, so the PIN
-    is typed again, over a cleared field, while the prompt stays. */
-async function enterPin() {
-  await until("the prompt for the phone's code", promptShown);
-  await until("the prompt passed", async () => {
+/** Types the PIN into one of `windows`, after `before` each time, until
+    another window has the focus. A field for the PIN takes keys only a
+    moment after it shows, and says nothing of when, so the PIN is typed
+    again, over a cleared field, until it is taken. */
+async function typePin(what, windows, before = () => {}) {
+  await until(what, () => inFront(windows));
+  await until(`${what} passed`, async () => {
+    before();
     shell(`input keyevent ${"KEYCODE_DEL ".repeat(PIN.length + 2)}`);
     shell(`input text ${PIN}`);
     shell("input keyevent KEYCODE_ENTER");
     try {
-      return await until("the prompt gone", () => !promptShown(), 4000);
+      return await until(`${what} gone`, () => focus() !== null && !inFront(windows), 4000);
     } catch {
       return false;
     }
   }, 60_000);
+}
+
+/** Wakes the phone and enters the PIN on the keyguard. */
+async function unlockPhone() {
+  shell("input keyevent KEYCODE_WAKEUP");
+  await typePin("the keyguard", KEYGUARD, () => shell("wm dismiss-keyguard"));
+}
+
+/** Enters the PIN in the prompt. */
+async function enterPin() {
+  await typePin("the prompt for the phone's code", PROMPT);
 }
 
 async function screen(page, wanted, within) {
@@ -193,7 +198,7 @@ async function main() {
   stop();
   start();
   page = await openPage();
-  await until("the prompt at a fresh start", promptShown);
+  await until("the prompt at a fresh start", () => inFront(PROMPT));
   if (process.env.CHORD_SCREENSHOTS) {
     shell("input keyevent KEYCODE_BACK");
     await screen(page, "locked");
