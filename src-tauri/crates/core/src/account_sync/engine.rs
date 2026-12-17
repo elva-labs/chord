@@ -2545,7 +2545,8 @@ impl Engine {
 
     /// Reads the change feed from the position kept and takes in each
     /// record of a kind this build syncs whose switch is on, and counts the
-    /// `pairing` and `device` changes. Everything else is passed over. The position is
+    /// `pairing` and `device` changes, a position the account no longer
+    /// holds as a device change. Everything else is passed over. The position is
     /// kept after each page, once what the page holds has been applied. A
     /// change of keys or a record sealed under an epoch the machine does
     /// not hold ends the reading with [`Error::NewKeys`] before the
@@ -2567,6 +2568,9 @@ impl Engine {
             let page = match self.api.changes(state.feed, None) {
                 Ok(page) => page,
                 Err(account_api::Error::CursorExpired) => {
+                    // The device changes passed over may have renamed any
+                    // machine, so they count as one.
+                    self.device_changes.fetch_add(1, Ordering::SeqCst);
                     let parts = parts_on(&state);
                     self.relist(&parts, true, now, &mut pulled)?;
                     self.forget_switched_off(now)?;
