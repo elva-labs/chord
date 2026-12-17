@@ -3625,12 +3625,16 @@ async fn account_machine_remove(core: State<'_, Arc<Core>>, id: String) -> Resul
     blocking(move || value(core.account()?.remove_machine(&id)?)).await
 }
 
-/// Gives this machine a new name in the account, and lists the machines
-/// again.
+/// Gives a machine of the account a new name, this machine where `id` is
+/// none, and lists the machines again.
 #[tauri::command]
-async fn account_machine_rename(core: State<'_, Arc<Core>>, name: String) -> Result<Value, String> {
+async fn account_machine_rename(
+    core: State<'_, Arc<Core>>,
+    id: Option<String>,
+    name: String,
+) -> Result<Value, String> {
     let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.rename_machine(&name)?)).await
+    blocking(move || value(core.account()?.rename_machine(id.as_deref(), &name)?)).await
 }
 
 #[tauri::command]

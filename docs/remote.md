@@ -39,9 +39,10 @@ signed out first.
 
 It then takes the account key by pairing, printing a code to type in Chord on
 a computer signed in to the account, or, with `--key`, by having the account
-key typed, registers itself as a device of the account under the machine's
-host name, and keeps a machine id of its own in `~/.chord/remote/machine`,
-which is never sent to the account.
+key typed, registers itself as a device of the account under the name it
+last had in that account, or the machine's host name the first time, and
+keeps a machine id of its own in `~/.chord/remote/machine`, which is never
+sent to the account.
 
 Its account record lives in the system keychain, the macOS keychain or a
 Secret Service on Linux, when it answers and can be written at sign-in.
@@ -108,25 +109,49 @@ on a project there, in a session's hover and on the status bar while one of
 its sessions is on screen. The name starts as the computer's own when the
 machine first signs in. A machine whose name is the same as this one's reads
 `the other` before its name, so the two are never taken for each other, and
-its row in Settings says it has this machine's name and that renaming this
-machine tells them apart.
+its row in Settings says it has this machine's name and that renaming it
+tells them apart.
 
-This machine's name is first under This machine at the foot of Settings ›
-Remote machines, with Rename. Rename turns the name into a field with the
-whole name chosen, so typing replaces it. Return keeps the name typed, as
-does a click away unless the field is empty or unchanged, and Escape leaves
-the name as it was. A name that is empty,
-longer than 63 bytes or holds a line break or tab is refused before anything
-is sent. The reason shows under the field, as does the reason the account
-did not take a name. The account keeps the name sealed with its keys, so
-only machines of the account read it. The new name is everywhere in this
-window at once, and the account's other machines show it once they next read
-the device list, as each does when that dialog or Settings › Remote machines
-opens and when a machine of the account comes or goes.
+Any machine of the account can be renamed from Settings › Remote machines:
+another machine from its row in the list, which has Rename, and this machine
+from This machine at the foot of the page. Rename turns the name into a
+field with the whole name chosen, so typing replaces it. Return keeps the
+name typed, as does a click away unless the field is empty or unchanged, and
+Escape leaves the name as it was. A name that is empty, longer than 63 bytes
+or holds a line break or tab is refused before anything is sent. The reason
+shows under the field, as does the reason the account did not take a name,
+such as a machine no longer in the account. Opening Rename on another row
+while a name is on its way leaves that name to finish on its own: where the
+account does not take it, the reason shows under that machine's name until
+its Rename is opened again or a later name for it is taken. A field whose
+row leaves the list, as every row does while the relay is not connected,
+closes and sends nothing, and stays closed when the row comes back. A field
+whose row moves, as rows do when a machine comes online or goes to sleep,
+stays open with what is typed in it.
+The account keeps the name sealed with its keys, so only machines of the
+account read it.
 
-A machine renames only itself, since the account takes a new name from a
-machine for that machine alone. A desktop is renamed from its own Settings;
-a machine with no window keeps the name it signed in with.
+The new name is everywhere in this window at once. The account's other
+machines show it once they next read the account's changes, which each does
+as it starts, when its window takes the focus, when it writes a change of
+its own and at least every five minutes: a rename is one of those changes,
+and on reading it a machine lists the machines again and shows the new name
+in the footer, the hover, the tags and the dialog without Settings being
+opened. A machine renamed by another takes that name as its own. A machine
+away for longer than the account keeps its changes lists the machines again
+when it is back, so it shows the names changed meanwhile.
+
+Each computer keeps on its disk, in its Chord folder and readable by its
+user alone, the name it last had in an account and which account that was,
+apart from what signing out deletes. A sign-in on that computer to the same
+account registers it under that name again; a sign-in to another account
+registers it under the host name until it is renamed there. The app keeps
+the name each time it lists the machines. `chord-remote` keeps it as it
+signs in, each time it reads the account's devices while it runs, which it
+does as it connects to the relay and at least every five minutes, and as
+`chord-remote sign-out` runs, so a name another machine gave it is kept as
+of its last read though its sign-in lapses or another machine removes it. A
+machine with no window is renamed from any desktop of the account.
 
 ### A project with an ssh:// path
 

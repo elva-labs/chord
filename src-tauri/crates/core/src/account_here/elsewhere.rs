@@ -165,6 +165,13 @@ pub(super) struct Machines {
     /// When a turn shown running is next due to read as cut off, by this
     /// machine's clock.
     pub flip_at: Option<u64>,
+    /// The engine's count of `device` changes the machines were last
+    /// listed again for.
+    pub devices: u64,
+    /// The listing wanted is for a `device` change.
+    pub for_devices: bool,
+    /// How many listings for a `device` change have ended in this run.
+    pub read: u64,
 }
 
 /// The sessions the window holds, and when they are written.
@@ -504,17 +511,35 @@ impl Inner {
         }
     }
 
+    /// Wants the machines listed again when the feed carried a machine
+    /// registered, renamed or removed since they last were for one, so
+    /// their names, this machine's among them, are the account's.
+    pub(super) fn want_machines_if_devices_moved(&self) {
+        let mut slot = self.slot();
+        let Some(changes) = slot.engine.as_ref().map(|engine| engine.device_changes()) else {
+            return;
+        };
+        if changes == slot.machines.devices {
+            return;
+        }
+        slot.machines.devices = changes;
+        slot.machines.wanted = true;
+        slot.machines.for_devices = true;
+    }
+
     /// Lists the account's machines on a thread of its own, for their
     /// names and when each was last seen, when showing another machine's
     /// session wants it.
     pub(super) fn list_machines_if_wanted(self: &Arc<Self>) {
-        {
+        let for_devices = {
             let mut slot = self.slot();
-            if !std::mem::take(&mut slot.machines.wanted) || slot.machines.listing {
+            if !slot.machines.wanted || slot.machines.listing {
                 return;
             }
+            slot.machines.wanted = false;
             slot.machines.listing = true;
-        }
+            std::mem::take(&mut slot.machines.for_devices)
+        };
         let inner = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("account-machines".into())
@@ -522,17 +547,26 @@ impl Inner {
                 let listed = inner.machines();
                 let mut slot = inner.slot();
                 slot.machines.listing = false;
+                // A listing for a `device` change is told whether or not
+                // it was had, so the window reads the machines for itself.
+                if for_devices {
+                    slot.machines.read += 1;
+                }
                 if listed.is_err() {
                     slot.machines.at = Some(inner.time.now());
                     slot.machines.seen.clear();
                     slot.machines.clock = None;
+                }
+                if for_devices || listed.is_err() {
                     slot.poked = true;
                     drop(slot);
                     inner.poked.notify_all();
                 }
             });
         if spawned.is_err() {
-            self.slot().machines.listing = false;
+            let mut slot = self.slot();
+            slot.machines.listing = false;
+            slot.machines.for_devices |= for_devices;
         }
     }
 }

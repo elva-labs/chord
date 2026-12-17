@@ -650,25 +650,47 @@ pub(super) fn take_up(
 
 /// Writes this machine's label again under the newest epoch, best effort:
 /// until it does, others read the one it wrote before, which the keyring
-/// still opens.
+/// still opens. The account is read again just before the write, and a
+/// label another device wrote in between is read and sealed again in its
+/// place, so a rename made meanwhile is kept; one that keeps moving is left
+/// as it is.
 fn relabel(api: &Api, account: &Id, device: &Id, keys: &EpochKeys) {
     let _writing = account_devices::writing_label();
-    let Ok(list) = api.devices() else {
+    let held = |api: &Api| {
+        let list = api.devices().ok()?;
+        list.devices
+            .into_iter()
+            .find(|listed| listed.id == *device)
+            .map(|listed| listed.label)
+    };
+    let Some(mut label) = held(api) else {
         return;
     };
-    let Some(this) = list.devices.iter().find(|listed| listed.id == *device) else {
+    for _ in 0..RELABEL_TRIES {
+        let Ok(name) = open_label(keys, account, device, label.as_slice()) else {
+            return;
+        };
+        let name = Zeroizing::new(name);
+        let sealed = Bytes::from(seal_label(keys, account, device, &name));
+        let Some(now) = held(api) else {
+            return;
+        };
+        if now != label {
+            label = now;
+            continue;
+        }
+        let update = UpdateDevice {
+            chord_version: None,
+            label: Some(sealed),
+        };
+        let _ = api.update_this_device(&update);
         return;
-    };
-    let Ok(name) = open_label(keys, account, device, this.label.as_slice()) else {
-        return;
-    };
-    let name = Zeroizing::new(name);
-    let update = UpdateDevice {
-        chord_version: None,
-        label: Some(Bytes::from(seal_label(keys, account, device, &name))),
-    };
-    let _ = api.update_this_device(&update);
+    }
 }
+
+/// How many times [`relabel`] reads a label that moved under it before it
+/// leaves the label as it is.
+const RELABEL_TRIES: usize = 3;
 
 #[cfg(test)]
 #[path = "new_key_tests.rs"]

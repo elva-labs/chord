@@ -103,6 +103,13 @@ impl ApiClient<'_> {
         self.call(Call::change(Method::Patch, "devices/me".into()).json(update)?)
     }
 
+    /// `PATCH /v1/devices/<id>`: another device of the account, which takes
+    /// a label alone. A device that is gone answers
+    /// [`Error::NotFound`](crate::account_api::Error).
+    pub fn update_device(&self, device: &Id, update: &UpdateDevice) -> Result<Device, Error> {
+        self.call(Call::change(Method::Patch, format!("devices/{device}")).json(update)?)
+    }
+
     /// `DELETE /v1/devices/me`. [`crate::account_removals`] signs the
     /// removal it carries.
     pub fn remove_this_device(&self, removal: &RemoveDevice) -> Result<(), Error> {

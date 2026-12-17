@@ -90,6 +90,19 @@ describe("the relay list", () => {
     fake.account!({ signedIn: true } as AccountOverview);
     expect(fake.looks).toBe(1);
   });
+
+  it("reads again when the core read the machines again for a rename on the account", async () => {
+    fake.read = { relay: { state: "connected" }, machines: [machine({ name: "Ada's MacBook Pro" })] };
+    await followRelay();
+    expect(relayName("m-lab")).toBe("the other Ada's MacBook Pro");
+
+    fake.read = { relay: { state: "connected" }, machines: [machine({ name: "Home MacBook" })] };
+    fake.account!({ signedIn: true, machinesRead: 0 } as AccountOverview);
+    await Promise.resolve();
+    expect(relayName("m-lab")).toBe("the other Ada's MacBook Pro");
+    fake.account!({ signedIn: true, machinesRead: 1 } as AccountOverview);
+    await vi.waitFor(() => expect(relayName("m-lab")).toBe("Home MacBook"));
+  });
 });
 
 describe("what the picker says of a machine", () => {

@@ -203,6 +203,16 @@ impl State {
         self.feed.len() as u64
     }
 
+    /// A device's label was written: the devices version moves and the
+    /// feed carries a device change, as the account's do.
+    fn relabelled(&mut self, device: &Id) {
+        self.devices_version += 1;
+        let feed = self.feed.len() as u64 + 1;
+        self.push_raw(serde_json::json!({
+            "type": "device", "feed": feed, "device_id": device, "removed": false
+        }));
+    }
+
     /// Puts a record in place as it is, with a change on the feed.
     pub fn put_raw(&mut self, record: Record) {
         let key = (record.kind.clone(), record.id.clone());
@@ -509,13 +519,43 @@ impl State {
                 let Some(device) = self.devices.get_mut(&did) else {
                     return refuse(ErrorCode::DeviceRequired);
                 };
+                let relabelled = update.label.is_some();
                 if let Some(label) = update.label {
                     device.label = label;
                 }
                 if let Some(version) = update.chord_version {
                     device.chord_version = version;
                 }
-                json(200, &device.clone())
+                let device = device.clone();
+                if relabelled {
+                    self.relabelled(&did);
+                }
+                json(200, &device)
+            }
+            (Method::Patch, ["devices", id]) => {
+                let update: UpdateDevice =
+                    serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                if !self.devices.contains_key(&did) {
+                    return refuse(ErrorCode::DeviceRequired);
+                }
+                if update.chord_version.is_some() {
+                    return refuse(ErrorCode::BadRequest);
+                }
+                let Ok(id) = id.parse::<Id>() else {
+                    return refuse(ErrorCode::NotFound);
+                };
+                let Some(device) = self.devices.get_mut(&id) else {
+                    return refuse(ErrorCode::NotFound);
+                };
+                let relabelled = update.label.is_some();
+                if let Some(label) = update.label {
+                    device.label = label;
+                }
+                let device = device.clone();
+                if relabelled {
+                    self.relabelled(&id);
+                }
+                json(200, &device)
             }
             (Method::Get, ["pairings"]) => {
                 let ids: Vec<Id> = self.pairings.keys().copied().collect();

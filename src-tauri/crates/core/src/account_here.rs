@@ -91,6 +91,7 @@ use crate::account_sync::{
     SystemClock, Time,
 };
 use crate::events::{self, Sink};
+use crate::kept_name;
 use crate::plugins::{Plugins, SourceInfo};
 use crate::settings::{self, Settings};
 
@@ -484,6 +485,10 @@ pub struct Overview {
     /// The address the account's own pages are at, its terms and privacy
     /// page among them.
     pub pages: String,
+    /// How many times in this run the machines were listed again for a
+    /// machine registered, renamed or removed on the account's feed: the
+    /// window reads its machines again when it moves.
+    pub machines_read: u64,
 }
 
 /// Where the account was signed out everywhere from.
@@ -532,6 +537,7 @@ impl Overview {
             switches: Switches::default(),
             signed_out_everywhere: None,
             pages: signin::configured_issuer(),
+            machines_read: 0,
         }
     }
 }
@@ -830,6 +836,7 @@ impl Slot {
     /// rows stay available when sync resumes on the same account.
     fn set_engine(&mut self, engine: Option<Arc<Engine>>) {
         self.engine = engine;
+        self.machines.devices = 0;
         self.conversations_working = false;
         self.moves.engine_changed();
     }
@@ -1018,21 +1025,47 @@ impl AccountHere {
         })
     }
 
-    /// Gives this machine a new name in the account, which every machine
-    /// of the account reads, and lists the machines again. The name is
-    /// taken without the space around it; one that is empty, longer than a
-    /// label holds or has a control character in it is refused with
-    /// nothing sent. Only this machine can be renamed from here: the
-    /// account takes a new name from a machine for itself alone.
-    pub fn rename_machine(&self, name: &str) -> Result<Vec<MachineView>, String> {
+    /// Gives a machine of the account a new name, this machine where
+    /// `id` is none, which every machine of the account reads, and lists
+    /// the machines again. The name is taken without the space around it;
+    /// one that is empty, longer than a label holds or has a control
+    /// character in it is refused with nothing sent, as is an id that is
+    /// not a machine's. A name the account took whose listing after fails
+    /// answers none: the machine is known here by the new name and the
+    /// machines are listed again later.
+    pub fn rename_machine(
+        &self,
+        id: Option<&str>,
+        name: &str,
+    ) -> Result<Option<Vec<MachineView>>, String> {
         let name = name.trim();
         if let Some(why) = name_refused(name) {
             return Err(why.to_string());
         }
+        let device: Option<Id> = id
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| format!("{id} is not a machine's id"))
+            })
+            .transpose()?;
         self.inner.ask_keychain_again();
         let wiring = self.inner.wiring()?;
-        account_devices::rename(&wiring.client, name).map_err(|error| error.to_string())?;
-        self.inner.machines()
+        let kept =
+            account_devices::rename(&wiring.client, device.as_ref(), name).map_err(|error| {
+                match error {
+                    account_devices::Error::Api(account_api::Error::NotFound) => {
+                        "that machine is no longer in the account".to_string()
+                    }
+                    error => error.to_string(),
+                }
+            })?;
+        match self.inner.machines() {
+            Ok(machines) => Ok(Some(machines)),
+            Err(_) => {
+                self.inner.renamed_unlisted(device, &kept);
+                Ok(None)
+            }
+        }
     }
 
     /// Turns a part of what syncs on or off.
@@ -1700,7 +1733,9 @@ impl Inner {
 
     fn machines(&self) -> Result<Vec<MachineView>, String> {
         let wiring = self.wiring()?;
-        let listed = account_devices::list(&wiring.client).map_err(|error| error.to_string())?;
+        let mut listed =
+            account_devices::list(&wiring.client).map_err(|error| error.to_string())?;
+        self.mend_label(&wiring.client, &mut listed);
         let machines: Vec<MachineView> = listed
             .devices
             .iter()
@@ -1730,10 +1765,15 @@ impl Inner {
             .filter(|machine| phones::is_phone(machine.platform))
             .map(|machine| machine.id)
             .collect();
-        slot.this_label = machines
+        // A label of its own that does not open leaves the name it was
+        // last listed by, which a mend writes again.
+        let this_label = machines
             .iter()
             .find(|machine| machine.current)
             .and_then(|machine| machine.label.clone());
+        if let Some(label) = &this_label {
+            slot.this_label = Some(label.clone());
+        }
         let now = self.time.now();
         slot.machines.at = Some(now);
         slot.machines.clock = listed
@@ -1749,7 +1789,72 @@ impl Inner {
         slot.poked = true;
         drop(slot);
         self.poked.notify_all();
+        if let Some(label) = this_label {
+            self.keep_name(&label);
+        }
         Ok(machines)
+    }
+
+    /// Knows the machine `device`, this one where it is none, by `name`,
+    /// which the account took but the listing after did not show, and
+    /// wants the machines listed again, told to the window as a device
+    /// change.
+    fn renamed_unlisted(&self, device: Option<Id>, name: &str) {
+        let this = self
+            .wiring()
+            .ok()
+            .and_then(|wiring| wiring.client.device().ok());
+        let device = device.or(this);
+        let own = device.is_some() && device == this;
+        {
+            let mut slot = self.slot();
+            if let Some(device) = device {
+                slot.labels.insert(device, name.to_string());
+            }
+            if own {
+                slot.this_label = Some(name.to_string());
+            }
+            slot.machines.wanted = true;
+            slot.machines.for_devices = true;
+            slot.poked = true;
+        }
+        self.poked.notify_all();
+        if own {
+            self.keep_name(name);
+        }
+    }
+
+    /// Keeps `name` on the disk as this machine's name in the account it
+    /// is in, for a later sign-in to it.
+    fn keep_name(&self, name: &str) {
+        let Ok(account) = self.account() else {
+            return;
+        };
+        let Ok(wiring) = self.wiring() else {
+            return;
+        };
+        if let Err(error) =
+            kept_name::keep(wiring.store.folder(), kept_name::Of::App, &account, name)
+        {
+            eprintln!("account: this machine's name was not kept: {error}");
+        }
+    }
+
+    /// Writes this machine's name as its label where the account holds
+    /// one for it that no key opens, so that every machine can read it
+    /// again: [its name](Self::machine_name) as last known.
+    fn mend_label(&self, client: &Client, listed: &mut account_devices::Machines) {
+        let Some(this) = listed
+            .devices
+            .iter_mut()
+            .find(|machine| machine.current && machine.label.is_err())
+        else {
+            return;
+        };
+        let name = self.machine_name();
+        if let Ok(true) = account_devices::mend_label(client, &name) {
+            this.label = Ok(zeroize::Zeroizing::new(name));
+        }
     }
 
     /// Keeps an answer given in this run, so it can be taken back.
@@ -1779,11 +1884,24 @@ impl Inner {
     }
 
     /// This machine's name: its name in the account when the machines were
-    /// listed, otherwise the operating system's.
+    /// last listed, else the name it last had in this account, kept on the
+    /// disk over a sign-out, else the operating system's.
     fn machine_name(&self) -> String {
-        self.slot()
-            .this_label
-            .clone()
+        let (label, account) = {
+            let slot = self.slot();
+            (
+                slot.this_label.clone(),
+                slot.seen.as_ref().map(|seen| seen.account),
+            )
+        };
+        if let Some(label) = label {
+            return label;
+        }
+        account
+            .zip(self.wiring.get())
+            .and_then(|(account, wiring)| {
+                kept_name::read(wiring.store.folder(), kept_name::Of::App, &account)
+            })
             .unwrap_or_else(|| host_name().to_string())
     }
 
@@ -1804,6 +1922,7 @@ impl Inner {
             .spawn(move || {
                 while let Some(inner) = weak.upgrade() {
                     inner.look();
+                    inner.want_machines_if_devices_moved();
                     inner.list_machines_if_wanted();
                     inner.announce_version_if_due();
                     inner.write_sessions_if_due();
@@ -1980,13 +2099,14 @@ impl Inner {
                 slot.labels.clone(),
             )
         };
-        let (loaded, no_keychain, unreadable, storage) = {
+        let (loaded, no_keychain, unreadable, storage, machines_read) = {
             let slot = self.slot();
             (
                 slot.loaded,
                 slot.no_keychain,
                 slot.unreadable,
                 slot.storage.clone(),
+                slot.machines.read,
             )
         };
         let machine_name = self.machine_name();
@@ -1996,6 +2116,7 @@ impl Inner {
                 no_keychain,
                 unreadable,
                 machine_name,
+                machines_read,
                 ..Overview::signed_out(signing_in)
             };
         };
@@ -2088,6 +2209,7 @@ impl Inner {
             switches,
             signed_out_everywhere,
             pages: signin::configured_issuer(),
+            machines_read,
         };
         if let Some(engine) = engine {
             overview.newer_kinds = engine
@@ -2257,19 +2379,7 @@ fn platform_name(platform: Platform) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Why a machine's name, without the space around it, is refused, where
-/// it is: an account label holds a name of up to 63 bytes.
-pub fn name_refused(name: &str) -> Option<&'static str> {
-    if name.is_empty() {
-        Some("a machine needs a name")
-    } else if name.len() >= crate::account_crypto::envelope::LABEL_SIZE {
-        Some("that name is too long")
-    } else if name.chars().any(char::is_control) {
-        Some("a name can't hold line breaks or tabs")
-    } else {
-        None
-    }
-}
+pub use crate::kept_name::name_refused;
 
 /// The machine's name as the operating system gives it, read once.
 pub fn host_name() -> &'static str {

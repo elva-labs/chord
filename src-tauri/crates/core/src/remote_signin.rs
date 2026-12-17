@@ -21,7 +21,8 @@
 //!    not show what is typed. The key never comes from an argument, which
 //!    would stay in the shell's history. A machine that still holds the
 //!    account's key from an earlier sign-in needs neither.
-//! 5. It registers the device, named after the machine's host name.
+//! 5. It registers the device under the name it last had in the account,
+//!    kept on the disk, or else the machine's host name, and keeps it.
 //!
 //! [`sign_out`] signs the machine out, and [`status`] says where it stands
 //! from what the store holds, without the network.
@@ -32,20 +33,25 @@
 //! process's own terminal and clock.
 
 use std::fmt;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-use crate::account_api;
-use crate::account_crypto::wire::{Id, Platform};
+use crate::account_api::{self, TokenSource};
+use crate::account_crypto::envelope::open_label;
+use crate::account_crypto::wire::{
+    Device, DeviceList, Id, Platform, RelayConfig, RemovalPage, RemovalStatement, SigningPublicKey,
+};
 use crate::account_devices;
 use crate::account_join::{self, Status as Pairing};
 use crate::account_keys::{self, Keys};
 use crate::account_signin::device::{Clock, DeviceCode, SystemClock};
-use crate::account_signin::http::Ureq;
+use crate::account_signin::http::{Failure, Http, Request, Response, Ureq};
 use crate::account_signin::{self as signin, Cancel, Client, SignedOut, UnkeptKey};
 use crate::account_store::{self, AccountStore};
+use crate::kept_name;
+use crate::relay_host::{ClientAccount, HostAccount, Identity as HostIdentity, Token, Unready};
 
 /// How often a pairing is read while it waits for an answer.
 pub const PAIRING_POLL: Duration = Duration::from_secs(3);
@@ -209,15 +215,15 @@ fn sentence(error: &impl fmt::Display) -> String {
 }
 
 /// Signs this machine in, confirms the account, gets the account key and
-/// registers the device as `name`. See the module's documentation for the
-/// steps.
+/// registers the device under the name `name` gives for the account,
+/// which it keeps. See the module's documentation for the steps.
 pub fn sign_in(
     client: &Client,
     clock: &dyn Clock,
     cancel: &Cancel,
     terminal: &mut dyn Terminal,
     options: Options,
-    name: &str,
+    name: &dyn Fn(&Id) -> String,
 ) -> Result<Outcome, Error> {
     if client
         .store()
@@ -240,6 +246,7 @@ pub fn sign_in(
         return Ok(Outcome::NotConfirmed(out));
     }
 
+    let name = &name(&signed.account);
     let (_, api, _) = client.account_snapshot()?;
     let keys = account_keys::ask(&api, client.store(), &signed.account)?;
     match keys {
@@ -261,6 +268,14 @@ pub fn sign_in(
             type_key(client, terminal, &keys, name, platform)?;
         }
         Keys::NotHeld(keys) => pair(client, clock, cancel, terminal, &keys, name, platform)?,
+    }
+    if let Err(error) = kept_name::keep(
+        client.store().folder(),
+        kept_name::Of::Remote,
+        &signed.account,
+        name,
+    ) {
+        terminal.say(&format!("This machine's name was not kept: {error}"));
     }
     terminal.say(&format!(
         "This machine is signed in to the account and registered as \"{name}\"."
@@ -459,23 +474,187 @@ pub fn host_name() -> String {
 /// out again.
 pub fn run_sign_in(home: &Path, key: bool) -> Result<bool, Error> {
     let client = client_to_sign_in(home)?;
+    let folder = crate::home::dir(home);
     let mut terminal = StdTerminal;
-    sign_in(
+    let outcome = sign_in(
         &client,
         &SystemClock,
         &Cancel::new(),
         &mut terminal,
         Options { key },
-        &host_name(),
-    )
-    .map(|outcome| matches!(outcome, Outcome::Registered { .. }))
+        &|account| name_to_register(&folder, account),
+    )?;
+    Ok(matches!(outcome, Outcome::Registered { .. }))
+}
+
+/// The name a sign-in to `account` registers this machine under: the one
+/// it last had in that account, kept in `folder`, the app's folder, else
+/// its host name.
+pub fn name_to_register(folder: &Path, account: &Id) -> String {
+    kept_name::read(folder, kept_name::Of::Remote, account).unwrap_or_else(host_name)
+}
+
+/// Keeps this machine's name from `devices`, the account's devices as
+/// `client` read them, in `folder`, the app's folder, so that a later
+/// sign-in to the account registers it under that name again. A name
+/// another machine gave it reaches it this way. Answers the name kept,
+/// where this machine is listed and its label opens.
+pub fn keep_listed_name(client: &Client, folder: &Path, devices: &[Device]) -> Option<String> {
+    let record = client.store().load().ok()??;
+    let this = client.device().ok()?;
+    let keys = record.epoch_keys()?;
+    let held = devices.iter().find(|device| device.id == this)?;
+    let label = open_label(keys, record.id(), &this, held.label.as_slice()).ok()?;
+    if let Err(error) = kept_name::keep(folder, kept_name::Of::Remote, record.id(), &label) {
+        eprintln!("This machine's name was not kept: {error}");
+        return None;
+    }
+    Some(label)
+}
+
+/// [`keep_listed_name`] with the devices read from the account over
+/// `http` now, before a sign-out. The read leaves the session as it is
+/// whatever the account answers, so that the sign-out after it finds what
+/// it would have found without, and is made once, given up once
+/// [`OWN_NAME_WAIT`] has passed.
+pub fn keep_own_name(client: &Client, http: impl Http + 'static, folder: &Path) -> Option<String> {
+    let record = client.store().load().ok()??;
+    let access = Zeroizing::new(record.tokens()?.access().to_string());
+    let bounded = Bounded {
+        http,
+        until: Instant::now() + OWN_NAME_WAIT,
+    };
+    let api = account_api::ApiClient::new(client.issuer(), bounded, AsHeld(access))
+        .ok()?
+        .asking_once();
+    let listed = api.devices().ok()?;
+    keep_listed_name(client, folder, &listed.devices)
+}
+
+/// The account as `chord-remote`'s host reads it, keeping this machine's
+/// name each time the host reads the devices.
+pub struct NamingAccount {
+    inner: ClientAccount,
+    client: Client,
+    folder: PathBuf,
+}
+
+impl NamingAccount {
+    /// Over `client`, keeping the name in `folder`, the app's folder.
+    pub fn new(client: Client, folder: PathBuf) -> Self {
+        NamingAccount {
+            inner: ClientAccount::new(client.clone()),
+            client,
+            folder,
+        }
+    }
+}
+
+impl HostAccount for NamingAccount {
+    fn identity(&self) -> Result<HostIdentity, Unready> {
+        self.inner.identity()
+    }
+
+    fn token(&self, stale: Option<&str>) -> Result<Token, Unready> {
+        self.inner.token(stale)
+    }
+
+    fn relay(&self) -> Result<RelayConfig, Unready> {
+        self.inner.relay()
+    }
+
+    fn devices(&self) -> Result<DeviceList, Unready> {
+        let list = self.inner.devices()?;
+        keep_listed_name(&self.client, &self.folder, &list.devices);
+        Ok(list)
+    }
+
+    fn removals(&self, after: u32) -> Result<RemovalPage, Unready> {
+        self.inner.removals(after)
+    }
+
+    fn removed_here(&self) -> Vec<Id> {
+        self.inner.removed_here()
+    }
+
+    fn signed_here(&self, device: &Id) -> Option<RemovalStatement> {
+        self.inner.signed_here(device)
+    }
+
+    fn follow_keys(
+        &self,
+        from: &SigningPublicKey,
+    ) -> Result<Option<Vec<SigningPublicKey>>, Unready> {
+        self.inner.follow_keys(from)
+    }
+}
+
+/// How long a sign-out waits for the account's devices, to keep this
+/// machine's name, before it signs out without.
+pub const OWN_NAME_WAIT: Duration = Duration::from_secs(3);
+
+/// The access token held, as it is: never renewed, and kept whatever the
+/// account says of it.
+struct AsHeld(Zeroizing<String>);
+
+impl TokenSource for AsHeld {
+    fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
+        Ok(self.0.clone())
+    }
+
+    fn renew_access_token(&self, _stale: &str) -> Result<Zeroizing<String>, signin::Error> {
+        Err(signin::Error::NotSignedIn)
+    }
+
+    fn refused_session(
+        &self,
+        _token: &str,
+        _refusal: &account_api::Error,
+    ) -> Result<bool, signin::Error> {
+        Ok(false)
+    }
+}
+
+/// `http` with every request ended by `until`.
+struct Bounded<H> {
+    http: H,
+    until: Instant,
+}
+
+impl<H: Http> Http for Bounded<H> {
+    fn send(&self, request: &Request) -> Result<Response, Failure> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Failure("no time is left for the request".into()));
+        }
+        self.http.send(&Request {
+            method: request.method,
+            url: request.url.clone(),
+            headers: request.headers.clone(),
+            body: request.body.clone(),
+            limit: request.limit,
+            timeout: request.timeout.min(left),
+        })
+    }
 }
 
 /// `chord-remote sign-out`.
 pub fn run_sign_out(home: &Path) -> Result<(), Error> {
-    let out = sign_out(&client(home)?)?;
+    let client = client(home)?;
+    let out = sign_out_keeping_name(&client, Ureq::new(), &crate::home::dir(home))?;
     println!("{}", describe_sign_out(&out));
     Ok(())
+}
+
+/// Signs this machine out, keeping its name in the account in `folder`,
+/// the app's folder, as read over `http` first, for a later sign-in to it.
+pub fn sign_out_keeping_name(
+    client: &Client,
+    http: impl Http + 'static,
+    folder: &Path,
+) -> Result<SignedOut, Error> {
+    keep_own_name(client, http, folder);
+    sign_out(client)
 }
 
 /// The process's own terminal: standard output, and standard input, whose

@@ -346,6 +346,22 @@ fn the_device_calls_send_their_requests() {
     );
     assert_eq!(sent.json(), json!({"chord_version": "1.5.0"}));
 
+    let relabel = UpdateDevice {
+        chord_version: None,
+        label: Some(Bytes::from(vec![7; 4])),
+    };
+    s.fake.answer(200, &device());
+    assert_eq!(s.api.update_device(&id(9), &relabel).unwrap(), device());
+    let sent = s.fake.last();
+    assert_eq!(
+        (sent.method, sent.path()),
+        (Method::Patch, format!("/v1/devices/{}", id(9)).as_str())
+    );
+    assert_eq!(sent.json(), json_of(&relabel));
+    s.fake
+        .answer(404, &json!({"error": "not_found", "message": "gone"}));
+    assert_eq!(s.api.update_device(&id(9), &relabel), Err(Error::NotFound));
+
     s.fake.empty(204).empty(204);
     s.api.remove_this_device(&Default::default()).unwrap();
     let sent = s.fake.last();

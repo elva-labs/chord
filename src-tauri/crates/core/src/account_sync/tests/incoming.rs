@@ -485,6 +485,26 @@ fn listing_again_after_the_feed_expired_takes_nothing_in_for_a_part_switched_off
 }
 
 #[test]
+fn a_feed_that_expired_counts_as_a_device_change() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let before = a.engine.device_changes();
+    {
+        let mut locked = a.engine.folder().lock().unwrap();
+        locked.state.feed = world.server.state().feed.len() as u64 + 100;
+        locked.save().unwrap();
+    }
+    a.engine.pull(T0 + 100).unwrap();
+    assert_eq!(a.engine.device_changes(), before + 1);
+    a.engine.pull(T0 + 200).unwrap();
+    assert_eq!(
+        a.engine.device_changes(),
+        before + 1,
+        "a feed read in full is none"
+    );
+}
+
+#[test]
 fn a_record_under_keys_this_machine_lacks_waits_for_them() {
     let world = World::new();
     let a = world.machine(2).started(T0);
