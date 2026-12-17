@@ -123,7 +123,8 @@ function attribute(text: string): string {
 }
 
 /** Runs in the page before anything of its own. Posts to the window, two
-    frames up: the page's height, a link clicked, a file that did not load;
+    frames up: the page's height and that of the frame it was measured in,
+    whenever either changes, a link clicked, a file that did not load;
     and takes from the window why, to draw in place of an image. */
 const PRELUDE = String.raw`(function(){
 var host=parent.parent,base=document.querySelector("base[data-workbench]");base=base?base.href:null;
@@ -131,8 +132,8 @@ function post(m){host.postMessage(m,"*")}
 function px(v){return parseFloat(v)||0}
 function h(){var body=document.body,c=body?body.children:[],m=0,last=null;for(var i=0;i<c.length;i++){var b=c[i].getBoundingClientRect().bottom+scrollY;if(b>m){m=b;last=c[i]}}if(!last)return document.documentElement.scrollHeight;
 var s=getComputedStyle(body),under=px(getComputedStyle(last).marginBottom)+px(s.paddingBottom)+px(s.borderBottomWidth)+px(s.marginBottom)+px(getComputedStyle(document.documentElement).paddingBottom);return m+Math.max(16,under)}
-function r(){post({workbenchHeight:h()})}
-addEventListener("load",r);if(window.ResizeObserver&&document.documentElement)new ResizeObserver(r).observe(document.documentElement);setTimeout(r,0);
+function r(){post({workbenchHeight:h(),workbenchFrame:innerHeight})}
+addEventListener("load",r);addEventListener("resize",r);if(window.ResizeObserver&&document.documentElement)new ResizeObserver(r).observe(document.documentElement);setTimeout(r,0);
 var told={};
 function whole(u){try{return new URL(u,document.baseURI).href}catch(x){return u}}
 function missed(url,how){if(!url||told[url])return;told[url]=1;post({workbenchMissed:{url:String(url),how:how}})}
