@@ -2407,17 +2407,17 @@ impl Core {
                 .filter(|name| !name.is_empty())
                 .map(str::to_string),
         };
-        match fork {
-            Some(Forking::From(from)) => return self.start_fork(run, &from),
-            Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
-            None => {}
-        }
         // Never alongside another device's start of the same session: that
         // start is the session's run, which the window then follows.
         let _leading = Leading::claim(&self.leading, run.token.as_deref(), |token| {
             self.sessions_held.resumed_elsewhere(token)
         })
         .map_err(|token| format!("the session {token} is being started again on another device"))?;
+        match fork {
+            Some(Forking::From(from)) => return self.start_fork(run, &from),
+            Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
+            None => {}
+        }
         let led_none = self.lead_again(&mut run)?;
         // A conversation held at the point it went back to goes on from
         // there.
@@ -10097,6 +10097,17 @@ pub(crate) mod tests {
     /// message to the ended row makes.
     #[cfg(unix)]
     fn window_starts_it(core: &Core, project: &Path) -> Result<crate::integrated::Started, String> {
+        window_starts_it_on(core, project, None)
+    }
+
+    /// The window's start of `t-held` as `fork` says, a fork made again
+    /// among them.
+    #[cfg(unix)]
+    fn window_starts_it_on(
+        core: &Core,
+        project: &Path,
+        fork: Option<Forking>,
+    ) -> Result<crate::integrated::Started, String> {
         core.integrated_start(
             "reforking",
             project,
@@ -10126,7 +10137,7 @@ pub(crate) mod tests {
             None,
             None,
             None,
-            None,
+            fork,
             None,
             Default::default(),
         )
@@ -10306,6 +10317,35 @@ pub(crate) mod tests {
                 .is_err_and(|why| why.contains("being started again on another device")),
             "{:?}",
             window.map(|started| started.id)
+        );
+        assert!(runs_of_held(&core).is_empty());
+
+        // A fork made again is held back the same way.
+        let fork = std::thread::scope(|scope| {
+            let core = &core;
+            let (held, hold) = std::sync::mpsc::channel();
+            let (go, let_go) = std::sync::mpsc::channel::<()>();
+            scope.spawn(move || {
+                let _resuming = core.sessions_held.resuming("t-held").unwrap();
+                held.send(()).unwrap();
+                let_go.recv().unwrap();
+            });
+            hold.recv().unwrap();
+            let again = UnsaidFork {
+                from: "s-1".into(),
+                at: 0,
+                message: None,
+                entry: None,
+            };
+            let fork = window_starts_it_on(core, &project, Some(Forking::Again(again)));
+            go.send(()).unwrap();
+            fork
+        });
+        assert!(
+            fork.as_ref()
+                .is_err_and(|why| why.contains("being started again on another device")),
+            "{:?}",
+            fork.map(|started| started.id)
         );
         assert!(runs_of_held(&core).is_empty());
 
