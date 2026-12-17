@@ -50,13 +50,13 @@ jobs:
   # a pull request. A pull request also learns here which areas its changed
   # files touch, so the jobs they cannot affect are skipped; every other
   # event, the merge queue and the release among them, runs everything, but
-  # the merge queue builds the phone's APK only when its merge commit
-  # changes what the APK is built from. A change to the shared frontend
-  # alone runs the phone's page job, which builds the page with the
-  # production bundler, and leaves the APK to the changes that reach its
-  # crate or its lock file. The gate also names the tests a pull request adds
-  # or changes, for the stress jobs.
-  # A push to main is a warming run, and the jobs read that from here.
+  # the merge queue builds the phone's APK and runs the phone on an emulator
+  # only when what the group changes, from the commit it is based on, can
+  # affect each. A change to the shared frontend alone runs the phone's page
+  # job, which builds the page with the production bundler, and leaves the
+  # APK to the changes that reach its crate or its lock file. The gate also
+  # names the tests a pull request adds or changes, for the stress jobs. A
+  # push to main is a warming run, and the jobs read that from here.
   gate:
     name: Gate
     runs-on: ubuntu-24.04
@@ -72,7 +72,7 @@ jobs:
       words: ${{ steps.areas.outputs.words }}
       phone: ${{ steps.areas.outputs.phone }}
       apk: ${{ steps.areas.outputs.apk }}
-      emulator: ${{ steps.emulator.outputs.emulator }}
+      emulator: ${{ steps.areas.outputs.emulator }}
       stress_rust: ${{ steps.tests.outputs.rust_filter }}
       stress_rust_tests: ${{ steps.tests.outputs.rust_tests }}
       stress_unit: ${{ steps.tests.outputs.unit_files }}
@@ -85,7 +85,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # The merge commit and its first parent, the base it merges into.
+          # The merge commit and its first parent, which a pull request's
+          # changed tests are read against.
           fetch-depth: 2
       - id: decide
         run: |
@@ -110,6 +111,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           PULL: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
             # Both names of a renamed file count, and the listing is paged
@@ -119,32 +121,16 @@ jobs:
             echo "Changed files: $(wc -l < changed.txt)"
             scripts/ci-areas.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
           elif [ "$EVENT" = "merge_group" ]; then
-            # Everything runs apart from the APK build, which runs when the
-            # merge commit changes what the APK is built from.
-            git diff --name-only --no-renames HEAD^1 HEAD > changed.txt
-            echo "Changed files: $(wc -l < changed.txt)"
-            apk=$(scripts/ci-areas.sh < changed.txt | grep '^apk=')
-            { scripts/ci-areas.sh --all | grep -v '^apk='; echo "$apk"; } | tee -a "$GITHUB_OUTPUT"
+            # Everything runs apart from the phone's two Android jobs, which
+            # run when the files the group changes affect them.
+            git fetch --depth=1 origin "$BASE"
+            git diff --name-only --no-renames "$BASE" HEAD > changed.txt
+            echo "Files the group changes: $(wc -l < changed.txt)"
+            android=$(scripts/ci-areas.sh < changed.txt | grep -E '^(apk|emulator)=')
+            { scripts/ci-areas.sh --all | grep -vE '^(apk|emulator)='; echo "$android"; } | tee -a "$GITHUB_OUTPUT"
           else
             scripts/ci-areas.sh --all | tee -a "$GITHUB_OUTPUT"
           fi
-      # The phone on an emulator runs in the merge queue only when the group
-      # changes what the APK is built from, and always in the release, a
-      # manual run and a warming run.
-      - id: emulator
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.merge_group.base_sha }}
-        run: |
-          if [ "$EVENT" = "merge_group" ]; then
-            git fetch --depth=1 origin "$BASE"
-            git diff --no-renames --name-only "$BASE" HEAD > queued.txt
-            echo "Files the group changes: $(wc -l < queued.txt)"
-            emulator=$(scripts/ci-areas.sh < queued.txt | sed -n 's/^apk=//p')
-          else
-            emulator=true
-          fi
-          echo "emulator=$emulator" | tee -a "$GITHUB_OUTPUT"
       - id: tests
         if: github.event_name == 'pull_request'
         run: node scripts/changed-tests.mjs HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"

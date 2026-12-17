@@ -14,6 +14,8 @@
 #             take the desktop's style sheets and shared components too
 #   apk       the phone app's Android build, of its page, its crate and the
 #             chord-link it builds on
+#   emulator  the phone app's device check on an emulator, which installs the
+#             Android build
 #   docs_only neither rust, frontend nor phone applies; only the naming check runs
 #
 # A path the script does not recognise sets every flag, so a new kind of file
@@ -129,6 +131,8 @@ else
   done
 fi
 
+emulator=$apk
+
 docs_only=false
 if ! $rust && ! $frontend && ! $phone && ! $apk; then
   docs_only=true
@@ -143,6 +147,7 @@ if [ "$mode" = "jobs" ]; then
   $rust && echo "Daemon (musl)"
   $phone && echo "Phone"
   $apk && echo "Phone APK (arm64)"
+  $emulator && echo "Phone on an emulator"
   if $rust || $frontend; then echo "Real app (Linux)"; fi
   echo "CI passed"
 else
@@ -151,5 +156,6 @@ else
   echo "words=$words"
   echo "phone=$phone"
   echo "apk=$apk"
+  echo "emulator=$emulator"
   echo "docs_only=$docs_only"
 fi
