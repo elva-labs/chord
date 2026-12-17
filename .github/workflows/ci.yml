@@ -7,8 +7,8 @@ name: CI
 # lighter set: the same checks and builds and the core's tests on Linux,
 # and of the core on macOS and Windows only the lint, so what only those
 # platforms reject still fails on the pull request.
-# The core's tests on macOS and Windows and the real app on Linux run in the
-# queue and the release only. The real app's Windows job takes far longer,
+# The core's tests on macOS and Windows, the real app on Linux and the phone
+# app on an Android emulator run in the queue and the release only. The real app's Windows job takes far longer,
 # so it runs when the release workflow calls this one before it builds,
 # where a failure blocks the release, or on request from the Actions tab.
 # Pull requests merge through the merge queue, which runs this on each
@@ -656,6 +656,72 @@ jobs:
           path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
           retention-days: 7
 
+  # The phone app on an Android emulator: a debug x86_64 APK installed on an
+  # x86_64 image under KVM, driven by the device check through adb and the
+  # WebView's debugging port. The check's TLS step reaches github.com and a
+  # server it starts itself. A pull request does not run it; the merge queue
+  # and the release do. A warming run builds the APK and stops there, saving
+  # the caches.
+  phone-emulator:
+    name: Phone on an emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: gate
+    if: github.event_name != 'pull_request' && needs.gate.outputs.apk == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: phone-emulator
+      - name: NDK 30
+        run: |
+          ndk="$ANDROID_HOME/ndk/30.0.16248370"
+          if [ ! -d "$ndk" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
+          fi
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run phone:tauri -- android build --apk --debug --target x86_64 --ci
+      - name: KVM for the emulator
+        if: needs.gate.outputs.warm != 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - if: needs.gate.outputs.warm != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          CHORD_SCREENSHOTS: ${{ github.workspace }}/phone-screenshots
+        with:
+          api-level: "37.0"
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          script: |
+            adb install -r phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+            node phone/tests/device/check.mjs
+      - uses: actions/upload-artifact@v7
+        if: always() && needs.gate.outputs.warm != 'true'
+        with:
+          name: phone-screenshots
+          path: phone-screenshots
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The real binary under WebKitGTK, driven over WebDriver: the pty, the
   # environment capture, git2 and the watcher, with fake agents on PATH.
   # Linux is where the renderer differs most from the browser tier. A pull
@@ -769,7 +835,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, phone, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, phone-apk, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, phone, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, phone-apk, phone-emulator, driver, driver-windows]
     if: always()
     steps:
       - env:
@@ -788,7 +854,7 @@ jobs:
           fi
           if [ "$EVENT" != "pull_request" ] && [ "$WARM" != "true" ]; then
             required="gate signing frontend words browser phone core core-windows account-contract daemon link-mobile driver"
-            [ "$APK" = "true" ] && required="$required phone-apk"
+            [ "$APK" = "true" ] && required="$required phone-apk phone-emulator"
             [ "$OTHER" = "true" ] && required="$required driver-windows"
             for job in $required; do
               if ! grep -qx "$job success" <<< "$results"; then
