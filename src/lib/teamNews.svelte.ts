@@ -103,14 +103,21 @@ async function look(session: Session) {
     const before = leads.known[token];
     if (before !== undefined && same(before.team, team)) {
       const current = teamByName(team, await core().teamsInUse(project));
-      if (stale() || current === undefined) return;
-      if (!differ(current.members.map((member) => member.agent), before.agents)) {
+      if (stale()) return;
+      // A team gone from the settings leaves its run the agents it has, so
+      // only whether the run still stands is left to ask, for news waiting.
+      if (current === undefined && leads.now[token] === undefined) return;
+      if (current !== undefined && !differ(current.members.map((member) => member.agent), before.agents)) {
         delete leads.now[token];
         return;
       }
     }
     const state = await core().runState(project, token);
-    if (stale() || state == null || state.run.lead !== token) return;
+    if (stale()) return;
+    if (state == null || state.run.lead !== token) {
+      delete leads.now[token];
+      return;
+    }
     const agents = state.run.team.members.map((member) => member.agent);
     const known = leads.known[token];
     if (known === undefined || !same(known.team, team)) {
@@ -175,10 +182,11 @@ export function toldTeamNews(token: string, news: TeamNews): () => void {
   };
 }
 
-// The run of a lead just started is known once the core says it began.
+// The run of a lead just started is known once the core says it began, and
+// news waiting for a lead goes with its run when the core says it moved.
 onRunMoved((lead) => {
   const row = byToken(lead);
-  if (row !== null && leads.known[lead] === undefined) void look(row);
+  if (row !== null && (leads.known[lead] === undefined || leads.now[lead] !== undefined)) void look(row);
 });
 
 /** Test seam. */

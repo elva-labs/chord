@@ -104,7 +104,8 @@ goes along with the user's next message, answers a wait the lead holds, or
 wakes the lead once it is [idle](orchestrator.md#when-it-is-idle). An agent
 added and taken off again before the lead has heard is no news, and a change
 to an agent's models or text is not told. A lead that has handed its run
-over is not woken for it, and hears it with whatever reaches it next.
+over is not woken for it, and hears it with whatever reaches it next. News
+still waiting when the run ends is dropped.
 
 A gate whose agent is taken off the team still holds: it takes the verdict
 of a session of that agent already in the run, or the user waives it.

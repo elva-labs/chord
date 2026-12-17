@@ -127,6 +127,7 @@ import { outsideCaller, outsideFolder } from "$lib/senders.svelte";
 import { render } from "@testing-library/svelte";
 import ConductAsk from "$lib/components/ConductAsk.svelte";
 import Started from "$lib/components/conversation/Started.svelte";
+import { runMoved } from "$lib/runs.svelte";
 import { loadTeamNews, resetTeamNews, teamNews } from "$lib/teamNews.svelte";
 import { teams } from "$lib/teams.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -3323,6 +3324,24 @@ describe("waking an idle starter", () => {
       expect(typedInto("pty-0")).toBe("");
       await prompt();
       expect(last().content).toContain(ADDED);
+    });
+
+    it.each([
+      ["with its team as it was changed", () => {}],
+      ["with its team deleted since", () => (teamsNow = [])],
+    ])("is not told once its run has ended, %s", async (_, then) => {
+      const lead = await idleLead();
+      await teamHas("Developer", "Reviewer", "Designer");
+      expect(teamNews(lead.token)?.added).toEqual(["Designer"]);
+      then();
+      teamRun = null;
+      runMoved(lead.token);
+      await settle();
+      expect(teamNews(lead.token)).toBeNull();
+      await wakeGoes();
+      expect(typedInto("pty-0")).toBe("");
+      await prompt();
+      expect(last().content).toBe("");
     });
 
     it("hears of a change made while the window was away", async () => {
