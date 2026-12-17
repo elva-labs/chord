@@ -1,7 +1,8 @@
 // The phone app on an emulator, as CI runs it: it starts closed and asks for
 // a screen lock, unlocks with the phone's PIN, keeps a key across a restart,
 // checks TLS against the system's trust store, locks when the screen goes
-// off, and leaves everything out of backups.
+// off, before and after Android makes its activity again, and leaves
+// everything out of backups.
 //
 // It runs a debug build already installed, with no screen lock set, and
 // takes the device from adb. With CHORD_SCREENSHOTS set to a folder it
@@ -14,7 +15,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APP, Page, shell, shielded, start, stop, until } from "./device.mjs";
+import { APP, Page, pid, shell, shielded, start, stop, until } from "./device.mjs";
 
 const PIN = "1590";
 
@@ -79,6 +80,35 @@ async function openPage() {
   // The page may still be loading when the port first answers.
   await until("the page's app", () => page.eval("Boolean(document.querySelector('main[data-testid]'))"));
   return page;
+}
+
+/** Sets the phone's font size, for which Android makes the app's activity
+    and its page again in the same process, and answers the new page. */
+async function changeFontSize(page, scale) {
+  const before = pid();
+  await page.eval("window.beforeFontSize = true");
+  shell(`settings put system font_scale ${scale}`);
+  page.close();
+  const made = await until("the page made again", async () => {
+    const next = await Page.open();
+    if (await next.eval("!window.beforeFontSize && Boolean(document.querySelector('main[data-testid]'))")) return next;
+    next.close();
+    return null;
+  });
+  expect("the app's process after the font size changed", pid(), before);
+  return made;
+}
+
+/** Turns the screen off and requires the app locked, then unlocks the phone
+    and requires the app to ask by itself and the PIN to open it. */
+async function lockAndUnlock(page) {
+  shell("input keyevent KEYCODE_SLEEP");
+  await screen(page, "locked");
+  expect("the window is shielded", shielded(), true);
+  expect("a command that answers with data", await page.invoke("probe_key"), { refused: "Chord is locked." });
+  await unlockPhone();
+  await enterPin();
+  await screen(page, "welcome");
 }
 
 /** A TLS server on this machine with a certificate no one trusts, which the
@@ -147,16 +177,16 @@ async function main() {
   await screen(page, "welcome");
   await until("the shield lifted", () => !shielded());
 
-  step("the screen going off locks the app");
-  shell("input keyevent KEYCODE_SLEEP");
-  await screen(page, "locked");
-  expect("the window is shielded", shielded(), true);
-  expect("a command that answers with data", await page.invoke("probe_key"), { refused: "Chord is locked." });
+  step("the screen going off locks the app, and unlocking the phone asks again");
+  await lockAndUnlock(page);
 
-  step("unlocking the phone asks again");
-  await unlockPhone();
-  await enterPin();
-  await screen(page, "welcome");
+  step("an activity made again keeps the app open, and locks and asks as the first did");
+  for (const scale of ["1.3", "1.0"]) {
+    page = await changeFontSize(page, scale);
+    await screen(page, "welcome");
+    await until("the shield lifted", () => !shielded());
+    await lockAndUnlock(page);
+  }
 
   step("a restart starts locked and keeps the key");
   page.close();

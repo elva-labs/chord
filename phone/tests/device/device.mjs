@@ -95,9 +95,16 @@ export class Page {
       if (message.error) waiting.reject(new Error(message.error.message));
       else waiting.resolve(message.result);
     };
+    // A page that goes away, as when its activity is made again, answers
+    // nothing more.
+    this.#socket.onclose = () => {
+      for (const { reject } of this.#waiting.values()) reject(new Error("the page went away"));
+      this.#waiting.clear();
+    };
   }
 
   send(method, params = {}) {
+    if (this.#socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("the page went away"));
     const id = this.#next++;
     this.#socket.send(JSON.stringify({ id, method, params }));
     return new Promise((resolve, reject) => this.#waiting.set(id, { resolve, reject }));

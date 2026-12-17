@@ -411,9 +411,10 @@ checks that a phone with no screen lock is asked for one and the app stays
 closed, that once a PIN is set the app asks for it and the PIN opens it, that
 a key is kept in the Keystore, that TLS succeeds against github.com and is
 refused by a server with a certificate no one trusts, that the screen going
-off locks the app and unlocking the phone asks again, that a restart starts
-locked and keeps the key, and that backups and device transfers leave every
-kind of the app's data out.
+off locks the app and unlocking the phone asks again, that both still hold
+after the phone's font size changes and Android makes the app's window again,
+that a restart starts locked and keeps the key, and that backups and device
+transfers leave every kind of the app's data out.
 
 It needs the debug build installed and no screen lock set, and it leaves
 the PIN 1590 set when it is done. It takes adb from the Android SDK, and

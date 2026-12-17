@@ -13,7 +13,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.provider.Settings
 import android.view.ViewTreeObserver
-import android.webkit.WebView
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -39,11 +39,20 @@ class ShieldArgs {
  * screenshots; and the settings where a screen lock is set. The screen going off counts as the phone locking. The
  * phone counts as unlocked once the keyguard is gone and the app's window has the focus again, since the prompt that
  * follows is cancelled if it is shown sooner. The page has no permission to call any of it; only the app's Rust does.
+ *
+ * There is one plugin for the process's life, while Android makes the activity again when a setting such as the font
+ * size changes. What the phone says is therefore heard through the app's own context, and what belongs to a window, its
+ * focus and the shield, is put on each activity as it comes to the front.
  */
 @TauriPlugin
-class SystemPlugin(private val activity: Activity) : Plugin(activity) {
-  private val keyguard = activity.getSystemService(KeyguardManager::class.java)
-  private val connectivity = activity.getSystemService(ConnectivityManager::class.java)
+class SystemPlugin(activity: Activity) : Plugin(activity) {
+  private val app = activity.applicationContext
+  private val keyguard = app.getSystemService(KeyguardManager::class.java)
+  private val connectivity = app.getSystemService(ConnectivityManager::class.java)
+  /** The activity there is now, or none between two. Read and written on the main thread. */
+  private var shown: MainActivity? = null
+  /** Whether the lock holds the shield up, for the next activity too. Read and written on the main thread. */
+  private var shield = true
   @Volatile private var channel: Channel? = null
   @Volatile private var secured: Boolean? = null
   /** The phone locked and has not been reported unlocked since. */
@@ -65,28 +74,35 @@ class SystemPlugin(private val activity: Activity) : Plugin(activity) {
     override fun onLost(network: Network) = sendNetwork()
   }
 
-  override fun load(webView: WebView) {
-    val filter = IntentFilter().apply {
-      addAction(Intent.ACTION_SCREEN_OFF)
-    }
-    ContextCompat.registerReceiver(activity, screen, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-    connectivity.registerDefaultNetworkCallback(networks)
-    activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focus)
-  }
-
   private val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
     if (!focused) return@OnWindowFocusChangeListener
     reportSecured()
     if (!keyguard.isKeyguardLocked) reportUnlocked()
   }
 
-  override fun onDestroy() {
-    activity.unregisterReceiver(screen)
-    activity.window.decorView.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
-    connectivity.unregisterNetworkCallback(networks)
+  init {
+    val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+    ContextCompat.registerReceiver(app, screen, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    connectivity.registerDefaultNetworkCallback(networks)
+    attach(activity as MainActivity)
   }
 
-  override fun onResume() = reportSecured()
+  private fun attach(activity: MainActivity) {
+    shown = activity
+    activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focus)
+    activity.shield(shield)
+  }
+
+  override fun onResume(activity: AppCompatActivity) {
+    if (activity is MainActivity && activity !== shown) attach(activity)
+    reportSecured()
+  }
+
+  override fun onDestroy(activity: AppCompatActivity) {
+    if (activity !== shown) return
+    activity.window.decorView.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
+    shown = null
+  }
 
   /** A screen lock set or removed in the settings is heard when the app comes back or its window takes the focus. */
   private fun reportSecured() {
@@ -141,15 +157,14 @@ class SystemPlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun shield(invoke: Invoke) {
-    val on = invoke.parseArgs(ShieldArgs::class.java).on
-    activity.runOnUiThread {
-      (activity as MainActivity).shield(on)
-      invoke.resolve()
-    }
+    shield = invoke.parseArgs(ShieldArgs::class.java).on
+    shown?.shield(shield)
+    invoke.resolve()
   }
 
   @Command
   fun openLockSettings(invoke: Invoke) {
+    val activity = shown ?: return invoke.reject("The app is not on screen")
     for (action in listOf(DevicePolicyManager.ACTION_SET_NEW_PASSWORD, Settings.ACTION_SECURITY_SETTINGS)) {
       try {
         activity.startActivity(Intent(action))
