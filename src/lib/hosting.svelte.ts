@@ -132,11 +132,6 @@ export function thisKind(): string {
   return "computer";
 }
 
-/** This machine's name in the account, where the account tab read it. */
-export function thisName(): string | null {
-  return chordAccount.machines?.find((machine) => machine.current)?.label ?? null;
-}
-
 /** A time of day, as the clock on the machine shows it. */
 function clock(seconds: number): string {
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

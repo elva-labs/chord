@@ -4846,6 +4846,10 @@ export interface Core {
   /** Removes another machine, and answers the machines left and whether the
       removal is signed. Refuses this machine. */
   accountMachineRemove(id: string): Promise<AccountMachineRemoved>;
+  /** Gives this machine a new name in the account, which every machine of
+      the account reads, and answers the machines. Refuses a name that is
+      empty, too long or holds a control character. */
+  accountMachineRename(name: string): Promise<AccountMachine[]>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
   accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
   accountProjectNever?(identity: ProjectIdentity, never: string[]): Promise<AccountOverview>;
@@ -5749,6 +5753,7 @@ const tauriCore: Core = {
   },
   accountMachines: () => invoke<AccountMachine[]>("account_machines"),
   accountMachineRemove: (id) => invoke<AccountMachineRemoved>("account_machine_remove", { id }),
+  accountMachineRename: (name) => invoke<AccountMachine[]>("account_machine_rename", { name }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
@@ -6484,6 +6489,9 @@ const detachedCore: Core = {
     return [];
   },
   async accountMachineRemove() {
+    throw new Error("no core");
+  },
+  async accountMachineRename() {
     throw new Error("no core");
   },
   async accountSwitch() {

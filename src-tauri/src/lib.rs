@@ -3625,6 +3625,14 @@ async fn account_machine_remove(core: State<'_, Arc<Core>>, id: String) -> Resul
     blocking(move || value(core.account()?.remove_machine(&id)?)).await
 }
 
+/// Gives this machine a new name in the account, and lists the machines
+/// again.
+#[tauri::command]
+async fn account_machine_rename(core: State<'_, Arc<Core>>, name: String) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.rename_machine(&name)?)).await
+}
+
 #[tauri::command]
 async fn account_switch(
     core: State<'_, Arc<Core>>,
@@ -5078,6 +5086,7 @@ pub fn run() {
             account_export_cancel,
             account_machines,
             account_machine_remove,
+            account_machine_rename,
             account_switch,
             account_project_sync,
             account_project_never,
