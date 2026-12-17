@@ -648,6 +648,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: needs.gate.outputs.warm != 'true'
         with:
+          if-no-files-found: error
           name: phone-apk
           path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
           retention-days: 7
