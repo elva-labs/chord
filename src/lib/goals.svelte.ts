@@ -4,6 +4,7 @@ import type { Entry } from "$lib/conversation.svelte";
 import { harnessDescriptor, harnessProfile } from "$lib/harness.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import { clock, tokens } from "$lib/thread";
+import type { GoalChecks, GoalItem, GoalLineKind } from "$lib/threadLines";
 
 /**
  * Each conversation's goal as the window knows it, and what the window
@@ -27,10 +28,6 @@ import { clock, tokens } from "$lib/thread";
  * drawn where the thread stood then.
  */
 
-/** The goal turns in a row without a message from the user after which the
-    core stops a goal, until Resume. */
-export const GOAL_TRIES = 5;
-
 /** A conversation's goal by its machine and its id. */
 export function goalKey(host: string | null, conversation: string): string {
   return `${host ?? ""}\n${conversation}`;
@@ -40,33 +37,6 @@ const kept = new SvelteMap<string, SessionGoal>();
 /** The machines whose first snapshot was taken: a goal there that changes
     from then on changes while the window watches. */
 const heard = new Set<string>();
-
-/** A change of the goal, as the thread says it where it happened. */
-export type GoalLineKind =
-  | "set"
-  | "paused"
-  | "resumed"
-  | "met"
-  | "stuck"
-  | "stopped"
-  | "budgetSpent"
-  | "budgetRaised"
-  | "budgetLowered"
-  | "cleared";
-
-/** A goal line in the thread, after the entry `after`, or before every
-    entry where there was none. */
-export interface GoalLine {
-  kind: "line";
-  id: number;
-  line: GoalLineKind;
-  /** When, in milliseconds since the epoch. */
-  at: number;
-  /** What follows the words, as the tokens and time spent or what a pause
-      lets finish. */
-  detail: string | null;
-  after: string | null;
-}
 
 /** A check of a goal, as the thread says it, and what places it in the
     turn it judged. */
@@ -90,25 +60,6 @@ export interface GoalCheckSaid {
       a check of a core that keeps none. */
   entry: string | null;
 }
-
-/** The checks of the goal in one turn, drawn as one line at the turn's end
-    in the agent entry `after`. */
-export interface GoalChecks {
-  kind: "checks";
-  id: number;
-  after: string;
-  turn: number;
-  /** Each check that found the goal not met, with why and when, and the
-      line Chord sent after it; a met check is the last and has no reason. */
-  checks: { at: number; reason: string | null; sent: string | null }[];
-  met: boolean;
-  /** Chord judged them, and asked the agent to go on after each. */
-  chord: boolean;
-  /** The goal's tries in a row after the last of them. */
-  tries: number;
-}
-
-export type GoalItem = GoalLine | GoalChecks;
 
 const lines = new SvelteMap<string, GoalItem[]>();
 let ids = 0;
@@ -269,25 +220,6 @@ export function goalCheckLines(checks: GoalCheckSaid[], entries: Entry[]): GoalC
   return ordered;
 }
 
-/** A line Chord sent, folded to what it asked: from "Keep working
-    towards the goal" on, the goal's first sentence; the first sentence of
-    a line without it. `more` says whether the line holds more than that. */
-export function sentFolded(text: string): { folded: string; more: boolean } {
-  const whole = text.trim();
-  const ask = /keep working towards? the goal:?\s*/i.exec(whole);
-  const folded =
-    ask === null ? firstSentence(whole) : `${ask[0].trim()} ${firstSentence(whole.slice(ask.index + ask[0].length))}`.trim();
-  return { folded, more: folded.replace(/\s+/g, " ") !== whole.replace(/\s+/g, " ") };
-}
-
-/** The first sentence or line of `text`. */
-function firstSentence(text: string): string {
-  const trimmed = text.trim();
-  const end = /[.!?](?=\s|$)|\n/.exec(trimmed);
-  if (end === null) return trimmed;
-  return trimmed.slice(0, end[0] === "\n" ? end.index : end.index + 1).trim();
-}
-
 /** Takes the goals of one machine's session store snapshot, and the
     checks it keeps, absent from a core that keeps none. The first is taken
     as it is; each later one changes the goals that differ. */
@@ -401,40 +333,6 @@ function heardChecks(key: string, before: SessionGoal, next: SessionGoal, anchor
   if (judged && next.status === "met" && before.status !== "met")
     checks.push({ at: Date.now(), reason: null, chord, tries: next.tries, ...heard });
   if (checks.length > 0) heardOf.set(key, [...(heardOf.get(key) ?? []), ...checks]);
-}
-
-/** The goal's words for a check line in the thread. */
-export function checksSaid(group: GoalChecks): { count: string; verdict: string; then: string | null } {
-  const n = group.checks.length;
-  const count = group.chord ? (n === 1 ? "Goal check" : `${n} goal checks`) : n === 1 ? "1 goal check" : `${n} goal checks`;
-  const then = group.chord && !group.met && group.tries > 0 ? `asked to go on, ${group.tries} of ${GOAL_TRIES}` : null;
-  return { count, verdict: group.met ? "met" : "not yet", then };
-}
-
-/** What the thread's goal line says. */
-export function lineSaid(kind: GoalLineKind): string {
-  switch (kind) {
-    case "set":
-      return "Goal set";
-    case "paused":
-      return "Goal paused";
-    case "resumed":
-      return "Goal resumed";
-    case "met":
-      return "Goal met";
-    case "stuck":
-      return "Stuck";
-    case "stopped":
-      return `Goal stopped after ${GOAL_TRIES} tries`;
-    case "budgetSpent":
-      return "Budget spent";
-    case "budgetRaised":
-      return "Budget raised";
-    case "budgetLowered":
-      return "Budget lowered";
-    case "cleared":
-      return "Goal cleared";
-  }
 }
 
 /** How far a goal's budget is spent, from 0 to 1, or null where it has

@@ -2,6 +2,7 @@ import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
 import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
+import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -208,13 +209,6 @@ export interface Attached {
   dir: boolean;
   /** The folder it is in, when that is outside the project. */
   from: string | null;
-}
-
-/** What the user has given of a question so far: per question, the
-    options picked and their own words. */
-export interface QuestionDraft {
-  picked: string[][];
-  own: string[];
 }
 
 /** Where a sign-in the user asked for stands: none running, one waiting

@@ -219,6 +219,10 @@
     togglePane,
     toggleTerminal,
   } from "$lib/layout.svelte";
+  import { hostThreads } from "$lib/threadHost";
+  import { deskThreads } from "$lib/deskThreads";
+
+  hostThreads(deskThreads);
 
   let viewport = $state(1200);
   let stack = $state(800);

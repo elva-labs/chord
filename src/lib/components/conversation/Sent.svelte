@@ -1,6 +1,6 @@
 <script lang="ts">
   import { core } from "$lib/core";
-  import { sentHtml } from "$lib/media.svelte";
+  import { sentHtml } from "$lib/markdown";
   import { sentParts, type Sent } from "$lib/mention";
   import Plain from "./Plain.svelte";
   import SecretPill from "../SecretPill.svelte";

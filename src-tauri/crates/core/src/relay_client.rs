@@ -60,7 +60,9 @@ impl Deref for RelayClient {
 impl RelayClient {
     /// Starts the client for `account` on a thread of its own, trying
     /// `carriers` in turn, keeping the machine map at `map` and the
-    /// removals it verified at `removals`.
+    /// removals it verified at `removals`. A desktop follows no kind of
+    /// record here, so it answers every check of record versions with no
+    /// version, whether it hosts or not.
     /// `changed` runs whenever where the relay stands or what was heard of
     /// a device changes.
     pub fn start(
@@ -76,6 +78,7 @@ impl RelayClient {
             carriers,
             map,
             removals,
+            Arc::new(chord_link::relay_client::NoRecords),
             changed,
         ))
     }

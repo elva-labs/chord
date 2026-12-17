@@ -20,6 +20,7 @@ import {
 } from "$lib/sessions.svelte";
 import { spoken } from "$lib/instructions";
 import { clock } from "$lib/thread";
+import type { ForkLine } from "$lib/threadLines";
 
 /**
  * Forking a conversation, as the window offers it.
@@ -59,16 +60,6 @@ interface Forking {
 export interface ForkFailure {
   why: string;
   message: string | null;
-}
-
-/** A line the thread draws where a fork begins or was made, after the
-    entry `after`, or at the top where null. */
-export interface ForkLine {
-  id: string;
-  after: string | null;
-  text: string;
-  /** The row the line goes to, with what it says. */
-  go: { label: string; to: () => void } | null;
 }
 
 /** The forks on their way, by the fork's row. */

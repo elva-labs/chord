@@ -9,16 +9,16 @@ use crate::account_sync::body::Entry;
 
 /// An account with a desktop that writes records and a phone that reads
 /// them.
-struct Bench {
-    desk: Desk,
-    phone: Phone,
-    client: Client,
-    device: Id,
-    reader: Reader,
+pub(crate) struct Bench {
+    pub(crate) desk: Desk,
+    pub(crate) phone: Phone,
+    pub(crate) client: Client,
+    pub(crate) device: Id,
+    pub(crate) reader: Reader,
 }
 
 impl Bench {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (desk, phone, client, device) = paired_phone();
         let reader = Reader::new(client.clone());
         Bench {
@@ -37,7 +37,14 @@ impl Bench {
 
     /// A record holding `fields`, all written at `at`, sealed by the
     /// desktop under its newest key.
-    fn sealed(&self, kind: &str, id_: &str, version: u64, at: u64, fields: Value) -> Record {
+    pub(crate) fn sealed(
+        &self,
+        kind: &str,
+        id_: &str,
+        version: u64,
+        at: u64,
+        fields: Value,
+    ) -> Record {
         let mut body = Body::default();
         for (field, value) in fields.as_object().unwrap() {
             body.set(field, Entry::new(value.clone(), Stamp::new(at, 0), id(2)));
@@ -69,7 +76,7 @@ impl Bench {
         }
     }
 
-    fn deleted(&self, kind: &str, id_: &str, version: u64) -> Record {
+    pub(crate) fn deleted(&self, kind: &str, id_: &str, version: u64) -> Record {
         let record = self.desk.world.record();
         let place = RecordPlace {
             account: &id(1),
@@ -87,7 +94,7 @@ impl Bench {
         }
     }
 
-    fn put(&self, record: Record) {
+    pub(crate) fn put(&self, record: Record) {
         self.desk.server.state().put_raw(record);
     }
 
@@ -137,7 +144,7 @@ impl Bench {
         ));
     }
 
-    fn put_look(&self, version: u64, palette: &str) {
+    pub(crate) fn put_look(&self, version: u64, palette: &str) {
         self.put(self.sealed(LOOK, MAIN, version, version, json!({"palette": palette})));
     }
 
@@ -284,13 +291,15 @@ fn later_refreshes_read_only_what_changed() {
         version: 2,
         deleted: true,
     };
-    assert_eq!(reader.version(SESSION, &s_id).unwrap(), Some(deleted));
     let none = Version {
         version: 0,
         deleted: false,
     };
-    assert_eq!(reader.version(SESSION, "never").unwrap(), Some(none));
-    assert_eq!(reader.version("agent", "a").unwrap(), None);
+    let asked = [(SESSION, s_id.as_str()), (SESSION, "never"), ("agent", "a")];
+    assert_eq!(
+        reader.versions(&asked).unwrap(),
+        [Some(deleted), Some(none), None]
+    );
 }
 
 #[test]

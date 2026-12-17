@@ -33,7 +33,7 @@
   import { readsOnlyByHand } from "$lib/readsOnly.svelte";
   import { openNewAgent } from "$lib/settings.svelte";
   import { bangLine } from "$lib/bang";
-  import { offeredLast } from "$lib/media.svelte";
+  import { offeredLast } from "$lib/markdown";
   import { layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import {
     choose,

@@ -23,8 +23,9 @@ use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got};
 use crate::relay::pace::Pacer;
 use crate::relay::records::Outgoing;
-use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, Session};
+use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, SeenOpens, Session};
 
+use super::answering::{self, Checks, RecordVersions};
 use super::bridge::{incoming_line, Lines, Writer};
 use super::{
     carried, load_removals, lock, read_peers, save_removals, Carried, Heard, HostAccount, Hosted,
@@ -121,6 +122,7 @@ pub(super) fn start<H: Hosts>(
     host: H,
     carriers: Vec<Carrier>,
     removals: PathBuf,
+    records: Arc<dyn RecordVersions>,
     shared: Arc<Mutex<Shared>>,
     changed: Arc<dyn Fn() + Send + Sync>,
     events: mpsc::Sender<Event<H>>,
@@ -151,6 +153,8 @@ pub(super) fn start<H: Hosts>(
                 connections: HashMap::new(),
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
+                seen: SeenOpens::default(),
+                checks: Checks::new(records),
                 pacer: Pacer::default(),
                 outbox: VecDeque::new(),
                 published: 0,
@@ -244,6 +248,10 @@ struct Running<H: Hosts> {
     connections: HashMap<Id, u64>,
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
+    /// The session ids devices opened with while it does not host.
+    seen: SeenOpens,
+    /// The checks of record versions held while the device does not host.
+    checks: Checks,
     pacer: Pacer,
     outbox: VecDeque<(Id, Vec<u8>)>,
     /// How many frames have left the outbox, published or dropped with it.
@@ -590,6 +598,9 @@ impl<H: Hosts> Running<H> {
         {
             deadline = deadline.min(paced);
         }
+        if let Some(due) = self.checks.deadline() {
+            deadline = deadline.min(due);
+        }
         if let Some(due) = self.host_deadline(now) {
             deadline = deadline.min(due);
         }
@@ -685,13 +696,11 @@ impl<H: Hosts> Running<H> {
                 }
             }
             FrameKind::Accept => self.accepted(from, header.session, body, now),
-            // A device that does not let itself be opened says so at once
-            // to a device of the account, rather than leaving it to wait.
+            // A device that does not let itself be opened answers a check
+            // and refuses any other session at once to a device of the
+            // account, rather than leaving it to wait.
             FrameKind::Open if !self.host.hosting() && self.peers.allowed(&from).is_ok() => {
-                if let Some(up) = &self.up {
-                    let refusal = refusal_frame(header.session, CloseReason::NotAllowed);
-                    let _ = up.connection.publish(Some(from), refusal);
-                }
+                self.open_here(from, header.session, body, now);
             }
             FrameKind::Close if header.counter == 0 => {
                 if let Some(pending) = self.opening.remove(&header.session) {
@@ -703,8 +712,43 @@ impl<H: Hosts> Running<H> {
                     }
                 }
             }
+            FrameKind::Data | FrameKind::Close if self.checks.holds(&header.session) => {
+                let answered = self.checks.heard(from, &header, body, now);
+                self.outbox.extend(answered);
+            }
             FrameKind::Data | FrameKind::Close => self.session_frame(from, &header, body, now),
             _ => {}
+        }
+    }
+
+    /// An `open` from `from` while this device does not host: a check is
+    /// taken and answered, and anything else refused with why.
+    fn open_here(&mut self, from: Id, session: Id, body: &[u8], now: Instant) {
+        if self.checks.holds(&session) {
+            // The same `open` delivered twice.
+            return;
+        }
+        let Some(me) = &self.me else { return };
+        let opening = answering::Opening {
+            me,
+            peers: &self.peers,
+            withheld: self.withheld,
+            protocol: RANGE,
+            chord_version: env!("CARGO_PKG_VERSION"),
+        };
+        match opening.take(&mut self.seen, from, session, body, now, unix_now()) {
+            Ok(accepted) if accepted.check => {
+                self.outbox.push_back((from, accepted.frame));
+                self.checks.take(from, session, accepted.keys, now);
+            }
+            refused => {
+                let reason = refused.err().unwrap_or(CloseReason::NotAllowed);
+                if let Some(up) = &self.up {
+                    let _ = up
+                        .connection
+                        .publish(Some(from), refusal_frame(session, reason));
+                }
+            }
         }
     }
 
@@ -984,6 +1028,8 @@ impl<H: Hosts> Running<H> {
                 Err(end) => self.end(id, end, "the session through the relay broke off"),
             }
         }
+        let due = self.checks.poll(now);
+        self.outbox.extend(due);
     }
 
     /// Ends a session: a `close` goes when this side ends it, and the
@@ -1007,6 +1053,7 @@ impl<H: Hosts> Running<H> {
         for (_, pending) in self.opening.drain() {
             let _ = pending.reply.send(Err(why.to_string()));
         }
+        self.checks.clear();
         self.published += self.outbox.len() as u64;
         self.outbox.clear();
         for heard in lock(&self.shared).heard.values_mut() {
@@ -1074,6 +1121,8 @@ impl<H: Hosts> Running<H> {
             }
             Err(Unready::SignedOut) => {
                 self.host_close_all(CloseReason::Removed, Instant::now());
+                let closed = self.checks.close(|_| Some(CloseReason::Removed));
+                self.outbox.extend(closed);
                 let ids: Vec<Id> = self.sessions.keys().copied().collect();
                 for id in ids {
                     self.end(
@@ -1130,6 +1179,15 @@ impl<H: Hosts> Running<H> {
                 let _ = pending.reply.send(Err(why));
             }
         }
+        let (withheld, peers) = (self.withheld, &self.peers);
+        let closed = self.checks.close(|peer| {
+            if withheld {
+                Some(CloseReason::NotAllowed)
+            } else {
+                peers.allowed(peer).err().map(|_| CloseReason::Removed)
+            }
+        });
+        self.outbox.extend(closed);
         for (id, reason) in ending {
             let why = if reason == CloseReason::Removed {
                 "the machine was removed from your account"
