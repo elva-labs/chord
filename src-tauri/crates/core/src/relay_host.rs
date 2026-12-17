@@ -72,7 +72,10 @@ pub fn start(
     let status = Arc::new(Status::default());
     served.host_over_relay(&machine, Arc::clone(&status));
     let runner = Runner {
-        account: Arc::new(ClientAccount::new(client)),
+        account: Arc::new(crate::remote_signin::NamingAccount::new(
+            client,
+            crate::home::dir(home),
+        )),
         served: Arc::clone(served),
         status,
         removals: removals_path(&crate::home::dir(home)),

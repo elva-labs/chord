@@ -2316,6 +2316,26 @@ fn a_chosen_name_is_kept_over_a_sign_out_for_the_next_registration() {
     };
     assert!(world.store.load().unwrap().is_none());
     world.here.inner().slot().this_label = None;
+    assert_eq!(world.here.inner().machine_name(), host_name());
+
+    let signed_in_to = |account: u8| {
+        world.store.enter(&id(account)).unwrap();
+        world
+            .store
+            .update(&id(account), |record| {
+                record.set_tokens(tokens(2));
+                Ok(())
+            })
+            .unwrap();
+        world.here.inner().read().unwrap();
+    };
+    signed_in_to(7);
+    assert_eq!(
+        world.here.inner().machine_name(),
+        host_name(),
+        "another account does not take the name"
+    );
+    signed_in_to(1);
     assert_eq!(world.here.inner().machine_name(), "Home MacBook");
     assert_eq!(world.here.overview().machine_name, "Home MacBook");
 }
@@ -2327,7 +2347,7 @@ fn a_label_of_its_own_that_does_not_open_keeps_the_last_name_to_mend_with() {
     world.register(3);
     world.here.rename_machine(None, "Home MacBook").unwrap();
     let folder = world.store.folder().to_path_buf();
-    std::fs::remove_file(crate::kept_name::path(&folder, crate::kept_name::Of::App)).unwrap();
+    let _ = std::fs::remove_file(crate::kept_name::path(&folder, crate::kept_name::Of::App));
     world
         .server
         .state()

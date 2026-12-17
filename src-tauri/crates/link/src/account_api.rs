@@ -377,7 +377,7 @@ impl<'a> ApiClient<'a> {
 
     /// The same client, making each call once whatever comes of it, for a
     /// caller something waits on.
-    pub(crate) fn asking_once(&self) -> Self {
+    pub fn asking_once(&self) -> Self {
         ApiClient {
             base: self.base.clone(),
             http: self.http.clone(),

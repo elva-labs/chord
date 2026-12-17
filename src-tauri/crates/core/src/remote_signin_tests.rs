@@ -170,7 +170,7 @@ impl World {
             &Cancel::new(),
             &mut terminal.clone(),
             options,
-            NAME,
+            &|_| NAME.to_string(),
         )
     }
 
@@ -402,33 +402,94 @@ fn status_reads_the_store_and_sign_out_wipes_it() {
     assert!(w.server.state().removed.contains(&id(9)));
 }
 
+impl World {
+    /// Signs this machine in with the account's key typed.
+    fn signed_in(&self) {
+        let terminal = Scripted::answering(&[true]);
+        terminal
+            .secrets
+            .lock()
+            .unwrap()
+            .push_back(self.key.to_text().to_string());
+        self.sign_in(&terminal, Options { key: true }).unwrap();
+    }
+}
+
 #[test]
-fn a_name_another_machine_gave_is_kept_over_a_sign_out_for_the_next_sign_in() {
+fn a_name_another_machine_gave_is_kept_over_a_sign_out_for_the_next_sign_in_to_the_account() {
     let w = world(true);
     let folder = w.store.folder().to_path_buf();
-    assert_eq!(name_to_register(&folder), host_name());
-    let terminal = Scripted::answering(&[true]);
-    terminal
-        .secrets
-        .lock()
-        .unwrap()
-        .push_back(w.key.to_text().to_string());
-    w.sign_in(&terminal, Options { key: true }).unwrap();
+    assert_eq!(name_to_register(&folder, &id(1)), host_name());
+    w.signed_in();
     account_devices::rename(&w.holder, Some(&id(9)), "Build box in the attic").unwrap();
 
-    assert_eq!(
-        keep_own_name(&w.client, &folder).as_deref(),
-        Some("Build box in the attic")
-    );
-    sign_out(&w.client).unwrap();
+    let out = sign_out_keeping_name(&w.client, w.fake.clone(), &folder).unwrap();
+    assert!(out.removed && out.revoked);
 
     assert!(w.store.load().unwrap().is_none());
-    assert_eq!(name_to_register(&folder), "Build box in the attic");
+    assert_eq!(name_to_register(&folder, &id(1)), "Build box in the attic");
     assert_eq!(
-        crate::kept_name::read(&folder, crate::kept_name::Of::App),
+        name_to_register(&folder, &id(5)),
+        host_name(),
+        "another account's sign-in does not take it"
+    );
+    assert_eq!(
+        crate::kept_name::read(&folder, crate::kept_name::Of::App, &id(1)),
         None,
         "the app's own name is apart"
     );
+}
+
+#[test]
+fn a_name_another_machine_gave_is_kept_when_the_host_lists_the_devices() {
+    let w = world(true);
+    let folder = w.store.folder().to_path_buf();
+    w.signed_in();
+    account_devices::rename(&w.holder, Some(&id(9)), "Build box in the attic").unwrap();
+
+    let host = NamingAccount::new(w.client.clone(), folder.clone());
+    host.devices().unwrap();
+
+    assert_eq!(name_to_register(&folder, &id(1)), "Build box in the attic");
+}
+
+#[test]
+fn a_machine_removed_elsewhere_still_signs_out_as_removed() {
+    let w = world(true);
+    let folder = w.store.folder().to_path_buf();
+    w.signed_in();
+    w.server.state().removed.insert(id(9));
+
+    let out = sign_out_keeping_name(&w.client, w.fake.clone(), &folder).unwrap();
+
+    assert!(out.removed, "{}", describe_sign_out(&out));
+    assert!(out.revoked, "{}", describe_sign_out(&out));
+    assert!(w.store.load().unwrap().is_none());
+}
+
+#[test]
+fn reading_the_name_offline_leaves_the_sign_out_as_it_was() {
+    let w = world(true);
+    let folder = w.store.folder().to_path_buf();
+    w.signed_in();
+    w.server.state().offline = true;
+
+    let out = sign_out_keeping_name(&w.client, w.fake.clone(), &folder).unwrap();
+
+    assert!(!out.removed && !out.revoked);
+    assert!(w.store.load().unwrap().is_none());
+    assert_eq!(name_to_register(&folder, &id(1)), NAME);
+}
+
+#[test]
+fn a_bounded_read_past_its_time_is_not_sent() {
+    let fake = Fake::default();
+    let bounded = Bounded {
+        http: fake.clone(),
+        until: std::time::Instant::now(),
+    };
+    assert!(bounded.send(&Request::get(BASE)).is_err());
+    assert!(fake.sent().is_empty());
 }
 
 #[test]

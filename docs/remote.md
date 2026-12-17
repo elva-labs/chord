@@ -40,7 +40,7 @@ signed out first.
 It then takes the account key by pairing, printing a code to type in Chord on
 a computer signed in to the account, or, with `--key`, by having the account
 key typed, registers itself as a device of the account under the name it
-last had in an account, or the machine's host name the first time, and
+last had in that account, or the machine's host name the first time, and
 keeps a machine id of its own in `~/.chord/remote/machine`, which is never
 sent to the account.
 
@@ -138,15 +138,17 @@ opened. A machine renamed by another takes that name as its own. A machine
 away for longer than the account keeps its changes lists the machines again
 when it is back, so it shows the names changed meanwhile.
 
-Each computer keeps on its disk, in its Chord folder, the name it last had
-in an account, apart from what signing out deletes, and a sign-in on that
-computer registers it under that name again, in any account. The app keeps
-the name each time it lists the machines. `chord-remote` keeps the name it
-signs in under, and reads its name from the account again as
-`chord-remote sign-out` runs, so a name another machine gave it is kept
-once it signs out that way; a machine removed from the account by another
-keeps the name it had when it was last kept. A machine with no window is
-renamed from any desktop of the account.
+Each computer keeps on its disk, in its Chord folder and readable by its
+user alone, the name it last had in an account and which account that was,
+apart from what signing out deletes. A sign-in on that computer to the same
+account registers it under that name again; a sign-in to another account
+registers it under the host name until it is renamed there. The app keeps
+the name each time it lists the machines. `chord-remote` keeps it as it
+signs in, each time it reads the account's devices while it runs, which it
+does as it connects to the relay and at least every five minutes, and as
+`chord-remote sign-out` runs, so a name another machine gave it is kept as
+of its last read though its sign-in lapses or another machine removes it. A
+machine with no window is renamed from any desktop of the account.
 
 ### A project with an ssh:// path
 
