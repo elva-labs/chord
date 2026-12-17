@@ -155,11 +155,12 @@ window. The relay takes one connection per device, so the desktop hosts on the
 connection it opens other machines with. Every device paces what it sends on
 its connection to 80 publishes and 409,600 bytes in any second, below what
 the relay allows one connection. A few frames, such as the `here` a device
-says on connecting, go without waiting but still count. A desktop that hosts counts what it sends as
-a host and as a client against that one limit, and while both have something
-waiting they go a frame each in turn, so a large transfer on one side never
-stops the other. Turning hosting off closes every session other machines have
-open to it.
+says on connecting, go without waiting but still count. A desktop that hosts
+counts what it sends as a host and as a client against that one limit, and
+while both have something waiting they go a frame each in turn, so a large
+transfer on one side never stops the other. Turning hosting off closes every
+session other machines have open to it; the closes go without waiting, and
+what the host had waiting is dropped.
 
 The desktop's core then has a hub in front of it, as a daemon's does. The
 core's events go to the window and to the hub, and a terminal the window

@@ -2,8 +2,8 @@
 //! hosting as well as to the client, and what the hosting decides is
 //! carried out here, on the client's own connection. What the hosting
 //! queues to send is taken by the runner's flush, in turn with the
-//! client's frames. The hosting reads its
-//! peers from what the client reads of the account.
+//! client's frames. The hosting reads its peers from what the client
+//! reads of the account.
 
 use std::time::Instant;
 
@@ -25,11 +25,9 @@ impl<H: Hosts> Running<H> {
                 self.sync_host();
             }
             None => {
-                let out = self.host.close_all(CloseReason::NotAllowed, now);
-                self.apply_host(out);
-                // The closes go before the hosting does, as far as the
-                // pace lets them.
-                self.flush(now);
+                // The closes are published at once, before the hosting
+                // stops and drops what waits.
+                self.host_close_all(CloseReason::NotAllowed, now);
                 self.host.stop();
                 self.share_attached();
             }

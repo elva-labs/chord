@@ -268,15 +268,28 @@ impl Host {
         out
     }
 
-    /// Ends every session with `reason`, as when the daemon quits.
+    /// Ends every session with `reason`, as when the daemon quits. On a
+    /// shared connection the closes are published at once, ahead of what
+    /// waits, since the hosting may stop before the runner takes what
+    /// waits; they are few and small, and the runner counts them in its
+    /// pace.
     pub fn close_all(&mut self, reason: CloseReason, now: Instant) -> Vec<Out> {
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
+        let waited = self.outbox.len();
         let mut out = Vec::new();
         for id in ids {
             out.extend(self.end(id, End::Close(reason)));
         }
         let closed = self.checks.close(|_| Some(reason));
         self.queue_all(closed);
+        if self.pacer.is_none() {
+            for (to, frame) in self.outbox.split_off(waited) {
+                if let Some(to) = to {
+                    self.sent.sent(now, to, &frame);
+                }
+                out.push(Out::Publish { to, frame });
+            }
+        }
         out.extend(self.flush(now));
         out
     }

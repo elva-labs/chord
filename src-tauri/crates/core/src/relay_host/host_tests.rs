@@ -780,3 +780,41 @@ fn what_went_on_a_session_that_ended_does_not_go_again() {
         .collect();
     assert_eq!(again, [FrameKind::Close]);
 }
+
+#[test]
+fn closing_every_session_on_a_shared_connection_publishes_the_closes_ahead_of_what_waits() {
+    let world = world();
+    let mut world = World {
+        host: world.host.on_shared_connection(),
+        ..world
+    };
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let (opening, frame) = opening(&world.client, &world.host_machine, session_id, world.t0);
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &frame, world.t0, UNIX);
+    let (_, accept) = world.host.take_waiting(world.t0).unwrap();
+    let (header, body) = FrameHeader::parse(&accept).unwrap();
+    assert_eq!(header.kind, FrameKind::Accept);
+    let (mut client, _) = opening
+        .finish(&world.host_machine.keys.dsk_public(), body, world.t0)
+        .unwrap();
+    let now = world.t0 + Duration::from_millis(10);
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    while world.host.take_waiting(now).is_some() {}
+    let line = format!(r#"{{"id":1,"ok":"{}"}}"#, "x".repeat(200_000));
+    world.host.send(session_id, &line, now);
+    let waited = world.host.waiting();
+    assert!(waited.is_some());
+
+    let out = world.host.close_all(CloseReason::NotAllowed, now);
+    let sent: Vec<(Option<Id>, FrameKind)> = published(&out)
+        .into_iter()
+        .map(|(to, header, _)| (to, header.kind))
+        .collect();
+    assert_eq!(sent, [(Some(world.client.id), FrameKind::Close)]);
+    assert_eq!(world.host.waiting(), waited);
+}
