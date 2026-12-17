@@ -493,6 +493,54 @@ fn a_removal_whose_answer_was_lost_is_sent_again_as_it_was() {
     assert!(w.record().signed_removals().sent(&id(2)).is_empty());
 }
 
+/// Leaves a statement of the third device's removal kept and not sent, and
+/// the device gone from the list, as after a declined pairing that expired.
+fn keep_for_a_gone_device(w: &World, server: &Server) {
+    let third = format!("devices/{}", id(3));
+    server.state().unreachable.insert(third.clone());
+    assert!(account_devices::remove(&w.client, &id(3)).is_err());
+    let mut state = server.state();
+    state.unreachable.remove(&third);
+    state.devices.remove(&id(3));
+}
+
+#[test]
+fn a_kept_statement_for_a_device_that_is_not_listed_is_sent_and_taken() {
+    let w = World::new();
+    let (server, _) = account(&w);
+    keep_for_a_gone_device(&w, &server);
+
+    assert!(account_devices::remove(&w.client, &id(4)).unwrap());
+
+    assert_eq!(verified(&w, &server), [(id(2), id(3)), (id(2), id(4))]);
+    assert!(w.record().signed_removals().sent(&id(2)).is_empty());
+}
+
+#[test]
+fn a_kept_statement_the_account_answers_404_leaves_the_removal_unsigned() {
+    let w = World::new();
+    let (server, fourth) = account(&w);
+    server.state().refuses_gone_removals = true;
+    keep_for_a_gone_device(&w, &server);
+    let path = format!("devices/{}", id(3));
+    let before = asked(&server, Method::Delete, &path);
+    list_again(&server, w.device(5, "fifth"));
+
+    assert!(!account_devices::remove(&w.client, &id(5)).unwrap());
+
+    assert_eq!(asked(&server, Method::Delete, &path), before + 1);
+    assert!(!server.state().devices.contains_key(&id(5)));
+    assert!(server.state().removals.is_empty());
+    assert_eq!(w.record().signed_removals().sent(&id(2)).len(), 1);
+
+    // Another machine's removal moves the log past the kept statement, and
+    // this one signs again.
+    remove_by(&server, &fourth, &id(9));
+    list_again(&server, w.device(6, "sixth"));
+    assert!(account_devices::remove(&w.client, &id(6)).unwrap());
+    assert_eq!(verified(&w, &server), [(id(4), id(9)), (id(2), id(6))]);
+}
+
 #[test]
 fn a_removal_the_account_took_with_its_answer_lost_is_settled_from_the_log() {
     let w = World::new();
