@@ -54,10 +54,12 @@ private const val COVER = "cover"
  * size changes. What the phone says is therefore heard through the app's own context, and what belongs to a window, its
  * focus and the shield, is put on each activity as it comes to the front.
  *
- * Android holds the screen's going off back from an app it has cached until the app is in use again, which may be
- * after its window has the focus. So the activity is covered whenever it leaves the screen, and as it comes back the
- * plugin sends the app a broadcast of its own. That arrives behind any held back, the Rust passes it on behind the
- * changes they made, and the cover is lifted once the page has drawn what those left it at.
+ * A screen-off may reach the app after its window has the focus again: up to Android 13 it goes to one app at a time,
+ * behind any slow to take it, and from Android 14 it is held back from an app Android has cached until the app is in
+ * use. So the activity is covered whenever it leaves the screen, and as it comes back the plugin sends the app a
+ * broadcast of its own. That is ordered and in the foreground's queue, as the screen-off is up to Android 13, where a
+ * broadcast that is not ordered overtakes those that are. So it arrives behind any screen-off already sent, the Rust
+ * passes it on behind the changes that made, and the cover is lifted once the page has drawn what those left it at.
  */
 @TauriPlugin
 class SystemPlugin(activity: Activity) : Plugin(activity) {
@@ -128,8 +130,8 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     reportSecured()
     if (shown?.covered == true) {
       val settle = Intent(SETTLE).setPackage(app.packageName).putExtra(COVER, covers)
-      // In the foreground's queue, where the screen's broadcasts are.
-      app.sendBroadcast(settle.addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
+      // Ordered and in the foreground's queue, so it does not overtake a screen-off.
+      app.sendOrderedBroadcast(settle.addFlags(Intent.FLAG_RECEIVER_FOREGROUND), null)
     }
   }
 
