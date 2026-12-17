@@ -108,7 +108,8 @@ alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
 A Claude Code, Codex or Antigravity CLI session from another machine
-shows in its project under On other machines, and its card continues it
+shows in its project under On other machines, a session another session
+started there only through its starter, and its card continues it
 here, an Antigravity CLI one only where the project is in the same
 folder on both machines: the conversation and its work are placed in
 this checkout or a new worktree, and it opens in Chord with one line

@@ -90,6 +90,9 @@ pub struct SessionHere {
     pub running: bool,
     /// The `work` record id of the checkout it runs in.
     pub work: Option<String>,
+    /// The token of the session that started it, for one another session
+    /// started.
+    pub starter: Option<String>,
 }
 
 /// One checkout of this machine and how its work stands.
@@ -161,6 +164,9 @@ pub struct Elsewhere {
     pub last_turn: Option<u64>,
     /// The machine the session lives on.
     pub home: Id,
+    /// The token of the session that started it there, for one another
+    /// session started.
+    pub starter: Option<String>,
     /// The home said a turn is under way, and when it said so, in
     /// milliseconds.
     pub running: bool,
@@ -504,6 +510,7 @@ impl Engine {
             fields.insert("last_turn".into(), opt_u64(session.last_turn));
             fields.insert("home".into(), home.clone());
             fields.insert("work".into(), opt_str(&session.work));
+            fields.insert("starter".into(), opt_str(&session.starter));
             let state_now = if session.running { "running" } else { "idle" };
             let held_state = locked
                 .state
@@ -590,7 +597,10 @@ impl Engine {
     }
 
     /// The sessions of the user's other machines in projects whose
-    /// `project` record has `sync` on, newest turn first.
+    /// `project` record has `sync` on, newest turn first. A session another
+    /// session started is left out while its starter is among them from
+    /// the same machine and in the same project: the starter's row stands
+    /// for the sessions it started.
     pub fn elsewhere(&self) -> Result<Vec<Elsewhere>, Error> {
         let device = self.this_device()?;
         let ids = self.ids()?;
@@ -615,6 +625,17 @@ impl Engine {
                 Some(one)
             })
             .collect();
+        let starters: Vec<(String, Id, String)> = found
+            .iter()
+            .map(|one| (one.token.clone(), one.home, one.project.clone()))
+            .collect();
+        found.retain(|one| {
+            one.starter.as_ref().is_none_or(|starter| {
+                !starters.iter().any(|(token, home, project)| {
+                    token == starter && *home == one.home && *project == one.project
+                })
+            })
+        });
         found.sort_by(|a, b| {
             let at = |one: &Elsewhere| one.last_turn.or(one.started).unwrap_or(0);
             at(b).cmp(&at(a)).then_with(|| a.token.cmp(&b.token))
@@ -771,6 +792,7 @@ fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<S
         started: read.started,
         last_turn: read.last_turn,
         home: read.home,
+        starter: read.starter,
         running: read.running,
         state_at: read.state_at,
         work: None,

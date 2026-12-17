@@ -235,6 +235,7 @@ impl Moved {
             last_turn: Some(last_turn),
             running,
             cwd: None,
+            starter: None,
         }
     }
 
@@ -281,6 +282,7 @@ impl Moved {
                 last_turn: Some(T0 + 10),
                 running: false,
                 work: Some(work_id.clone()),
+                starter: None,
             })
             .collect();
         engine
@@ -369,6 +371,7 @@ impl Moved {
                     last_turn: Some(T0 + 1_100),
                     running: false,
                     work: Some(work_id.clone()),
+                    starter: None,
                 }],
                 &[],
                 &[WorkHere {
@@ -1284,6 +1287,7 @@ fn this_machine_no_longer_writes_a_session_that_went_on_elsewhere() {
                 last_turn: Some(T0 + 5_000),
                 running: true,
                 work: None,
+                starter: None,
             }],
             &[],
             &[],

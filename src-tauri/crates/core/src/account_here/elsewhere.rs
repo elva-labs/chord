@@ -81,6 +81,10 @@ pub struct SessionRow {
     pub running: bool,
     /// The folder it works in, when it is not the project's.
     pub cwd: Option<String>,
+    /// The token of the session that started it, for one another session
+    /// started.
+    #[serde(default)]
+    pub starter: Option<String>,
 }
 
 impl From<&crate::sessions_held::HeldRow> for SessionRow {
@@ -651,6 +655,7 @@ fn gather(
             last_turn: row.last_turn,
             running: row.running,
             work,
+            starter: row.starter.clone(),
         });
         if let Some(listed) = store
             .as_ref()

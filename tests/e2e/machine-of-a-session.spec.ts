@@ -222,7 +222,36 @@ test.describe("a machine named as this one", () => {
     await page.getByTestId("settings-tab-machines").click();
     const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
     await expect(row.locator(".nm")).toHaveText("the other Ada's MacBook Pro");
-    await expect(row.getByTestId("machine-line")).toHaveText(/^Online · same name as this (Mac|PC|computer) · /);
+    await expect(row.getByTestId("machine-line")).toHaveText(
+      /^Online · same name as this (Mac|PC|computer), rename this \1 below to tell them apart · /,
+    );
+  });
+
+  test("tells the two apart everywhere at once once this machine is renamed", async ({ page }) => {
+    await open(page, { name: "Ada's MacBook Pro" });
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, (value: unknown) => void>;
+      w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, machineName: "Ada's MacBook Pro" });
+      w.__setAccountMachines([
+        { id: "d-here", label: "Ada's MacBook Pro", platform: "macos", version: "1.0.0", registered: 0, lastSeen: 0, current: true },
+      ]);
+    });
+    await startIn(page, SHELL);
+    await expect(page.getByTestId("machine-readout")).toHaveText("the other Ada's MacBook Pro");
+
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-machines").click();
+    const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
+    await expect(row.locator(".nm")).toHaveText("the other Ada's MacBook Pro");
+    await page.getByTestId("machine-rename").click();
+    await page.getByTestId("machine-name-field").fill("Work MacBook");
+    await page.getByTestId("machine-name-field").press("Enter");
+
+    await expect(page.getByTestId("this-machine-name")).toHaveText("Work MacBook");
+    await expect(row.locator(".nm")).toHaveText("Ada's MacBook Pro");
+    await expect(row.getByTestId("machine-line")).not.toContainText("same name");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("machine-readout")).toHaveText("Ada's MacBook Pro");
   });
 });
 

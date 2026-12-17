@@ -1398,6 +1398,18 @@ export async function installFakeCore(
       (window as unknown as Record<string, unknown>).__setAccountMachines = (
         machines: { id: string }[],
       ) => (heldAccount.machines = machines);
+      let renameFails: string | null = null;
+      (window as unknown as Record<string, unknown>).__setRenameFails = (text: string | null) => (renameFails = text);
+      // `__holdRename` keeps the next renames on their way until
+      // `__releaseRename`.
+      let renameHeld: Promise<void> | null = null;
+      let releaseRename = () => {};
+      (window as unknown as Record<string, unknown>).__holdRename = () =>
+        (renameHeld = new Promise((resolve) => (releaseRename = resolve)));
+      (window as unknown as Record<string, unknown>).__releaseRename = () => {
+        renameHeld = null;
+        releaseRename();
+      };
       (window as unknown as Record<string, unknown>).__setRemovalSigned = (signed: boolean) =>
         (heldAccount.removalSigned = signed);
       (window as unknown as Record<string, unknown>).__setAccountKey = (fields: Partial<AccountKey>) =>
@@ -4044,6 +4056,24 @@ export async function installFakeCore(
             throw new Error("this machine cannot be removed from here");
           heldAccount.machines = heldAccount.machines.filter((machine) => machine.id !== id);
           return { machines: heldAccount.machines, signed: heldAccount.removalSigned };
+        },
+        // As the core: the name is taken trimmed and refused where it is
+        // empty, over 63 bytes or holds a control character; otherwise
+        // this machine takes it, in the list and the overview. A failure
+        // set with `__setRenameFails` is thrown instead, after any hold.
+        accountMachineRename: async (name: string) => {
+          accountCalls.push(["machineRename", name]);
+          const trimmed = name.trim();
+          if (trimmed === "") throw new Error("a machine needs a name");
+          if (new TextEncoder().encode(trimmed).length > 63) throw new Error("that name is too long");
+          if (/\p{Cc}/u.test(trimmed)) throw new Error("a name can't hold line breaks or tabs");
+          if (renameHeld !== null) await renameHeld;
+          if (renameFails !== null) throw new Error(renameFails);
+          heldAccount.machines = heldAccount.machines.map((machine) =>
+            machine.current === true ? { ...machine, label: trimmed } : machine,
+          );
+          heldAccount.set({ ...heldAccount.overview, machineName: trimmed });
+          return heldAccount.machines;
         },
         accountSwitch: async (part: "look" | "agentsAndPreferences" | "sessions", on: boolean) => {
           accountCalls.push(["switch", part, on]);

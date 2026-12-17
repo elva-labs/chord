@@ -2152,3 +2152,49 @@ fn a_removal_another_call_heard_first_is_said_as_such() {
         }
     );
 }
+
+#[test]
+fn renaming_this_machine_gives_every_machine_its_new_name() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    let machines = world.here.rename_machine("  Home MacBook  ").unwrap();
+    let this = machines.iter().find(|machine| machine.current).unwrap();
+    assert_eq!(this.label.as_deref(), Some("Home MacBook"));
+    let other = machines.iter().find(|machine| !machine.current).unwrap();
+    assert_eq!(other.label.as_deref(), Some("Studio"));
+    assert_eq!(world.here.overview().machine_name, "Home MacBook");
+    let record = world.store.load().unwrap().unwrap();
+    let held = world.server.state().devices[&id(2)].label.clone();
+    let read = crate::account_crypto::envelope::open_label(
+        record.epoch_keys().unwrap(),
+        &id(1),
+        &id(2),
+        &held.0,
+    )
+    .unwrap();
+    assert_eq!(read, "Home MacBook");
+}
+
+#[test]
+fn a_name_refused_here_is_never_sent() {
+    let world = World::new(true);
+    world.register(2);
+    let long = "a".repeat(64);
+    for name in ["", "   ", long.as_str(), "Home\nMacBook"] {
+        assert!(world.here.rename_machine(name).is_err(), "{name:?}");
+    }
+    assert_eq!(updates_sent(&world), 0);
+}
+
+#[test]
+fn a_name_is_refused_only_when_empty_too_long_or_with_a_control_character() {
+    assert_eq!(name_refused(""), Some("a machine needs a name"));
+    assert_eq!(name_refused(&"a".repeat(64)), Some("that name is too long"));
+    assert_eq!(name_refused(&"a".repeat(63)), None);
+    // Four bytes a character: fifteen fit, sixteen do not.
+    assert_eq!(name_refused(&"🖥".repeat(15)), None);
+    assert!(name_refused(&"🖥".repeat(16)).is_some());
+    assert!(name_refused("a\tb").is_some());
+    assert_eq!(name_refused("Anton's MacBook Pro"), None);
+}
