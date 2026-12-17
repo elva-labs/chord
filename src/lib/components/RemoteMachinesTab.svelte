@@ -30,12 +30,13 @@
    * machine awake while one is attached; and the machines attached now,
    * each with Disconnect.
    */
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { core, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
   import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
   import {
     cancelRename,
+    closeUnlisted,
     failedOn,
     keepRename,
     leaveRename,
@@ -347,6 +348,40 @@
     return !relay.machines.some((machine) => machine.device === device);
   }
 
+  /** The device ids of the machines listed, in their order as last
+      drawn. */
+  let order: string[] = [];
+  /** The rows are being drawn in a new order: the field's row moves, and
+      a browser that takes the focus from a field it moves says so as a
+      blur, which is no click away. */
+  let moving = false;
+  let nameInput: HTMLInputElement | undefined = $state();
+
+  // Before the rows are drawn again: a field whose row leaves the list
+  // closes without sending, and one whose row moves keeps its focus.
+  $effect.pre(() => {
+    const listed = relay.machines.map((machine) => machine.device);
+    const here = signedIn;
+    untrack(() => {
+      closeUnlisted(listed, here);
+      const moved = listed.length !== order.length || listed.some((device, i) => device !== order[i]);
+      order = listed;
+      if (!moved || !renaming.open || renaming.device === null) return;
+      moving = true;
+      void tick().then(() => {
+        if (renaming.open && nameInput !== undefined && document.activeElement !== nameInput) nameInput.focus();
+        setTimeout(() => (moving = false));
+      });
+    });
+  });
+
+  /** The field losing focus: a click away keeps the name typed, a row
+      moved or gone does not. */
+  function onNameBlur() {
+    if (moving) return;
+    void leaveRename(kindOf(renaming.device), renamingRowGone());
+  }
+
   /** Return keeps the name typed and Escape leaves it as it was, without
       closing Settings. */
   async function onNameKey(e: KeyboardEvent) {
@@ -373,7 +408,8 @@
     bind:value={renaming.draft}
     oninput={() => (renaming.error = null)}
     onkeydown={onNameKey}
-    onblur={() => void leaveRename(kindOf(renaming.device), renamingRowGone())}
+    onblur={onNameBlur}
+    bind:this={nameInput}
     readonly={renaming.saving}
     aria-busy={renaming.saving}
     spellcheck="false"

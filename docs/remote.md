@@ -123,8 +123,11 @@ shows under the field, as does the reason the account did not take a name,
 such as a machine no longer in the account. Opening Rename on another row
 while a name is on its way leaves that name to finish on its own: where the
 account does not take it, the reason shows under that machine's name until
-its Rename is opened again. A field whose row goes away, as every row in
-the list does while the relay is not connected, closes and sends nothing.
+its Rename is opened again or a later name for it is taken. A field whose
+row leaves the list, as every row does while the relay is not connected,
+closes and sends nothing, and stays closed when the row comes back. A field
+whose row moves, as rows do when a machine comes online or goes to sleep,
+stays open with what is typed in it.
 The account keeps the name sealed with its keys, so only machines of the
 account read it.
 

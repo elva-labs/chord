@@ -15,7 +15,8 @@ import { readRelay } from "$lib/relay.svelte";
  * break or tab in it, and the reason shows under the field, as does a
  * rename the account did not take. A rename still on its way when another
  * machine's field opens ends on its own row: a name the account did not
- * take is said under that machine's name.
+ * take is said under that machine's name, until a later rename of it is
+ * taken. A field whose row leaves the list closes and sends nothing.
  */
 
 /** The most a name holds, in bytes of UTF-8, as the account's labels do. */
@@ -66,6 +67,11 @@ let generation = 0;
 /** Counts the times the page opened, so a rename that ends after it closed
     leaves nothing behind for the next time. */
 let page = 0;
+/** Counts the renames sent, so one that ends after a later rename of the
+    same machine says nothing on its row. */
+let sent = 0;
+/** The last rename sent of each machine, by its key. */
+const lastSent: Record<string, number> = {};
 
 /** Opens the field with the machine's name in it: this machine's where
     `device` is null, else the other machine's, `name`. */
@@ -106,6 +112,16 @@ export function resetRename() {
   renaming.failed = {};
 }
 
+/** Closes the field without sending where its row is no longer listed:
+    `listed` holds the device ids of the machines listed, and `here`
+    whether this machine's row is drawn. */
+export function closeUnlisted(listed: readonly string[], here: boolean) {
+  if (!renaming.open || renaming.saving) return;
+  const device = renaming.device;
+  if (device === null ? here : listed.includes(device)) return;
+  cancelRename();
+}
+
 /** The field losing focus, as by a click away: keeps the name typed, as
     Return does, unless it is empty or the one held, which leaves the name
     as it was. Where it lost the focus because its row went away, as a
@@ -142,6 +158,8 @@ export async function keepRename(kind: string): Promise<boolean> {
   const mine = generation;
   const myPage = page;
   const device = renaming.device;
+  const mySend = ++sent;
+  lastSent[keyOf(device)] = mySend;
   renaming.saving = true;
   renaming.error = null;
   try {
@@ -159,13 +177,14 @@ export async function keepRename(kind: string): Promise<boolean> {
     const said = (error instanceof Error ? error.message : String(error)).trim().replace(/\.$/, "");
     const why = `The name didn't change: ${said === "" ? "try again" : said}.`;
     if (mine !== generation) {
-      if (myPage === page) renaming.failed[keyOf(device)] = why;
+      if (myPage === page && lastSent[keyOf(device)] === mySend) renaming.failed[keyOf(device)] = why;
       return false;
     }
     renaming.saving = false;
     renaming.error = why;
     return false;
   }
+  if (lastSent[keyOf(device)] === mySend) delete renaming.failed[keyOf(device)];
   // The field closes once the window names the machine by the new name,
   // so the old one never shows in between. Where the overview or the
   // machines are not read now, the next change the core tells has them.

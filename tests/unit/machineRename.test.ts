@@ -46,6 +46,7 @@ vi.mock("$lib/core", async (original) => ({
 const {
   NAME_BYTES,
   cancelRename,
+  closeUnlisted,
   failedOn,
   keepRename,
   leaveRename,
@@ -362,6 +363,46 @@ describe("a rename that ends after another field opened", () => {
     release();
     await first;
     expect(failedOn("d-lab")).toBeNull();
+  });
+});
+
+describe("a rename that fails after a later one of the same machine was taken", () => {
+  it("says nothing on its row", async () => {
+    let release = () => {};
+    fake.wait = new Promise((resolve) => (release = resolve));
+    startRename("d-lab", "lab");
+    renaming.draft = "Lab one";
+    const first = keepRename("machine");
+    startRename();
+    startRename("d-lab", "lab");
+    fake.wait = null;
+    renaming.draft = "Lab two";
+    expect(await keepRename("machine")).toBe(true);
+    fake.fails = "offline";
+    release();
+    expect(await first).toBe(false);
+    expect(failedOn("d-lab")).toBeNull();
+  });
+});
+
+describe("a field whose row leaves the list", () => {
+  it("closes without sending, and stays open while its row is listed", async () => {
+    startRename("d-lab", "lab");
+    renaming.draft = "Lab bo";
+    closeUnlisted(["d-other", "d-lab"], true);
+    expect(renaming.open).toBe(true);
+    closeUnlisted(["d-other"], true);
+    expect(renaming.open).toBe(false);
+    await leaveRename("machine");
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("closes this machine's once it is not drawn", () => {
+    startRename();
+    closeUnlisted([], true);
+    expect(renaming.open).toBe(true);
+    closeUnlisted([], false);
+    expect(renaming.open).toBe(false);
   });
 });
 
