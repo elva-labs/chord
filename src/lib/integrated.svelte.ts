@@ -1143,8 +1143,9 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   // session never runs twice.
   const other = link.takingUp ?? link.handle;
   if (other !== null && other !== started.id) {
-    // Only once that run is taken up: where it was gone, the row keeps
-    // this one.
+    // Only once that run is taken up: where it was gone, or the machine
+    // was not reached ("failed"), the row keeps this one, so it never stops
+    // the only run it knows works.
     const began = link.beganIt;
     const up = link.handle !== null || (link.attaching !== null && (await link.attaching));
     if (up && link.handle !== started.id) {
@@ -2201,6 +2202,9 @@ async function layAgain(key: string, handle: string, line: string | null, keeps:
     link.conversation = was;
     link.beganIt = beganIt;
     link.announced = announced;
+    // What `had` sent while it was off `byHandle` waits among the early
+    // events.
+    for (const body of claim(had)) deliver(key, link, body);
     return how;
   }
   if (how === "gone") {

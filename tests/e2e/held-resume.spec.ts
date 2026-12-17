@@ -325,6 +325,43 @@ test("a run here keeps on where the phone's run the row would follow is gone", a
   await sendsToTheRun(page, own!);
 });
 
+test("what a run here says while the row asks after a phone's run that is gone shows once it keeps its run", async ({ page }) => {
+  const { token, conversation } = await endedHere(page);
+  await page.getByTestId("resume-session").click();
+  let own: string | null = null;
+  await expect
+    .poll(async () => {
+      own = (await lastTold(page)).find((told) => told.token === token)?.run ?? null;
+      return own;
+    })
+    .not.toBe(null);
+  const run = await phoneResumes(page, token, conversation, false);
+  await page.evaluate((id) => (window as unknown as Fake).__integrated.end(id), run);
+  await page.evaluate(() => {
+    const w = window as unknown as { __snapshotsAsked?: string[]; __snapshotGate?: Promise<void>; __openSnapshots?: () => void };
+    w.__snapshotsAsked = [];
+    w.__snapshotGate = new Promise((resolve) => (w.__openSnapshots = resolve));
+  });
+  await toldOfStart(page, run, token, conversation);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __snapshotsAsked?: string[] }).__snapshotsAsked))
+    .toEqual([run]);
+  // The run here speaks while the window still asks after the phone's.
+  await page.evaluate((id) => {
+    const fake = (window as unknown as Fake).__integrated;
+    fake.turn(id, "Said while the window asked.");
+    fake.endTurn(id);
+  }, own!);
+  await page.evaluate(() => {
+    const w = window as unknown as { __snapshotGate?: Promise<void>; __openSnapshots?: () => void };
+    w.__snapshotGate = undefined;
+    w.__openSnapshots?.();
+  });
+  await expect(page.getByTestId("conversation")).toContainText("Said while the window asked.");
+  expect(await runsOf(page, conversation)).toEqual([own]);
+  await sendsToTheRun(page, own!);
+});
+
 /** The composer is up, with no error over the conversation, and sends to
     `run`. */
 async function sendsToTheRun(page: Page, run: string) {
