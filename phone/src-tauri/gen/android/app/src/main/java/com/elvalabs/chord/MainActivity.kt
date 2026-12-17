@@ -1,7 +1,10 @@
 package com.elvalabs.chord
 
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -9,6 +12,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+
+/** Hides the page and takes its taps. A view of its own class, so the device check finds it by name. */
+class Cover(context: Context) : View(context) {
+  init {
+    setBackgroundResource(R.color.ground)
+    isClickable = true
+    visibility = GONE
+  }
+}
 
 /**
  * The app's one activity. The page is drawn edge to edge, under the system's bars, and learns where they cover it
@@ -20,6 +32,8 @@ import androidx.core.view.WindowInsetsCompat
  * lifts the shield once it is open, through `SystemPlugin`. The recent apps never get a picture of the screen, which
  * the system takes as the app leaves the foreground, before the lock can shield it: from Android 13 the activity
  * turns the picture off, and before that the window is shielded while the app is paused.
+ *
+ * `SystemPlugin` lays a cover over the page while the page may show more than the lock allows.
  */
 class MainActivity : TauriActivity() {
   @Volatile private var insets = """{"top":0,"right":0,"bottom":0,"left":0}"""
@@ -27,10 +41,23 @@ class MainActivity : TauriActivity() {
   /** Whether the lock holds the shield up. Read and written on the main thread. */
   private var shielded = true
 
+  private lateinit var cover: Cover
+  private var page: WebView? = null
+
+  /** Whether the page is covered. Read and written on the main thread. */
+  var covered: Boolean
+    get() = cover.visibility == View.VISIBLE
+    set(on) {
+      cover.visibility = if (on) View.VISIBLE else View.GONE
+    }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    // On the window itself, since the page replaces the content view.
+    cover = Cover(this)
+    (window.decorView as ViewGroup).addView(cover, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
   }
 
@@ -56,7 +83,16 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  /** Calls `then` once the page has drawn what it holds now. Called on the main thread. */
+  fun whenDrawn(then: () -> Unit) {
+    val page = page ?: return then()
+    page.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+      override fun onComplete(requestId: Long) = then()
+    })
+  }
+
   override fun onWebViewCreate(webView: WebView) {
+    page = webView
     webView.addJavascriptInterface(ChordSystem(), "ChordSystem")
     ViewCompat.setOnApplyWindowInsetsListener(webView) { view, windowInsets ->
       val covered = windowInsets.getInsets(

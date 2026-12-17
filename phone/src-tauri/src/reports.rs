@@ -16,22 +16,34 @@ pub(crate) struct Told {
     pub metered: bool,
 }
 
-/// A change the Kotlin plugin reports.
+/// What the Kotlin plugin reports as it happens.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reported {
     Lock { locked: bool },
     Secured { secured: bool },
     Network { online: bool, metered: bool },
+    Settled { cover: i32 },
 }
 
-impl From<Reported> for Change {
+/// A report in the platform's terms.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Report {
+    Change(Change),
+    /// Every change the phone held back while the app was away has been
+    /// reported, so the cover with this number can go once the page has
+    /// heard them.
+    Settled(i32),
+}
+
+impl From<Reported> for Report {
     fn from(reported: Reported) -> Self {
-        match reported {
+        Report::Change(match reported {
             Reported::Lock { locked } => Change::Lock(lock(locked)),
             Reported::Secured { secured } => Change::Secured(secured),
             Reported::Network { online, metered } => Change::Network(network(online, metered)),
-        }
+            Reported::Settled { cover } => return Report::Settled(cover),
+        })
     }
 }
 
@@ -69,7 +81,7 @@ pub(crate) fn prompted(code: Option<&str>) -> Prompted {
 mod tests {
     use super::*;
 
-    fn parse(json: &str) -> Option<Change> {
+    fn parse(json: &str) -> Option<Report> {
         serde_json::from_str::<Reported>(json).ok().map(Into::into)
     }
 
@@ -77,15 +89,21 @@ mod tests {
     fn reported_changes_read_as_the_platform_says_them() {
         assert_eq!(
             parse(r#"{"kind":"lock","locked":true}"#),
-            Some(Change::Lock(Lock::Locked))
+            Some(Report::Change(Change::Lock(Lock::Locked)))
         );
         assert_eq!(
             parse(r#"{"kind":"secured","secured":false}"#),
-            Some(Change::Secured(false))
+            Some(Report::Change(Change::Secured(false)))
         );
         assert_eq!(
             parse(r#"{"kind":"network","online":true,"metered":true}"#),
-            Some(Change::Network(Network::Online { metered: true }))
+            Some(Report::Change(Change::Network(Network::Online {
+                metered: true
+            })))
+        );
+        assert_eq!(
+            parse(r#"{"kind":"settled","cover":3}"#),
+            Some(Report::Settled(3))
         );
         assert_eq!(parse(r#"{"kind":"other"}"#), None);
     }

@@ -6,3 +6,4 @@
 -keep class com.elvalabs.chord.SystemPlugin { *; }
 -keep class com.elvalabs.chord.FollowArgs { *; }
 -keep class com.elvalabs.chord.ShieldArgs { *; }
+-keep class com.elvalabs.chord.UncoverArgs { *; }

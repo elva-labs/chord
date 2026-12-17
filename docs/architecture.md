@@ -85,7 +85,9 @@ The app opens its secure storage and the trust store as it starts, and stays
 closed if either fails. It needs a screen lock on the phone and stays closed
 without one. It starts locked, and opens once the person at the phone passes
 the system's prompt; when the screen goes off it locks again and needs the
-prompt once more. Until it is open no command answers with data and its
+prompt once more. Android may tell an app in the background of the screen
+only once it is back in front, so its page stays covered on the way back
+until the lock has caught up. Until it is open no command answers with data and its
 screen is shielded. Nothing it keeps goes into a backup or a transfer to
 another device. A release build talks to the production account service; a debug
 build installs beside it under an id and a name of its own and talks to the

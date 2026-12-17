@@ -59,6 +59,14 @@ export function shielded() {
   return /\bfl=[^\n]*\bSECURE\b/.test(ours);
 }
 
+/** Whether the app's cover, which hides the page until the lock has caught
+    up with the phone, is up. */
+export function covered() {
+  const shown = shell(`dumpsys activity ${ACTIVITY}`).match(/com\.elvalabs\.chord\.Cover\{\w+ ([VIG])/)?.[1];
+  if (!shown) throw new Error("the app's views hold no cover");
+  return shown === "V";
+}
+
 /** A page of the app's WebView, over the debugging port. */
 export class Page {
   #socket;

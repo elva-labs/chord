@@ -1,8 +1,8 @@
 // The phone app on an emulator, as CI runs it: it starts closed and asks for
 // a screen lock, unlocks with the phone's PIN, keeps a key across a restart,
 // checks TLS against the system's trust store, locks when the screen goes
-// off, before and after Android makes its activity again, and leaves
-// everything out of backups.
+// off, before and after Android makes its activity again and while it is in
+// the background, and leaves everything out of backups.
 //
 // It runs a debug build already installed, with no screen lock set, and
 // takes the device from adb. With CHORD_SCREENSHOTS set to a folder it
@@ -15,7 +15,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APP, Page, pid, shell, shielded, start, stop, until } from "./device.mjs";
+import { APP, Page, covered, pid, shell, shielded, start, stop, until } from "./device.mjs";
 
 const PIN = "1590";
 
@@ -80,6 +80,13 @@ async function screen(page, wanted, within) {
   await until(`the ${wanted} screen`, async () => (await page.screen()) === wanted, within);
 }
 
+/** Requires the app open, with nothing kept over its page. */
+async function open(page) {
+  await screen(page, "welcome");
+  await until("the shield lifted", () => !shielded());
+  await until("the cover lifted", () => !covered());
+}
+
 async function openPage() {
   const page = await Page.open();
   // The page may still be loading when the port first answers.
@@ -113,7 +120,7 @@ async function lockAndUnlock(page) {
   expect("a command that answers with data", await page.invoke("probe_key"), { refused: "Chord is locked." });
   await unlockPhone();
   await enterPin();
-  await screen(page, "welcome");
+  await open(page);
 }
 
 /** A TLS server on this machine with a certificate no one trusts, which the
@@ -155,8 +162,7 @@ async function main() {
   shell("input keyevent KEYCODE_HOME");
   start();
   await enterPin();
-  await screen(page, "welcome");
-  await until("the shield lifted", () => !shielded());
+  await open(page);
   expect("the stage once open", (await page.invoke("stage")).production, false);
 
   step("a key is kept in the keystore");
@@ -179,8 +185,7 @@ async function main() {
   });
   expect("a picture of the screen in the recent apps", card.real, false);
   start();
-  await screen(page, "welcome");
-  await until("the shield lifted", () => !shielded());
+  await open(page);
 
   step("the screen going off locks the app, and unlocking the phone asks again");
   await lockAndUnlock(page);
@@ -188,10 +193,18 @@ async function main() {
   step("an activity made again keeps the app open, and locks and asks as the first did");
   for (const scale of ["1.3", "1.0"]) {
     page = await changeFontSize(page, scale);
-    await screen(page, "welcome");
-    await until("the shield lifted", () => !shielded());
+    await open(page);
     await lockAndUnlock(page);
   }
+
+  step("a lock while the app is in the background makes it ask when it comes back");
+  shell("am start -W -a android.settings.SETTINGS");
+  shell("input keyevent KEYCODE_HOME");
+  shell("input keyevent KEYCODE_SLEEP");
+  await unlockPhone();
+  start();
+  await enterPin();
+  await open(page);
 
   step("a restart starts locked and keeps the key");
   page.close();

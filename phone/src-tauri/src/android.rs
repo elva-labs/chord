@@ -13,6 +13,7 @@
 //! a fingerprint or face.
 
 use std::sync::{mpsc, OnceLock};
+use std::time::Duration;
 
 use chord_link::account_store::keychain::SystemKeychain;
 use chord_link::account_store::{Keychain, KeychainError};
@@ -23,10 +24,8 @@ use tauri::{Manager, Wry};
 use tauri_plugin_biometric::{AuthOptions, Biometric, BiometricExt};
 use zeroize::Zeroizing;
 
-use crate::platform::{
-    Change, Heard, Lock, Network, Platform, PlatformError, Prompted, Standing, Wrapped,
-};
-use crate::reports::{kept_name, lock, network, prompted, Reported, Told};
+use crate::platform::{Heard, Lock, Network, Platform, PlatformError, Prompted, Standing, Wrapped};
+use crate::reports::{kept_name, lock, network, prompted, Report, Reported, Told};
 
 /// The app's Kotlin plugin, once it is registered.
 struct System(PluginHandle<Wry>);
@@ -77,6 +76,34 @@ struct Follow {
 #[derive(Serialize)]
 struct Shield {
     on: bool,
+}
+
+#[derive(Serialize)]
+struct Uncover {
+    cover: i32,
+}
+
+/// How long the page has to hear what it was told before its cover goes
+/// all the same: the lock has closed by then, and a page that does not
+/// answer, as one being loaded, must not stay covered.
+const HEARD_WITHIN: Duration = Duration::from_secs(2);
+
+/// Has the plugin lift the app's cover with this number, once the page has
+/// heard the events sent to it before. The script runs behind theirs,
+/// since all of them reach the page in the order they are sent.
+fn uncover(app: &tauri::AppHandle<Wry>, system: &PluginHandle<Wry>, cover: i32) {
+    if let Some(page) = app.get_webview_window("main") {
+        let (answer, answered) = mpsc::channel();
+        let asked = page.eval_with_callback("null", move |_| {
+            let _ = answer.send(());
+        });
+        if asked.is_ok() {
+            let _ = answered.recv_timeout(HEARD_WITHIN);
+        }
+    }
+    if let Err(error) = system.run_mobile_plugin::<()>("uncover", Uncover { cover }) {
+        eprintln!("chord-phone: the cover did not lift: {error}");
+    }
 }
 
 /// The store's refusal in its own words, which never hold an item's bytes.
@@ -206,11 +233,24 @@ impl Platform for Android {
     }
 
     /// The plugin reports on Android's main thread, which every call into
-    /// the plugin waits on, so the changes are handed to a thread of their
-    /// own and `heard` is never called on the main thread.
+    /// the plugin waits on, so the reports are handed to a thread of their
+    /// own and `heard` is never called on the main thread. A cover is
+    /// lifted from another thread, so waiting on the page holds no change
+    /// back.
     fn follow(&self, heard: Heard) -> Result<(), PlatformError> {
-        let (send, changes) = mpsc::channel::<Change>();
-        std::thread::spawn(move || changes.iter().for_each(|change| heard(change)));
+        let (send, reports) = mpsc::channel::<Report>();
+        let (app, system) = (self.app.clone(), self.system.clone());
+        std::thread::spawn(move || {
+            for report in reports {
+                match report {
+                    Report::Change(change) => heard(change),
+                    Report::Settled(cover) => {
+                        let (app, system) = (app.clone(), system.clone());
+                        std::thread::spawn(move || uncover(&app, &system, cover));
+                    }
+                }
+            }
+        });
         let channel = Channel::new(move |body| {
             if let InvokeResponseBody::Json(json) = body {
                 match serde_json::from_str::<Reported>(&json) {
