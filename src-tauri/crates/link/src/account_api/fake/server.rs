@@ -64,6 +64,9 @@ pub struct State {
     /// Paths whose requests never reach the server: nothing is applied
     /// and no answer comes.
     pub unreachable: BTreeSet<String>,
+    /// When true, `DELETE /v1/devices/<id>` answers 404 for a device that is
+    /// not registered, with a statement or without.
+    pub refuses_gone_removals: bool,
     /// Records by kind and id.
     pub records: BTreeMap<(String, String), Record>,
     /// The kind each page of records was listed for, in order, `None`
@@ -703,16 +706,21 @@ impl State {
             }
             (Method::Delete, ["devices", id]) => {
                 let id: Id = id.parse().unwrap();
-                if !self.devices.contains_key(&id) {
+                let listed = self.devices.contains_key(&id);
+                let request: RemoveDevice = or_default(sent);
+                // A device that is gone takes only a statement of its
+                // removal.
+                if !listed && (request.removal.is_none() || self.refuses_gone_removals) {
                     return refuse(ErrorCode::NotFound);
                 }
-                let request: RemoveDevice = or_default(sent);
                 if let Err(code) = self.take_removals(did, &[id], request.removal.as_slice()) {
                     return refuse(code);
                 }
-                self.devices_version += 1;
-                self.removed.insert(id);
-                self.devices.remove(&id);
+                if listed {
+                    self.devices_version += 1;
+                    self.removed.insert(id);
+                    self.devices.remove(&id);
+                }
                 json(204, &())
             }
             (Method::Post, ["pairings"]) => {

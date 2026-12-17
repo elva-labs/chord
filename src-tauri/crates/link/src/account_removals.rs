@@ -269,7 +269,7 @@ fn request<T>(
         let removing = pick(&list)?;
         let log = signer.log(api, ledger, &list, removing.as_deref().unwrap_or_default())?;
         let Some(log) = log else {
-            return Ok((list, Signed::NotNow));
+            return Ok(Signed::NotNow);
         };
         // A statement that could not be kept is not sent.
         let next = signer
@@ -278,11 +278,11 @@ fn request<T>(
                 eprintln!("keeping a signed removal: {error}");
                 Signed::Nothing
             });
-        Ok((list, next))
+        Ok(next)
     };
     let mut moved = false;
     for _ in 0..ATTEMPTS {
-        let (list, next) = sign().map_err(|error| match error {
+        let next = sign().map_err(|error| match error {
             // Not to be read as the device to remove being gone.
             Error::NotFound => Error::Invalid("no device list or removal log"),
             error => error,
@@ -298,7 +298,7 @@ fn request<T>(
                 }
             },
             Signed::After(first) => {
-                if !signer.finish(api, ledger, &list, &first) {
+                if !signer.finish(api, ledger, &first) {
                     break;
                 }
             }
@@ -327,18 +327,9 @@ impl Signer {
     /// Asks again for the removal `first` was signed for, which this machine
     /// was told to make and which is in the way of another. Says whether the
     /// log is to be read again.
-    fn finish(
-        &self,
-        api: &ApiClient<'_>,
-        ledger: &dyn Ledger,
-        list: &DeviceList,
-        first: &RemovalStatement,
-    ) -> bool {
+    fn finish(&self, api: &ApiClient<'_>, ledger: &dyn Ledger, first: &RemovalStatement) -> bool {
         let device = &first.removed;
-        if *device == self.reader.device
-            || !self.reader.removed_here.contains(device)
-            || !list.devices.iter().any(|listed| listed.id == *device)
-        {
+        if *device == self.reader.device || !self.reader.removed_here.contains(device) {
             return false;
         }
         let removal = Some(first.clone());
