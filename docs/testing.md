@@ -148,9 +148,10 @@ bytes landed on screen.
 
 The phone app's page has two seams of its own: the core it shares with the
 desktop by name, and what only a phone does, such as the system bars' insets.
-Its browser tests install a fake behind both, and run as their own project
-in Chromium, the engine of Android's WebView, at a phone's 412 by 915 on the
-page's own dev server, ten ports above the desktop's.
+Its browser tests install a fake behind both, and run on their own with
+`npm run phone:test:e2e`, in Chromium, the engine of Android's WebView, at a
+phone's 412 by 915 on the page's own dev server, ten ports above the
+desktop's.
 
 The terminal component itself is not unit tested: it needs real layout to
 measure a character cell, and jsdom has none. It is covered in the browser,

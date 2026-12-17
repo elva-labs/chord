@@ -22,6 +22,7 @@
     "phone:build": "npm --prefix phone run build",
     "phone:check": "npm --prefix phone run check",
     "phone:test:unit": "npm --prefix phone run test:unit",
+    "phone:test:e2e": "npm --prefix phone run test:e2e --",
     "phone:tauri": "npm --prefix phone run tauri --"
   },
   "license": "MIT",

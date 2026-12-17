@@ -38,5 +38,5 @@ npm run test:driver   # the real binary, driven over WebDriver
 ```
 
 [Testing](testing.md) says what each tier covers. The phone app has its own
-type check and unit tests, `npm run phone:check` and `npm run phone:test:unit`;
-its browser tests are a project of the browser tier.
+type check, unit tests and browser tests, `npm run phone:check`,
+`npm run phone:test:unit` and `npm run phone:test:e2e`.

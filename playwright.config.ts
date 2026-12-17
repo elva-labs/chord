@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { devPort, phonePort } from "./dev-port.js";
+import { devPort } from "./dev-port.js";
 
 /**
  * End-to-end tests run against the real Vite dev server in a real browser.
@@ -13,7 +13,6 @@ import { devPort, phonePort } from "./dev-port.js";
 // set, a server already answering there is an error, never a server to reuse.
 const { port, custom: customPort } = devPort();
 const origin = `http://localhost:${port}`;
-const phoneOrigin = `http://localhost:${phonePort()}`;
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -45,33 +44,11 @@ export default defineConfig({
       testMatch: /\.webkit\.spec\.ts$/,
       use: { ...devices["Desktop Safari"], viewport: { width: 1440, height: 900 } },
     },
-    // The phone app, on its own dev server, at a phone's size: Android's
-    // WebView is Chromium.
-    {
-      name: "phone",
-      testDir: "./phone/tests/e2e",
-      use: {
-        ...devices["Desktop Chrome"],
-        baseURL: phoneOrigin,
-        viewport: { width: 412, height: 915 },
-        deviceScaleFactor: 2.625,
-        isMobile: true,
-        hasTouch: true,
-      },
-    },
   ],
-  webServer: [
-    {
-      command: "npm run dev",
-      url: origin,
-      reuseExistingServer: !process.env.CI && !customPort,
-      timeout: 120_000,
-    },
-    {
-      command: "npm run phone:dev",
-      url: phoneOrigin,
-      reuseExistingServer: !process.env.CI && !customPort,
-      timeout: 120_000,
-    },
-  ],
+  webServer: {
+    command: "npm run dev",
+    url: origin,
+    reuseExistingServer: !process.env.CI && !customPort,
+    timeout: 120_000,
+  },
 });

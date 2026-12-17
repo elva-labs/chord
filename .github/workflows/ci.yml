@@ -264,14 +264,14 @@ jobs:
       - run: npm ci
       - run: npm run phone:check
       - run: npm run phone:test:unit
-      - run: npm run test:e2e -- --project=phone
+      - run: npm run phone:test:e2e
         env:
           CI: true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-report-phone
-          path: playwright-report
+          path: phone/playwright-report
           retention-days: 7
 
   # The core on Linux and macOS: formatted, lint-clean, and its own tests

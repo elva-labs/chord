@@ -96,7 +96,7 @@ classify() {
   case "$path" in
     src/lib/*) phone=true ;;
     src-tauri/crates/link/* | src-tauri/Cargo.toml | src-tauri/Cargo.lock) apk=true ;;
-    package.json | package-lock.json | dev-port.js | playwright.config.*) phone=true apk=true ;;
+    package.json | package-lock.json | dev-port.js) phone=true apk=true ;;
   esac
   if inert "$path"; then
     return
@@ -104,7 +104,7 @@ classify() {
   case "$path" in
     phone/src-tauri/gen/*) apk=true ;;
     phone/src-tauri/*) rust=true apk=true ;;
-    phone/tests/*) phone=true ;;
+    phone/tests/* | phone/playwright.config.ts) phone=true ;;
     phone/*) phone=true apk=true ;;
     src-tauri/*) rust=true ;;
     Cargo.toml | Cargo.lock | rust-toolchain | rust-toolchain.toml) rust=true ;;
