@@ -959,3 +959,47 @@ fn a_forged_removal_does_not_silence_the_head_its_device_holds() {
     server.state().removals = vec![forged(id(3))];
     assert_eq!(plan(&here.client).map(|_| ()), Err(Error::RemovalWithheld));
 }
+
+#[test]
+fn a_rename_made_while_a_new_key_is_taken_up_is_kept() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    make(&here.client, &plan, &[], 2_000).unwrap();
+
+    // Another device renames the Mini between the label its taking up
+    // reads and the one it writes.
+    let renamed = Bytes::from(seal_label(
+        here.record().epoch_keys().unwrap(),
+        &account(),
+        &id(3),
+        "Home Mini",
+    ));
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hooked = server.clone();
+    let counted = reads.clone();
+    server.hook(move |sent| {
+        if sent.method != crate::account_signin::http::Method::Get || sent.path() != "/v1/devices" {
+            return;
+        }
+        if counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            hooked.state().devices.get_mut(&id(3)).unwrap().label = renamed.clone();
+        }
+    });
+    assert_eq!(
+        ask(&mini.api(&fake), &mini.store, &account()).unwrap(),
+        Keys::Held
+    );
+    assert!(reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+
+    let state = server.state();
+    let label = state.devices[&id(3)].label.as_slice();
+    let label = open_label(
+        mini.record().epoch_keys().unwrap(),
+        &account(),
+        &id(3),
+        label,
+    );
+    assert_eq!(label.unwrap(), "Home Mini");
+}
