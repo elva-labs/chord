@@ -244,6 +244,28 @@ test("a start here that came up before the window heard of the phone's gives way
   await sendsToTheRun(page, run);
 });
 
+test("a start here refused after the row took up the phone's run leaves the row on that run", async ({ page }) => {
+  const { token, conversation } = await endedHere(page);
+  await holdStart(page);
+  await page.getByTestId("resume-session").click();
+  // The core tells of the phone's start while it still holds the session,
+  // and the start here is refused after that.
+  await page.evaluate((token) => {
+    (window as unknown as { __resumingElsewhere?: string[] }).__resumingElsewhere = [token];
+  }, token);
+  const run = await phoneResumes(page, token, conversation);
+  await expect.poll(async () => (await lastTold(page)).map((told) => [told.token, told.run])).toEqual([[token, run]]);
+  await openGate(page);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as Fake).__integrated.calls.filter((call) => call.method === "start").length))
+    .toBeGreaterThan(0);
+  await expect(page.getByText("being started again on another device")).toHaveCount(0);
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  expect(await runsOf(page, conversation)).toEqual([run]);
+  await expect.poll(async () => (await lastTold(page)).map((told) => [told.token, told.run])).toEqual([[token, run]]);
+  await sendsToTheRun(page, run);
+});
+
 /** The composer is up, with no error over the conversation, and sends to
     `run`. */
 async function sendsToTheRun(page: Page, run: string) {

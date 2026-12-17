@@ -1263,8 +1263,23 @@ export function onForks(hooks: ForkHooks) {
   forks = hooks;
 }
 
+/** What the core answers, in part, for a start of a session another
+    device is starting again at that moment. */
+const STARTED_ELSEWHERE = "being started again on another device";
+
 function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
+  // The core tells of the other device's run before it lets the start
+  // that lost go: a row already taking that run up follows it, and fails
+  // only where the run it took up was gone.
+  if (message(error).includes(STARTED_ELSEWHERE) && (link.takingUp !== null || link.handle !== null)) {
+    const attaching = link.handle === null ? link.attaching : null;
+    if (attaching !== null)
+      void attaching.then((up) => {
+        if (!up && link.handle === null && byKey(key) !== null) failed(key, message(error));
+      });
+    return;
+  }
   if (byKey(key) === null || forks.failed(key, message(error))) return;
   if (isUntrusted(error)) {
     link.untrusted = true;
