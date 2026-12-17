@@ -117,9 +117,9 @@
   import { open as openPluginView, viewOf as pluginViewOf } from "$lib/pluginView.svelte";
   import type { BrowserTab, PluginAction, PluginRow } from "$lib/core";
   import { lastSegment } from "$lib/paths";
+  import { ago } from "$lib/thread";
   import {
     activeSession,
-    ago,
     close as closeSession,
     isLive,
     type Session,
