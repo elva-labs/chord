@@ -13,11 +13,18 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
-/** Hides the page and takes its taps. A view of its own class, so the device check finds it by name. */
+/**
+ * Hides the page and takes its taps and, with the focus, its keys. A view of its own class, so the device check finds
+ * it by name.
+ */
 class Cover(context: Context) : View(context) {
   init {
     setBackgroundResource(R.color.ground)
     isClickable = true
+    isFocusable = true
+    isFocusableInTouchMode = true
+    defaultFocusHighlightEnabled = false
+    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     visibility = GONE
   }
 }
@@ -44,11 +51,27 @@ class MainActivity : TauriActivity() {
   private lateinit var cover: Cover
   private var page: WebView? = null
 
-  /** Whether the page is covered. Read and written on the main thread. */
+  /**
+   * Whether the page is covered, which keeps the focus and screen readers off it too. Read and written on the main
+   * thread.
+   */
   var covered: Boolean
     get() = cover.visibility == View.VISIBLE
     set(on) {
-      cover.visibility = if (on) View.VISIBLE else View.GONE
+      if (on == covered) return
+      // What holds the page, which is there before the page is.
+      val content = findViewById<ViewGroup>(android.R.id.content)
+      if (on) {
+        cover.visibility = View.VISIBLE
+        cover.requestFocus()
+        content.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      } else {
+        content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        content.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        page?.requestFocus()
+        cover.visibility = View.GONE
+      }
     }
 
   override fun onCreate(savedInstanceState: Bundle?) {
