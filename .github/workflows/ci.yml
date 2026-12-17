@@ -50,8 +50,11 @@ jobs:
   # files touch, so the jobs they cannot affect are skipped; every other
   # event, the merge queue and the release among them, runs everything, but
   # the merge queue builds the phone's APK only when its merge commit
-  # changes what the APK is built from. It
-  # also names the tests a pull request adds or changes, for the stress jobs.
+  # changes what the APK is built from. A change to the shared frontend
+  # alone runs the phone's page job, which builds the page with the
+  # production bundler, and leaves the APK to the changes that reach its
+  # crate or its lock file. The gate also names the tests a pull request adds
+  # or changes, for the stress jobs.
   # A push to main is a warming run, and the jobs read that from here.
   gate:
     name: Gate
