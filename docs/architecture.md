@@ -19,10 +19,10 @@ Tauri, which is how the browser tier works.
 The seam's shapes are kept apart from its calls, so the parts of the
 frontend another device of the account can reuse import only the shapes and
 the calls that device answers: the drawing of a conversation, a permission
-or a question waiting on the user, and the painting of the theme. What they
-need of the desktop's window beyond that, its sessions' names and the way to
-one, what it kept of the messages sent from it, and where an answer goes, the
-window gives them.
+or a question waiting on the user, and the painting of the theme. The window
+gives them what they need from it beyond that: its sessions' names and the
+way to each, what it kept of the messages sent from it, and where an answer
+goes.
 
 The Rust side is three crates. The **core** has no window attached: ptys, git,
 the watcher, file reads and writes, the transcript indexes, the hooks, the
