@@ -200,6 +200,7 @@ async function main() {
   step("a lock while the app is in the background makes it ask when it comes back");
   shell("am start -W -a android.settings.SETTINGS");
   shell("input keyevent KEYCODE_HOME");
+  await until("the cover over the page", () => covered());
   shell("input keyevent KEYCODE_SLEEP");
   await unlockPhone();
   start();
