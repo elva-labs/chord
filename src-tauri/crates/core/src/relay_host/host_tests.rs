@@ -473,28 +473,6 @@ fn a_check_of_record_versions_is_answered_with_no_version_and_closed() {
 }
 
 #[test]
-fn a_check_question_that_does_not_read_gets_no_answer() {
-    use super::host::{check_answer, CHECK_RECORDS};
-    assert_eq!(check_answer("not json"), None);
-    assert_eq!(check_answer(r#"{"check":2,"records":[]}"#), None);
-    assert_eq!(
-        check_answer(r#"{"check":1,"records":[{"kind":"agent"}]}"#),
-        None
-    );
-    let many: Vec<_> = (0..=CHECK_RECORDS)
-        .map(|n| serde_json::json!({"kind": "agent", "id": n.to_string()}))
-        .collect();
-    assert_eq!(
-        check_answer(&serde_json::json!({"check": 1, "records": many}).to_string()),
-        None
-    );
-    assert_eq!(
-        check_answer(r#"{"check":1,"records":[]}"#).as_deref(),
-        Some(r#"{"check":1,"records":[]}"#)
-    );
-}
-
-#[test]
 fn disconnecting_a_device_closes_its_sessions_and_it_may_open_again() {
     let mut world = world();
     let first = id(0x5e);

@@ -719,4 +719,4 @@ fn project(identity: ProjectIdentity, group: Group) -> Project {
 
 #[cfg(test)]
 #[path = "account_records/tests.rs"]
-mod tests;
+pub(crate) mod tests;

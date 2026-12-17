@@ -5,19 +5,20 @@
 //! come out, so its runner and its tests drive it alike.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
 
-use crate::account_crypto::relay::{
-    accept, sign_here, verify_here, Here, ProtocolRange, SessionEnds,
-};
+use chord_link::relay_client::answering::{Checks, NoRecords, Opening};
+
+use crate::account_crypto::relay::{sign_here, verify_here, Here, ProtocolRange};
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
-    here_flags, CloseReason, FrameHeader, FrameKind, Id, Purpose, RemovalHead, SigningPublicKey,
-    Topic, NO_SESSION,
+    here_flags, CloseReason, FrameHeader, FrameKind, Id, RemovalHead, SigningPublicKey, Topic,
+    NO_SESSION,
 };
 use crate::relay::pace::Pacer;
-use crate::relay::records::{Incoming, Outgoing};
-use crate::relay::session::{handshake_frame, refusal_frame, End, Received, SeenOpens, Session};
+use crate::relay::records::Outgoing;
+use crate::relay::session::{refusal_frame, End, SeenOpens, Session};
 
 use super::bridge::{incoming_line, outgoing};
 use super::{Identity, Peers};
@@ -42,17 +43,12 @@ pub enum Out {
     ReadDevices,
 }
 
-/// One session the host holds, and the device at its other end.
+/// One session of Chord's protocol the host holds, a client of the hub,
+/// and the device at its other end.
 struct Held {
     peer: Id,
     session: Session,
-    /// A check of record versions, which the host answers itself; a
-    /// session of Chord's protocol is a client of the hub.
-    check: bool,
 }
-
-/// The most records one check asks about.
-pub const CHECK_RECORDS: usize = 100;
 
 /// The host's state for one run of its connection and the sessions that
 /// outlast a change of connection.
@@ -64,6 +60,9 @@ pub struct Host {
     /// The connection's number, which its `here` carries.
     connection: u64,
     sessions: HashMap<Id, Held>,
+    /// The checks of record versions it holds, which it answers itself
+    /// with no version, since a host follows no kind of record.
+    checks: Checks,
     seen: SeenOpens,
     pacer: Pacer,
     outbox: VecDeque<(Option<Id>, Vec<u8>)>,
@@ -81,6 +80,7 @@ impl Host {
             chord_version: chord_version.to_string(),
             connection: 0,
             sessions: HashMap::new(),
+            checks: Checks::new(Arc::new(NoRecords)),
             seen: SeenOpens::default(),
             pacer: Pacer::default(),
             outbox: VecDeque::new(),
@@ -102,7 +102,7 @@ impl Host {
     /// The devices with a session open here, with how many each has.
     pub fn attached(&self) -> Vec<(Id, usize)> {
         let mut counts: HashMap<Id, usize> = HashMap::new();
-        for held in self.sessions.values().filter(|held| !held.check) {
+        for held in self.sessions.values() {
             *counts.entry(held.peer).or_default() += 1;
         }
         let mut attached: Vec<_> = counts.into_iter().collect();
@@ -159,6 +159,15 @@ impl Host {
         for (id, reason) in ending {
             out.extend(self.end(id, End::Close(reason)));
         }
+        let (withheld, peers) = (self.withheld, &self.peers);
+        let closed = self.checks.close(|peer| {
+            if withheld {
+                Some(CloseReason::NotAllowed)
+            } else {
+                peers.allowed(peer).err()
+            }
+        });
+        self.queue_all(closed);
         out.extend(self.flush(now));
         out
     }
@@ -233,6 +242,8 @@ impl Host {
         for id in ids {
             out.extend(self.end(id, End::Close(reason)));
         }
+        let closed = self.checks.close(|_| Some(reason));
+        self.queue_all(closed);
         out.extend(self.flush(now));
         out
     }
@@ -250,6 +261,8 @@ impl Host {
         for id in ids {
             out.extend(self.end(id, End::Close(reason)));
         }
+        let closed = self.checks.close(|peer| (peer == device).then_some(reason));
+        self.queue_all(closed);
         out.extend(self.flush(now));
         out
     }
@@ -258,12 +271,7 @@ impl Host {
     /// news of this machine itself, such as its going to sleep, which a
     /// client resuming later has no use for.
     pub fn announce(&mut self, line: &str, now: Instant) -> Vec<Out> {
-        let ids: Vec<Id> = self
-            .sessions
-            .iter()
-            .filter(|(_, held)| !held.check)
-            .map(|(id, _)| *id)
-            .collect();
+        let ids: Vec<Id> = self.sessions.keys().copied().collect();
         let mut out = Vec::new();
         for id in ids {
             let Some(held) = self.sessions.get_mut(&id) else {
@@ -302,6 +310,8 @@ impl Host {
                 Err(end) => out.extend(self.end(id, end)),
             }
         }
+        let due = self.checks.poll(now);
+        self.queue_all(due);
         out.extend(self.flush(now));
         out
     }
@@ -312,6 +322,7 @@ impl Host {
             .sessions
             .values()
             .filter_map(|held| held.session.deadline())
+            .chain(self.checks.deadline())
             .min();
         let paced = self
             .outbox
@@ -385,65 +396,36 @@ impl Host {
 
     /// An `open` from `from`: accepted when `from` may open this host, the
     /// handshake verifies and the session id is new from it; refused in
-    /// clear otherwise.
+    /// clear otherwise. A check is answered here; a session of Chord's
+    /// protocol is a client of the hub.
     fn open(&mut self, from: Id, session: Id, body: &[u8], now: Instant, unix: u64) -> Vec<Out> {
-        if self.sessions.contains_key(&session) {
+        if self.sessions.contains_key(&session) || self.checks.holds(&session) {
             // The same `open` delivered twice.
             return Vec::new();
         }
-        let certificate = match self.peers.allowed(&from) {
-            Ok(certificate) if !self.withheld => certificate.clone(),
-            Ok(_) => return self.refuse(from, session, CloseReason::NotAllowed),
-            Err(reason) => {
-                let reason = match reason {
-                    CloseReason::Removed => CloseReason::NotAllowed,
-                    other => other,
-                };
-                return self.refuse(from, session, reason);
-            }
+        let opening = Opening {
+            me: &self.me,
+            peers: &self.peers,
+            withheld: self.withheld,
+            protocol: self.protocol,
+            chord_version: &self.chord_version,
         };
-        if !self.seen.first(from, session, now) {
-            return self.refuse(from, session, CloseReason::HandshakeFailed);
-        }
-        let ends = SessionEnds {
-            account: self.me.account,
-            client: from,
-            host: self.me.device,
-            session,
-        };
-        let accepted = accept(
-            &self.me.keys,
-            &ends,
-            &certificate.dsk,
-            body,
-            unix,
-            self.protocol,
-            &self.chord_version,
-        );
-        let (keys, opened, answer) = match accepted {
+        let accepted = match opening.take(&mut self.seen, from, session, body, now, unix) {
             Ok(accepted) => accepted,
-            Err(_) => return self.refuse(from, session, CloseReason::HandshakeFailed),
+            Err(reason) => return self.refuse(from, session, reason),
         };
-        let check = match opened.purpose {
-            Purpose::Session => false,
-            Purpose::Check => true,
-            Purpose::Unknown(_) => return self.refuse(from, session, CloseReason::NotAllowed),
-        };
-        self.queue(
-            Some(from),
-            handshake_frame(FrameKind::Accept, session, &answer),
-        );
+        self.queue(Some(from), accepted.frame);
+        if accepted.check {
+            self.checks.take(from, session, accepted.keys, now);
+            return Vec::new();
+        }
         self.sessions.insert(
             session,
             Held {
                 peer: from,
-                session: Session::new(keys, now),
-                check,
+                session: Session::new(accepted.keys, now),
             },
         );
-        if check {
-            return Vec::new();
-        }
         vec![Out::Attach {
             peer: from,
             session,
@@ -462,6 +444,11 @@ impl Host {
         body: &[u8],
         now: Instant,
     ) -> Vec<Out> {
+        if self.checks.holds(&header.session) {
+            let answered = self.checks.heard(from, header, body, now);
+            self.queue_all(answered);
+            return Vec::new();
+        }
         let Some(held) = self.sessions.get_mut(&header.session) else {
             return Vec::new();
         };
@@ -469,9 +456,6 @@ impl Host {
             return Vec::new();
         }
         let received = held.session.receive(header, body, now);
-        if held.check {
-            return self.answer_check(header.session, received, now);
-        }
         let mut out = Vec::new();
         let lines: Vec<String> = received.incoming.into_iter().map(incoming_line).collect();
         if !lines.is_empty() {
@@ -486,45 +470,8 @@ impl Host {
         out
     }
 
-    /// Answers a check of record versions: the first record it carries is
-    /// the question, and the answer names each record it asks about with no
-    /// version, since this machine syncs no kind of record. The session
-    /// then ends with reason 1. A question that does not read ends it as
-    /// unreadable.
-    fn answer_check(&mut self, session: Id, received: Received, now: Instant) -> Vec<Out> {
-        let question = received
-            .incoming
-            .into_iter()
-            .find_map(|incoming| match incoming {
-                Incoming::Line(line) => Some(line),
-                Incoming::Terminal { .. } => None,
-            });
-        let Some(question) = question else {
-            return match received.end {
-                Some(end) => self.end(session, end),
-                None => Vec::new(),
-            };
-        };
-        let Some(answer) = check_answer(&question) else {
-            return self.end(session, End::Close(CloseReason::Unreadable));
-        };
-        let Some(held) = self.sessions.get_mut(&session) else {
-            return Vec::new();
-        };
-        let peer = held.peer;
-        match held.session.send(&Outgoing::Message(answer), now) {
-            Ok(frames) => {
-                for frame in frames {
-                    self.queue(Some(peer), frame);
-                }
-                self.end(session, End::Close(CloseReason::Done))
-            }
-            Err(end) => self.end(session, end),
-        }
-    }
-
     /// Ends a session: a `close` goes when this side ends it, and the hub's
-    /// client for it leaves either way. A check has no client.
+    /// client for it leaves either way.
     fn end(&mut self, session: Id, end: End) -> Vec<Out> {
         let Some(mut held) = self.sessions.remove(&session) else {
             return Vec::new();
@@ -533,14 +480,17 @@ impl Host {
             let frame = held.session.close(reason);
             self.queue(Some(held.peer), frame);
         }
-        if held.check {
-            return Vec::new();
-        }
         vec![Out::Detach { session }]
     }
 
     fn queue(&mut self, to: Option<Id>, frame: Vec<u8>) {
         self.outbox.push_back((to, frame));
+    }
+
+    fn queue_all(&mut self, frames: Vec<(Id, Vec<u8>)>) {
+        for (to, frame) in frames {
+            self.queue(Some(to), frame);
+        }
     }
 
     /// Publishes what the pace lets go at `now`, in order.
@@ -556,28 +506,4 @@ impl Host {
         }
         out
     }
-}
-
-/// The answer to a check's question, `{"check": 1, "records": [{"kind",
-/// "id"}, ...]}` with at most [`CHECK_RECORDS`] records: each record named
-/// back with no `version`, which says this machine does not sync its kind.
-/// `None` for a question that does not read.
-pub fn check_answer(question: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(question).ok()?;
-    if value["check"] != 1 {
-        return None;
-    }
-    let asked = value["records"].as_array()?;
-    if asked.len() > CHECK_RECORDS {
-        return None;
-    }
-    let records = asked
-        .iter()
-        .map(|record| {
-            let kind = record["kind"].as_str()?;
-            let id = record["id"].as_str()?;
-            Some(serde_json::json!({ "kind": kind, "id": id }))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(serde_json::json!({ "check": 1, "records": records }).to_string())
 }

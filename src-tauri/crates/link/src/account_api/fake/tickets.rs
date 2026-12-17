@@ -146,6 +146,7 @@ impl State {
                     "client_id": PHONE_CLIENT_ID,
                     "scope": PHONE_SCOPE,
                     "auth_time": drawn.drawn,
+                    "iat": drawn.drawn,
                     "exp": drawn.drawn + 900,
                 })),
                 "token_type": "Bearer",
