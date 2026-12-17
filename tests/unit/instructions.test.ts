@@ -8,6 +8,7 @@ import {
   REPORTS_HEAD,
   reportsShown,
   spoken,
+  teamLine,
   wakeShown,
 } from "$lib/instructions";
 
@@ -132,6 +133,18 @@ describe("Chord's message to a session it woke", () => {
     expect(wakeShown(text, name)).toBe(
       'Fix the cache stopped working. Its last line: "the cache is fixed"\nA session ended. It has left no line.\nStill at work: Add tests and Docs.',
     );
+  });
+
+  it("says how a lead's agents changed, alone and ahead of the user's words", () => {
+    const line = teamLine('"Build"', ['"Designer"', '"Writer"'], ['"Reviewer"'], ['"Developer"', '"Designer"', '"Writer"']);
+    expect(line).toBe(
+      'The team you lead, "Build", changed: "Designer" and "Writer" were added, and this run can start them from now on. "Reviewer" was removed, and this run starts no new session of it; those it has go on. The agents it can start now: "Developer", "Designer" and "Writer". The gates tool says what each runs on.',
+    );
+    expect(wakeShown(`${REPORTS_HEAD}\n${line}`, name)).toBe(line);
+    expect(spoken(`${REPORTS_HEAD}\n${line}\n\nGo on.`, true)).toMatchObject({ text: "Go on.", reports: line });
+    const none = teamLine('"Build"', [], ['"Developer"'], []);
+    expect(none).toContain("It has no agents to start now.");
+    expect(wakeShown(`${REPORTS_HEAD}\n${none}`, name)).toBe(none);
   });
 
   it("is not one where a line in it is not a line of a note", () => {

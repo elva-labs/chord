@@ -803,8 +803,10 @@ builds; a glob that no file in the open projects matches yet gets one
 under the team. None of them stops the save. Taking the agent that plans
 or builds off the team, as a settings file or another tool may, leaves
 that step to the lead. A team that a session in a run leads can be
-changed: the change applies to runs begun after it, and a run in progress
-keeps the team as it began. The first change writes every team in use to
+changed: a run in progress starts the agents the team then has, and keeps
+who leads, plans and builds and its gates as it began, as
+[teams](../teams.md#a-teams-run) says. The rest of the change applies to
+runs begun after it. The first change writes every team in use to
 the file as `teams`, and leaves its workflows as they were.
 
 A fresh install has the three shipped teams: Solo with a review, Ship with

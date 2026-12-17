@@ -137,7 +137,7 @@ test("with many teams the menu scrolls inside the room it has, the cursor's row 
   await expect(chip(page, "agent")).toHaveText("Team 16");
 });
 
-test("the editor of a team a session leads says runs in progress keep it as it was", async ({ page }) => {
+test("the editor of a team a session leads says what runs in progress keep and take up", async ({ page }) => {
   await open(page);
   await page.getByTestId("agent-option").filter({ hasText: "Ship with checks" }).click();
   await expect(chip(page, "agent")).toHaveText("Ship with checks");
@@ -145,6 +145,6 @@ test("the editor of a team a session leads says runs in progress keep it as it w
   await page.getByTestId("settings-tab-agents").click();
   await page.getByTestId("team-row").filter({ hasText: "Ship with checks" }).click();
   await expect(page.getByTestId("team-in-use")).toHaveText(
-    "A session leads this team. Runs in progress keep the team as it was.",
+    "A session leads this team. Runs in progress keep their steps and approvals, and start the agents the team has once you save.",
   );
 });

@@ -199,10 +199,7 @@ fn reading_a_run_that_is_not_there_makes_nothing() {
 fn only_a_teams_agents_join_its_run_and_a_member_takes_its_id_later() {
     let (home, dir) = started("join", QUICK_FIX, &[]);
     let refused = join(home.path(), "lead", "t", "Tester", &dir, None, false, "").unwrap_err();
-    assert_eq!(
-        refused,
-        "Tester is not one of Quick fix's agents, as its run names them from when it began."
-    );
+    assert_eq!(refused, "Tester is not one of Quick fix's agents.");
     let member = join(
         home.path(),
         "lead",
@@ -6937,4 +6934,240 @@ fn a_commit_graph_file_is_not_asked_which_commits_are_merged() {
     still_held(home.path(), &tree_dir);
     let _ = std::fs::remove_dir_all(&tree_dir);
     let _ = std::fs::remove_dir_all(&bare);
+}
+
+/// The settings under `home` with Quick fix as the one team, holding
+/// `members` by title, its gates those given.
+fn with_quick_fix(home: &Path, members: &[&str], gates: &[&str]) {
+    let path = crate::settings::settings_path(home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let members: Vec<_> = members
+        .iter()
+        .map(|agent| serde_json::json!({ "agent": agent }))
+        .collect();
+    let gates: Vec<_> = gates
+        .iter()
+        .map(|who| serde_json::json!({ "who": who, "when": "change" }))
+        .collect();
+    let team = serde_json::json!({ "name": QUICK_FIX, "startOnly": false, "members": members, "gates": gates });
+    std::fs::write(
+        path,
+        serde_json::to_string(&serde_json::json!({ "teams": [team] })).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Reads the run as its window and gates tool do.
+fn reread(home: &Path, token: &str) -> State {
+    refresh(crate::adapter::test_registry(), home, token).unwrap();
+    state_of(home, token).unwrap().unwrap()
+}
+
+#[test]
+fn an_agent_added_to_the_team_is_one_the_run_starts_at_once() {
+    let (home, dir) = started("added-agent", QUICK_FIX, &[]);
+    let home = home.path();
+    let refused = test_start_outside(home, "lead", Some("Designer"), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        refused,
+        "Designer is not one of Quick fix's agents; this session is in that team's run, which starts only the agents the team has now: Developer, Reviewer. Once the user adds Designer to the team in the settings, this run can start it."
+    );
+
+    let before = state(home, "lead").unwrap().unwrap();
+    with_quick_fix(home, &["Developer", "Reviewer", "Designer"], &["Reviewer"]);
+    assert_eq!(
+        test_start_outside(home, "lead", Some("designer"), None).unwrap(),
+        None
+    );
+    let joined = join(home, "lead", "des", "designer", &dir, None, false, "Draw").unwrap();
+    assert_eq!(joined.agent, "Designer");
+    assert_eq!(
+        test_start_outside(home, "des", Some("Designer"), None).unwrap(),
+        None,
+        "a member starts it too"
+    );
+    let other = test_start_outside(home, "lead", Some("Tester"), None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        other.contains("the team has now: Developer, Reviewer, Designer."),
+        "{other}"
+    );
+
+    let after = state(home, "lead").unwrap().unwrap();
+    assert_eq!(after.gates, before.gates);
+    assert_eq!(after.run.at, before.run.at);
+    assert_eq!(
+        (&after.run.team.build, &after.run.team.gates),
+        (&before.run.team.build, &before.run.team.gates),
+        "who builds and the gates stay as the run began"
+    );
+}
+
+#[test]
+fn a_runs_agents_are_kept_in_its_record_when_its_team_goes_or_the_settings_do_not_read() {
+    let (home, _dir) = started("kept-agents", QUICK_FIX, &[]);
+    let home = home.path();
+    let titles = |state: &State| -> Vec<String> {
+        let members = &state.run.team.members;
+        members.iter().map(|member| member.agent.clone()).collect()
+    };
+    let began = reread(home, "lead");
+    assert_eq!(titles(&began), ["Developer", "Reviewer"]);
+
+    with_quick_fix(home, &["Developer", "Reviewer", "Designer"], &["Reviewer"]);
+    let grown = reread(home, "lead");
+    assert_eq!(titles(&grown), ["Developer", "Reviewer", "Designer"]);
+
+    let path = crate::settings::settings_path(home);
+    for text in [r#"{ "teams": [] }"#, "not settings"] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(reread(home, "lead").run, grown.run, "{text}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(reread(home, "lead").run, grown.run);
+}
+
+#[test]
+fn a_run_whose_team_is_renamed_keeps_its_agents_and_says_why() {
+    let (home, _dir) = started("renamed-team", QUICK_FIX, &[]);
+    let home = home.path();
+    with_quick_fix(home, &["Developer", "Reviewer"], &["Reviewer"]);
+    let began = reread(home, "lead");
+
+    let path = crate::settings::settings_path(home);
+    let mut settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let team = &mut settings["teams"][0];
+    team["name"] = "Quicker fix".into();
+    team["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({ "agent": "Designer" }));
+    std::fs::write(&path, settings.to_string()).unwrap();
+
+    assert_eq!(reread(home, "lead").run, began.run);
+    let start = |agent| test_start_outside(home, "lead", Some(agent), None).unwrap();
+    assert_eq!(start("Reviewer"), None);
+    assert_eq!(
+        start("Designer").unwrap(),
+        "Designer is not one of the agents this run may start. No team in the settings is named \"Quick fix\" any more: it was renamed or deleted. This run keeps the agents it had, and no change to a team's agents reaches it. Name one of those: Developer, Reviewer."
+    );
+
+    // A team whose entry does not read is not taken for renamed.
+    settings["teams"][0]["name"] = QUICK_FIX.into();
+    settings["teams"][0]["members"] = "Designer".into();
+    std::fs::write(&path, settings.to_string()).unwrap();
+    assert_eq!(reread(home, "lead").run, began.run);
+    let unread = start("Designer").unwrap();
+    assert!(!unread.contains("renamed or deleted"), "{unread}");
+
+    // Named as before, its agents reach the run again.
+    with_quick_fix(home, &["Developer", "Reviewer", "Designer"], &["Reviewer"]);
+    assert_eq!(start("Designer"), None);
+}
+
+#[test]
+fn an_agent_taken_out_of_the_team_starts_no_more_and_its_sessions_go_on() {
+    let (home, dir) = started(
+        "removed-agent",
+        QUICK_FIX,
+        &[("dev", "Developer", false), ("rev", "Reviewer", true)],
+    );
+    let home = home.path();
+    went_on(home, "rev", JOINED).unwrap();
+    went_on(home, "rev", FRESH).unwrap();
+    with_quick_fix(home, &["Developer", "Designer"], &[]);
+
+    let refused = test_start_outside(home, "lead", Some("Reviewer"), None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        refused.contains("the team has now: Developer, Designer."),
+        "{refused}"
+    );
+    let anew = join(home, "lead", "rev-2", "Reviewer", &dir, None, true, "");
+    assert_eq!(
+        anew.unwrap_err(),
+        "Reviewer is not one of Quick fix's agents."
+    );
+
+    // The session it has is still a member, resumed under its token or
+    // another, and its gate still takes its verdict.
+    assert_eq!(
+        test_start_outside(home, "lead", None, Some(FRESH)).unwrap(),
+        None
+    );
+    join(home, "lead", "rev", "Reviewer", &dir, None, true, "").unwrap();
+    for (token, session) in [("rev-3", FRESH), ("rev-4", JOINED)] {
+        let resumed = join(
+            home,
+            "lead",
+            token,
+            "reviewer",
+            &dir,
+            Some(session),
+            true,
+            "",
+        );
+        assert_eq!(resumed.unwrap().agent, "Reviewer");
+    }
+    write(&dir, "src/main.rs", "fn main() { fixed(); }\n");
+    given(home, "rev", When::Change, true, "", None).unwrap();
+    assert_eq!(
+        standing(home, "Reviewer", When::Change).standing,
+        Standing::Approved
+    );
+
+    // A gate is still added, for an agent the team has.
+    let registry = crate::adapter::test_registry();
+    let added = gate_add(registry, home, "lead", "designer", When::Change, None).unwrap();
+    assert_eq!((added.who.as_str(), added.id), ("Designer", 2));
+    assert!(
+        gate_add(registry, home, "lead", "Reviewer", When::Plan, None)
+            .unwrap_err()
+            .contains("not one of its agents")
+    );
+}
+
+#[test]
+fn agents_taken_out_of_a_full_team_leave_room_for_a_gate() {
+    let (home, _dir) = started("full-team", QUICK_FIX, &[]);
+    let home = home.path();
+    let names: Vec<String> = (1..=team::MOST_MEMBERS)
+        .map(|n| format!("Agent {n}"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    with_quick_fix(home, &names, &[]);
+
+    // The run's own gate and its building name two agents more than those.
+    let registry = crate::adapter::test_registry();
+    let added = gate_add(registry, home, "lead", "agent 16", When::Change, None).unwrap();
+    assert_eq!((added.who.as_str(), added.id), ("Agent 16", 2));
+    assert!(
+        gate_add(registry, home, "lead", "Agent 16", When::Change, None)
+            .unwrap_err()
+            .contains("twice")
+    );
+}
+
+#[test]
+fn a_run_whose_team_is_unchanged_in_the_settings_keeps_its_record_as_written() {
+    let (home, _dir) = started("unedited", QUICK_FIX, &[]);
+    let home = home.path();
+    let stored = || -> String {
+        Runs::open(home)
+            .unwrap()
+            .conn
+            .query_row("SELECT team FROM runs", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = stored();
+    agents_switched(home, true);
+    reread(home, "lead");
+    with_quick_fix(home, &["Developer", "Reviewer"], &["Reviewer"]);
+    reread(home, "lead");
+    assert_eq!(stored(), before);
 }

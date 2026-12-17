@@ -157,7 +157,7 @@ import { lastRun, nameSessionsBy } from "$lib/thread";
 import { logUsage } from "$lib/usageLog";
 import { defaultModelOf } from "$lib/lastChosen.svelte";
 import { failureOnScreen, type Failure } from "$lib/turnFailure";
-import { agentNote, atWorkLine, holdsAgentNote, holdsUnansweredNote, OUTCOME_ASK, OUTCOME_ASK_TERMINAL, REPORTS_HEAD, stillOutLine } from "$lib/instructions";
+import { agentNote, atWorkLine, holdsAgentNote, holdsUnansweredNote, OUTCOME_ASK, OUTCOME_ASK_TERMINAL, REPORTS_HEAD, stillOutLine, teamLine } from "$lib/instructions";
 import { agentByKey, agentByTitle, agentEfforts, agentOn, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
 import { askCatalog, catalogsOf } from "$lib/modelCatalog.svelte";
 import { startAs, startAtOwnEffort } from "$lib/sessionAgents.svelte";
@@ -171,6 +171,7 @@ import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { kindFor } from "$lib/sessionKind.svelte";
 import { startAsk } from "$lib/startAsk.svelte";
 import { switches } from "$lib/switches.svelte";
+import { forgetTeamNews, loadTeamNews, resetTeamNews, teamNews, toldTeamNews, watchTeamNews, type TeamNews } from "$lib/teamNews.svelte";
 import { firstMode, fitMode, fitsBetween, modeName, narrowerOf, narrowestMode } from "$lib/modeFit";
 
 /** How many sessions one caller may have running at a time. */
@@ -792,6 +793,7 @@ export function loadStarted() {
   loadRuns();
   loadTrees();
   loadLater();
+  loadTeamNews();
 }
 
 function loadTrees() {
@@ -1587,6 +1589,14 @@ function laterNews(caller: string): { calls: string[]; lines: string[] } {
   };
 }
 
+/** What a lead is told of the agents its run may start, as a line for a
+    note, a wake or an answer. */
+function teamNewsLines(news: TeamNews | null): string[] {
+  if (news === null) return [];
+  const quoted = (names: string[]) => names.map(quotedName);
+  return [teamLine(quotedName(news.team), quoted(news.added), quoted(news.removed), quoted(news.agents))];
+}
+
 /** Whether the caller has a call answered early that is not done yet. */
 function laterWaiting(caller: string): Later[] {
   return (conductor.later[caller] ?? []).filter((one) => one.outcome === null);
@@ -2246,6 +2256,7 @@ function keepUnheard(key: string) {
 export function watchStops(): () => void {
   const stop = $effect.root(() => {
     $effect(observeAll);
+    $effect(watchTeamNews);
     $effect(planWakes);
     $effect(forgetWoken);
     $effect(withdrawGone);
@@ -2301,7 +2312,8 @@ function reportNote(caller: string, ending: boolean): Note | null {
   // How a call answered before it was done went, unless a wait the caller
   // holds is to tell it.
   const went = holding.length > 0 && !ending ? { calls: [], lines: [] } : laterNews(caller);
-  const lines = [...went.lines, ...news.map((kid) => restText(kid))];
+  const team = holding.length > 0 && !ending ? null : teamNews(caller);
+  const lines = [...went.lines, ...teamNewsLines(team), ...news.map((kid) => restText(kid))];
   const out = holding.length > 0 || lapsed ? kids.filter(atWork) : [];
   if (out.length > 0)
     lines.push(stillOutLine(either(out.map(namedAs), "and")));
@@ -2309,6 +2321,7 @@ function reportNote(caller: string, ending: boolean): Note | null {
   // What each report was counted as before it was told, to count it so
   // again should the conversation go back on the message.
   let before: { key: string; rest: Rest | null; told: Rest | null; turn: number | null }[] = [];
+  let untellTeam = () => {};
   return {
     text: [REPORTS_HEAD, ...lines].join("\n"),
     deliver: () => {
@@ -2318,6 +2331,7 @@ function reportNote(caller: string, ending: boolean): Note | null {
       });
       for (const [key, rest] of reported) tellAs(key, rest);
       if (went.calls.length > 0) toldLater(caller, went.calls);
+      if (team !== null) untellTeam = toldTeamNews(caller, team);
       cut.delete(caller);
       // A wait the message is about to cut short has had its still-out
       // line.
@@ -2326,6 +2340,8 @@ function reportNote(caller: string, ending: boolean): Note | null {
     untold: () => {
       for (const { key, rest, told, turn } of before) untell(key, rest, told, turn);
       before = [];
+      untellTeam();
+      untellTeam = () => {};
     },
   };
 }
@@ -2497,8 +2513,10 @@ function cold(starter: Session, now: number): boolean {
  * it: a session asking for permission is the user's to answer, so it goes
  * along in a wake but sets none off. With nothing else it started at
  * work, a session that failed or ended to hear, which the starter may
- * want to take up at once, or a call answered later, the wake goes a
- * moment after the last came to rest or the call was seen done. While
+ * want to take up at once, a call answered later, or a change to the
+ * agents its run may start, the wake goes a moment after the last came to
+ * rest or the call or change was seen. A change sets off no wake for a
+ * lead that has handed its run over. While
  * others are at work it waits for them to come along: a warm starter a
  * while after the last, within a bound after the first, and a cold one
  * until they are done, within a longer bound, since each wake of a cold
@@ -2511,6 +2529,8 @@ function wakeAt(starter: Session, now: number): number | null {
     if (!answeredAt.has(call)) answeredAt.set(call, now);
     return answeredAt.get(call)!;
   });
+  const team = teamNews(starter.token);
+  if (team !== null && !team.quiet) calls.push(team.at);
   if (news.length === 0 && calls.length === 0) return null;
   const rests = news.map((kid) => stops.get(kid.key)?.restAt ?? now);
   const first = Math.min(...rests, ...calls);
@@ -2616,7 +2636,8 @@ async function wake(starter: Session, news: Session[]) {
   // is sent, and untold again if it never reaches the starter.
   const went = laterNews(starter.token);
   const kept = (conductor.later[starter.token] ?? []).filter((one) => went.calls.includes(one.call));
-  const lines = [...went.lines, ...news.map((kid) => restText(kid))];
+  const team = teamNews(starter.token);
+  const lines = [...went.lines, ...teamNewsLines(team), ...news.map((kid) => restText(kid))];
   const out = startedBy(starter.token).filter(atWork);
   if (out.length > 0) lines.push(atWorkLine(either(out.map(namedAs), "and")));
   const told = news.map((kid) => {
@@ -2625,7 +2646,9 @@ async function wake(starter: Session, news: Session[]) {
   });
   for (const { key: kid, rest } of told) tellAs(kid, rest);
   if (went.calls.length > 0) toldLater(starter.token, went.calls);
+  const untellTeam = team === null ? () => {} : toldTeamNews(starter.token, team);
   const lost = () => {
+    untellTeam();
     for (const { key: kid, rest, before, beforeTurn } of told) untell(kid, rest, before, beforeTurn);
     if (kept.length > 0) {
       const back = $state.snapshot(kept) as Later[];
@@ -2774,8 +2797,13 @@ function sessionLines(request: Placed): string {
   const more = over.length - shown.length;
   const news = laterNews(caller);
   const owed = laterWaiting(caller);
+  const team = teamNews(caller);
   if (listed.length === 0 && gone.length === 0 && news.calls.length === 0 && owed.length === 0) {
     const where = only === null ? "" : " in that project";
+    if (team !== null) {
+      toldTeamNews(caller, team);
+      return [...teamNewsLines(team), `You have started no sessions${where}${words.length > 0 ? " with those words in their name" : ""}.`].join("\n");
+    }
     return words.length > 0 && (conductor.started[caller] ?? []).length > 0
       ? `None of the sessions you started${where} has those words in its name.`
       : `You have started no sessions${where}.`;
@@ -2784,6 +2812,7 @@ function sessionLines(request: Placed): string {
     "Any of them, listed or not, resumes through start with session set to its id, and one put away through send as well.";
   const lines = [
     ...news.lines,
+    ...teamNewsLines(team),
     ...owed.map((one) =>
       onUser.has(one.call)
         ? `Your ${one.what} waits on the user's answer; wait tells you how it went.`
@@ -2801,6 +2830,7 @@ function sessionLines(request: Placed): string {
   // Listing a stop is telling it, and so is listing how a call went.
   for (const session of listed) tell(session.key);
   if (news.calls.length > 0) toldLater(caller, news.calls);
+  if (team !== null) toldTeamNews(caller, team);
   return lines.join("\n");
 }
 
@@ -4317,8 +4347,9 @@ async function waitFor(request: Placed): Promise<Answered> {
   if (id === null) {
     // A row left from before a restart has nothing running to wait for.
     watched = startedBy(callerOf(request)).filter((row) => row.status !== "dormant");
-    // A call answered before it was done is waited on as a session is.
-    const owed = (conductor.later[callerOf(request)] ?? []).length > 0;
+    // A call answered before it was done is waited on as a session is, and
+    // a lead with news of its team's agents is answered with that.
+    const owed = (conductor.later[callerOf(request)] ?? []).length > 0 || teamNews(callerOf(request)) !== null;
     if (watched.length === 0 && !owed && (conductor.started[callerOf(request)] ?? []).length > 0)
       return said(
         "None of the sessions you started is running. The sessions tool lists them with why each is not; resume one with start, naming its session, to wait on it.",
@@ -4388,6 +4419,8 @@ async function holdWait(
   let reported: string | null = null;
   /** The calls answered early whose outcome the answer tells. */
   let toldCalls: string[] = [];
+  /** The change to its team's agents the answer tells. */
+  let toldTeam: TeamNews | null = null as TeamNews | null;
   let abandoned = false;
   let interrupted: string | null = null;
   let ending: (() => void) | null = null;
@@ -4422,9 +4455,11 @@ async function holdWait(
       // How a call answered before it was done went comes first: the
       // caller made it, and was told to wait for it.
       const news = laterNews(owner);
-      if (news.calls.length > 0) {
+      const team = teamNews(owner);
+      if (news.calls.length > 0 || team !== null) {
         toldCalls = news.calls;
-        settle(news.lines.join("\n"));
+        toldTeam = team;
+        settle([...news.lines, ...teamNewsLines(team)].join("\n"));
         return;
       }
       // A session that ended or asks, and was told so already, is answered
@@ -4490,9 +4525,16 @@ async function holdWait(
       `Nothing happened within ${seconds} seconds: no session stopped and none asked anything.${still.join("")}`,
     );
   }
-  if (toldCalls.length > 0) {
+  if (toldCalls.length > 0 || toldTeam !== null) {
     const calls = toldCalls;
-    return { ...said(happened), delivered: () => toldLater(owner, calls) };
+    const team = toldTeam;
+    return {
+      ...said(happened),
+      delivered: () => {
+        if (calls.length > 0) toldLater(owner, calls);
+        if (team !== null) toldTeamNews(owner, team);
+      },
+    };
   }
   // The stop is told once the answer is left where the call reads it, and
   // only as it was now: the core leaves none once the tool server has
@@ -4993,9 +5035,12 @@ onGiven((session) => {
 // One the caller stops is taken off the list as it goes.
 onClosed((session) => {
   // A caller whose row goes has no one to hear how its calls went.
-  if (conductor.later[session.token] !== undefined && !sessions.all.some((row) => row !== session && row.token === session.token)) {
-    delete conductor.later[session.token];
-    saveLater();
+  if (!sessions.all.some((row) => row !== session && row.token === session.token)) {
+    forgetTeamNews(session.token);
+    if (conductor.later[session.token] !== undefined) {
+      delete conductor.later[session.token];
+      saveLater();
+    }
   }
   const caller = startedFor(session.key);
   if (caller === null || session.id === null) return;
@@ -5016,7 +5061,10 @@ onForgotten((tokens, project) => {
     for (const entry of conductor.started[token] ?? [])
       notes.push({ project: entry.project, token: sessions.tokens[entry.id]?.token ?? "" });
   forgetNotes(notes);
-  for (const token of tokens) delete conductor.runs[token];
+  for (const token of tokens) {
+    delete conductor.runs[token];
+    forgetTeamNews(token);
+  }
   saveRuns();
 });
 
@@ -5681,6 +5729,7 @@ function number(
 
 /** Test seam. */
 export function resetConductor() {
+  resetTeamNews();
   conductor.asking = null;
   for (const key of Object.keys(conductor.startedBy))
     delete conductor.startedBy[key];

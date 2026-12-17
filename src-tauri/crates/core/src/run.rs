@@ -3,8 +3,11 @@
 //! user's waivers.
 //!
 //! A run begins when its lead starts, with the team as it was then and the
-//! commit its folder was at. Its gates are the team's and any the lead
-//! adds; none is ever removed. A plan is kept in versions, each with a
+//! commit its folder was at. Who leads, plans and builds and its gates stay
+//! as they were then, while its agents are those the team of its name has in
+//! the settings now, written to the record whenever they differ; see
+//! [`refresh`]. Its gates are the team's and any the lead adds; none is ever
+//! removed. A plan is kept in versions, each with a
 //! hash of its text and its paths sorted. The run's work is in places:
 //! the lead's folder and each folder a member that changes files joined
 //! in; a member's folder that is gone is left out. A place's checkout is
@@ -250,7 +253,7 @@ pub fn agent_version(own: &[Agent], title: &str) -> Option<String> {
     hash(&serde_json::to_vec(agent).ok()?).ok()
 }
 
-/// A run as it began.
+/// A run as it began, its team's agents as [`refresh`] last took them.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -2030,7 +2033,130 @@ pub fn join(
     })
 }
 
+/// What the settings have of the team of a run, found by its name, as a
+/// team has no other mark.
+enum Listed {
+    Has(Vec<team::Member>),
+    /// No team has the name: the run's was renamed or deleted.
+    Gone,
+    /// No settings file reads, or the team's entry in it does not.
+    Unread,
+}
+
+fn listed(registry: &crate::adapter::Registry, home: &Path, name: &str) -> Listed {
+    let Some(settings) = std::fs::read_to_string(crate::settings::settings_path(home))
+        .ok()
+        .and_then(|text| crate::settings::parse(registry, &text))
+    else {
+        return Listed::Unread;
+    };
+    if let Some(team) = settings.team_named(registry, name) {
+        return Listed::Has(team.members);
+    }
+    let unread = settings.unread_entries.iter().any(|entry| {
+        let of = entry.name.trim();
+        entry.field == "teams" && (of.is_empty() || of.eq_ignore_ascii_case(name.trim()))
+    });
+    if unread {
+        Listed::Unread
+    } else {
+        Listed::Gone
+    }
+}
+
+/// What the lead of a run is told when no team in the settings has the
+/// name of its run's any more; None while one has, or may have.
+pub(crate) fn team_gone(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    team: &Team,
+) -> Option<String> {
+    matches!(listed(registry, home, &team.name), Listed::Gone).then(|| {
+        format!(
+            "No team in the settings is named {} any more: it was renamed or deleted. This run keeps the agents it had, and no change to a team's agents reaches it.",
+            team::quoted(team.name.trim())
+        )
+    })
+}
+
+/// Takes the agents the team has in the settings now, with the models it
+/// gives them, for the run the session `token` names is in, and writes them
+/// to its record where they differ. Who leads, plans and builds, the gates
+/// and their rounds, and the members that joined stay as they are. The run
+/// keeps the agents it has where its team is renamed or deleted and where
+/// the settings cannot be read.
+pub fn refresh(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+) -> Result<(), String> {
+    let Some(runs) = Runs::existing(home)? else {
+        return Ok(());
+    };
+    let Some(lead) = runs.lead_of(token)? else {
+        return Ok(());
+    };
+    let differs = |runs: &Runs| -> Result<Option<Team>, String> {
+        let Some(mut team) = runs.run(&lead)?.map(|run| run.team) else {
+            return Ok(None);
+        };
+        match listed(registry, home, &team.name) {
+            Listed::Has(members) if members != team.members => {
+                team.members = members;
+                Ok(Some(team))
+            }
+            _ => Ok(None),
+        }
+    };
+    if differs(&runs)?.is_none() {
+        return Ok(());
+    }
+    runs.at_once(|runs| {
+        let Some(team) = differs(runs)? else {
+            return Ok(());
+        };
+        let kept = serde_json::to_string(&team::for_file(&team)).map_err(|e| e.to_string())?;
+        runs.conn
+            .execute(
+                "UPDATE runs SET team = ?2 WHERE lead = ?1",
+                params![lead, kept],
+            )
+            .map_err(failed)?;
+        Ok(())
+    })
+}
+
 impl Runs {
+    /// The agent a session is in the lead's run already, whether or not the
+    /// team still has it: as the member `token` names, or as the member of
+    /// the agent whose conversation `session` is.
+    fn joined_as(
+        &self,
+        lead: &str,
+        token: &str,
+        agent: &str,
+        session: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let members = self.members(lead)?;
+        if let Some(member) = members.iter().find(|member| member.token == token) {
+            return Ok(Some(member.agent.clone()));
+        }
+        let Some(session) = session.map(str::trim).filter(|id| !id.is_empty()) else {
+            return Ok(None);
+        };
+        let earlier = self.earlier_sessions(lead)?;
+        Ok(members
+            .iter()
+            .filter(|member| member.agent.eq_ignore_ascii_case(agent))
+            .find(|member| {
+                member.session.as_deref() == Some(session)
+                    || earlier
+                        .iter()
+                        .any(|(token, id)| *token == member.token && id == session)
+            })
+            .map(|member| member.agent.clone()))
+    }
+
     /// [`join`] within a write the caller holds. None when the lead has
     /// no run, or its run has ended.
     #[allow(clippy::too_many_arguments)]
@@ -2048,12 +2174,14 @@ impl Runs {
         let Some(run) = runs.run(lead)? else {
             return Ok(None);
         };
-        let Some(member) = run.team.member(agent.trim()) else {
-            return Err(format!(
-                "{} is not one of {}'s agents, as its run names them from when it began.",
-                agent.trim(),
-                run.team.name
-            ));
+        let named = run.team.member(agent.trim());
+        let agent = match named.map(|member| member.agent.clone()) {
+            Some(agent) => agent,
+            None => runs
+                .joined_as(lead, token, agent.trim(), session)?
+                .ok_or_else(|| {
+                    format!("{} is not one of {}'s agents.", agent.trim(), run.team.name)
+                })?,
         };
         let brief: String = brief.chars().take(BRIEF_MOST).collect();
         let session = session.map(str::trim).filter(|id| !id.is_empty());
@@ -2079,7 +2207,7 @@ impl Runs {
                 params![
                     token,
                     lead,
-                    member.agent,
+                    agent,
                     session,
                     reads_only,
                     brief,
@@ -2148,11 +2276,11 @@ pub fn join_from(
 }
 
 /// Why a start the caller asks for is refused for leaving its run: a
-/// session in a team's run starts only the team's agents, and resumes only
-/// the run's members, so every session it starts is in the run and held as
-/// the run is. `agent` and `resumed` are what the start names. None for a
-/// caller in no run, for a start the run takes, and while agents are
-/// switched off.
+/// session in a team's run starts only the agents its team has now, as
+/// [`refresh`] takes them, and resumes only the run's members, so every
+/// session it starts is in the run and held as the run is. `agent` and
+/// `resumed` are what the start names. None for a caller in no run, for a
+/// start the run takes, and while agents are switched off.
 #[cfg(test)]
 pub(crate) fn test_start_outside(
     home: &Path,
@@ -2185,6 +2313,7 @@ pub fn start_outside(
     let Some(lead) = runs.lead_of(caller)? else {
         return Ok(None);
     };
+    refresh(registry, home, caller)?;
     let Some(run) = runs.run(&lead)? else {
         return Ok(None);
     };
@@ -2205,11 +2334,17 @@ pub fn start_outside(
     Ok(
         match agent.map(str::trim).filter(|agent| !agent.is_empty()) {
             Some(agent) if run.team.member(agent).is_some() => None,
-            Some(agent) => Some(format!(
-            "{agent} is not one of {}'s agents as the run names them from when it began; this session is in that run, which starts only {}.",
+            Some(agent) => Some(match team_gone(registry, home, &run.team) {
+                Some(gone) => format!(
+                    "{agent} is not one of the agents this run may start. {gone} Name one of those: {}.",
+                    agents()
+                ),
+                None => format!(
+            "{agent} is not one of {}'s agents; this session is in that team's run, which starts only the agents the team has now: {}. Once the user adds {agent} to the team in the settings, this run can start it.",
             run.team.name,
             agents()
-        )),
+        ),
+            }),
             None => Some(format!(
                 "This session is in {}'s run, which starts only its agents: name one of {}.",
                 run.team.name,
@@ -2323,6 +2458,7 @@ pub fn gate_add(
     when: When,
     touches: Option<Vec<String>>,
 ) -> Result<RunGate, String> {
+    refresh(registry, home, lead)?;
     let runs = Runs::existing(home)?.ok_or(ONLY_THE_LEAD)?;
     runs.at_once(|runs| {
         let run = runs.run(lead)?.ok_or(ONLY_THE_LEAD)?;
@@ -2340,7 +2476,8 @@ pub fn gate_add(
             rounds: None,
             later: Default::default(),
         };
-        // Checked as the team would be with every gate the run has.
+        // Checked as the team would be with every gate the run has that an
+        // agent of the team approves.
         let mut whole = run.team.clone();
         whole.gates = gates
             .iter()
@@ -2351,8 +2488,15 @@ pub fn gate_add(
                 rounds: None,
                 later: Default::default(),
             })
-            .chain([gate.clone()])
             .collect();
+        // What the run began with may name agents the team no longer has.
+        // They are left out, so only the gate being added must name one it
+        // has, and only the agents it has count towards the most it may.
+        let has = |agent: &String| run.team.member(agent.trim()).is_some();
+        whole.plan = whole.plan.filter(has);
+        whole.build = whole.build.filter(has);
+        whole.gates.retain(|gate| has(&gate.who));
+        whole.gates.push(gate.clone());
         team::check_team(registry, &whole)?;
         let who = run
             .team

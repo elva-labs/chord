@@ -1203,7 +1203,37 @@ pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn member_line(registry: &crate::adapter::Registry, member: &Member) -> String {
+/// The agents named to plan, to build or to approve a gate, of the team's
+/// own or one `approvers` adds, that the team does not have, each once. A
+/// run has some once the user takes an agent out of its team.
+pub(crate) fn gone(team: &Team, approvers: &[&str]) -> Vec<String> {
+    let mut gone: Vec<String> = Vec::new();
+    let named = team
+        .plan
+        .iter()
+        .chain(&team.build)
+        .chain(team.gates.iter().map(|gate| &gate.who))
+        .map(String::as_str)
+        .chain(approvers.iter().copied());
+    for agent in named.map(str::trim) {
+        if team.member(agent).is_none() && !gone.iter().any(|seen| seen.eq_ignore_ascii_case(agent))
+        {
+            gone.push(agent.to_string());
+        }
+    }
+    gone
+}
+
+/// What a lead is told of an agent of [`gone`].
+pub(crate) fn gone_line(agent: &str) -> String {
+    format!(
+        "{} is no longer one of the team's agents, so no new session of it starts. A session of it already in the run can go on, and can still give the verdict on a gate it approves. With no such session, ask the user to waive that gate. Give its other work to another of the team's agents.",
+        quoted(agent)
+    )
+}
+
+/// What a lead is told of an agent it may start, and what it runs on.
+pub(crate) fn member_line(registry: &crate::adapter::Registry, member: &Member) -> String {
     let agent = quoted(&member.agent);
     let models: Vec<String> = member
         .models
@@ -1286,11 +1316,11 @@ pub fn lead_instructions_for(
     let has_change_gates = team.gates.iter().any(|gate| gate.when == When::Change);
     let build = match &team.build {
         Some(builder) => format!(
-            "You direct this work: do not edit files. Give the change itself, and anything else that edits a checkout such as resolving a conflict, to a session of {} that you start with Chord's start tool, never to your own subagents. Name one of the team's agents in each start with agent, and its harness and model as listed below. A session that is not one of the team's agents is refused.",
+            "You direct this work: do not edit files. Give the change itself, and anything else that edits a checkout such as resolving a conflict, to a session of {} that you start with Chord's start tool, never to your own subagents. In each start, name a team agent with agent, and its harness and model as listed below. Any other is refused.",
             quoted(builder.trim())
         ),
-        None if lead_reads_only => "You only read, and the team names no agent to build: do not edit files. When the work needs a change, say what to change and leave it to the user. Start the team's other agents with Chord's start tool when you need them, naming one with agent and its harness and model as listed below; a session that is not one of the team's agents is refused.".into(),
-        None => "You build the change yourself. Start the team's other agents with Chord's start tool when you need them, naming one with agent and its harness and model as listed below; a session that is not one of the team's agents is refused.".into(),
+        None if lead_reads_only => "You only read, and the team names no agent to build: do not edit files. When the work needs a change, say what to change and leave it to the user. Start the team's other agents with Chord's start tool when you need them, naming one with agent and its harness and model as listed below; any other agent is refused.".into(),
+        None => "You build the change yourself. Start the team's other agents with Chord's start tool when you need them, naming one with agent and its harness and model as listed below; any other agent is refused.".into(),
     };
     let record = if has_plan_gates {
         "record it yourself with the plan tool (what will be built and every path it touches) before the gates"
@@ -1316,13 +1346,14 @@ pub fn lead_instructions_for(
         build,
         plan,
         OWN_STEPS.to_string(),
-        format!("Run at most {AT_ONCE} sessions of one agent at once."),
+        format!("Run at most {AT_ONCE} sessions of one agent at once. The user may change the agents; gates lists them."),
     ];
     lines.extend(
         team.members
             .iter()
             .map(|member| member_line(registry, member)),
     );
+    lines.extend(gone(team, &[]).iter().map(|agent| gone_line(agent)));
     if team.gates.is_empty() {
         lines.push(format!(
             "The team has no gates. When the work is done, report to the user. {HAND_OVER}"
@@ -1518,6 +1549,20 @@ mod tests {
             told[0] <= 2300 && told[1] <= 2900 && told[2] <= 2350,
             "{told:?}"
         );
+    }
+
+    #[test]
+    fn a_lead_is_told_the_agents_may_change_and_of_one_its_team_no_longer_has() {
+        let mut team = shipped().remove(2);
+        let told = lead_instructions(&team);
+        assert!(told.contains("gates lists them"));
+        assert!(!told.contains("no longer one of"));
+        team.members.retain(|member| member.agent != DEVELOPER);
+        let told = lead_instructions(&team);
+        assert!(told.contains("\"Developer\" is no longer one of the team's agents"));
+        let verdict = told.find("can still give the verdict").unwrap();
+        assert!(verdict < told.find("ask the user to waive that gate").unwrap());
+        assert_eq!(gone(&team, &["developer", "Tester"]), [DEVELOPER, "Tester"]);
     }
 
     #[test]

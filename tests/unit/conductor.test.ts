@@ -7,7 +7,7 @@ import type { MovedAway } from "$lib/core";
 import { canSend } from "$lib/orchestrator.svelte";
 import { flushSync } from "svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
-import type { ConductRequest, HarnessId, TakenWork } from "$lib/core";
+import type { ConductRequest, HarnessId, TakenWork, Team } from "$lib/core";
 import { byKey as shellByKey, create as createShell, reset as resetShells } from "$lib/terminals.svelte";
 import {
   typeLine,
@@ -127,6 +127,9 @@ import { outsideCaller, outsideFolder } from "$lib/senders.svelte";
 import { render } from "@testing-library/svelte";
 import ConductAsk from "$lib/components/ConductAsk.svelte";
 import Started from "$lib/components/conversation/Started.svelte";
+import { runMoved } from "$lib/runs.svelte";
+import { loadTeamNews, resetTeamNews, teamNews } from "$lib/teamNews.svelte";
+import { teams } from "$lib/teams.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { resetFolder } from "$lib/orchestratorFolder.svelte";
 import { resetStartAsk, startAsk } from "$lib/startAsk.svelte";
@@ -205,6 +208,8 @@ let standing: Record<string, string[]> = {};
 /** The team run the calling session leads, as the core reads it; null
     for none. Its lead is whoever asks. */
 let teamRun: Record<string, unknown> | null = null;
+/** The teams the settings have, as the core answers. */
+let teamsNow: Team[] = [];
 /** The rounds the user allowed a team's gate, as the core was asked. */
 const allowedRounds: { lead: string; gate: number }[] = [];
 /** The past sessions each project's agents list. */
@@ -273,6 +278,9 @@ vi.mock("$lib/core", () => ({
       return projects.map((project) => past[project] ?? []);
     },
     async setWindowTitle() {},
+    async teamsInUse() {
+      return structuredClone(teamsNow);
+    },
     async runState(_project: string, token: string) {
       return teamRun === null ? null : { ...teamRun, run: { ...(teamRun.run as object), lead: token } };
     },
@@ -472,6 +480,9 @@ beforeEach(() => {
   standing = {};
   takenInto = null;
   teamRun = null;
+  teamsNow = [];
+  teams.inUse = [];
+  localStorage.removeItem("chord.leadAgents");
   accountsHere = null;
   accountsAsked = 0;
   allowedRounds.length = 0;
@@ -3198,6 +3209,161 @@ describe("waking an idle starter", () => {
     await vi.advanceTimersByTimeAsync(5000);
     await again;
     expect(last().content).toContain("Nothing happened");
+  });
+
+  describe("a lead whose team's agents change while its run goes", () => {
+    const members = (agents: string[]) => agents.map((agent) => ({ agent }));
+
+    /** The team has these agents from now on, in the settings and, as the
+        core reads it, in the run. */
+    async function teamHas(...agents: string[]) {
+      const team = { name: "Build", members: members(agents), gates: [] };
+      teamsNow = [team];
+      teamRun = { handedOver: null, ...teamRun, run: { team } };
+      teams.inUse = structuredClone(teamsNow);
+      flushSync();
+      await settle();
+    }
+
+    /** An idle lead whose run began with a developer and a reviewer. */
+    async function idleLead() {
+      const lead = idleStarter();
+      lead.team = "Build";
+      await teamHas("Developer", "Reviewer");
+      return lead;
+    }
+
+    const ADDED =
+      'The team you lead, "Build", changed: "Designer" was added, and this run can start it from now on. The agents it can start now: "Developer", "Reviewer" and "Designer". The gates tool says what each runs on.';
+    const prompt = () => handle(call("prompt", { agentSession: "caller-1" }, { session: "caller-1" }));
+
+    it("is woken once it is idle, and told once", async () => {
+      await idleLead();
+      await wakeGoes();
+      expect(typedInto("pty-0")).toBe("");
+      await teamHas("Developer", "Reviewer", "Designer");
+      await wakeGoes();
+      expect(typedInto("pty-0")).toBe(`${REPORTS_HEAD} ${ADDED}\r`);
+      await prompt();
+      expect(last().content).toBe("");
+    });
+
+    it("is not interrupted at work, and hears it when its turn ends", async () => {
+      const lead = await idleLead();
+      lead.working = true;
+      flushSync();
+      await teamHas("Developer", "Designer");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(typedInto("pty-0")).toBe("");
+      lead.turnEnd = "done";
+      lead.working = false;
+      flushSync();
+      await settle();
+      await wakeGoes();
+      expect(typedInto("pty-0")).toBe(
+        `${REPORTS_HEAD} The team you lead, "Build", changed: "Designer" was added, and this run can start it from now on. "Reviewer" was removed, and this run starts no new session of it; those it has go on. The agents it can start now: "Developer" and "Designer". The gates tool says what each runs on.\r`,
+      );
+    });
+
+    it("hears nothing of an agent added and taken out again", async () => {
+      const lead = await idleLead();
+      lead.working = true;
+      flushSync();
+      await teamHas("Developer", "Reviewer", "Designer");
+      await teamHas("Developer", "Reviewer");
+      lead.turnEnd = "done";
+      lead.working = false;
+      flushSync();
+      await settle();
+      await wakeGoes();
+      expect(typedInto("pty-0")).toBe("");
+    });
+
+    it("hears it with the user's message, which leaves no wake to send", async () => {
+      await idleLead();
+      await teamHas("Developer", "Reviewer", "Designer");
+      await prompt();
+      expect(last().content).toBe(`${REPORTS_HEAD}\n${ADDED}`);
+      await wakeGoes();
+      expect(typedInto("pty-0")).toBe("");
+    });
+
+    it("hears it in the answer to a wait it holds, and again where that answer is never read", async () => {
+      await idleLead();
+      atWork("pty-1", "sid-1");
+      const held = handle(call("wait", { seconds: 600 }, { session: "caller-1" }));
+      await settle();
+      answerRefused = `c${calls}`;
+      const before = answers.length;
+      await teamHas("Developer", "Reviewer", "Designer");
+      await held;
+      expect(answers).toHaveLength(before);
+      answerRefused = null;
+      await handle(call("wait", { seconds: 5 }, { session: "caller-1" }));
+      expect(last().content).toBe(ADDED);
+      const again = handle(call("wait", { seconds: 5 }, { session: "caller-1" }));
+      await vi.advanceTimersByTimeAsync(5000);
+      await again;
+      expect(last().content).toContain("Nothing happened");
+    });
+
+    it("hears it from the sessions tool, with no sessions started too", async () => {
+      await idleLead();
+      await teamHas("Developer", "Reviewer", "Designer");
+      await handle(call("sessions", {}, { session: "caller-1" }));
+      expect(last().content).toBe(`${ADDED}\nYou have started no sessions.`);
+      await handle(call("sessions", {}, { session: "caller-1" }));
+      expect(last().content).toBe("You have started no sessions.");
+    });
+
+    it("is not woken once it has handed its run over, and hears it with the next message", async () => {
+      await idleLead();
+      teamRun = { ...teamRun, handedOver: { line: "Done.", at: 1 } };
+      await teamHas("Developer", "Reviewer", "Designer");
+      await wakeGoes();
+      expect(typedInto("pty-0")).toBe("");
+      await prompt();
+      expect(last().content).toContain(ADDED);
+    });
+
+    it.each([
+      ["with its team as it was changed", () => {}],
+      ["with its team deleted since", () => (teamsNow = [])],
+    ])("is not told once its run has ended, %s", async (_, then) => {
+      const lead = await idleLead();
+      await teamHas("Developer", "Reviewer", "Designer");
+      expect(teamNews(lead.token)?.added).toEqual(["Designer"]);
+      then();
+      teamRun = null;
+      runMoved(lead.token);
+      await settle();
+      expect(teamNews(lead.token)).toBeNull();
+      await wakeGoes();
+      expect(typedInto("pty-0")).toBe("");
+      await prompt();
+      expect(last().content).toBe("");
+    });
+
+    it("hears of a change made while the window was away", async () => {
+      const lead = await idleLead();
+      resetTeamNews();
+      loadTeamNews();
+      await teamHas("Developer", "Reviewer", "Designer");
+      expect(teamNews(lead.token)?.added).toEqual(["Designer"]);
+      await wakeGoes();
+      expect(typedInto("pty-0")).toContain(ADDED);
+    });
+
+    it("is told again where the wake never reached it", async () => {
+      const lead = await idleLead();
+      writeFails = "pty-0";
+      await teamHas("Developer", "Reviewer", "Designer");
+      await wakeGoes();
+      writeFails = null;
+      expect(teamNews(lead.token)?.added).toEqual(["Designer"]);
+      await prompt();
+      expect(last().content).toContain(ADDED);
+    });
   });
 
   it("puts sessions that come to rest close together in one message, and names the ones still at work", async () => {
@@ -8451,6 +8617,42 @@ describe("a start that names an agent to work as", () => {
     expect(agentOfRow(row.key, null)).toEqual({ key: "chord:Reviewer", title: "Reviewer", readsOnly: true });
     expect(agentStartsAt(row.key)).toBe("high");
     expect(last().content).toContain('It works as the agent "Reviewer", reading only.');
+  });
+
+  it("starts an agent the user adds or changes as it is at the start, and leaves the sessions already started", async () => {
+    const beforeOwn = agents.own;
+    const designer = (description: string, effort: string) => ({
+      title: "Designer",
+      description,
+      model: { harness: "claude-code", model: "sonnet" },
+      effort,
+      readsOnly: true,
+    });
+    const draw = (prompt: string) =>
+      call("start", { project: A, prompt, agent: "Designer" }, { session: "caller-1" });
+    try {
+      agents.own = [];
+      await handle(draw("Draw it"));
+      expect(last().error).toContain('There is no agent called "Designer"');
+
+      agents.own = [designer("Draw in pencil.", "low")];
+      const first = await startAllowed(draw("Draw it"), "pty-1", "sid-first");
+      expect(first.prompt).toContain("Draw in pencil.");
+
+      agents.own = [designer("Draw in ink.", "high")];
+      const second = await startAllowed(draw("Draw it again"), "pty-2", "sid-second");
+      expect(second.prompt).toContain("Draw in ink.");
+      expect(agentStartsAt(second.key)).toBe("high");
+      expect(first.prompt).not.toContain("Draw in ink.");
+      expect(agentStartsAt(first.key)).toBe("low");
+
+      agents.own = [];
+      await handle(draw("Draw once more"));
+      expect(last().error).toContain('There is no agent called "Designer"');
+      expect(sessions.all.map((session) => session.key)).toEqual(expect.arrayContaining([first.key, second.key]));
+    } finally {
+      agents.own = beforeOwn;
+    }
   });
 
   it("treats agent: antigravity as a role title, not a legacy harness alias", async () => {
