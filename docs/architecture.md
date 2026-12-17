@@ -36,7 +36,9 @@ goes on from the last event and the last byte of each terminal it had. The
 core adds running a child process as the stream of one. The client takes the
 device's hosting as something plugged into it: the desktop plugs in its own,
 which lets the account's other machines open it over the same connection, and
-a phone plugs in one that never hosts. It also opens the records the account
+a phone plugs in one that never hosts. Whatever is plugged in, the client
+answers another device's check of which record versions it has read, from
+what the device follows. It also opens the records the account
 syncs and reads their bodies, while what most kinds of record hold and keeping
 a machine's records in sync stay in the core. For a phone, which writes no
 records, the link has a reader of the account's projects, sessions, look and

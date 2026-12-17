@@ -272,6 +272,15 @@ opening the machine, or leave the machine with a log that differs from the
 other devices', so that it accepts no session. It gains no access. Signing the
 machine out and in again reads the log from the start.
 
+Every device of the account answers a check of record versions on the same
+terms, whether it lets itself be opened or not. A check is a session through
+the relay in which another device asks which version of some records this one
+has read from the account. The device answers once and closes the session. A computer names each record back with no version, which says it
+does not follow that kind of record; a phone gives the highest version it has
+read of the projects, sessions, look and themes it follows, 0 for one it does
+not hold, and no version for any other kind. A device that does not let itself
+be opened refuses every other session at once, saying so.
+
 When the account rotates its signing key, the machine follows the chain of
 rotation statements from the key it trusts to the new one, takes devices
 certified under the new key, and keeps the removals it verified under the keys
