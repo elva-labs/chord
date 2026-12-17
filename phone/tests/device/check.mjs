@@ -1,0 +1,172 @@
+// The phone app on an emulator, as CI runs it: it starts closed and asks for
+// a screen lock, unlocks with the phone's PIN, keeps a key across a restart,
+// checks TLS against the system's trust store, locks when the screen goes
+// off, and leaves everything out of backups.
+//
+// It runs a debug build already installed, with no screen lock set, and
+// takes the device from adb. With CHORD_SCREENSHOTS set to a folder it
+// saves the lock screen there, light and dark.
+//
+//   node phone/tests/device/check.mjs
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { APP, Page, shell, shielded, start, stop, until } from "./device.mjs";
+
+const PIN = "1590";
+
+function step(what) {
+  console.log(`- ${what}`);
+}
+
+function expect(what, actual, wanted) {
+  const same = JSON.stringify(actual) === JSON.stringify(wanted);
+  if (!same) throw new Error(`${what}: wanted ${JSON.stringify(wanted)}, got ${JSON.stringify(actual)}`);
+}
+
+function focus() {
+  return shell("dumpsys window | grep mCurrentFocus");
+}
+
+/** Whether the system's prompt for the phone's code is in front of the
+    app. */
+function promptShown() {
+  return /\b(BiometricPrompt|ConfirmDeviceCredential)/.test(focus());
+}
+
+/** Wakes the phone and enters the PIN on the keyguard until it is gone. */
+async function unlockPhone() {
+  shell("input keyevent KEYCODE_WAKEUP");
+  await until("the keyguard gone", async () => {
+    if (!focus().includes("NotificationShade")) return true;
+    shell("wm dismiss-keyguard");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    shell(`input text ${PIN}`);
+    shell("input keyevent KEYCODE_ENTER");
+    return false;
+  }, 60_000);
+}
+
+/** Types the PIN into the prompt until it goes. The prompt's field takes
+    keys only a moment after it shows, and says nothing of when, so the PIN
+    is typed again, over a cleared field, while the prompt stays. */
+async function enterPin() {
+  await until("the prompt for the phone's code", promptShown);
+  await until("the prompt passed", async () => {
+    shell(`input keyevent ${"KEYCODE_DEL ".repeat(PIN.length + 2)}`);
+    shell(`input text ${PIN}`);
+    shell("input keyevent KEYCODE_ENTER");
+    try {
+      return await until("the prompt gone", () => !promptShown(), 4000);
+    } catch {
+      return false;
+    }
+  }, 60_000);
+}
+
+async function screen(page, wanted, within) {
+  await until(`the ${wanted} screen`, async () => (await page.screen()) === wanted, within);
+}
+
+async function openPage() {
+  const page = await Page.open();
+  // The page may still be loading when the port first answers.
+  await until("the page's app", () => page.eval("Boolean(document.querySelector('main[data-testid]'))"));
+  return page;
+}
+
+/** A TLS server on this machine with a certificate no one trusts, which the
+    emulator reaches as 10.0.2.2. */
+async function untrustedServer() {
+  const dir = mkdtempSync(join(tmpdir(), "chord-tls-"));
+  const key = join(dir, "key.pem");
+  const cert = join(dir, "cert.pem");
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
+    "-days", "1", "-subj", "/CN=10.0.2.2", "-addext", "subjectAltName=IP:10.0.2.2"], { stdio: "ignore" });
+  const { readFileSync } = await import("node:fs");
+  const server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (_, response) => response.end("no"));
+  await new Promise((resolve) => server.listen(0, "0.0.0.0", resolve));
+  return server;
+}
+
+async function main() {
+  shell(`pm clear ${APP}`);
+
+  step("a phone with no screen lock is asked for one, and the app stays closed");
+  start();
+  let page = await openPage();
+  await screen(page, "no-screen-lock");
+  expect("the window is shielded", shielded(), true);
+  expect("a command that answers with data", await page.invoke("stage"), { refused: "Chord is locked." });
+
+  step("a screen lock set makes the app ask, and the phone's PIN opens it");
+  shell(`locksettings set-pin ${PIN}`);
+  shell("input keyevent KEYCODE_HOME");
+  start();
+  await enterPin();
+  await screen(page, "welcome");
+  await until("the shield lifted", () => !shielded());
+  expect("the stage once open", (await page.invoke("stage")).production, false);
+
+  step("a key is kept in the keystore");
+  expect("the key probe", await page.invoke("probe_key"), "made");
+
+  step("TLS is checked against the system's trust store");
+  expect("a public site", await page.invoke("probe_tls", { host: "github.com", port: 443 }), { Ok: null });
+  const server = await untrustedServer();
+  const refused = await page.invoke("probe_tls", { host: "10.0.2.2", port: server.address().port });
+  server.close();
+  if (!refused.Err) throw new Error(`a certificate no one trusts was accepted: ${JSON.stringify(refused)}`);
+
+  step("the screen going off locks the app");
+  shell("input keyevent KEYCODE_SLEEP");
+  await screen(page, "locked");
+  expect("the window is shielded", shielded(), true);
+  expect("a command that answers with data", await page.invoke("probe_key"), { refused: "Chord is locked." });
+
+  step("unlocking the phone asks again");
+  await unlockPhone();
+  await enterPin();
+  await screen(page, "welcome");
+
+  step("a restart starts locked and keeps the key");
+  page.close();
+  stop();
+  start();
+  page = await openPage();
+  await until("the prompt at a fresh start", promptShown);
+  if (process.env.CHORD_SCREENSHOTS) {
+    shell("input keyevent KEYCODE_BACK");
+    await screen(page, "locked");
+    mkdirSync(process.env.CHORD_SCREENSHOTS, { recursive: true });
+    for (const scheme of ["light", "dark"]) {
+      const path = join(process.env.CHORD_SCREENSHOTS, `lock-${scheme}.png`);
+      writeFileSync(path, await page.screenshot(scheme));
+      console.log(`  saved ${path}`);
+    }
+    await page.eval(`document.querySelector('[data-testid="unlock"]').click()`);
+  }
+  await enterPin();
+  await screen(page, "welcome");
+  expect("the key probe after a restart", await page.invoke("probe_key"), "kept");
+
+  step("backups and transfers leave everything out");
+  const flags = shell(`dumpsys package ${APP} | grep -E '^ +(flags|pkgFlags)='`);
+  if (flags.includes("ALLOW_BACKUP")) throw new Error(`the app allows backup: ${flags.trim()}`);
+  shell("bmgr enable true");
+  const backup = shell(`bmgr backupnow ${APP}`);
+  if (/Success/i.test(backup) && !/not (allowed|eligible)/i.test(backup)) {
+    throw new Error(`the app was backed up: ${backup.trim()}`);
+  }
+
+  page.close();
+  console.log("the phone app passed on the device");
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
