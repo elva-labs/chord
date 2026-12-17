@@ -30,6 +30,7 @@ fn stage() -> Result<stage::Stage, Failure> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    edge::log_panics_by_location();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(Phone {
