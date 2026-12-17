@@ -66,7 +66,7 @@
     root,
     armed,
     id,
-    answers: given_,
+    answers,
     aside,
     onAnswered,
     element = $bindable(null),
@@ -121,7 +121,7 @@
 
   /** The request's own draft, for a question. */
   function draftOf() {
-    return request.asked.type === "questionAsked" ? given_.draft(request.request) : null;
+    return request.asked.type === "questionAsked" ? answers.draft(request.request) : null;
   }
 
   /** A command of several lines is shown whole from the start, so no line
@@ -152,7 +152,7 @@
       void tick().then(() => element?.querySelector<HTMLInputElement>("[data-testid='deny-words']")?.focus());
       return;
     }
-    given_.answer(request.request, offer.choice, offer.choice === "deny" ? words : undefined);
+    answers.answer(request.request, offer.choice, offer.choice === "deny" ? words : undefined);
     onAnswered?.();
   }
 
@@ -169,8 +169,8 @@
         title: pageMeans(offer.choice),
         run: () => {
           if (request.answering || !armed) return;
-          if (offer.choice === "allow") given_.openPage(request.request, page);
-          else given_.answer(request.request, "deny");
+          if (offer.choice === "allow") answers.openPage(request.request, page);
+          else answers.answer(request.request, "deny");
           onAnswered?.();
         },
       }));
@@ -360,7 +360,7 @@
   function pick(at: number, label: string, questions: Question["questions"]) {
     if (request.answering || !armed) return;
     if (direct(questions)) {
-      given_.reply(request.request, [[label]]);
+      answers.reply(request.request, [[label]]);
       onAnswered?.();
       return;
     }
@@ -375,7 +375,7 @@
         ? []
         : [label];
     own[at] = "";
-    given_.keepDraft(request.request, questions, { picked, own });
+    answers.keepDraft(request.request, questions, { picked, own });
   }
 
   /** Words of the user's own answer in place of the options, so a field
@@ -384,7 +384,7 @@
     const value = (e.currentTarget as HTMLInputElement).value;
     own[at] = value;
     if (value.trim() !== "") picked[at] = [];
-    given_.keepDraft(request.request, questions, { picked, own });
+    answers.keepDraft(request.request, questions, { picked, own });
   }
 
   /** What the card says of a request a restart cut off, which no agent
@@ -399,7 +399,7 @@
 
   /** Each question's answer, an optional one left blank as none, or null
       while a question that must be answered has none. */
-  function answers(questions: Question["questions"]): string[][] | null {
+  function gathered(questions: Question["questions"]): string[][] | null {
     return unanswered(questions).length > 0 ? null : questions.map((_, at) => given(at));
   }
 
@@ -446,7 +446,7 @@
               label: "Send",
               testid: "question-send",
               primary: true,
-              disabled: answers(questions) === null,
+              disabled: gathered(questions) === null,
               title: waitingOn(questions),
               run: () => send(questions),
             },
@@ -458,15 +458,15 @@
 
   function send(questions: Question["questions"]) {
     if (request.answering || !armed) return;
-    const given = answers(questions);
+    const given = gathered(questions);
     if (given === null) return;
-    given_.reply(request.request, given);
+    answers.reply(request.request, given);
     onAnswered?.();
   }
 
   function decline() {
     if (request.answering || !armed) return;
-    given_.reply(request.request, null);
+    answers.reply(request.request, null);
     onAnswered?.();
   }
 
