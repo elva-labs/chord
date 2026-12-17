@@ -1,10 +1,12 @@
 //! What the phone's operating system provides the app.
 //!
-//! The keystore that wraps the device's keys, whether the phone is locked,
-//! the prompt that asks the person at it to prove who they are, and the
+//! The keystore that wraps the device's keys and the trust store TLS is
+//! checked against, whether the phone is locked and has a screen lock at
+//! all, the prompt that asks the person at it to prove who they are, the
+//! shield that keeps the app's screen out of the recent apps, and the
 //! network the phone is on. On Android each is the platform's own: the
-//! Keystore, the keyguard, the biometric prompt and the connectivity
-//! manager. The app reaches all of them through [`Platform`], so its logic
+//! Keystore, the system's certificate verifier, the keyguard, the biometric
+//! prompt, the window's secure flag and the connectivity manager. The app reaches all of them through [`Platform`], so its logic
 //! runs in the tests against [`StandIn`].
 //!
 //! Keys pass through here only on their way into or out of the keystore,
@@ -51,6 +53,8 @@ pub enum Network {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
     Lock(Lock),
+    /// Whether the phone has a screen lock, a PIN, pattern or password.
+    Secured(bool),
     Network(Network),
 }
 
@@ -72,11 +76,21 @@ pub type Heard = Arc<dyn Fn(Change) + Send + Sync>;
 /// person at the phone, as [`Platform::prompt`] does, blocks the thread it
 /// is called on, so none is made on the main thread.
 pub trait Platform: Send + Sync {
+    /// Opens the keystore and the trust store. Nothing that needs either
+    /// is called before this has answered `Ok`.
+    fn open(&self) -> Result<(), PlatformError>;
     /// Wraps a device key with the keystore's key.
     fn wrap(&self, key: &Zeroizing<Vec<u8>>) -> Result<Wrapped, PlatformError>;
     /// The device key inside a wrapped one.
     fn unwrap(&self, wrapped: &Wrapped) -> Result<Zeroizing<Vec<u8>>, PlatformError>;
     fn lock(&self) -> Lock;
+    /// Whether the phone has a screen lock.
+    fn secured(&self) -> bool;
+    /// Hides the app's screen from the recent apps and from screenshots,
+    /// or shows it again.
+    fn shield(&self, on: bool);
+    /// Opens the system's settings where a screen lock is set.
+    fn open_lock_settings(&self) -> Result<(), PlatformError>;
     /// Asks the person at the phone to prove who they are, with their
     /// fingerprint, face or the phone's code, saying `reason` as why.
     fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError>;
@@ -91,6 +105,10 @@ pub trait Platform: Send + Sync {
 pub struct Unprovided;
 
 impl Platform for Unprovided {
+    fn open(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::Unavailable)
+    }
+
     fn wrap(&self, _key: &Zeroizing<Vec<u8>>) -> Result<Wrapped, PlatformError> {
         Err(PlatformError::Unavailable)
     }
@@ -101,6 +119,16 @@ impl Platform for Unprovided {
 
     fn lock(&self) -> Lock {
         Lock::Locked
+    }
+
+    fn secured(&self) -> bool {
+        false
+    }
+
+    fn shield(&self, _on: bool) {}
+
+    fn open_lock_settings(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::Unavailable)
     }
 
     fn prompt(&self, _reason: &str) -> Result<Prompted, PlatformError> {
@@ -124,15 +152,20 @@ mod stand_in {
 
     use super::*;
 
-    /// A platform the tests set: its lock, network and the prompt's next
-    /// answers, and a keystore in memory. A wrapped key is a handle to the
+    /// A platform the tests set: whether its stores open, its lock, its
+    /// screen lock, network and the prompt's next answers, and a keystore
+    /// in memory. It keeps whether the app's screen is shielded. A wrapped key is a handle to the
     /// key it keeps, so a key wrapped by one stand-in is gone to another.
     pub struct StandIn {
         state: Mutex<State>,
     }
 
     struct State {
+        opens: Result<(), PlatformError>,
         lock: Lock,
+        secured: bool,
+        shielded: bool,
+        settings_opened: u32,
         network: Network,
         answers: Vec<Result<Prompted, PlatformError>>,
         reasons: Vec<String>,
@@ -145,7 +178,11 @@ mod stand_in {
         fn default() -> Self {
             Self {
                 state: Mutex::new(State {
+                    opens: Ok(()),
                     lock: Lock::Unlocked,
+                    secured: true,
+                    shielded: false,
+                    settings_opened: 0,
                     network: Network::Online { metered: false },
                     answers: Vec::new(),
                     reasons: Vec::new(),
@@ -170,6 +207,38 @@ mod stand_in {
                 state.heard.clone()
             };
             heard.iter().for_each(|heard| heard(Change::Lock(lock)));
+        }
+
+        /// What opening the stores answers from now on.
+        pub fn set_opens(&self, opens: Result<(), PlatformError>) {
+            self.state().opens = opens;
+        }
+
+        /// Sets or removes the phone's screen lock, and tells whoever
+        /// follows.
+        pub fn set_secured(&self, secured: bool) {
+            let heard = {
+                let mut state = self.state();
+                state.secured = secured;
+                state.heard.clone()
+            };
+            heard.iter().for_each(|heard| heard(Change::Secured(secured)));
+        }
+
+        /// Sets or removes the phone's screen lock and tells no one, as
+        /// before the platform's word of it arrives.
+        pub fn set_secured_unheard(&self, secured: bool) {
+            self.state().secured = secured;
+        }
+
+        /// Whether the app's screen is shielded now.
+        pub fn shielded(&self) -> bool {
+            self.state().shielded
+        }
+
+        /// How often the screen lock's settings were opened.
+        pub fn settings_opened(&self) -> u32 {
+            self.state().settings_opened
         }
 
         /// Moves the phone to another network, and tells whoever follows.
@@ -203,6 +272,10 @@ mod stand_in {
     }
 
     impl Platform for StandIn {
+        fn open(&self) -> Result<(), PlatformError> {
+            self.state().opens.clone()
+        }
+
         fn wrap(&self, key: &Zeroizing<Vec<u8>>) -> Result<Wrapped, PlatformError> {
             let mut state = self.state();
             state.next += 1;
@@ -221,6 +294,19 @@ mod stand_in {
 
         fn lock(&self) -> Lock {
             self.state().lock
+        }
+
+        fn secured(&self) -> bool {
+            self.state().secured
+        }
+
+        fn shield(&self, on: bool) {
+            self.state().shielded = on;
+        }
+
+        fn open_lock_settings(&self) -> Result<(), PlatformError> {
+            self.state().settings_opened += 1;
+            Ok(())
         }
 
         fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError> {
@@ -292,13 +378,16 @@ mod tests {
         platform.follow(Arc::new(move |change| kept.lock().unwrap().push(change)));
 
         platform.set_lock(Lock::Locked);
+        platform.set_secured(false);
         platform.set_network(Network::Offline);
         assert_eq!(platform.lock(), Lock::Locked);
+        assert!(!platform.secured());
         assert_eq!(platform.network(), Network::Offline);
         assert_eq!(
             *changes.lock().unwrap(),
             vec![
                 Change::Lock(Lock::Locked),
+                Change::Secured(false),
                 Change::Network(Network::Offline)
             ]
         );
@@ -307,6 +396,12 @@ mod tests {
     #[test]
     fn a_platform_that_provides_nothing_lets_nothing_go_ahead() {
         let platform = Unprovided;
+        assert_eq!(platform.open(), Err(PlatformError::Unavailable));
+        assert!(!platform.secured());
+        assert_eq!(
+            platform.open_lock_settings(),
+            Err(PlatformError::Unavailable)
+        );
         assert_eq!(
             platform.wrap(&key(b"device key")),
             Err(PlatformError::Unavailable)

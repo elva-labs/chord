@@ -31,6 +31,19 @@ tauri = { version = "2.13.1", features = [] }
 tauri-plugin-opener = "2.7.3"
 serde = { version = "1", features = ["derive"] }
 zeroize = "1.9.2"
+serde_json = "1"
+getrandom = "0.4.3"
+
+# Android's own: the Keystore through chord-link's store, the system's
+# certificate verifier, which the app gives its context and whose Kotlin
+# part the Gradle build adds, and the prompt for a fingerprint, face or the
+# phone's code.
+[target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-biometric = "2.5.0"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+jni = "0.22.4"
+ndk-context = "0.1.1"
 
 [dev-dependencies]
-serde_json = "1"
+chord-link = { path = "../../src-tauri/crates/link", features = ["test-support"] }
