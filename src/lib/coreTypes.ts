@@ -1835,6 +1835,9 @@ export interface PluginStateEvent {
   state: PluginInfo["state"];
   detail: string | null;
   hello: PluginInfo["hello"];
+  /** The machine the plugin runs on, on an event from another machine and
+      absent on one from this machine's own core. */
+  host?: string;
 }
 
 /** One thing an action asks for before it runs: a line of text, or a

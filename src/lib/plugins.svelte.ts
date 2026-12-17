@@ -170,8 +170,11 @@ function awaiting(id: string, name: string, on: boolean) {
   if (!on) plugin.hello = null;
 }
 
-/** A plugin's state changed on the core's side: the row follows. */
+/** A plugin's state changed on the core's side: the row follows. The rows
+    are this machine's plugins, so another machine's event, which names its
+    host, leaves them alone. */
 export function stateChanged(event: PluginStateEvent) {
+  if (event.host !== undefined) return;
   const source = plugins.sources.find((s) => s.id === event.source);
   const plugin = source?.plugins.find((p) => p.name === event.name);
   if (plugin === undefined) return;

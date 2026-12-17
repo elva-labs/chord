@@ -346,6 +346,29 @@ describe("a plugin's start", () => {
     expect(await asking).not.toBeNull();
   });
 
+  it("takes down a card for another machine's project only when its plugin there goes down", async () => {
+    const down: PluginStateEvent = { source: "local", name: "github", state: "failed", detail: null, hello: null };
+    const there = "chord://lab/home/ada/dev/two";
+    workspace.open.push({ path: there, name: "two", repository: there, isGit: true });
+    const asking = pluginStartAsked(start({ project: there, request: "req-there" }));
+    await until(() => conductor.asking !== null);
+    takeDownCardsOf(down);
+    takeDownCardsOf({ ...down, host: "chord://other" });
+    expect(conductor.asking?.request.id).toBe("req-there");
+    takeDownCardsOf({ ...down, host: "chord://lab" });
+    expect(await asking).toBeNull();
+    expect(conductor.asking).toBeNull();
+  });
+
+  it("keeps a card for a project here when a plugin on another machine goes down", async () => {
+    const asking = pluginStartAsked(start());
+    await until(() => conductor.asking !== null);
+    takeDownCardsOf({ source: "local", name: "github", state: "failed", detail: null, hello: null, host: "chord://lab" });
+    expect(conductor.asking?.request.id).toBe("req-1");
+    once();
+    expect(await asking).not.toBeNull();
+  });
+
   it("tells the core whether a start began a session, on yes, no, a refusal and a failure", async () => {
     await allowed();
     const refused = pluginStartAsked(start({ request: "req-no" }));
