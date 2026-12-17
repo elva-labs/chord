@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sentHtml, type SentPart } from "$lib/media.svelte";
+import { sentHtml, type SentPart } from "$lib/markdown";
 import { sentText } from "$lib/find.svelte";
 import { wire } from "$lib/mention";
 

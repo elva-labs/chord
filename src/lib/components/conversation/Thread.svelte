@@ -11,7 +11,7 @@
   import { shareFolds } from "$lib/folds";
   import { shareAsking } from "$lib/stepAsking";
   import { askingOf } from "$lib/subagents";
-  import { renderSaid } from "$lib/media.svelte";
+  import { renderSaid } from "$lib/markdown";
   import { goTo } from "$lib/workspace.svelte";
   import { reduced } from "$lib/motion";
   import { elsewhere } from "$lib/computers.svelte";

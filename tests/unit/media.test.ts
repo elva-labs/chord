@@ -1,27 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  arrived,
   blobOf,
-  heldFrom,
   itemsFor,
   listed,
   load,
   loadMedia,
   lookForGone,
-  offeredLast,
-  offers,
   SETTLE,
   media,
   openItem,
   ownerFor,
-  heldIn,
   presented,
+  resetMedia,
+} from "$lib/media.svelte";
+import {
+  arrived,
+  heldFrom,
+  heldIn,
+  offeredLast,
+  offers,
   render as renderFetched,
   renderSaid,
-  resetMedia,
   saidBlocks,
   settled,
-} from "$lib/media.svelte";
+} from "$lib/markdown";
 import { closeViewer, files } from "$lib/files.svelte";
 
 /** Markdown drawn as `render` draws it, with each image from the web the
