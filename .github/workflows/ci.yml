@@ -282,6 +282,7 @@ jobs:
       - run: npm ci
       - run: npm run phone:check
       - run: npm run phone:test:unit
+      - run: npm run phone:build
       - run: npm run phone:test:e2e
         env:
           CI: true
