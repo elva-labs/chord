@@ -75,7 +75,9 @@ class SystemPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   private val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
-    if (focused && !keyguard.isKeyguardLocked) reportUnlocked()
+    if (!focused) return@OnWindowFocusChangeListener
+    reportSecured()
+    if (!keyguard.isKeyguardLocked) reportUnlocked()
   }
 
   override fun onDestroy() {
@@ -84,8 +86,10 @@ class SystemPlugin(private val activity: Activity) : Plugin(activity) {
     connectivity.unregisterNetworkCallback(networks)
   }
 
-  /** A screen lock set or removed in the settings is heard when the app comes back. */
-  override fun onResume() {
+  override fun onResume() = reportSecured()
+
+  /** A screen lock set or removed in the settings is heard when the app comes back or its window takes the focus. */
+  private fun reportSecured() {
     val now = keyguard.isDeviceSecure
     if (secured != now) {
       secured = now
