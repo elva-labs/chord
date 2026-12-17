@@ -665,10 +665,10 @@ jobs:
   # x86_64 image under KVM, driven by the device check through adb and the
   # WebView's debugging port. The check's TLS step reaches github.com and a
   # server it starts itself. A pull request does not run it; the merge queue
-  # does when the group changes what the APK is built from, and the release
-  # does always. The emulator boots from a snapshot kept in the cache, made
-  # on the first run that finds none. A warming run builds the APK and the
-  # snapshot and stops there, saving the caches.
+  # does when the group changes what the APK is built from or the device
+  # check, and the release does always. The emulator boots from a snapshot
+  # kept in the cache, made on the first run that finds none. A warming run
+  # builds the APK and the snapshot and stops there, saving the caches.
   phone-emulator:
     name: Phone on an emulator
     runs-on: ubuntu-24.04

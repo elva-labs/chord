@@ -14,8 +14,8 @@
 #             take the desktop's style sheets and shared components too
 #   apk       the phone app's Android build, of its page, its crate and the
 #             chord-link it builds on
-#   emulator  the phone app's device check on an emulator, which installs the
-#             Android build
+#   emulator  the phone app's device check on an emulator: the Android build,
+#             which the check installs, and the check itself
 #   docs_only neither rust, frontend nor phone applies; only the naming check runs
 #
 # A path the script does not recognise sets every flag, so a new kind of file
@@ -28,6 +28,7 @@ frontend=false
 words=false
 phone=false
 apk=false
+device=false
 
 everything() {
   rust=true
@@ -106,6 +107,7 @@ classify() {
   case "$path" in
     phone/src-tauri/gen/*) apk=true ;;
     phone/src-tauri/*) rust=true apk=true ;;
+    phone/tests/device/*) phone=true device=true ;;
     phone/tests/* | phone/playwright.config.ts) phone=true ;;
     phone/*) phone=true apk=true ;;
     src-tauri/*) rust=true ;;
@@ -131,7 +133,10 @@ else
   done
 fi
 
-emulator=$apk
+emulator=false
+if $apk || $device; then
+  emulator=true
+fi
 
 docs_only=false
 if ! $rust && ! $frontend && ! $phone && ! $apk; then
