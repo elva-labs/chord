@@ -37,9 +37,7 @@ pub fn read(folder: &Path, of: Of, account: &Id) -> Option<String> {
         return None;
     }
     let name = name.trim();
-    crate::account_here::name_refused(name)
-        .is_none()
-        .then(|| name.to_string())
+    name_refused(name).is_none().then(|| name.to_string())
 }
 
 /// Keeps `name` under `folder` for `account`, in place of what was kept
@@ -48,9 +46,7 @@ pub fn read(folder: &Path, of: Of, account: &Id) -> Option<String> {
 /// again.
 pub fn keep(folder: &Path, of: Of, account: &Id, name: &str) -> Result<(), String> {
     let name = name.trim();
-    if crate::account_here::name_refused(name).is_some()
-        || read(folder, of, account).as_deref() == Some(name)
-    {
+    if name_refused(name).is_some() || read(folder, of, account).as_deref() == Some(name) {
         return Ok(());
     }
     let file = path(folder, of);
@@ -64,6 +60,22 @@ pub fn keep(folder: &Path, of: Of, account: &Id, name: &str) -> Result<(), Strin
             let _ = std::fs::remove_file(&beside);
             format!("could not write {}: {error}", file.display())
         })
+}
+
+/// Why a machine's name, without the space around it, is refused, where
+/// it is: an account label holds a name of up to 63 bytes. Here, rather
+/// than with the account's machinery, since the daemon built without that
+/// keeps a name too.
+pub fn name_refused(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("a machine needs a name")
+    } else if name.len() >= crate::account_crypto::envelope::LABEL_SIZE {
+        Some("that name is too long")
+    } else if name.chars().any(char::is_control) {
+        Some("a name can't hold line breaks or tabs")
+    } else {
+        None
+    }
 }
 
 /// Writes `text` to `file` anew, readable by the user alone.

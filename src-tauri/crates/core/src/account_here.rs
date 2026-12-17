@@ -2379,19 +2379,7 @@ fn platform_name(platform: Platform) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Why a machine's name, without the space around it, is refused, where
-/// it is: an account label holds a name of up to 63 bytes.
-pub fn name_refused(name: &str) -> Option<&'static str> {
-    if name.is_empty() {
-        Some("a machine needs a name")
-    } else if name.len() >= crate::account_crypto::envelope::LABEL_SIZE {
-        Some("that name is too long")
-    } else if name.chars().any(char::is_control) {
-        Some("a name can't hold line breaks or tabs")
-    } else {
-        None
-    }
-}
+pub use crate::kept_name::name_refused;
 
 /// The machine's name as the operating system gives it, read once.
 pub fn host_name() -> &'static str {
