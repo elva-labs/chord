@@ -10,13 +10,16 @@
 //   node phone/tests/device/check.mjs
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APP, Page, shell, shielded, start, stop, until } from "./device.mjs";
 
 const PIN = "1590";
+
+/** Every domain an app's data can be backed up or transferred from. */
+const DOMAINS = ["root", "file", "database", "sharedpref", "external", "device_root", "device_file", "device_database", "device_sharedpref"];
 
 function step(what) {
   console.log(`- ${what}`);
@@ -86,7 +89,6 @@ async function untrustedServer() {
   const cert = join(dir, "cert.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
     "-days", "1", "-subj", "/CN=10.0.2.2", "-addext", "subjectAltName=IP:10.0.2.2"], { stdio: "ignore" });
-  const { readFileSync } = await import("node:fs");
   const server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (_, response) => response.end("no"));
   await new Promise((resolve) => server.listen(0, "0.0.0.0", resolve));
   return server;
@@ -158,8 +160,24 @@ async function main() {
   if (flags.includes("ALLOW_BACKUP")) throw new Error(`the app allows backup: ${flags.trim()}`);
   shell("bmgr enable true");
   const backup = shell(`bmgr backupnow ${APP}`);
-  if (/Success/i.test(backup) && !/not (allowed|eligible)/i.test(backup)) {
-    throw new Error(`the app was backed up: ${backup.trim()}`);
+  if (!backup.includes(`${APP} with result: Backup is not allowed`)) {
+    throw new Error(`the app's backup was not refused: ${backup.trim()}`);
+  }
+  // A transfer to another phone cannot be made here, so the rules that
+  // keep the app out of one are read as the app is built with them.
+  for (const [file, sections] of [
+    ["data_extraction_rules.xml", ["cloud-backup", "device-transfer"]],
+    ["backup_rules.xml", ["full-backup-content"]],
+  ]) {
+    const rules = readFileSync(new URL(`../../src-tauri/gen/android/app/src/main/res/xml/${file}`, import.meta.url), "utf8");
+    for (const section of sections) {
+      const body = rules.match(new RegExp(`<${section}>([\\s\\S]*?)</${section}>`))?.[1] ?? "";
+      for (const domain of DOMAINS) {
+        if (!body.includes(`<exclude domain="${domain}" path="." />`)) {
+          throw new Error(`${file} lets ${domain} into ${section}`);
+        }
+      }
+    }
   }
 
   page.close();
