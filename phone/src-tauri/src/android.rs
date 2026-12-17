@@ -135,8 +135,7 @@ impl Platform for Android {
 
     fn wrap(&self, key: &Zeroizing<Vec<u8>>) -> Result<Wrapped, PlatformError> {
         let mut name = [0u8; 16];
-        getrandom::fill(&mut name)
-            .map_err(|_| PlatformError::Refused("no random bytes".into()))?;
+        getrandom::fill(&mut name).map_err(|_| PlatformError::Refused("no random bytes".into()))?;
         let wrapped = Wrapped(name.to_vec());
         self.keychain()?
             .set(&kept_name(&wrapped), key)

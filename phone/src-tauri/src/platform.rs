@@ -237,7 +237,9 @@ mod stand_in {
                 state.secured = secured;
                 state.heard.clone()
             };
-            heard.iter().for_each(|heard| heard(Change::Secured(secured)));
+            heard
+                .iter()
+                .for_each(|heard| heard(Change::Secured(secured)));
         }
 
         /// Sets or removes the phone's screen lock and tells no one, as

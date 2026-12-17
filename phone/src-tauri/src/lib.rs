@@ -94,7 +94,10 @@ async fn stage(phone: State<'_, Phone>) -> Result<stage::Stage, Failure> {
 /// Finds the probe key again, or wraps and keeps one.
 #[cfg(debug_assertions)]
 #[tauri::command]
-async fn probe_key(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<probe::KeyProbe, Failure> {
+async fn probe_key(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+) -> Result<probe::KeyProbe, Failure> {
     guarded(&phone, "probe_key", || {
         let folder = app
             .path()

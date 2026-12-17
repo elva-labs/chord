@@ -67,8 +67,8 @@ pub fn tls(host: &str, port: u16) -> Result<(), String> {
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|error| error.to_string())?;
-    let mut connection = rustls::ClientConnection::new(Arc::new(config), name)
-        .map_err(|error| error.to_string())?;
+    let mut connection =
+        rustls::ClientConnection::new(Arc::new(config), name).map_err(|error| error.to_string())?;
     let mut socket = TcpStream::connect((host, port)).map_err(|error| error.to_string())?;
     socket
         .set_read_timeout(Some(Duration::from_secs(20)))
