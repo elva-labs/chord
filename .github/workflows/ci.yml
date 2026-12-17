@@ -623,7 +623,9 @@ jobs:
   # in the release profile, unsigned, which talks to production. It runs
   # when the phone, chord-link or the workspace's lock file changes. The
   # NDK is the one the app is built with, installed where the runner's
-  # image does not carry it. A warming run builds it too, saving the caches.
+  # image does not carry it. The crate is linted for Android first, the only
+  # lint that reads the code built only there, debug code included. A warming
+  # run lints and builds it too, saving the caches.
   phone-apk:
     name: Phone APK (arm64)
     runs-on: ubuntu-24.04
@@ -644,6 +646,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -655,6 +658,19 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
           fi
           echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      # wry writes its Kotlin where the Tauri CLI would have it, which for a
+      # lint is a folder of no use to the build.
+      - name: Lint for Android
+        working-directory: src-tauri
+        run: |
+          bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android30-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export WRY_ANDROID_PACKAGE=com.elvalabs.chord
+          export WRY_ANDROID_LIBRARY=chord_phone_lib
+          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$RUNNER_TEMP/wry-kotlin"
+          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
+          cargo clippy -p chord-phone --lib --locked --target aarch64-linux-android -- -D warnings
       - run: npm ci
       - run: npm run phone:tauri -- android build --apk --target aarch64 --ci
       - uses: actions/upload-artifact@v7
