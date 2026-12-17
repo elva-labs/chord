@@ -54,6 +54,7 @@ npm run test:unit     # frontend units and components
 npm run test:rust     # the core and the app
 npm run test:e2e      # the frontend in a browser against a fake core
 npm run test:driver   # the real binary over WebDriver, Linux and Windows
+npm run phone:check   # the phone app's types
 ```
 
 The Rust workspace is under `src-tauri`; `cargo fmt --all --check`,

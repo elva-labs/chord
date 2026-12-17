@@ -86,9 +86,8 @@ pub trait Platform: Send + Sync {
     fn follow(&self, heard: Heard);
 }
 
-/// A platform that provides nothing: a phone build before Android's own
-/// is wired in. It says the phone is locked and offline, so nothing that
-/// needs either goes ahead.
+/// A platform that provides nothing. It says the phone is locked and
+/// offline, so nothing that needs either goes ahead.
 pub struct Unprovided;
 
 impl Platform for Unprovided {

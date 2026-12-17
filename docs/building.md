@@ -15,8 +15,7 @@ Linux needs the WebKitGTK development packages Tauri asks for, plus `libxdo-dev`
 
 ## The phone app
 
-The phone app builds for Android with the Android SDK, JDK 21 and NDK 30,
-with `NDK_HOME` naming the NDK. From the repository's root:
+The phone app builds for Android with the Android SDK, JDK 21 and NDK 30, with `NDK_HOME` naming the NDK. From the repository's root:
 
 ```
 npm run phone:dev       # the page in a browser
@@ -24,11 +23,7 @@ npm run phone:tauri -- android build --debug --apk --target aarch64
 npm run phone:tauri -- android build --apk --target aarch64   # unsigned
 ```
 
-A debug build installs as Chord Dev beside the release app and talks to the
-account service's development stage, whose address it takes from
-`CHORD_ACCOUNT_ISSUER` when it is built. Built without it, it talks to no
-account service and Welcome says so. A release build always talks to
-production.
+A debug build installs as Chord Dev beside the release app and talks to the account service's development stage, whose address it takes from `CHORD_ACCOUNT_ISSUER` when it is built. Built without it, it talks to no account service and Welcome says so. A release build always talks to production.
 
 ## Verifying it
 
@@ -37,6 +32,4 @@ npm run verify        # types, unit, Rust, end-to-end
 npm run test:driver   # the real binary, driven over WebDriver
 ```
 
-[Testing](testing.md) says what each tier covers. The phone app has its own
-type check, unit tests and browser tests, `npm run phone:check`,
-`npm run phone:test:unit` and `npm run phone:test:e2e`.
+[Testing](testing.md) says what each tier covers. The phone app has its own type check, unit tests and browser tests, `npm run phone:check`, `npm run phone:test:unit` and `npm run phone:test:e2e`.

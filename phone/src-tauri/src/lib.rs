@@ -18,7 +18,7 @@ use platform::Platform;
 
 /// What the commands share.
 pub struct Phone {
-    /// Not called yet: the pairing and the lock that use it build on it.
+    /// What the phone's operating system provides.
     pub platform: Arc<dyn Platform>,
 }
 

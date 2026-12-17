@@ -231,9 +231,9 @@ jobs:
       - name: Image matches the locked Playwright version
         run: |
           locked=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
-          image=$(grep -oE 'mcr.microsoft.com/playwright:v[0-9.]+' .github/workflows/ci.yml | head -1 | sed 's/.*:v//')
-          if [ "$locked" != "$image" ]; then
-            echo "::error::package-lock.json resolves Playwright $locked but the browser job runs image v$image. Change the image tag in this job to v$locked-noble."
+          images=$(grep -oE 'mcr.microsoft.com/playwright:v[0-9.]+' .github/workflows/ci.yml | sed 's/.*:v//' | sort -u)
+          if [ "$images" != "$locked" ]; then
+            echo "::error::package-lock.json resolves Playwright $locked but the browser and phone jobs run image $(echo $images). Change their image tags to v$locked-noble."
             exit 1
           fi
       - uses: actions/setup-node@v7
@@ -267,6 +267,14 @@ jobs:
       options: --init --ipc=host
     steps:
       - uses: actions/checkout@v7
+      - name: Image matches the locked Playwright version
+        run: |
+          locked=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
+          images=$(grep -oE 'mcr.microsoft.com/playwright:v[0-9.]+' .github/workflows/ci.yml | sed 's/.*:v//' | sort -u)
+          if [ "$images" != "$locked" ]; then
+            echo "::error::package-lock.json resolves Playwright $locked but the browser and phone jobs run image $(echo $images). Change their image tags to v$locked-noble."
+            exit 1
+          fi
       - uses: actions/setup-node@v7
         with:
           node-version: 26
