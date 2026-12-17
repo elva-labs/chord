@@ -36,16 +36,33 @@ export type Segment =
   | { kind: "text"; part: TextPart }
   | { kind: "plan"; part: PlanPart }
   | { kind: "question"; part: QuestionPart }
-  | { kind: "work"; parts: (ToolCall | TextPart)[]; key: string }
+  | {
+      kind: "work";
+      parts: (ToolCall | TextPart)[];
+      /** The key its line opens and shuts by, as `foldKey` gives it. */
+      key: string;
+    }
   | { kind: "thought"; part: TextPart };
 
 /** Thinking the workbench's own calls follow is drawn in sight, as the
-    agent's answer may be there and nowhere else. */
-export function segments(parts: Part[]): Segment[] {
+    agent's answer may be there and nowhere else. A run that is over and
+    ends on work with no words after it draws the thinking its closing work
+    follows under that work's line, as the last thing it said. */
+export function segments(parts: Part[], over = false): Segment[] {
   const out: Segment[] = [];
   const thoughts = thoughtAnswers(parts);
+  const said = over ? lastBeforeWork(parts) : null;
+  const closing = said !== null && !thoughts.has(said) ? said : null;
+  // A work line is keyed by the part it starts with while the run goes
+  // on, the closing thinking included, so it keeps its key, and so stays
+  // open or shut, once that thinking moves under it.
+  let start: TextPart | null = null;
   for (const part of parts) {
     if (!drawnPart(part)) continue;
+    if (part === closing) {
+      if (out[out.length - 1]?.kind !== "work") start = part;
+      continue;
+    }
     if (part.kind === "thinking" && thoughts.has(part)) out.push({ kind: "thought", part });
     else if (part.kind === "text") out.push({ kind: "text", part });
     else if (part.kind === "plan") out.push({ kind: "plan", part });
@@ -55,14 +72,11 @@ export function segments(parts: Part[]): Segment[] {
     } else {
       const last = out[out.length - 1];
       if (last?.kind === "work") last.parts.push(part);
-      else
-        out.push({
-          kind: "work",
-          parts: [part],
-          key: part.kind === "tool" ? part.call : part.block,
-        });
+      else out.push({ kind: "work", parts: [part], key: foldKey("work", start ?? part) });
+      start = null;
     }
   }
+  if (closing !== null) out.push({ kind: "thought", part: closing });
   return out;
 }
 
@@ -78,8 +92,11 @@ const UNDRAWN = new Set(["wait", "notify", "name", "note", "notes"]);
     more of those calls and thinking with nothing in it, whatever the run
     does next: what the agent says there is often its answer, or where it
     stands, put before a wait or a note and nowhere else. Thinking with
-    words or other work right after it stays folded. */
-export function thoughtAnswers(parts: Part[]): Set<TextPart> {
+    words or other work right after it stays folded, unless the run is
+    over and it is the last thing the agent said in it: thinking that has
+    something in it, is done, and has only work after it is then in sight
+    too, so a run that ends on work never hides what it last said. */
+export function thoughtAnswers(parts: Part[], over = false): Set<TextPart> {
   const out = new Set<TextPart>();
   let quiet = false;
   for (let at = parts.length - 1; at >= 0; at--) {
@@ -92,7 +109,27 @@ export function thoughtAnswers(parts: Part[]): Set<TextPart> {
     if (quiet && part.kind === "thinking" && part.done) out.add(part);
     quiet = false;
   }
+  if (over) {
+    const last = lastBeforeWork(parts);
+    if (last !== null) out.add(last);
+  }
   return out;
+}
+
+/** The thinking a run's closing work follows, with nothing between them
+    but more work and thinking with nothing in it. */
+function lastBeforeWork(parts: Part[]): TextPart | null {
+  let worked = false;
+  for (let at = parts.length - 1; at >= 0; at--) {
+    const part = parts[at];
+    if (blank(part)) continue;
+    if (part.kind === "tool") {
+      worked = true;
+      continue;
+    }
+    return worked && part.kind === "thinking" && part.done ? part : null;
+  }
+  return null;
 }
 
 /** Thinking with nothing in it: a block that carries only its signature,
@@ -1459,6 +1496,8 @@ export interface Held {
 export interface HeldOptions {
   /** The folder paths in the thread are shown from. */
   root?: string | null;
+  /** The session's machine is out of reach, so no run is live. */
+  stalled?: boolean;
   /** A message's words as its bubble shows them. */
   words?: (message: Message) => string;
 }
@@ -1470,10 +1509,32 @@ export interface HeldOptions {
     out. */
 export function held(conversation: Conversation, options: HeldOptions = {}): Held[] {
   const ended = endedWith(conversation);
+  const live = liveRun(conversation, options.stalled);
   return [
-    ...conversation.entries.flatMap((entry) => (entry.key === ended ? [] : heldIn(conversation, entry, options))),
+    ...conversation.entries.flatMap((entry) => (entry.key === ended ? [] : heldIn(conversation, entry, options, live))),
     ...heldWaiting(conversation, options),
   ];
+}
+
+/** The agent's last run in the running turn, where what it is doing now
+    is said: its entry's key, or null when no run is live. Every other run
+    is over, as nothing more comes into it. */
+export function liveRun(conversation: Conversation, stalled = false): string | null {
+  if (stalled || !conversation.working || conversation.ended !== null) return null;
+  // With no turn running the run that ended says how it ended; only a
+  // compaction or subagents still to report are said under it.
+  if (
+    conversation.current === null &&
+    !conversation.compacting &&
+    !conversation.tasks.some((task) => task.kind === "agent" && !task.ambient && task.status === "running")
+  )
+    return null;
+  for (let at = conversation.entries.length - 1; at >= 0; at--) {
+    const entry = conversation.entries[at];
+    if (entry.kind === "agent") return conversation.current === null || entry.turn === conversation.current ? entry.key : null;
+    if (entry.kind === "user") return null;
+  }
+  return null;
 }
 
 /** The error a session ended with, which is said where it offers to
@@ -1485,8 +1546,14 @@ export function endedWith(conversation: Conversation): string | null {
 
 const plainWords = (message: Message) => spoken(message.text, true).text;
 
-/** What one entry of the thread holds, as `held` gives it. */
-export function heldIn(conversation: Conversation, entry: Entry, options: HeldOptions = {}): Held[] {
+/** What one entry of the thread holds, as `held` gives it, with `live`
+    the key of the run that is live, as `liveRun` gives it. */
+export function heldIn(
+  conversation: Conversation,
+  entry: Entry,
+  options: HeldOptions = {},
+  live: string | null = liveRun(conversation, options.stalled),
+): Held[] {
   const root = options.root ?? null;
   const words = options.words ?? plainWords;
   const out: Held[] = [];
@@ -1497,8 +1564,8 @@ export function heldIn(conversation: Conversation, entry: Entry, options: HeldOp
       .filter((piece): piece is string => typeof piece === "string" && piece !== "")
       .map(shown)
       .join("\n");
-  const walk = (parts: Part[], around: string[]) => {
-    for (const segment of segments(parts)) {
+  const walk = (parts: Part[], around: string[], over = false) => {
+    for (const segment of segments(parts, over)) {
       if (segment.kind === "text" || segment.kind === "thought") add(segment.part.block, around, "", segment.part.text);
       else if (segment.kind === "plan") {
         const plan = segment.part;
@@ -1512,7 +1579,7 @@ export function heldIn(conversation: Conversation, entry: Entry, options: HeldOp
         ]);
         add(asked.request, around, lines(pieces));
       } else {
-        const work = [...around, foldKey("work", segment.parts[0])];
+        const work = [...around, segment.key];
         for (const part of segment.parts) {
           const step = [...work, foldKey("step", part)];
           if (part.kind !== "tool") {
@@ -1540,7 +1607,7 @@ export function heldIn(conversation: Conversation, entry: Entry, options: HeldOp
   } else if (entry.kind === "command") {
     const command = conversation.commands[entry.command];
     if (command !== undefined) out.push(...heldCommand(command, entry.key));
-  } else if (entry.kind === "agent") walk(entry.parts, []);
+  } else if (entry.kind === "agent") walk(entry.parts, [], entry.key !== live);
   else if (entry.kind === "note") add(entry.key, [], shown(entry.text));
   return out;
 }
@@ -1578,8 +1645,12 @@ export function heldWaiting(conversation: Conversation, options: HeldOptions = {
  * same. Cheap to take, so what was read from an entry can be kept until
  * its print changes.
  */
-export function entryPrint(conversation: Conversation, entry: Entry): unknown[] {
-  const out: unknown[] = [entry.kind];
+export function entryPrint(
+  conversation: Conversation,
+  entry: Entry,
+  live: string | null = liveRun(conversation),
+): unknown[] {
+  const out: unknown[] = [entry.kind, entry.key === live];
   const parts = (list: Part[]) => {
     out.push(list.length);
     for (const part of list) {
@@ -1609,6 +1680,6 @@ export function entryPrint(conversation: Conversation, entry: Entry): unknown[] 
 
 /** Where the thread holds a message, block or call: its entry and the
     folds around it. */
-export function locate(conversation: Conversation, id: string): Held | null {
-  return held(conversation).find((one) => one.id === id) ?? null;
+export function locate(conversation: Conversation, id: string, stalled = false): Held | null {
+  return held(conversation, { stalled }).find((one) => one.id === id) ?? null;
 }

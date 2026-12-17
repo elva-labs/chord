@@ -1053,7 +1053,12 @@ not folded into work, whatever the run does next: it is drawn in sight
 under a label that calls it a summary of the agent's thinking, as an agent
 often puts its answer there, or where it stands before a wait, and keeps
 only a closing line, or nothing, for its words. Thinking with words or
-other work right after it stays folded.
+other work right after it stays folded, with one exception: once a run is
+over, which is when its turn ends or a message the user sent mid-turn
+starts the next run, a run that ends on work with no words after it draws
+the thinking its closing work follows under the line that work folds into,
+as the last thing the agent said there. Text before that work is already
+in sight where it was written.
 The session's row takes its line by the same rule. While a turn is only waiting, its foot says on what, in the
 wait's own words: waiting on a session by its name, or on the sessions it
 started. A plan is drawn

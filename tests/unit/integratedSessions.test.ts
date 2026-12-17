@@ -3260,7 +3260,11 @@ describe("the last words of a run", () => {
     expect(lastWords([said(2, [thought("Five are wrong."), notify, words("Shall I?")])])).toBe("Shall I?");
     const bash = { kind: "tool", call: "b", name: "Bash", tool: "command", done: true, parts: [] } as unknown as Part;
     expect(lastWords([said(2, [thought("Shall I fix them?"), notify, bash])])).toBe("Shall I fix them?");
-    expect(lastWords([said(2, [thought("Shall I fix them?"), bash, notify])])).toBeNull();
+    // A turn that ends on work says the thinking its closing work follows.
+    expect(lastWords([said(2, [thought("Shall I fix them?"), bash, notify])])).toBe("Shall I fix them?");
+    expect(lastWords([said(2, [words("Looking."), thought("It persists."), bash])])).toBe("It persists.");
+    expect(lastWords([said(2, [thought("Thinking."), words("Done."), bash])])).toBe("Done.");
+    expect(lastWords([said(2, [thought("Shall I fix them?")])])).toBeNull();
     expect(lastWords([said(2, [words("Done.")]), user, said(2, [])])).toBe("Done.");
   });
 });

@@ -214,6 +214,34 @@ test.describe("an integrated session", () => {
     });
   }
 
+  test("draws what a turn that ends on work thought last under its work line once the turn is over", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "Is turning it off persisted across reloads?");
+       f.startTurn("${H}");
+       f.think("${H}", "It is kept in the browser's local storage, so it survives reloads.");
+       f.tool("${H}", "Bash", { command: "gh pr checks 354 --watch" }, "ok", { kind: "command" });`,
+    );
+    const run = page.getByTestId("agent-run");
+    // While the turn runs the thinking is work, folded with the command.
+    await expect(run.getByTestId("work-line")).toHaveCount(1);
+    await expect(run.getByTestId("agent-thought")).toHaveCount(0);
+    // A line opened while the turn runs stays open once it ends.
+    await run.getByTestId("work-line").click();
+    await expect(run.getByTestId("work-line")).toHaveAttribute("aria-expanded", "true");
+    await agent(page, `f.endTurn("${H}");`);
+    const thought = run.getByTestId("agent-thought");
+    await expect(thought).toBeVisible();
+    await expect(thought).toContainText("It is kept in the browser's local storage, so it survives reloads.");
+    await expect(run.getByTestId("work-line")).toHaveCount(1);
+    await expect(run.getByTestId("work-line")).toContainText(/ran 1 command$/);
+    await expect(run.getByTestId("work-line")).toHaveAttribute("aria-expanded", "true");
+    const line = (await run.getByTestId("work-line").boundingBox())!;
+    const said = (await thought.boundingBox())!;
+    expect(line.y + line.height).toBeLessThanOrEqual(said.y);
+  });
+
   test("grows streaming text in place and says what the agent does meanwhile", async ({ page }) => {
     await openIntegrated(page);
     await agent(page, `f.send("${H}", crypto.randomUUID(), "go"); f.startTurn("${H}"); f.startTool("${H}", "Bash", { command: "cargo build" }, { kind: "command" });`);
