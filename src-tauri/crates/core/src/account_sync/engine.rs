@@ -484,6 +484,9 @@ pub struct Engine {
     /// How many `transcript` or `account` changes the feed has carried
     /// since the engine was made, so storage usage refreshes when it moves.
     storage_changes: AtomicU64,
+    /// How many `device` changes the feed has carried since the engine was
+    /// made, for the service to read the machines' names when it moves.
+    device_changes: AtomicU64,
     /// Held through setting up the records, by the runner's start and the
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
@@ -1101,6 +1104,7 @@ impl Engine {
             halted: AtomicBool::new(false),
             pairing_changes: AtomicU64::new(0),
             storage_changes: AtomicU64::new(0),
+            device_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
             rewriting: Mutex::new(None),
             harnesses_removed: Mutex::new(BTreeMap::new()),
@@ -1134,6 +1138,12 @@ impl Engine {
     /// since the engine was made.
     pub fn storage_changes(&self) -> u64 {
         self.storage_changes.load(Ordering::SeqCst)
+    }
+
+    /// How many `device` changes the feed has carried since the engine was
+    /// made. A machine registered, renamed or removed moves it.
+    pub fn device_changes(&self) -> u64 {
+        self.device_changes.load(Ordering::SeqCst)
     }
 
     /// Records stream ids known to be removed (or restored) on the account
@@ -2535,7 +2545,7 @@ impl Engine {
 
     /// Reads the change feed from the position kept and takes in each
     /// record of a kind this build syncs whose switch is on, and counts the
-    /// `pairing` changes. Everything else is passed over. The position is
+    /// `pairing` and `device` changes. Everything else is passed over. The position is
     /// kept after each page, once what the page holds has been applied. A
     /// change of keys or a record sealed under an epoch the machine does
     /// not hold ends the reading with [`Error::NewKeys`] before the
@@ -2580,6 +2590,9 @@ impl Engine {
                         removed: true,
                         ..
                     } if device_id == device => return Err(Error::Removed),
+                    Change::Device { .. } => {
+                        self.device_changes.fetch_add(1, Ordering::SeqCst);
+                    }
                     Change::Keys { epoch, .. } if epoch > keys.latest().epoch() => {
                         return Err(self.wants_keys(epoch)?);
                     }

@@ -4111,20 +4111,39 @@ export async function installFakeCore(
         },
         // As the core: the name is taken trimmed and refused where it is
         // empty, over 63 bytes or holds a control character; otherwise
-        // this machine takes it, in the list and the overview. A failure
-        // set with `__setRenameFails` is thrown instead, after any hold.
-        accountMachineRename: async (name: string) => {
-          accountCalls.push(["machineRename", name]);
+        // the machine takes it, this one in the list and the overview, and
+        // another, named by its device id, in the list and in the machines
+        // the relay lists, as the core reads them from the account. A
+        // device neither holds is gone. A failure set with
+        // `__setRenameFails` is thrown instead, after any hold.
+        accountMachineRename: async (name: string, id?: string) => {
+          accountCalls.push(id === undefined ? ["machineRename", name] : ["machineRename", name, id]);
           const trimmed = name.trim();
           if (trimmed === "") throw new Error("a machine needs a name");
           if (new TextEncoder().encode(trimmed).length > 63) throw new Error("that name is too long");
           if (/\p{Cc}/u.test(trimmed)) throw new Error("a name can't hold line breaks or tabs");
           if (renameHeld !== null) await renameHeld;
           if (renameFails !== null) throw new Error(renameFails);
+          if (id === undefined) {
+            heldAccount.machines = heldAccount.machines.map((machine) =>
+              machine.current === true ? { ...machine, label: trimmed } : machine,
+            );
+            heldAccount.set({ ...heldAccount.overview, machineName: trimmed });
+            return heldAccount.machines;
+          }
+          const read = relayRead();
+          const listed = read.machines.some((machine: { device: string }) => machine.device === id);
+          if (!listed && !heldAccount.machines.some((machine) => machine.id === id))
+            throw new Error("that machine is no longer in the account");
           heldAccount.machines = heldAccount.machines.map((machine) =>
-            machine.current === true ? { ...machine, label: trimmed } : machine,
+            machine.id === id ? { ...machine, label: trimmed } : machine,
           );
-          heldAccount.set({ ...heldAccount.overview, machineName: trimmed });
+          if (listed) {
+            const machines = read.machines.map((machine: { device: string }) =>
+              machine.device === id ? { ...machine, name: trimmed } : machine,
+            );
+            localStorage.setItem("fake.relay", JSON.stringify({ ...read, machines }));
+          }
           return heldAccount.machines;
         },
         accountSwitch: async (part: "look" | "agentsAndPreferences" | "sessions", on: boolean) => {

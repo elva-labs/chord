@@ -3788,6 +3788,10 @@ export interface AccountOverview {
   /** The address of the account's own pages, ending in a slash: its
       terms and privacy page are under it. */
   pages: string;
+  /** How many times in this run the core listed the machines again for a
+      machine registered, renamed or removed on the account: the window
+      reads its machines again when it moves. An older core leaves it out. */
+  machinesRead?: number;
 }
 
 /** How far the core has gone acting on a session that went on on another
@@ -4878,10 +4882,11 @@ export interface Core {
   /** Removes another machine, and answers the machines left and whether the
       removal is signed. Refuses this machine. */
   accountMachineRemove(id: string): Promise<AccountMachineRemoved>;
-  /** Gives this machine a new name in the account, which every machine of
-      the account reads, and answers the machines. Refuses a name that is
-      empty, too long or holds a control character. */
-  accountMachineRename(name: string): Promise<AccountMachine[]>;
+  /** Gives a machine of the account a new name, this machine where `id`
+      is left out, which every machine of the account reads, and answers
+      the machines. Refuses a name that is empty, too long or holds a
+      control character, and a machine no longer in the account. */
+  accountMachineRename(name: string, id?: string): Promise<AccountMachine[]>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
   accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
   accountProjectNever?(identity: ProjectIdentity, never: string[]): Promise<AccountOverview>;

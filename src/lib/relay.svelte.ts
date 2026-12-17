@@ -5,13 +5,15 @@
  * from the device list where its path says only `chord://<machine id>`.
  *
  * The list is read when the window starts and again each time the app says
- * it changed. Nothing is listed while the relay is not on for the account.
- * The account's phones run no sessions, so they are kept apart from the
- * machines, for the name of one that is attached here.
+ * it changed, or the core says it read the machines again for a machine
+ * renamed, added or removed on the account. Nothing is listed while the
+ * relay is not on for the account. The account's phones run no sessions,
+ * so they are kept apart from the machines, for the name of one that is
+ * attached here.
  */
 
 import { core, type RelayMachine, type RelayStanding } from "$lib/core";
-import { PLATFORM_NAMES, chordAccount, isPhone, seenWords } from "$lib/chordAccount.svelte";
+import { PLATFORM_NAMES, chordAccount, isPhone, loadMachines, seenWords } from "$lib/chordAccount.svelte";
 
 export const relay = $state({
   standing: { state: "starting" } as RelayStanding,
@@ -24,6 +26,9 @@ export const relay = $state({
 
 let following: Promise<void> | null = null;
 let signedIn: boolean | null = null;
+/** The core's count of listings for a machine registered, renamed or
+    removed, as last heard. */
+let machinesRead = 0;
 
 /** Reads the list now, and again each time the app says it changed. A
     sign-in to the account looks again, so its machines are listed without
@@ -36,6 +41,12 @@ export function followRelay(): Promise<void> {
         const was = signedIn;
         signedIn = overview.signedIn;
         if (was === false && overview.signedIn) void lookAgain();
+        const read = overview.machinesRead ?? 0;
+        if (read !== machinesRead) {
+          machinesRead = read;
+          void readRelay();
+          if (chordAccount.machines !== null) void loadMachines();
+        }
       });
     } catch {
       // An app without the relay lists nothing, as when it is off.
@@ -191,4 +202,5 @@ export function resetRelay() {
   relay.names = {};
   following = null;
   signedIn = null;
+  machinesRead = 0;
 }

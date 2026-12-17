@@ -482,7 +482,8 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
             "waiting": [], "met": [], "kept": [], "offeredPlugins": [], "projects": [], "elsewhere": [], "movedAway": [],
             "storage": null,
             "switches": {"look": true, "agentsAndPreferences": true, "sessions": true},
-            "signedOutEverywhere": null, "pages": "https://chord.elva.land/"
+            "signedOutEverywhere": null, "pages": "https://chord.elva.land/",
+            "machinesRead": 0
         })
     );
 }
@@ -2158,7 +2159,7 @@ fn renaming_this_machine_gives_every_machine_its_new_name() {
     let world = World::new(true);
     world.register(2);
     world.register(3);
-    let machines = world.here.rename_machine("  Home MacBook  ").unwrap();
+    let machines = world.here.rename_machine(None, "  Home MacBook  ").unwrap();
     let this = machines.iter().find(|machine| machine.current).unwrap();
     assert_eq!(this.label.as_deref(), Some("Home MacBook"));
     let other = machines.iter().find(|machine| !machine.current).unwrap();
@@ -2182,7 +2183,7 @@ fn a_name_refused_here_is_never_sent() {
     world.register(2);
     let long = "a".repeat(64);
     for name in ["", "   ", long.as_str(), "Home\nMacBook"] {
-        assert!(world.here.rename_machine(name).is_err(), "{name:?}");
+        assert!(world.here.rename_machine(None, name).is_err(), "{name:?}");
     }
     assert_eq!(updates_sent(&world), 0);
 }
@@ -2197,4 +2198,104 @@ fn a_name_is_refused_only_when_empty_too_long_or_with_a_control_character() {
     assert!(name_refused(&"🖥".repeat(16)).is_some());
     assert!(name_refused("a\tb").is_some());
     assert_eq!(name_refused("Anton's MacBook Pro"), None);
+}
+
+#[test]
+fn another_machine_is_renamed_by_its_id() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    let machines = world
+        .here
+        .rename_machine(Some(&id(3).to_string()), " Home Mini ")
+        .unwrap();
+    let other = machines.iter().find(|machine| !machine.current).unwrap();
+    assert_eq!(other.label.as_deref(), Some("Home Mini"));
+    let this = machines.iter().find(|machine| machine.current).unwrap();
+    assert_ne!(this.label.as_deref(), Some("Home Mini"));
+    assert_eq!(updates_sent(&world), 0, "this machine's label is left");
+}
+
+#[test]
+fn a_machine_gone_from_the_account_is_not_renamed() {
+    let world = World::new(true);
+    world.register(2);
+    assert_eq!(
+        world
+            .here
+            .rename_machine(Some(&id(3).to_string()), "Studio"),
+        Err("that machine is no longer in the account".to_string())
+    );
+    assert!(world
+        .here
+        .rename_machine(Some("not an id"), "Studio")
+        .is_err());
+}
+
+#[test]
+fn a_rename_on_the_feed_names_the_machines_again() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    world.here.inner().watch();
+    world.running();
+    let before = world.here.overview().machines_read;
+
+    // Another machine renames this one.
+    let record = world.store.load().unwrap().unwrap();
+    let label = crate::account_crypto::envelope::seal_label(
+        record.epoch_keys().unwrap(),
+        &id(1),
+        &id(2),
+        "Renamed elsewhere",
+    );
+    {
+        let mut state = world.server.state();
+        state.devices.get_mut(&id(2)).unwrap().label =
+            crate::account_crypto::wire::Bytes::from(label);
+        let feed = state.feed.len() as u64 + 1;
+        state.push_raw(json!({
+            "type": "device", "feed": feed, "device_id": id(2), "removed": false
+        }));
+    }
+    world.clock.advance(FOCUS_EVERY_MS);
+    world.here.focused();
+    until("the new name read", || {
+        let overview = world.here.overview();
+        overview.machine_name == "Renamed elsewhere" && overview.machines_read > before
+    });
+    until("the overview emitted", || {
+        world
+            .emitted()
+            .iter()
+            .any(|overview| overview["machineName"] == "Renamed elsewhere")
+    });
+}
+
+#[test]
+fn this_machines_label_that_no_key_opens_is_written_again() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    world.here.rename_machine(None, "Home MacBook").unwrap();
+    world
+        .server
+        .state()
+        .devices
+        .get_mut(&id(2))
+        .unwrap()
+        .label
+        .0[30] ^= 1;
+    let machines = world.here.machines().unwrap();
+    let this = machines.iter().find(|machine| machine.current).unwrap();
+    assert_eq!(this.label.as_deref(), Some("Home MacBook"));
+    let record = world.store.load().unwrap().unwrap();
+    let held = world.server.state().devices[&id(2)].label.clone();
+    let read = crate::account_crypto::envelope::open_label(
+        record.epoch_keys().unwrap(),
+        &id(1),
+        &id(2),
+        &held.0,
+    );
+    assert_eq!(read.unwrap(), "Home MacBook");
 }

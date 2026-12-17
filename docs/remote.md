@@ -108,25 +108,29 @@ on a project there, in a session's hover and on the status bar while one of
 its sessions is on screen. The name starts as the computer's own when the
 machine first signs in. A machine whose name is the same as this one's reads
 `the other` before its name, so the two are never taken for each other, and
-its row in Settings says it has this machine's name and that renaming this
-machine tells them apart.
+its row in Settings says it has this machine's name and that renaming it
+tells them apart.
 
-This machine's name is first under This machine at the foot of Settings ›
-Remote machines, with Rename. Rename turns the name into a field with the
-whole name chosen, so typing replaces it. Return keeps the name typed, as
-does a click away unless the field is empty or unchanged, and Escape leaves
-the name as it was. A name that is empty,
-longer than 63 bytes or holds a line break or tab is refused before anything
-is sent. The reason shows under the field, as does the reason the account
-did not take a name. The account keeps the name sealed with its keys, so
-only machines of the account read it. The new name is everywhere in this
-window at once, and the account's other machines show it once they next read
-the device list, as each does when that dialog or Settings › Remote machines
-opens and when a machine of the account comes or goes.
+Any machine of the account can be renamed from Settings › Remote machines:
+another machine from its row in the list, which has Rename, and this machine
+from This machine at the foot of the page. Rename turns the name into a
+field with the whole name chosen, so typing replaces it. Return keeps the
+name typed, as does a click away unless the field is empty or unchanged, and
+Escape leaves the name as it was. A name that is empty, longer than 63 bytes
+or holds a line break or tab is refused before anything is sent. The reason
+shows under the field, as does the reason the account did not take a name,
+such as a machine no longer in the account. The account keeps the name
+sealed with its keys, so only machines of the account read it.
 
-A machine renames only itself, since the account takes a new name from a
-machine for that machine alone. A desktop is renamed from its own Settings;
-a machine with no window keeps the name it signed in with.
+The new name is everywhere in this window at once. The account's other
+machines show it once they next read the account's changes, which each does
+as it starts, when its window takes the focus, when it writes a change of
+its own and at least every five minutes: a rename is one of those changes,
+and on reading it a machine lists the machines again and shows the new name
+in the footer, the hover, the tags and the dialog without Settings being
+opened. A machine renamed by another takes that name as its own, and keeps
+it when it later signs in again. A machine with no window is renamed from
+any desktop of the account.
 
 ### A project with an ssh:// path
 

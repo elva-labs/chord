@@ -650,7 +650,7 @@ const tauriCore: Core = {
   },
   accountMachines: () => invoke<AccountMachine[]>("account_machines"),
   accountMachineRemove: (id) => invoke<AccountMachineRemoved>("account_machine_remove", { id }),
-  accountMachineRename: (name) => invoke<AccountMachine[]>("account_machine_rename", { name }),
+  accountMachineRename: (name, id) => invoke<AccountMachine[]>("account_machine_rename", { name, id: id ?? null }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
   sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),

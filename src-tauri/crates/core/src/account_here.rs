@@ -484,6 +484,10 @@ pub struct Overview {
     /// The address the account's own pages are at, its terms and privacy
     /// page among them.
     pub pages: String,
+    /// How many times in this run the machines were listed again for a
+    /// machine registered, renamed or removed on the account's feed: the
+    /// window reads its machines again when it moves.
+    pub machines_read: u64,
 }
 
 /// Where the account was signed out everywhere from.
@@ -532,6 +536,7 @@ impl Overview {
             switches: Switches::default(),
             signed_out_everywhere: None,
             pages: signin::configured_issuer(),
+            machines_read: 0,
         }
     }
 }
@@ -830,6 +835,7 @@ impl Slot {
     /// rows stay available when sync resumes on the same account.
     fn set_engine(&mut self, engine: Option<Arc<Engine>>) {
         self.engine = engine;
+        self.machines.devices = 0;
         self.conversations_working = false;
         self.moves.engine_changed();
     }
@@ -1018,20 +1024,33 @@ impl AccountHere {
         })
     }
 
-    /// Gives this machine a new name in the account, which every machine
-    /// of the account reads, and lists the machines again. The name is
-    /// taken without the space around it; one that is empty, longer than a
-    /// label holds or has a control character in it is refused with
-    /// nothing sent. Only this machine can be renamed from here: the
-    /// account takes a new name from a machine for itself alone.
-    pub fn rename_machine(&self, name: &str) -> Result<Vec<MachineView>, String> {
+    /// Gives a machine of the account a new name, this machine where
+    /// `id` is none, which every machine of the account reads, and lists
+    /// the machines again. The name is taken without the space around it;
+    /// one that is empty, longer than a label holds or has a control
+    /// character in it is refused with nothing sent, as is an id that is
+    /// not a machine's.
+    pub fn rename_machine(&self, id: Option<&str>, name: &str) -> Result<Vec<MachineView>, String> {
         let name = name.trim();
         if let Some(why) = name_refused(name) {
             return Err(why.to_string());
         }
+        let device: Option<Id> = id
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| format!("{id} is not a machine's id"))
+            })
+            .transpose()?;
         self.inner.ask_keychain_again();
         let wiring = self.inner.wiring()?;
-        account_devices::rename(&wiring.client, name).map_err(|error| error.to_string())?;
+        account_devices::rename(&wiring.client, device.as_ref(), name).map_err(
+            |error| match error {
+                account_devices::Error::Api(account_api::Error::NotFound) => {
+                    "that machine is no longer in the account".to_string()
+                }
+                error => error.to_string(),
+            },
+        )?;
         self.inner.machines()
     }
 
@@ -1700,7 +1719,9 @@ impl Inner {
 
     fn machines(&self) -> Result<Vec<MachineView>, String> {
         let wiring = self.wiring()?;
-        let listed = account_devices::list(&wiring.client).map_err(|error| error.to_string())?;
+        let mut listed =
+            account_devices::list(&wiring.client).map_err(|error| error.to_string())?;
+        self.mend_label(&wiring.client, &mut listed);
         let machines: Vec<MachineView> = listed
             .devices
             .iter()
@@ -1750,6 +1771,23 @@ impl Inner {
         drop(slot);
         self.poked.notify_all();
         Ok(machines)
+    }
+
+    /// Writes this machine's name as its label where the account holds
+    /// one for it that no key opens, so that every machine can read it
+    /// again: the name it was last listed by, else the operating system's.
+    fn mend_label(&self, client: &Client, listed: &mut account_devices::Machines) {
+        let Some(this) = listed
+            .devices
+            .iter_mut()
+            .find(|machine| machine.current && machine.label.is_err())
+        else {
+            return;
+        };
+        let name = self.machine_name();
+        if let Ok(true) = account_devices::mend_label(client, &name) {
+            this.label = Ok(zeroize::Zeroizing::new(name));
+        }
     }
 
     /// Keeps an answer given in this run, so it can be taken back.
@@ -1804,6 +1842,7 @@ impl Inner {
             .spawn(move || {
                 while let Some(inner) = weak.upgrade() {
                     inner.look();
+                    inner.want_machines_if_devices_moved();
                     inner.list_machines_if_wanted();
                     inner.announce_version_if_due();
                     inner.write_sessions_if_due();
@@ -1980,13 +2019,14 @@ impl Inner {
                 slot.labels.clone(),
             )
         };
-        let (loaded, no_keychain, unreadable, storage) = {
+        let (loaded, no_keychain, unreadable, storage, machines_read) = {
             let slot = self.slot();
             (
                 slot.loaded,
                 slot.no_keychain,
                 slot.unreadable,
                 slot.storage.clone(),
+                slot.machines.read,
             )
         };
         let machine_name = self.machine_name();
@@ -1996,6 +2036,7 @@ impl Inner {
                 no_keychain,
                 unreadable,
                 machine_name,
+                machines_read,
                 ..Overview::signed_out(signing_in)
             };
         };
@@ -2088,6 +2129,7 @@ impl Inner {
             switches,
             signed_out_everywhere,
             pages: signin::configured_issuer(),
+            machines_read,
         };
         if let Some(engine) = engine {
             overview.newer_kinds = engine

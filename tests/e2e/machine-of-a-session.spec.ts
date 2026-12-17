@@ -223,7 +223,7 @@ test.describe("a machine named as this one", () => {
     const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
     await expect(row.locator(".nm")).toHaveText("the other Ada's MacBook Pro");
     await expect(row.getByTestId("machine-line")).toHaveText(
-      /^Online · same name as this (Mac|PC|computer), rename this \1 below to tell them apart · /,
+      /^Online · same name as this (Mac|PC|computer), rename it to tell them apart · /,
     );
   });
 
@@ -252,6 +252,126 @@ test.describe("a machine named as this one", () => {
     await expect(row.getByTestId("machine-line")).not.toContainText("same name");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("machine-readout")).toHaveText("Ada's MacBook Pro");
+  });
+});
+
+test.describe("renaming another machine", () => {
+  const signedIn = (page: Page) =>
+    page.evaluate(() =>
+      (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview({
+        signedIn: true,
+        login: "ada",
+        keys: "held",
+        sync: { state: "running" },
+        machineName: "Ada's MacBook Pro",
+      }),
+    );
+
+  test("settles a clash from the other machine's row, and every place takes its new name", async ({ page }, info) => {
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await open(page, { name: "Ada's MacBook Pro", settings: { appearance: "dark", look: "modern", palette: "rose" } });
+    await signedIn(page);
+    await startIn(page, SHELL);
+    await expect(page.getByTestId("machine-readout")).toHaveText("the other Ada's MacBook Pro");
+
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-machines").click();
+    const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
+    const rename = row.getByTestId("machine-row-rename");
+    await expect(rename).toBeVisible();
+    // Rename sits at the row's right end, level with its name.
+    const r = (await row.boundingBox())!;
+    const b = (await rename.boundingBox())!;
+    expect(r.x + r.width - (b.x + b.width)).toBeLessThan(24);
+    expect(b.y).toBeGreaterThanOrEqual(r.y);
+    expect(b.y + b.height).toBeLessThanOrEqual(r.y + r.height);
+    await row.screenshot({ path: info.outputPath("row.png") });
+
+    await rename.click();
+    const field = row.getByTestId("machine-name-field");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("Ada's MacBook Pro");
+    // The whole name is chosen, so typing replaces it.
+    expect(await field.evaluate((node: HTMLInputElement) => [node.selectionStart, node.selectionEnd])).toEqual([0, 17]);
+    await expect(row.getByTestId("machine-name-line")).toHaveText("Return keeps it, Escape leaves it as it was");
+    await expect(rename).toHaveCount(0);
+    // This machine's own name stays as it is, with its Rename.
+    await expect(page.getByTestId("this-machine-name")).toHaveText("Ada's MacBook Pro");
+    await page.keyboard.type("Home MacBook");
+    await row.screenshot({ path: info.outputPath("renaming.png") });
+
+    await field.press("Enter");
+    await expect(field).toHaveCount(0);
+    await expect(row.locator(".nm")).toHaveText("Home MacBook");
+    await expect(row.getByTestId("machine-line")).not.toContainText("same name");
+    await expect(rename).toBeFocused();
+    await expect(page.getByTestId("this-machine-name")).toHaveText("Ada's MacBook Pro");
+    expect(await page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls)).toContainEqual([
+      "machineRename",
+      "Home MacBook",
+      "d-home",
+    ]);
+    await row.screenshot({ path: info.outputPath("renamed.png") });
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("machine-readout")).toHaveText("Home MacBook");
+    await expect(page.getByTestId("session-machine")).toHaveAttribute("title", "On Home MacBook");
+    await expect(page.locator(".host").first()).toHaveText("Home MacBook");
+  });
+
+  test("Escape leaves the other machine's name as it was, and Settings open", async ({ page }) => {
+    await open(page, { name: "Ada's MacBook Pro" });
+    await signedIn(page);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-machines").click();
+    const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
+    await row.getByTestId("machine-row-rename").click();
+    await row.getByTestId("machine-name-field").fill("Home MacBook");
+    await row.getByTestId("machine-name-field").press("Escape");
+    await expect(row.getByTestId("machine-name-field")).toHaveCount(0);
+    await expect(row.locator(".nm")).toHaveText("the other Ada's MacBook Pro");
+    await expect(row.getByTestId("machine-row-rename")).toBeFocused();
+    await expect(page.getByTestId("settings-machines")).toBeVisible();
+  });
+
+  test("a machine gone from the account says so under the field", async ({ page }) => {
+    await open(page, { name: "Ada's MacBook Pro" });
+    await signedIn(page);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-machines").click();
+    const row = page.locator("[data-testid='machine-row'][data-device='d-home']");
+    await row.getByTestId("machine-row-rename").click();
+    // The machine leaves the account while the field is open.
+    await page.evaluate(() =>
+      localStorage.setItem("fake.relay", JSON.stringify({ relay: { state: "connected" }, machines: [] })),
+    );
+    await row.getByTestId("machine-name-field").fill("Home MacBook");
+    await row.getByTestId("machine-name-field").press("Enter");
+    await expect(row.getByTestId("machine-name-error")).toHaveText(
+      "The name didn't change: that machine is no longer in the account.",
+    );
+  });
+
+  test("a name changed on another machine shows without opening Settings once the core reads it", async ({ page }) => {
+    await open(page, { name: "Ada's MacBook Pro" });
+    await signedIn(page);
+    await startIn(page, SHELL);
+    await expect(page.getByTestId("machine-readout")).toHaveText("the other Ada's MacBook Pro");
+    // Another machine renamed it; the core read the machines again for the
+    // device change on the feed and says so in the overview.
+    await page.evaluate((read) => localStorage.setItem("fake.relay", JSON.stringify(read)), relayWith("Home MacBook"));
+    await page.evaluate(() =>
+      (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview({
+        signedIn: true,
+        login: "ada",
+        keys: "held",
+        sync: { state: "running" },
+        machineName: "Ada's MacBook Pro",
+        machinesRead: 1,
+      }),
+    );
+    await expect(page.getByTestId("machine-readout")).toHaveText("Home MacBook");
+    await expect(page.locator(".host").first()).toHaveText("Home MacBook");
   });
 });
 

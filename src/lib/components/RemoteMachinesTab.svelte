@@ -7,9 +7,11 @@
    * when it cannot be; a project here on a machine no longer in the
    * account; and, while the relay is away, the machines projects here are
    * on. Each row has its dot, how it is reached, the Chord it runs, what
-   * runs there, and where its Chord stands against this app. A machine of
-   * the same name as this one reads "the other" before it, and its line
-   * says it has this machine's name. What needs
+   * runs there, and where its Chord stands against this app. A machine
+   * through the account has Rename, which turns its name into a field as
+   * this machine's does at the foot. A machine of the same name as this
+   * one reads "the other" before it, and its line says it has this
+   * machine's name and to rename it. What needs
    * doing opens under its row: Restart for an update waiting, the command
    * to run there for a machine too old, with Update there, which asks
    * first, and Try again. A machine through the account on an older
@@ -32,7 +34,15 @@
   import { core, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
   import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
-  import { cancelRename, keepRename, leaveRename, renaming, resetRename, startRename } from "$lib/machineRename.svelte";
+  import {
+    cancelRename,
+    keepRename,
+    leaveRename,
+    renaming,
+    renamingOn,
+    resetRename,
+    startRename,
+  } from "$lib/machineRename.svelte";
   import { isDesktop, learnDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updatingThere, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
@@ -236,12 +246,11 @@
 
   /** A machine's line, which says so where its name is the same as this
       machine's, that being why it reads "the other" before its name, and
-      that renaming this machine tells them apart: only this machine can
-      be renamed from here. */
+      that renaming it tells them apart. */
   function lineOf(machine: RelayMachine, told: Through): string {
     if (machine.name === null || !sameAsThis(machine.name)) return told.line;
     const parts = told.line.split(" · ");
-    parts.splice(1, 0, `same name as this ${kind}, rename this ${kind} below to tell them apart`);
+    parts.splice(1, 0, `same name as this ${kind}, rename it to tell them apart`);
     return parts.join(" · ");
   }
 
@@ -305,13 +314,20 @@
 
   let kind = $derived(thisKind());
 
-  /** Rename, which takes the focus back once the field closes from the
-      keyboard. */
+  /** Rename, this machine's and each other machine's by device, which
+      takes the focus back once its field closes from the keyboard. */
   let renameButton: HTMLButtonElement | undefined = $state();
+  let renameButtons: Record<string, HTMLButtonElement | undefined> = $state({});
 
-  async function focusRename() {
+  async function focusRename(device: string | null) {
     await tick();
-    renameButton?.focus();
+    (device === null ? renameButton : renameButtons[device])?.focus();
+  }
+
+  /** What a name refused is worded for: this machine's kind, as "Mac",
+      or "machine" for another. */
+  function kindOf(device: string | null): string {
+    return device === null ? kind : "machine";
   }
 
   /** The field takes the focus with the whole name chosen, so typing
@@ -325,18 +341,50 @@
       closing Settings. */
   async function onNameKey(e: KeyboardEvent) {
     if (e.isComposing) return;
+    const device = renaming.device;
     if (e.key === "Enter") {
       e.preventDefault();
-      if (await keepRename(kind)) await focusRename();
+      if (await keepRename(kindOf(device))) await focusRename(device);
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       if (renaming.saving) return;
       cancelRename();
-      await focusRename();
+      await focusRename(device);
     }
   }
 </script>
+
+{#snippet nameField(label: string)}
+  <input
+    class="s-field name-field"
+    class:refused={renaming.error !== null}
+    type="text"
+    bind:value={renaming.draft}
+    oninput={() => (renaming.error = null)}
+    onkeydown={onNameKey}
+    onblur={() => void leaveRename(kindOf(renaming.device))}
+    readonly={renaming.saving}
+    aria-busy={renaming.saving}
+    spellcheck="false"
+    autocomplete="off"
+    use:chosen
+    aria-label={label}
+    aria-invalid={renaming.error !== null}
+    aria-describedby="machine-name-line"
+    data-testid="machine-name-field"
+  />
+{/snippet}
+
+{#snippet nameLine()}
+  {#if renaming.error !== null}
+    <small id="machine-name-line" class="bad" role="alert" data-testid="machine-name-error">{renaming.error}</small>
+  {:else}
+    <small id="machine-name-line" data-testid="machine-name-line"
+      >{renaming.saving ? "Renaming…" : "Return keeps it, Escape leaves it as it was"}</small
+    >
+  {/if}
+{/snippet}
 
 <section data-testid="settings-machines">
   <p class="s-lede">
@@ -377,16 +425,32 @@
           data-state={machine.state}
         >
           <div class="s-row">
-            <span class="s-name"
-              ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span>{name}</span><small
-                data-testid="machine-line">{lineOf(machine, told)}</small
-              ></span
-            >
-            <div class="s-ctl">
-              {#if told.word !== null}
-                <span class="s-value {told.word.tone ?? ''}" data-testid="machine-state">{told.word.text}</span>
-              {/if}
-            </div>
+            {#if renamingOn(machine.device)}
+              <span class="s-name naming"
+                ><span class="nm"
+                  ><span class="dot" class:live={told.live} aria-hidden="true"></span>{@render nameField(
+                    `${name}'s name`,
+                  )}</span
+                >{@render nameLine()}</span
+              >
+            {:else}
+              <span class="s-name"
+                ><span class="nm"><span class="dot" class:live={told.live} aria-hidden="true"></span>{name}</span><small
+                  data-testid="machine-line">{lineOf(machine, told)}</small
+                ></span
+              >
+              <div class="s-ctl">
+                {#if told.word !== null}
+                  <span class="s-value {told.word.tone ?? ''}" data-testid="machine-state">{told.word.text}</span>
+                {/if}
+                <button
+                  class="s-btn"
+                  bind:this={renameButtons[machine.device]}
+                  onclick={() => startRename(machine.device, machine.name ?? "")}
+                  data-testid="machine-row-rename">Rename</button
+                >
+              </div>
+            {/if}
           </div>
           {#if told.need !== null}
             <div class="inset" data-testid="machine-inset">
@@ -545,44 +609,19 @@
       </div>
       <div class="s-card">
         <div class="s-row" data-testid="this-machine-row">
-          <span class="s-name" class:naming={renaming.open}>
-            {#if renaming.open}
-              <input
-                class="s-field name-field"
-                class:refused={renaming.error !== null}
-                type="text"
-                bind:value={renaming.draft}
-                oninput={() => (renaming.error = null)}
-                onkeydown={onNameKey}
-                onblur={() => void leaveRename(kind)}
-                readonly={renaming.saving}
-                aria-busy={renaming.saving}
-                spellcheck="false"
-                autocomplete="off"
-                use:chosen
-                aria-label="This {kind}'s name"
-                aria-invalid={renaming.error !== null}
-                aria-describedby="machine-name-line"
-                data-testid="machine-name-field"
-              />
-              {#if renaming.error !== null}
-                <small id="machine-name-line" class="bad" role="alert" data-testid="machine-name-error"
-                  >{renaming.error}</small
-                >
-              {:else}
-                <small id="machine-name-line" data-testid="machine-name-line"
-                  >{renaming.saving ? "Renaming…" : "Return keeps it, Escape leaves it as it was"}</small
-                >
-              {/if}
+          <span class="s-name" class:naming={renamingOn(null)}>
+            {#if renamingOn(null)}
+              {@render nameField(`This ${kind}'s name`)}
+              {@render nameLine()}
             {:else}
               <span data-testid="this-machine-name">{thisMachineName()}</span><small data-testid="machine-name-line"
                 >Your other machines know this {kind} by this name</small
               >
             {/if}
           </span>
-          {#if !renaming.open}
+          {#if !renamingOn(null)}
             <div class="s-ctl">
-              <button class="s-btn" bind:this={renameButton} onclick={startRename} data-testid="machine-rename"
+              <button class="s-btn" bind:this={renameButton} onclick={() => startRename()} data-testid="machine-rename"
                 >Rename</button
               >
             </div>

@@ -1,18 +1,19 @@
 import { core } from "$lib/core";
 import { adoptOverview, chordAccount, thisMachineName } from "$lib/chordAccount.svelte";
+import { readRelay } from "$lib/relay.svelte";
 
 /**
- * Renaming this machine, from its row in Settings › Machines.
+ * Renaming a machine of the account, this one or another, from its row in
+ * Settings › Machines.
  *
- * The name is this machine's name in the Chord account, the one every
+ * The name is the machine's name in the Chord account, the one every
  * machine signed in to the account shows for it. Rename opens a field with
  * the whole name chosen; Return keeps what is typed, as does a click away
  * unless the field is empty or unchanged, and Escape leaves the name as it
- * was. A name is refused here before anything is sent where it is
- * empty, longer than the account holds or has a line break or tab in it,
- * and the reason shows under the field, as does a rename the account did
- * not take. Only this machine is renamed from here: the account takes a
- * new name from a machine for itself alone.
+ * was. One field is open at a time. A name is refused here before anything
+ * is sent where it is empty, longer than the account holds or has a line
+ * break or tab in it, and the reason shows under the field, as does a
+ * rename the account did not take.
  */
 
 /** The most a name holds, in bytes of UTF-8, as the account's labels do. */
@@ -21,6 +22,10 @@ export const NAME_BYTES = 63;
 export const renaming = $state({
   /** The field is open. */
   open: false,
+  /** The device id of the machine being renamed, null for this one. */
+  device: null as string | null,
+  /** The name the field opened with. */
+  was: "",
   /** What the field holds. */
   draft: "",
   /** Why the last try was refused, shown under the field. */
@@ -43,12 +48,21 @@ export function nameRefused(name: string, kind: string): string | null {
     it was does not open it again or leave its reason behind. */
 let generation = 0;
 
-/** Opens the field with this machine's name in it. */
-export function startRename() {
+/** Opens the field with the machine's name in it: this machine's where
+    `device` is null, else the other machine's, `name`. */
+export function startRename(device: string | null = null, name = "") {
   generation += 1;
-  renaming.draft = thisMachineName();
+  renaming.device = device;
+  renaming.was = device === null ? thisMachineName() : name;
+  renaming.draft = renaming.was;
   renaming.error = null;
   renaming.open = true;
+}
+
+/** Whether the field is open on this machine's row, where `device` is
+    null, or on the other machine's. */
+export function renamingOn(device: string | null): boolean {
+  return renaming.open && renaming.device === device;
 }
 
 /** Closes the field and leaves the name as it was. */
@@ -63,6 +77,7 @@ export function cancelRename() {
 export function resetRename() {
   generation += 1;
   renaming.open = false;
+  renaming.device = null;
   renaming.error = null;
   renaming.draft = "";
 }
@@ -73,7 +88,7 @@ export function resetRename() {
 export async function leaveRename(kind: string): Promise<void> {
   if (!renaming.open || renaming.saving) return;
   const name = renaming.draft.trim();
-  if (name === "" || name === thisMachineName()) {
+  if (name === "" || name === renaming.was) {
     cancelRename();
     return;
   }
@@ -82,8 +97,8 @@ export async function leaveRename(kind: string): Promise<void> {
 
 /** Keeps the name typed: refused here with the reason under the field, or
     sent, the field closing once the account has it and the window names
-    this machine by it. A name the same as the one held closes the field
-    without sending. Answers whether the field closed. */
+    the machine by it. A name the same as the one the field opened with
+    closes the field without sending. Answers whether the field closed. */
 export async function keepRename(kind: string): Promise<boolean> {
   if (renaming.saving) return false;
   const name = renaming.draft.trim();
@@ -92,15 +107,17 @@ export async function keepRename(kind: string): Promise<boolean> {
     renaming.error = refused;
     return false;
   }
-  if (name === thisMachineName()) {
+  if (name === renaming.was) {
     cancelRename();
     return true;
   }
   const mine = generation;
+  const device = renaming.device;
   renaming.saving = true;
   renaming.error = null;
   try {
-    chordAccount.machines = await core().accountMachineRename(name);
+    chordAccount.machines =
+      device === null ? await core().accountMachineRename(name) : await core().accountMachineRename(name, device);
   } catch (error) {
     renaming.saving = false;
     if (mine !== generation) return false;
@@ -108,14 +125,17 @@ export async function keepRename(kind: string): Promise<boolean> {
     renaming.error = `The name didn't change: ${said === "" ? "try again" : said}.`;
     return false;
   }
-  // The field closes once the window names this machine by the new name,
-  // so the old one never shows in between. Where the overview is not read
-  // now, the next one the core tells has it.
-  try {
-    adoptOverview(await core().accountOverview());
-  } catch {
-    // Told next.
+  // The field closes once the window names the machine by the new name,
+  // so the old one never shows in between. Where the overview or the
+  // machines are not read now, the next change the core tells has them.
+  if (device === null) {
+    try {
+      adoptOverview(await core().accountOverview());
+    } catch {
+      // Told next.
+    }
   }
+  await readRelay();
   renaming.saving = false;
   if (mine === generation) renaming.open = false;
   return true;

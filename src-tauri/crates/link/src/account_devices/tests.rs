@@ -728,7 +728,7 @@ fn a_rename_seals_the_name_for_every_device() {
         .insert(id(2), w.device(2, "old name"));
 
     assert_eq!(
-        rename(&w.client, "  Pixel 9 \n").unwrap().as_str(),
+        rename(&w.client, None, "  Pixel 9 \n").unwrap().as_str(),
         "Pixel 9"
     );
     let listed = list(&w.client).unwrap();
@@ -752,7 +752,7 @@ fn a_long_name_comes_back_as_the_others_read_it() {
     let server = Server::default();
     server.serve(&w.fake);
     server.state().devices.insert(id(2), w.device(2, "old"));
-    let kept = rename(&w.client, &"é".repeat(40)).unwrap();
+    let kept = rename(&w.client, None, &"é".repeat(40)).unwrap();
     assert_eq!(kept.as_str(), "é".repeat(31));
     assert_eq!(
         list(&w.client).unwrap().devices[0].label.as_ref().unwrap(),
@@ -764,7 +764,7 @@ fn a_long_name_comes_back_as_the_others_read_it() {
 fn a_rename_to_nothing_sends_nothing() {
     let w = World::new();
     assert!(matches!(
-        rename(&w.client, " \t"),
+        rename(&w.client, None, " \t"),
         Err(Error::Api(account_api::Error::NotSent(_)))
     ));
     assert!(w.fake.sent().is_empty());
@@ -779,7 +779,10 @@ fn a_phone_renamed_before_its_first_read_takes_up_the_keys() {
             rotate(&desk, &[]);
         }
         assert!(phone.store.load().unwrap().unwrap().epoch_keys().is_none());
-        assert_eq!(rename(&client, "Pixel 10").unwrap().as_str(), "Pixel 10");
+        assert_eq!(
+            rename(&client, None, "Pixel 10").unwrap().as_str(),
+            "Pixel 10"
+        );
         let listed = list(&desk.world.client).unwrap();
         let this = listed.devices.iter().find(|one| one.id == device).unwrap();
         assert_eq!(this.label.as_ref().unwrap().as_str(), "Pixel 10");
@@ -791,12 +794,12 @@ fn a_phone_renamed_after_it_was_removed_says_so() {
     let (desk, phone, client, device) = paired_phone();
     rotate(&desk, &[device]);
     assert_eq!(
-        rename(&client, "Pixel 10"),
+        rename(&client, None, "Pixel 10"),
         Err(Error::Phone(keys::Error::Removed))
     );
     assert!(phone.store.load().unwrap().unwrap().key().is_none());
     assert_eq!(
-        rename(&client, "Pixel 10"),
+        rename(&client, None, "Pixel 10"),
         Err(Error::Phone(keys::Error::Removed)),
         "and goes on saying so"
     );
@@ -807,6 +810,138 @@ fn a_computer_without_the_keys_is_not_renamed() {
     let w = World::new();
     let trusted = w.record().trusted().unwrap().clone();
     w.store.retire_keys(&id(1), &trusted).unwrap();
-    assert_eq!(rename(&w.client, "Studio"), Err(Error::KeysNotHeld));
+    assert_eq!(rename(&w.client, None, "Studio"), Err(Error::KeysNotHeld));
     assert!(w.fake.sent().is_empty());
+}
+
+#[test]
+fn another_device_is_renamed_under_its_own_id() {
+    let w = World::new();
+    let server = Server::default();
+    server.serve(&w.fake);
+    server
+        .state()
+        .devices
+        .insert(id(2), w.device(2, "Anton's MacBook Pro"));
+    server
+        .state()
+        .devices
+        .insert(id(3), w.device(3, "Anton's MacBook Pro"));
+    let version = server.state().devices_version;
+
+    assert_eq!(
+        rename(&w.client, Some(&id(3)), " Home MacBook ")
+            .unwrap()
+            .as_str(),
+        "Home MacBook"
+    );
+    let listed = list(&w.client).unwrap();
+    let name = |n: u8| {
+        let one = listed.devices.iter().find(|one| one.id == id(n)).unwrap();
+        one.label.as_ref().unwrap().to_string()
+    };
+    assert_eq!(name(3), "Home MacBook");
+    assert_eq!(name(2), "Anton's MacBook Pro", "this one is left");
+    let sent = w
+        .fake
+        .sent()
+        .into_iter()
+        .find(|sent| sent.method == Method::Patch)
+        .unwrap();
+    assert_eq!(sent.path(), format!("/v1/devices/{}", id(3)));
+    assert_eq!(sent.json().as_object().unwrap().len(), 1, "the label alone");
+    let state = server.state();
+    assert_eq!(state.devices_version, version + 1);
+    assert!(
+        matches!(
+            state.feed.last(),
+            Some(crate::account_api::fake::server::FeedItem::Raw(change))
+                if change["type"] == "device" && change["removed"] == false
+        ),
+        "a device change is on the feed"
+    );
+}
+
+#[test]
+fn a_gone_device_is_not_renamed() {
+    let w = World::new();
+    let server = Server::default();
+    server.serve(&w.fake);
+    server.state().devices.insert(id(2), w.device(2, "here"));
+    assert_eq!(
+        rename(&w.client, Some(&id(3)), "Studio"),
+        Err(Error::Api(account_api::Error::NotFound))
+    );
+}
+
+#[test]
+fn renaming_this_device_by_its_id_writes_its_own_label() {
+    let w = World::new();
+    let server = Server::default();
+    server.serve(&w.fake);
+    server.state().devices.insert(id(2), w.device(2, "old"));
+    rename(&w.client, Some(&id(2)), "Studio").unwrap();
+    let sent = w
+        .fake
+        .sent()
+        .into_iter()
+        .find(|sent| sent.method == Method::Patch)
+        .unwrap();
+    assert_eq!(sent.path(), "/v1/devices/me");
+    assert_eq!(
+        list(&w.client).unwrap().devices[0]
+            .label
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "Studio"
+    );
+}
+
+#[test]
+fn a_label_that_opens_is_not_mended() {
+    let w = World::new();
+    let server = Server::default();
+    server.serve(&w.fake);
+    server.state().devices.insert(id(2), w.device(2, "Studio"));
+    assert_eq!(mend_label(&w.client, "Host"), Ok(false));
+    assert_eq!(
+        list(&w.client).unwrap().devices[0]
+            .label
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "Studio"
+    );
+}
+
+#[test]
+fn a_label_nobody_can_open_is_written_with_the_name_given() {
+    let w = World::new();
+    let server = Server::default();
+    server.serve(&w.fake);
+    let mut broken = w.device(2, "Studio");
+    broken.label.0[30] ^= 1;
+    server.state().devices.insert(id(2), broken);
+    assert_eq!(mend_label(&w.client, " Host "), Ok(true));
+    assert_eq!(
+        list(&w.client).unwrap().devices[0]
+            .label
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "Host"
+    );
+}
+
+#[test]
+fn a_label_under_a_newer_key_waits_for_the_key() {
+    let w = World::new();
+    let server = Server::default();
+    server.serve(&w.fake);
+    let mut newer = w.device(2, "Studio");
+    let epoch = w.record().epoch_keys().unwrap().latest().epoch() + 1;
+    newer.label.0[1..5].copy_from_slice(&epoch.to_be_bytes());
+    server.state().devices.insert(id(2), newer);
+    assert_eq!(mend_label(&w.client, "Host"), Ok(false));
 }

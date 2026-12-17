@@ -163,12 +163,18 @@ pub(crate) fn writing_label() -> MutexGuard<'static, ()> {
     LABEL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Renames this device, for every device of the account: its label is
-/// sealed again under the newest epoch. Returns the name as the others
-/// read it, without the space around it and cut to what a label holds. A
-/// phone that has no epoch keys yet, as right after its pairing, takes them
-/// up first.
-pub fn rename(client: &Client, name: &str) -> Result<Zeroizing<String>, Error> {
+/// Renames a device of the account, this one where `device` is none or its
+/// own id, for every device of the account: its label is sealed again under
+/// the newest epoch, bound to that device's id. Returns the name as the
+/// others read it, without the space around it and cut to what a label
+/// holds. A phone that has no epoch keys yet, as right after its pairing,
+/// takes them up first. Another device that is gone answers
+/// [`account_api::Error::NotFound`].
+pub fn rename(
+    client: &Client,
+    device: Option<&Id>,
+    name: &str,
+) -> Result<Zeroizing<String>, Error> {
     let name = name.trim();
     if name.is_empty() {
         return Err(account_api::Error::NotSent("a device without a name").into());
@@ -180,13 +186,49 @@ pub fn rename(client: &Client, name: &str) -> Result<Zeroizing<String>, Error> {
     let _writing = writing_label();
     let (record, api, this) = client.account_snapshot()?;
     let keys = record.epoch_keys().ok_or(Error::KeysNotHeld)?;
-    let label = seal_label(keys, record.id(), &this, name);
-    let kept = open_label(keys, record.id(), &this, &label)?;
-    api.update_this_device(&UpdateDevice {
+    let device = device.copied().unwrap_or(this);
+    let label = seal_label(keys, record.id(), &device, name);
+    let kept = open_label(keys, record.id(), &device, &label)?;
+    let update = UpdateDevice {
         chord_version: None,
         label: Some(Bytes::from(label)),
-    })?;
+    };
+    if device == this {
+        api.update_this_device(&update)?;
+    } else {
+        api.update_device(&device, &update)?;
+    }
     Ok(Zeroizing::new(kept))
+}
+
+/// Writes `name` as this device's label where the label the account holds
+/// for it opens under no key this machine holds, nor one it is yet to take
+/// up: a label sealed under a newer epoch than its newest is left for the
+/// keys to arrive. Answers whether it wrote.
+pub fn mend_label(client: &Client, name: &str) -> Result<bool, Error> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(false);
+    }
+    let _writing = writing_label();
+    let (record, api, this) = client.account_snapshot()?;
+    let keys = record.epoch_keys().ok_or(Error::KeysNotHeld)?;
+    let list = api.devices()?;
+    let Some(held) = list.devices.iter().find(|device| device.id == this) else {
+        return Ok(false);
+    };
+    match open_label(keys, record.id(), &this, held.label.as_slice()) {
+        Ok(_) => return Ok(false),
+        Err(account_crypto::Error::UnknownEpoch(epoch)) if epoch > keys.latest().epoch() => {
+            return Ok(false)
+        }
+        Err(_) => {}
+    }
+    api.update_this_device(&UpdateDevice {
+        chord_version: None,
+        label: Some(Bytes::from(seal_label(keys, record.id(), &this, name))),
+    })?;
+    Ok(true)
 }
 
 /// Removes another machine and remembers the intent, even on an uncertain

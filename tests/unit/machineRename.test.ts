@@ -8,24 +8,31 @@ const fake = {
   name: "Ada's MacBook Pro",
   wait: null as Promise<void> | null,
   overviewWait: null as Promise<void> | null,
+  lab: "lab",
+  relayReads: 0,
 };
 
 function machines(): AccountMachine[] {
   return [
     { id: "d-here", label: fake.name, platform: "macos", version: "1.0.0", registered: 1, lastSeen: 1, current: true, addedBy: null },
-    { id: "d-lab", label: "lab", platform: "linux", version: "1.0.0", registered: 1, lastSeen: 1, current: false, addedBy: null },
+    { id: "d-lab", label: fake.lab, platform: "linux", version: "1.0.0", registered: 1, lastSeen: 1, current: false, addedBy: null },
   ];
 }
 
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
   core: () => ({
-    accountMachineRename: async (name: string) => {
-      fake.calls.push(name);
+    accountMachineRename: async (name: string, id?: string) => {
+      fake.calls.push(id === undefined ? name : `${id}: ${name}`);
       if (fake.wait !== null) await fake.wait;
       if (fake.fails !== null) throw new Error(fake.fails);
-      fake.name = name;
+      if (id === undefined) fake.name = name;
+      else fake.lab = name;
       return machines();
+    },
+    relayMachines: async () => {
+      fake.relayReads += 1;
+      return { relay: { state: "connected" }, machines: [] };
     },
     accountOverview: async (): Promise<AccountOverview> => {
       if (fake.overviewWait !== null) await fake.overviewWait;
@@ -35,7 +42,7 @@ vi.mock("$lib/core", async (original) => ({
   }),
 }));
 
-const { NAME_BYTES, cancelRename, keepRename, leaveRename, nameRefused, renaming, resetRename, startRename } = await import(
+const { NAME_BYTES, cancelRename, keepRename, leaveRename, nameRefused, renaming, renamingOn, resetRename, startRename } = await import(
   "$lib/machineRename.svelte"
 );
 const { chordAccount } = await import("$lib/chordAccount.svelte");
@@ -47,9 +54,13 @@ beforeEach(() => {
   fake.name = "Ada's MacBook Pro";
   fake.wait = null;
   fake.overviewWait = null;
+  fake.lab = "lab";
+  fake.relayReads = 0;
   chordAccount.overview = { ...SIGNED_OUT, seq: 0, signedIn: true, machineName: fake.name };
   chordAccount.machines = machines();
   renaming.open = false;
+  renaming.device = null;
+  renaming.was = "";
   renaming.draft = "";
   renaming.error = null;
   renaming.saving = false;
@@ -241,5 +252,52 @@ describe("the field around a rename", () => {
     resetRename();
     expect(renaming.open).toBe(false);
     expect(renaming.error).toBeNull();
+  });
+});
+
+describe("renaming another machine", () => {
+  it("opens the field on that machine's row with its name", () => {
+    startRename("d-lab", "lab");
+    expect(renamingOn("d-lab")).toBe(true);
+    expect(renamingOn(null)).toBe(false);
+    expect(renaming.draft).toBe("lab");
+  });
+
+  it("sends the name with the machine's id, leaves this machine's name and reads the machines again", async () => {
+    startRename("d-lab", "lab");
+    renaming.draft = " Lab box ";
+    expect(await keepRename("machine")).toBe(true);
+    expect(fake.calls).toEqual(["d-lab: Lab box"]);
+    expect(renaming.open).toBe(false);
+    expect(chordAccount.machines?.find((machine) => machine.id === "d-lab")?.label).toBe("Lab box");
+    expect(chordAccount.overview.machineName).toBe("Ada's MacBook Pro");
+    expect(fake.relayReads).toBe(1);
+  });
+
+  it("closes without sending when the name is the one it opened with, even where it is this machine's", async () => {
+    startRename("d-lab", "Ada's MacBook Pro");
+    expect(await keepRename("machine")).toBe(true);
+    expect(fake.calls).toEqual([]);
+
+    startRename("d-lab", "Ada's MacBook Pro");
+    renaming.draft = "lab";
+    await leaveRename("machine");
+    expect(fake.calls).toEqual(["d-lab: lab"]);
+  });
+
+  it("says why a machine gone from the account was not renamed", async () => {
+    fake.fails = "that machine is no longer in the account";
+    startRename("d-lab", "lab");
+    renaming.draft = "Lab box";
+    expect(await keepRename("machine")).toBe(false);
+    expect(renaming.error).toBe("The name didn't change: that machine is no longer in the account.");
+    expect(renamingOn("d-lab")).toBe(true);
+  });
+
+  it("refuses an empty name worded for another machine", async () => {
+    startRename("d-lab", "lab");
+    renaming.draft = "";
+    expect(await keepRename("machine")).toBe(false);
+    expect(renaming.error).toBe("Give this machine a name.");
   });
 });
