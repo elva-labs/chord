@@ -98,4 +98,47 @@ describe("RequestCard", () => {
     await fireEvent.click(screen.getByTestId("question-send"));
     expect(answers.reply).toHaveBeenCalledWith("q-1", [["Two"]]);
   });
+
+  it("draws a request given in place of another afresh, with none of its picks", async () => {
+    const answers = given();
+    const question = (request: string) =>
+      ({
+        type: "questionAsked",
+        request,
+        call: null,
+        parent: null,
+        questions: [
+          {
+            question: "Which ones?",
+            header: "Pick",
+            multiple: true,
+            optional: false,
+            other: false,
+            secret: false,
+            options: [
+              { label: "One", description: null },
+              { label: "Two", description: null },
+            ],
+          },
+        ],
+      }) as IntegratedEventBody;
+    const first = asked(question("q-1"));
+    const second = asked(question("q-2"));
+    const props = {
+      conversation: first.conversation,
+      agent: "Claude",
+      who: null,
+      root: "/home/ada/dev/one",
+      armed: true,
+      id: "row-1",
+      answers,
+    };
+    const { rerender } = render(RequestCard, { ...props, request: first.request });
+    await fireEvent.click(screen.getAllByTestId("question-option")[1]);
+    expect(answers.keepDraft).toHaveBeenLastCalledWith("q-1", expect.any(Array), { picked: [["Two"]], own: [""] });
+    await rerender({ ...props, conversation: second.conversation, request: second.request });
+    expect(answers.draft).toHaveBeenLastCalledWith("q-2");
+    await fireEvent.click(screen.getAllByTestId("question-option")[0]);
+    expect(answers.keepDraft).toHaveBeenLastCalledWith("q-2", expect.any(Array), { picked: [["One"]], own: [""] });
+  });
 });
