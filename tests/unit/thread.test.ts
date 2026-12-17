@@ -436,6 +436,39 @@ describe("Chord's wait and notify in a run", () => {
     expect(shown).toEqual(["A", "B"]);
   });
 
+  it("leave what a run that is over said last under its closing work when no words follow it", () => {
+    const over = (parts: Part[]) =>
+      segments(parts, true).map((segment) =>
+        segment.kind === "work"
+          ? `work:${segment.parts.map((part) => (part.kind === "tool" ? part.name : part.kind)).join("+")}`
+          : segment.kind === "thought"
+            ? `thought:${segment.part.text}`
+            : segment.kind,
+      );
+    const thought = (words: string) => text({ kind: "thinking", text: words });
+    const empty = () => text({ kind: "thinking", text: "" });
+    const bash = () => call({ name: "Bash" });
+    // A message sent mid-turn starts the run; the answer is thought, then a command.
+    expect(over([empty(), thought("Yes, it persists."), bash()])).toEqual(["work:thinking+Bash", "thought:Yes, it persists."]);
+    expect(over([bash(), thought("Done."), bash(), empty(), call({ name: WAIT, tool: "mcp" })])).toEqual([
+      "work:Bash+Bash+thinking",
+      "thought:Done.",
+    ]);
+    // Only the last thing said; earlier thinking stays work.
+    expect(over([thought("A"), bash(), thought("B"), bash()])).toEqual(["work:thinking+Bash+Bash", "thought:B"]);
+    // Words after the thinking, or the last thing said being words: nothing moves.
+    expect(over([thought("A"), text({ text: "Yes." }), bash()])).toEqual(["work:thinking", "text", "work:Bash"]);
+    expect(over([text({ text: "Yes." }), bash()])).toEqual(["text", "work:Bash"]);
+    // No work after it, or unfinished: it stays where it is.
+    expect(over([thought("A")])).toEqual(["work:thinking"]);
+    expect(over([text({ kind: "thinking", text: "A", done: false }), bash()])).toEqual(["work:thinking+Bash"]);
+    // Thinking before a wait or note is already in sight where it stands.
+    const note = call({ name: "mcp__chord__note", tool: "mcp" });
+    expect(over([thought("A"), note, bash()])).toEqual(["thought:A", "work:Bash"]);
+    // While the run goes on, the thinking stays folded.
+    expect(shape([empty(), thought("Yes, it persists."), bash()])).toEqual(["work:thinking+thinking+Bash"]);
+  });
+
   it("leave thinking in sight when empty thinking stands between it and them, in either order", () => {
     const thought = text({ kind: "thinking", block: "m#1", text: "Yes: the cache is fixed." });
     const empty = text({ kind: "thinking", block: "m#0", text: "" });

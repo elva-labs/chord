@@ -12,7 +12,8 @@
    * and the questions it asked in sight, and each stretch of work between
    * them folded into one line. A subagent's own run is drawn the same way
    * under the step that started it. Thinking the workbench's own calls
-   * follow is in sight, marked as its thinking.
+   * follow is in sight, marked as its thinking, and so is the thinking a
+   * run that is over ends its work on, under that work's line.
    */
   interface Props {
     parts: Part[];
@@ -23,11 +24,13 @@
     onrun?: (command: string) => void;
     /** The parts are a review's. */
     review?: boolean;
+    /** The run is over: nothing more comes into it. */
+    over?: boolean;
   }
 
-  let { parts, root, nested = false, onrun, review = false }: Props = $props();
+  let { parts, root, nested = false, onrun, review = false, over = false }: Props = $props();
 
-  let drawn = $derived(segments(parts));
+  let drawn = $derived(segments(parts, over));
 
   const STEP = { done: "check", active: "chev", pending: "" } as const;
 </script>

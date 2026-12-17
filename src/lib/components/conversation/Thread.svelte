@@ -1411,7 +1411,7 @@
               <Copy label="Copy as Markdown" text={() => replyMarkdown(entry.parts)} host="message" place="end" testid="copy-reply" />
             {/if}
           </header>
-          <Parts parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} />
+          <Parts parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
           <Started ids={startedIds(entry.parts)} />
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}
           {#if live && doing !== null}

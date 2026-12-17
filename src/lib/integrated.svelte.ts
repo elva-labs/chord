@@ -862,7 +862,7 @@ export function lastWords(entries: Conversation["entries"]): string | null {
 }
 
 function lastSaid(parts: Part[]): string | null {
-  const thoughts = thoughtAnswers(parts);
+  const thoughts = thoughtAnswers(parts, true);
   for (let at = parts.length - 1; at >= 0; at--) {
     const part = parts[at];
     if (part.kind !== "text" && !(part.kind === "thinking" && thoughts.has(part))) continue;

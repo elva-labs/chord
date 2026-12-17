@@ -40,12 +40,16 @@ export type Segment =
   | { kind: "thought"; part: TextPart };
 
 /** Thinking the workbench's own calls follow is drawn in sight, as the
-    agent's answer may be there and nowhere else. */
-export function segments(parts: Part[]): Segment[] {
+    agent's answer may be there and nowhere else. A run that is over and
+    ends on work with no words after it draws the thinking its closing work
+    follows under that work's line, as the last thing it said. */
+export function segments(parts: Part[], over = false): Segment[] {
   const out: Segment[] = [];
   const thoughts = thoughtAnswers(parts);
+  const said = over ? lastBeforeWork(parts) : null;
+  const closing = said !== null && !thoughts.has(said) ? said : null;
   for (const part of parts) {
-    if (!drawnPart(part)) continue;
+    if (!drawnPart(part) || part === closing) continue;
     if (part.kind === "thinking" && thoughts.has(part)) out.push({ kind: "thought", part });
     else if (part.kind === "text") out.push({ kind: "text", part });
     else if (part.kind === "plan") out.push({ kind: "plan", part });
@@ -63,6 +67,7 @@ export function segments(parts: Part[]): Segment[] {
         });
     }
   }
+  if (closing !== null) out.push({ kind: "thought", part: closing });
   return out;
 }
 
@@ -78,8 +83,11 @@ const UNDRAWN = new Set(["wait", "notify", "name", "note", "notes"]);
     more of those calls and thinking with nothing in it, whatever the run
     does next: what the agent says there is often its answer, or where it
     stands, put before a wait or a note and nowhere else. Thinking with
-    words or other work right after it stays folded. */
-export function thoughtAnswers(parts: Part[]): Set<TextPart> {
+    words or other work right after it stays folded, unless the run is
+    over and it is the last thing the agent said in it: thinking that has
+    something in it, is done, and has only work after it is then in sight
+    too, so a run that ends on work never hides what it last said. */
+export function thoughtAnswers(parts: Part[], over = false): Set<TextPart> {
   const out = new Set<TextPart>();
   let quiet = false;
   for (let at = parts.length - 1; at >= 0; at--) {
@@ -92,7 +100,27 @@ export function thoughtAnswers(parts: Part[]): Set<TextPart> {
     if (quiet && part.kind === "thinking" && part.done) out.add(part);
     quiet = false;
   }
+  if (over) {
+    const last = lastBeforeWork(parts);
+    if (last !== null) out.add(last);
+  }
   return out;
+}
+
+/** The thinking a run's closing work follows, with nothing between them
+    but more work and thinking with nothing in it. */
+function lastBeforeWork(parts: Part[]): TextPart | null {
+  let worked = false;
+  for (let at = parts.length - 1; at >= 0; at--) {
+    const part = parts[at];
+    if (blank(part)) continue;
+    if (part.kind === "tool") {
+      worked = true;
+      continue;
+    }
+    return worked && part.kind === "thinking" && part.done ? part : null;
+  }
+  return null;
 }
 
 /** Thinking with nothing in it: a block that carries only its signature,
