@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "chord"
-version = "1.0.0-beta.26"
+version = "1.0.0-beta.27"
 dependencies = [
  "block2",
  "chord-core",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "chord-core"
-version = "1.0.0-beta.26"
+version = "1.0.0-beta.27"
 dependencies = [
  "base64 0.23.1",
  "chord-account-wire",
@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "chord-link"
-version = "1.0.0-beta.26"
+version = "1.0.0-beta.27"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
