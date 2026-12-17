@@ -383,7 +383,18 @@ cargo run -p chord-link --example phone_pairing -- run <folder>
 browser. It keeps the account's keys and tokens in files in the folder, so the
 account is one made for testing and the folder is outside any repository.
 `run` needs nobody and cleans up after itself. An account takes ten pairings
-an hour and a run uses three. Neither runs against production.
+an hour and a run uses three. No part of the example runs against production.
+
+To pair a phone that runs on its own, such as an emulator, `offer` is the
+desktop alone. It takes the folder `sign-in` filled, shows the code to type
+and the link and QR code to scan, then the phone's name and the six digits,
+and adds the phone when `y` is typed. The phone has to be built for the same
+account service. It stays in the account afterwards, until it is removed from
+a desktop signed in to it, and each offer counts towards the ten.
+
+```
+cargo run -p chord-link --example phone_pairing -- offer <folder>
+```
 
 ## The placement probe
 

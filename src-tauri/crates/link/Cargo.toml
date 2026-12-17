@@ -95,3 +95,5 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 [dev-dependencies]
 chord-link = { path = ".", features = ["test-support"] }
 hex = "0.4.3"
+# Draws the QR code the pairing example prints.
+qrcode = { version = "0.15.0", default-features = false }
