@@ -37,18 +37,18 @@ core adds running a child process as the stream of one. The client takes the
 device's hosting as something plugged into it: the desktop plugs in its own,
 which lets the account's other machines open it over the same connection, and
 a phone plugs in one that never hosts. Whatever is plugged in, the client
-answers another device's check of which record versions it has read, from
-what the device follows. It also opens the records the account
-syncs and reads their bodies, while what most kinds of record hold and keeping
-a machine's records in sync stay in the core. For a phone, which writes no
-records, the link has a reader of the account's projects, sessions, look and
-themes. It asks the account for what changed, keeps the records on the phone
-sealed as they came, and opens them in memory only. Which project a record is
-of, and the id a record must be under, are checked by the same code on a phone
-and in the core, so both read the same projects and sessions. A phone can also
-change its own name, and it takes up a new account key from the account as a
-computer does. One that was removed, or left out of a new key, deletes its
-keys and the records with them. The core builds on the link and gives it to
+answers another device's check of which record versions it has read, from what
+the device follows. It also opens the records the account syncs and reads
+their bodies, while what most kinds of record hold and keeping a machine's
+records in sync stay in the core. For a phone, which writes no records, the
+link has a reader of the account's projects, sessions, look and themes. It
+asks the account for what changed, keeps the records on the phone sealed as
+they came, and opens them in memory only. Which project a record is of, and
+the id a record must be under, are checked by the same code on a phone and in
+the core, so both read the same projects and sessions. A phone can also change
+its own name, and it takes up a new account key from the account as a computer
+does. One that was removed, or left out of a new key, deletes its keys and the
+records with them. The core builds on the link and gives it to
 the rest of the code under the same names, so the core's hosting, sync and
 terminals use it as they would their own. A phone signs in by proving its
 device key, since it holds no refresh token: it asks the account for a ticket
