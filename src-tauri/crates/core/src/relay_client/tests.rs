@@ -1300,4 +1300,128 @@ mod through_the_broker {
         again.stop();
         assert!(heard, "still listed offline after waking");
     }
+
+    #[test]
+    fn a_desktop_that_does_not_host_answers_a_check_with_no_version() {
+        use crate::account_crypto::relay::{open, SessionEnds};
+        use crate::account_crypto::wire::{CloseReason, FrameHeader, FrameKind, Purpose, Topic};
+        use crate::relay::mqtt::{ConnectOptions, Connection as Mqtt, Heard as Got};
+        use crate::relay::records::{Incoming, Outgoing};
+        use crate::relay::session::{handshake_frame, End, Opening};
+
+        let ask = ask(1);
+        let here = machine(0x42, &ask);
+        let asking = machine(0xd3, &ask);
+        let broker = Broker::start(false);
+        broker.allow(account(), here.id, "here-token");
+        broker.allow(account(), asking.id, "asking-token");
+        let devices = listed(&[&here, &asking]);
+        let scratch = Scratch::new("relay-desktop-check");
+        let client = RelayClient::start(
+            Arc::new(fake(
+                &here,
+                "here-token",
+                broker.port,
+                RelayState::On,
+                devices,
+            )),
+            vec![Carrier::PlainTcp],
+            map_path(scratch.path()),
+            super::removals_path(scratch.path()),
+            Arc::new(|| {}),
+        );
+        until("the desktop is connected", || {
+            client.standing() == Standing::Connected
+        });
+
+        let mut mqtt = Mqtt::connect(&ConnectOptions {
+            host: "127.0.0.1".into(),
+            port: broker.port,
+            websocket_path: "/mqtt".into(),
+            carrier: Carrier::PlainTcp,
+            account: account(),
+            device: asking.id,
+            chord_version: "1.0.0".into(),
+            token: "asking-token".into(),
+            connection: 1,
+            timeout: PATIENCE,
+        })
+        .unwrap();
+        let heard = mqtt.take_heard();
+        let next = |kinds: &[FrameKind]| -> (FrameHeader, Vec<u8>) {
+            loop {
+                match heard
+                    .recv_timeout(PATIENCE)
+                    .expect("a frame from the desktop")
+                {
+                    Got::Frame {
+                        topic: Topic::Device { from, .. },
+                        frame,
+                    } if from == here.id => {
+                        let (header, body) = FrameHeader::parse(&frame).unwrap();
+                        if kinds.contains(&header.kind) {
+                            return (header, body.to_vec());
+                        }
+                    }
+                    Got::Ended(ending) => panic!("the connection ended: {ending:?}"),
+                    _ => {}
+                }
+            }
+        };
+
+        let session = id(0x5c);
+        let ends = SessionEnds {
+            account: account(),
+            client: asking.id,
+            host: here.id,
+            session,
+        };
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let (pending, body) = open(
+            &asking.keys,
+            &ends,
+            &here.keys.dxk_public(),
+            unix,
+            Purpose::Check,
+            RANGE,
+        )
+        .unwrap();
+        mqtt.publish(
+            Some(here.id),
+            handshake_frame(FrameKind::Open, session, &body),
+        )
+        .unwrap();
+        let (_, accept) = next(&[FrameKind::Accept]);
+        let (mut check, _) = Opening::new(pending, Instant::now())
+            .finish(&here.keys.dsk_public(), &accept, Instant::now())
+            .unwrap();
+        let question = r#"{"check":1,"records":[{"kind":"agent","id":"4f2c"}]}"#;
+        for frame in check
+            .send(&Outgoing::Message(question.into()), Instant::now())
+            .unwrap()
+        {
+            mqtt.publish(Some(here.id), frame).unwrap();
+        }
+        let mut lines = Vec::new();
+        let end = loop {
+            let (header, body) = next(&[FrameKind::Data, FrameKind::Close]);
+            let received = check.receive(&header, &body, Instant::now());
+            lines.extend(received.incoming);
+            if let Some(end) = received.end {
+                break end;
+            }
+        };
+        client.stop();
+        let [Incoming::Line(answer)] = lines.as_slice() else {
+            panic!("one answer: {lines:?}");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(answer).unwrap(),
+            json!({"check": 1, "records": [{"kind": "agent", "id": "4f2c"}]})
+        );
+        assert_eq!(end, End::Closed(CloseReason::Done));
+    }
 }

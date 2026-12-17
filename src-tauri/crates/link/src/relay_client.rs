@@ -15,8 +15,14 @@
 //! connection, since the relay takes one connection per device. The
 //! client runs with a [`Hosts`], which is that device's hosting; a device
 //! that never hosts runs with [`NoHost`].
+//!
+//! Every device answers a check of record versions another device of the
+//! account opens to it, from what it has read of the account's records, as
+//! [`answering`] says. While it does not host, it refuses every other
+//! session with the reason that it does not let itself be opened.
 
 mod account;
+pub mod answering;
 pub mod bridge;
 mod hosts;
 mod peers;
@@ -37,6 +43,7 @@ use crate::relay::mqtt::Carrier;
 
 pub use crate::relay::Carried;
 pub use account::{ClientAccount, HostAccount, Token, Unready};
+pub use answering::{NoRecords, RecordVersions};
 pub use hosts::{Hosted, Hosts, NoHost};
 pub use peers::{
     carried, chain_between, load_removals, read_log, read_log_with_own, read_peers, save_removals,
@@ -152,7 +159,8 @@ impl<H: Hosts> RelayClient<H> {
     /// Starts the client for `account` on a thread of its own, hosting
     /// with `host`, trying
     /// `carriers` in turn, keeping the machine map at `map` and the
-    /// removals it verified at `removals`.
+    /// removals it verified at `removals`, and answering checks of record
+    /// versions from `records` while it does not host.
     /// `changed` runs whenever where the relay stands or what was heard of
     /// a device changes.
     pub fn start(
@@ -161,6 +169,7 @@ impl<H: Hosts> RelayClient<H> {
         carriers: Vec<Carrier>,
         map: PathBuf,
         removals: PathBuf,
+        records: Arc<dyn RecordVersions>,
         changed: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -170,6 +179,7 @@ impl<H: Hosts> RelayClient<H> {
             host,
             carriers,
             removals,
+            records,
             Arc::clone(&shared),
             changed,
             events.clone(),
