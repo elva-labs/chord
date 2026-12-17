@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.provider.Settings
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
@@ -36,9 +37,9 @@ class ShieldArgs {
 /**
  * What the phone's system says to the app's Rust: whether the phone is locked and has a screen lock, and the
  * network it is on, asked for or followed; the shield that keeps the app's screen out of the recent apps and
- * screenshots; and the settings where a screen lock is set. The screen going off counts as the phone locking, and
- * the person at the phone dismissing the keyguard as it unlocking. The page has no permission to call any of it;
- * only the app's Rust does.
+ * screenshots; and the settings where a screen lock is set. The screen going off counts as the phone locking. The
+ * phone counts as unlocked once the keyguard is gone and the app's window has the focus again, since the prompt that
+ * follows is cancelled if it is shown sooner. The page has no permission to call any of it; only the app's Rust does.
  */
 @TauriPlugin
 class SystemPlugin(private val activity: Activity) : Plugin(activity) {
@@ -46,12 +47,16 @@ class SystemPlugin(private val activity: Activity) : Plugin(activity) {
   private val connectivity = activity.getSystemService(ConnectivityManager::class.java)
   @Volatile private var channel: Channel? = null
   @Volatile private var secured: Boolean? = null
+  /** The phone locked and has not been reported unlocked since. */
+  @Volatile private var lockedSince = false
 
   private val screen = object : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
       when (intent.action) {
-        Intent.ACTION_SCREEN_OFF -> send(JSObject().put("kind", "lock").put("locked", true))
-        Intent.ACTION_USER_PRESENT -> send(JSObject().put("kind", "lock").put("locked", false))
+        Intent.ACTION_SCREEN_OFF -> {
+          lockedSince = true
+          send(JSObject().put("kind", "lock").put("locked", true))
+        }
       }
     }
   }
@@ -64,14 +69,19 @@ class SystemPlugin(private val activity: Activity) : Plugin(activity) {
   override fun load(webView: WebView) {
     val filter = IntentFilter().apply {
       addAction(Intent.ACTION_SCREEN_OFF)
-      addAction(Intent.ACTION_USER_PRESENT)
     }
     ContextCompat.registerReceiver(activity, screen, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     connectivity.registerDefaultNetworkCallback(networks)
+    activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focus)
+  }
+
+  private val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+    if (focused && !keyguard.isKeyguardLocked) reportUnlocked()
   }
 
   override fun onDestroy() {
     activity.unregisterReceiver(screen)
+    activity.window.decorView.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
     connectivity.unregisterNetworkCallback(networks)
   }
 
@@ -82,6 +92,12 @@ class SystemPlugin(private val activity: Activity) : Plugin(activity) {
       secured = now
       send(JSObject().put("kind", "secured").put("secured", now))
     }
+  }
+
+  private fun reportUnlocked() {
+    if (!lockedSince) return
+    lockedSince = false
+    send(JSObject().put("kind", "lock").put("locked", false))
   }
 
   private fun send(change: JSObject) {
