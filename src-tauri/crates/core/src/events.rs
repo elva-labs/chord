@@ -41,13 +41,25 @@ pub fn emit<T: serde::Serialize>(sink: &Arc<dyn Sink>, event: &str, payload: &T)
 /// and its Chord account are: a window follows these from the machine it
 /// runs on only, and drops them when a machine it reaches says them.
 pub fn of_its_machine(event: &str) -> bool {
-    [
+    if [
         crate::settings::SETTINGS_CHANGED,
         crate::settings::SETTINGS_MISSING,
         crate::styles::USER_STYLES_CHANGED,
-        crate::account_here::ACCOUNT_CHANGED,
     ]
     .contains(&event)
+    {
+        return true;
+    }
+    // A build with no account of its own (the musl daemon) has no
+    // account event to drop.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    if event == crate::account_here::ACCOUNT_CHANGED {
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
