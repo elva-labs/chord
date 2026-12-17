@@ -688,7 +688,11 @@ jobs:
   # does when the group changes what the APK is built from or the device
   # check, and the release does always. The emulator boots from a snapshot
   # kept in the cache, made on the first run that finds none. A warming run
-  # builds the APK and the snapshot and stops there, saving the caches.
+  # builds the APK and the snapshot and stops there, saving the caches. The
+  # runner's image carries command-line tools whose avdmanager names a 37.0
+  # image's platform android-0, and an emulator started from such an AVD
+  # never comes online, so the snapshot is made with the latest tools and
+  # each run checks the AVD's platform before it starts the emulator.
   phone-emulator:
     name: Phone on an emulator
     runs-on: ubuntu-24.04
@@ -734,7 +738,19 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-37.0-google_apis-x86_64-1
+          key: avd-37.0-google_apis-x86_64-2
+      # sdkmanager installs a newer copy of the tools beside the one there
+      # is, under latest-2, and the emulator's action uses latest.
+      - name: The latest command-line tools
+        if: steps.avd.outputs.cache-hit != 'true'
+        run: |
+          tools="$ANDROID_HOME/cmdline-tools"
+          yes | "$tools/latest/bin/sdkmanager" --install "cmdline-tools;latest" > /dev/null
+          if [ -d "$tools/latest-2" ]; then
+            rm -rf "$tools/latest"
+            mv "$tools/latest-2" "$tools/latest"
+          fi
+          "$tools/latest/bin/sdkmanager" --version
       - name: Make the emulator's snapshot
         if: steps.avd.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@v2
@@ -745,6 +761,9 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: false
+          pre-emulator-launch-script: |
+            grep -x 'target=android-37.0' ~/.android/avd/test.ini
+            adb start-server
           script: echo "The snapshot is made."
       - if: needs.gate.outputs.warm != 'true'
         uses: reactivecircus/android-emulator-runner@v2
@@ -757,6 +776,9 @@ jobs:
           force-avd-creation: false
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          pre-emulator-launch-script: |
+            grep -x 'target=android-37.0' ~/.android/avd/test.ini
+            adb start-server
           script: |
             adb install -r phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
             node phone/tests/device/check.mjs
