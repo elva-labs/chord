@@ -177,7 +177,6 @@
     };
   }
 
-
   /** Goes to the session that asks, with the keyboard, at the call that
       started the subagent when one asks. It answers nothing, so it waits
       on nothing. */
