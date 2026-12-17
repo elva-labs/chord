@@ -445,12 +445,12 @@ script files it runs after the user chose Load anyhow (described below),
 never the bytes of the images, stylesheets, fonts, audio or video beside
 it.
 
-The frame is as tall as the page, between 120 and 2400 pixels, and follows
-it when the page grows or shrinks. A page laid out by the height of its
-viewport, with a stage of `100vh` say, would grow with any frame it was
-given, so its frame is as tall as the pane can show and the page scrolls
-inside it, as it would in a browser window of that height. Chord tells the
-two apart by whether the page's height changes with the frame's.
+The frame is as tall as the page and follows it as the page grows or
+shrinks, from 120 pixels up to what the pane can show at once. A taller
+page scrolls inside its frame, so where one presented page ends and the
+next begins is always in reach. A page laid out by the height of its
+viewport, with a stage of `100vh` say, fills that height. The frame
+follows the pane as it and the window are resized.
 
 What a page may load is the files in its own folder and the folders under
 it, named by a relative path: images, stylesheets, fonts, audio and video,

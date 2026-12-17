@@ -17,7 +17,7 @@
     type Anyhow,
     type Opened,
   } from "$lib/pageFrame";
-  import { fitted, paneOf, unfitted, visibleHeight, type Fit } from "$lib/pageFit";
+  import { frameHeight, watchRoom } from "$lib/pageFit";
 
   /**
    * An HTML page the agent presented, in a frame of its own: scripts may
@@ -29,9 +29,8 @@
    * more, since the page can read what is drawn in it. A link to a
    * picture, a film or a sound in its folder opens it over the window when
    * the user clicked it. The frame takes the page's height, which the page
-   * reports, up to a bound. A page laid out by the viewport, whose height
-   * follows the frame's, has no height of its own to take: its frame is as
-   * tall as the pane can show, and it scrolls inside (see `pageFit`).
+   * reports, up to what the pane can show at once; a taller page scrolls
+   * inside it (see `pageFit`).
    *
    * When something on the list is a file the page names above its folder
    * or a script file, and the core says it could be loaded, Load anyhow is
@@ -76,23 +75,16 @@
   }
 
   let frame = $state<HTMLIFrameElement>();
-  let fit = $state.raw<Fit>(unfitted(null));
-  /** How much of a frame the pane can show at once. */
+  /** The page's height as it last reported it. */
+  let reported = $state<number | null>(null);
+  /** The tallest frame the pane shows whole. */
   let room = $state(360);
-  let height = $derived(fit.height ?? room);
+  let height = $derived(frameHeight(reported, room));
 
   $effect(() => {
-    if (frame === undefined) return;
-    const pane = paneOf(frame);
-    const measure = () => {
-      // A pane that is not laid out keeps the height it had.
-      if (pane.clientHeight > 0) room = visibleHeight(pane);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    return () => observer.disconnect();
+    if (frame !== undefined) return watchRoom(frame, (tall) => (room = tall));
   });
+
   /** One drawing of the page: its HTML and the base address the app gave
       for it, "" when it gave none and the page loads nothing from its
       folder. A drawing has a base of its own, so what the webview keeps of
@@ -176,11 +168,7 @@
     unserved = false;
     return serveFrame(
       drawn,
-      (given) => {
-        address = given;
-        // The page drawn again starts at the height the last one had.
-        fit = unfitted(fit.height);
-      },
+      (given) => (address = given),
       () => (unserved = true),
       own ?? undefined,
     );
@@ -374,10 +362,9 @@
       if (from === null || e.source !== from) return;
       const data = e.data as Record<string, unknown> | null;
       if (data === null || typeof data !== "object") return;
-      const reported = data.workbenchHeight;
-      const within = data.workbenchFrame;
-      if (Number.isFinite(reported) && Number.isFinite(within)) {
-        fit = fitted(fit, { height: reported as number, frame: within as number });
+      const tall = data.workbenchHeight;
+      if (typeof tall === "number" && Number.isFinite(tall)) {
+        reported = tall;
         return;
       }
       const miss = data.workbenchMissed as { url?: unknown; how?: unknown } | undefined;
@@ -490,6 +477,7 @@
     border: 1px solid var(--rule);
     border-radius: var(--radius);
     background: white;
+    vertical-align: top;
   }
 
   .missed {

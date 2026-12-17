@@ -1,92 +1,69 @@
-import { describe, expect, it } from "vitest";
-import { fitted, unfitted, type Fit } from "$lib/pageFit";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { frameHeight, roomFor, watchRoom } from "$lib/pageFit";
 
-const PANE = 800;
+describe("the height of a page's frame", () => {
+  it("is the page's, its border included, up to the room there is", () => {
+    expect(frameHeight(500, 700)).toBe(502);
+    expect(frameHeight(500.2, 700)).toBe(503);
+    expect(frameHeight(698, 700)).toBe(700);
+    expect(frameHeight(699, 700)).toBe(700);
+    expect(frameHeight(9000, 700)).toBe(700);
+  });
 
-/** Draws a page `tall(frame)` high until its frame settles, as the page
-    reports after each resize. Gives the frame's heights on the way. */
-function settle(tall: (frame: number) => number, fit: Fit = unfitted(null)) {
-  const heights = [fit.height ?? PANE];
-  for (let i = 0; i < 12; i++) {
-    const frame = heights.at(-1)! - 2;
-    fit = fitted(fit, { height: tall(frame), frame });
-    const next = fit.height ?? PANE;
-    if (next === heights.at(-1)) return { fit, heights };
-    heights.push(next);
+  it("is never too short to read", () => {
+    expect(frameHeight(20, 700)).toBe(120);
+    expect(frameHeight(500, 40)).toBe(120);
+  });
+
+  it("is all the room until the page has reported", () => {
+    expect(frameHeight(null, 700)).toBe(700);
+  });
+});
+
+describe("the room for a frame", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+  });
+
+  /** A pane with a bar over its top, and a frame in a padded box. */
+  function pane(tall: number) {
+    document.body.innerHTML =
+      '<div id="pane" style="overflow-y:auto"><div id="bar" style="position:sticky"></div>' +
+      '<p></p><div style="padding:12px 16px 24px"><section><iframe></iframe></section></div></div>';
+    const pane = document.getElementById("pane")!;
+    const size = { tall };
+    Object.defineProperty(pane, "clientHeight", { get: () => size.tall });
+    document.getElementById("bar")!.getBoundingClientRect = () => ({ height: 30.5 }) as DOMRect;
+    return { pane, size, frame: document.querySelector("iframe")! };
   }
-  throw new Error(`never settled: ${heights.join(", ")}`);
-}
 
-describe("the height of a presented page's frame", () => {
-  it("is the page's own when the frame does not change it", () => {
-    expect(settle(() => 500).heights).toEqual([PANE, 502]);
-    expect(settle(() => 1500).heights).toEqual([PANE, 1502]);
-    expect(settle(() => 20).heights).toEqual([PANE, 120]);
-    expect(settle(() => 9000).heights).toEqual([PANE, 2400]);
+  it("is the pane's height less the bar over it and the padding around the frame", () => {
+    expect(roomFor(pane(800).frame)).toBe(Math.floor(800 - 30.5 - 36));
   });
 
-  it.each([
-    ["a stage as tall as the viewport", (frame: number) => frame + 16],
-    ["a stage a pixel taller than its frame", (frame: number) => frame + 3],
-    ["a stage with more after it", (frame: number) => frame + 600],
-    ["a stage with more after it than the bound", (frame: number) => frame + 4000],
-    ["a card half the viewport", (frame: number) => frame / 2 + 16],
-    ["padding by the viewport", (frame: number) => frame * 0.2 + 900],
-    ["two viewports", (frame: number) => frame * 2 + 16],
-  ])("is the pane's for %s", (_, tall) => {
-    const { fit, heights } = settle(tall);
-    expect(fit).toMatchObject({ height: null, follows: true });
-    expect(heights).toHaveLength(3);
-    // Nothing the page reports after moves it.
-    expect(fitted(fit, { height: 3000, frame: 798 })).toBe(fit);
-  });
-
-  it("fits a page that grew for its own reasons as the frame was resized", () => {
-    let { fit } = settle(() => 500);
-    fit = fitted(fit, { height: 600, frame: 500 });
-    expect(fit.height).toBe(602);
-    // More is added just as the frame takes its new height.
-    fit = fitted(fit, { height: 700, frame: 600 });
-    expect(fit.height).toBe(502);
-    fit = fitted(fit, { height: 700, frame: 500 });
-    expect(fit).toMatchObject({ height: 702, follows: false });
-    expect(settle(() => 700, fit).fit.height).toBe(702);
-  });
-
-  it("fits a page that keeps growing, however the resizes fall", () => {
-    let height = 900;
-    let fit = unfitted(null);
-    for (let i = 0; i < 40; i++) {
-      height += 20;
-      fit = fitted(fit, { height, frame: (fit.height ?? PANE) - 2 });
-      expect(fit.follows).toBe(false);
-    }
-    expect(settle(() => height, fit).fit.height).toBe(height + 2);
-  });
-
-  it("fits a page that rewraps shorter once its scrollbar is gone", () => {
-    expect(settle((frame) => (frame < 1480 ? 1500 : 1480)).fit).toMatchObject({
-      height: 1482,
-      follows: false,
-    });
-  });
-
-  it("is the pane's once a page that fitted is laid out by the viewport", () => {
-    const { fit } = settle(() => 500);
-    expect(settle((frame) => frame + 16, fit).fit.follows).toBe(true);
-  });
-
-  it("waits for a resize being undone to reach the page", () => {
-    let fit = fitted(unfitted(null), { height: 1000, frame: 798 });
-    fit = fitted(fit, { height: 1200, frame: 1000 });
-    expect(fit.height).toBe(800);
-    fit = fitted(fit, { height: 1190, frame: 1000 });
-    expect(fit).toMatchObject({ height: 800, follows: false });
-    expect(fitted(fit, { height: 1000, frame: 798 }).follows).toBe(true);
-  });
-
-  it("takes nothing from a frame that is not laid out", () => {
-    const fit = unfitted(null);
-    expect(fitted(fit, { height: 16, frame: 0 })).toBe(fit);
+  it("is told again as the pane is resized, and not while it is not laid out", () => {
+    let resized = () => {};
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(told: () => void) {
+          resized = told;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    const { size, frame } = pane(800);
+    const told: number[] = [];
+    const stop = watchRoom(frame, (room) => told.push(room));
+    size.tall = 600;
+    resized();
+    size.tall = 0;
+    resized();
+    expect(told).toEqual([733, 533]);
+    stop();
+    expect(disconnect).toHaveBeenCalled();
   });
 });

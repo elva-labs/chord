@@ -1,98 +1,72 @@
 /**
- * How tall the frame of a presented page is.
+ * How tall the frame of a page is, one the agent presented or a plugin's.
  *
- * A page reports its height with the height of the frame it was measured
- * in, again each time either changes. A page whose height is its own gets
- * a frame that fits it. One laid out by the viewport, with a stage of
- * `100vh` say, is taller in a taller frame, so no frame fits it: it gets
- * the height of the pane and scrolls inside.
- *
- * The two are told apart by measuring the page at two frame heights. When
- * the page changes with a resize of the frame, the resize is undone once:
- * a page laid out by the viewport undoes its change too, and one that
- * changed for its own reasons just then, a picture loaded say, does not.
+ * The frame is as tall as the page says it is, and never taller than the
+ * pane can show at once, so its end is always in reach; a taller page
+ * scrolls inside. The bound also holds a page laid out by the viewport, a
+ * stage of `100vh` or a canvas a script sizes to its window: such a page is
+ * taller in a taller frame, and stops at the bound.
  */
 
-/** The page's height, and the height of the frame it was measured in. */
-export interface Report {
-  height: number;
-  frame: number;
-}
-
-export interface Fit {
-  /** The frame's height, its border included; null for the pane's. */
-  height: number | null;
-  /** Whether the page is laid out by the viewport. Holds for as long as
-      the page is drawn, so the frame never goes between the two. */
-  follows: boolean;
-  /** The last report the page was fitted to. */
-  last: Report | null;
-  /** The report that came with a resize and differs from `last`, while
-      that resize is being undone. */
-  doubted: Report | null;
-}
-
+/** No frame is shorter than this, whatever the page or the pane. */
 const LEAST = 120;
-const MOST = 2400;
-/** The frame's border, above and below. */
+/** A presented page's frame has a border, a pixel above and one below. */
 const BORDER = 2;
 
-/** A frame no shorter than can be read and no taller than is sensible. */
-export function bounded(height: number): number {
-  return Math.max(LEAST, Math.min(MOST, Math.ceil(height)));
-}
-
-/** The fit of a page about to be drawn, in a frame `height` tall. */
-export function unfitted(height: number | null): Fit {
-  return { height, follows: false, last: null, doubted: null };
-}
-
-/** The way from one height to another, rounding aside. A whole pixel
-    counts, since a frame that grows by one at a time grows to the bound. */
-function way(from: number, to: number): number {
-  return Math.abs(to - from) <= 0.5 ? 0 : Math.sign(to - from);
-}
-
-/** The fit once the page has reported. */
-export function fitted(fit: Fit, report: Report): Fit {
-  // A frame that is not laid out has no height to measure a page in.
-  if (fit.follows || report.frame <= 0) return fit;
-  const { last, doubted } = fit;
-  if (last !== null && doubted !== null) {
-    // Until the frame is on its way back, the page is only measured anew.
-    const back = Math.sign(report.frame - doubted.frame) === Math.sign(last.frame - doubted.frame);
-    if (!back) return { ...fit, doubted: report };
-    const changed = way(last.height, doubted.height);
-    if (changed !== 0 && way(doubted.height, report.height) === -changed)
-      return { height: null, follows: true, last: null, doubted: null };
-  } else if (last !== null) {
-    const resized = Math.sign(report.frame - last.frame);
-    const changed = way(last.height, report.height);
-    // A page shorter in a taller frame may only have lost its scrollbar
-    // and rewrapped, and then the frame fits it.
-    if (resized !== 0 && changed !== 0 && !(resized > 0 && changed < 0))
-      return { ...fit, height: last.frame + BORDER, doubted: report };
-  }
-  return {
-    height: bounded(report.height + BORDER),
-    follows: false,
-    last: report,
-    doubted: null,
-  };
-}
-
-/** The part of `pane` a frame in it can fill: its height, less what stays
-    at its top as it scrolls. */
-export function visibleHeight(pane: HTMLElement): number {
-  let height = pane.clientHeight;
-  for (const child of pane.children)
-    if (getComputedStyle(child).position === "sticky") height -= child.getBoundingClientRect().height;
-  return bounded(Math.floor(height));
+/** The frame's height for a page `reported` tall in a pane that shows
+    `room`. A page that has not reported yet is given all of it, so one laid
+    out by the viewport starts where it ends. */
+export function frameHeight(reported: number | null, room: number): number {
+  const wanted = reported === null ? room : Math.ceil(reported) + BORDER;
+  return Math.max(LEAST, Math.min(wanted, room));
 }
 
 /** The pane `element` scrolls in. */
-export function paneOf(element: HTMLElement): HTMLElement {
+function paneOf(element: HTMLElement): HTMLElement {
   let at = element.parentElement;
   while (at !== null && !/auto|scroll/.test(getComputedStyle(at).overflowY)) at = at.parentElement;
   return at ?? document.documentElement;
 }
+
+/** What stays over the top of `pane` as it scrolls. */
+function stuckIn(pane: HTMLElement): HTMLElement[] {
+  return ([...pane.children] as HTMLElement[]).filter(
+    (child) => getComputedStyle(child).position === "sticky",
+  );
+}
+
+/** The tallest `frame` its pane shows whole: the pane's height less what
+    stays over its top, and less the padding around the frame. */
+export function roomFor(frame: HTMLElement): number {
+  const pane = paneOf(frame);
+  let room = pane.clientHeight;
+  for (const child of stuckIn(pane)) room -= child.getBoundingClientRect().height;
+  for (let at = frame.parentElement; at !== null; at = at.parentElement) {
+    const style = getComputedStyle(at);
+    room -= (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    if (at === pane) break;
+  }
+  return Math.floor(room);
+}
+
+/** Tells `use` the room for `frame`, now and whenever its pane is resized.
+    A pane that is not laid out has none to tell. The function returned
+    stops it. */
+export function watchRoom(frame: HTMLElement, use: (room: number) => void): () => void {
+  const pane = paneOf(frame);
+  const measure = () => {
+    if (pane.clientHeight > 0) use(roomFor(frame));
+  };
+  measure();
+  const observer = new ResizeObserver(measure);
+  for (const element of [pane, ...stuckIn(pane)]) observer.observe(element);
+  return () => observer.disconnect();
+}
+
+/** For the script put in front of a page: calls the page's `r`, which
+    reports its height, whenever the page's root or a block of its body
+    changes size. The root alone does not tell, since one that fills its
+    window keeps its size while the blocks in it change theirs. */
+export const WATCH_BLOCKS =
+  "if(window.ResizeObserver&&document.documentElement){var sizes=new ResizeObserver(r);sizes.observe(document.documentElement);" +
+  "new MutationObserver(function(all){all.forEach(function(one){if(one.target===document.body)one.addedNodes.forEach(function(n){if(n.nodeType===1)sizes.observe(n)})})}).observe(document,{childList:true,subtree:true})}";

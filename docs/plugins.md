@@ -952,7 +952,8 @@ page a request to open a file at lines, to put text in the agent's prompt,
 or a message for the plugin. The page reaches nothing else. A page opened
 by a click on one of the plugin's notifications is handed its target, which
 `window.workbench.onTarget(fn)` receives, even when the handler is set after the
-target arrived. The first
+target arrived. The frame is sized as [a presented page's](hooks.md#the-agents-tools)
+is. The first
 message the page sends of a click or a key in it reaches the plugin with
 an id, so a button on the page can open an address, start a session or
 send one a line, as an action can.
