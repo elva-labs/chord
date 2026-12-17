@@ -237,6 +237,16 @@ that has a conversation and no run, never a new one, and never one that runs
 or is being started there whatever its row last said, or one that went on on
 another machine.
 
+Every client of the machine is told of the start as that device's, by the
+session's token, and a device whose hello named no client is told as another
+device. A window that holds the session follows the new run in the row it
+already has: its conversation, its state, what it waits on, and where its
+messages go. While a device starts a session again, the machine refuses a
+window's start of the same session. A window whose own start came up as the
+device's did stops its own run and follows the device's, and a row that
+follows a run another device or computer started again stops the run it
+leaves, so a session never runs twice.
+
 Read marks are shared, between desktops as well as with any other device. A
 device that read a session marks it read with `sessions_held_read`, its
 token, and when the last turn it saw was, as the session's rows said it: the

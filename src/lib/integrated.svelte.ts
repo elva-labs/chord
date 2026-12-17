@@ -302,6 +302,9 @@ export class Link {
   held: IntegratedEventBody[] | null = null;
   /** An attach on its way, for a start to wait on. */
   attaching: Promise<boolean> | null = null;
+  /** The run of the session another device or computer started, while
+      the row is taking it up. */
+  takingUp: string | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
   /** The message that carried the first prompt. */
@@ -409,6 +412,15 @@ const byHandle = new Map<string, string>();
 const early = new Map<string, { at: number; events: IntegratedEventBody[] }>();
 /** Ids this window stopped, whose last events are let go. */
 const stopped = new Set<string>();
+
+/** Stops a run no row follows, letting its last events go. */
+export function letGo(handle: string) {
+  stopped.add(handle);
+  claim(handle);
+  core()
+    .integratedStop(handle)
+    .catch(() => {});
+}
 /** What waits on the end of a run this window stopped, by the core's id. */
 const ending = new Map<string, () => void>();
 
@@ -1126,6 +1138,22 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(fork === null ? {} : { fork }),
     ...(forked === null ? {} : { forked }),
   });
+  // Another device or computer started the session again as this start was
+  // on its way, and the row follows that run: this one is let go, so the
+  // session never runs twice.
+  const other = link.takingUp ?? link.handle;
+  if (other !== null && other !== started.id) {
+    // Only once that run is taken up: where it was gone, or the machine
+    // was not reached ("failed"), the row keeps this one, so it never stops
+    // the only run it knows works.
+    const began = link.beganIt;
+    const up = link.handle !== null || (link.attaching !== null && (await link.attaching));
+    if (up && link.handle !== started.id) {
+      letGo(started.id);
+      return;
+    }
+    link.beganIt = began;
+  }
   link.busy = false;
   if (link.beganIt) link.announced = started.sessionId;
   if (run.fromHere === true) startedFromHere(starting.token);
@@ -1243,8 +1271,23 @@ export function onForks(hooks: ForkHooks) {
   forks = hooks;
 }
 
+/** What the core answers, in part, for a start of a session another
+    device is starting again at that moment. */
+const STARTED_ELSEWHERE = "being started again on another device";
+
 function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
+  // The core tells of the other device's run before it lets the start
+  // that lost go: a row already taking that run up follows it, and fails
+  // only where the run it took up was gone.
+  if (message(error).includes(STARTED_ELSEWHERE) && (link.takingUp !== null || link.handle !== null)) {
+    const attaching = link.handle === null ? link.attaching : null;
+    if (attaching !== null)
+      void attaching.then((up) => {
+        if (!up && link.handle === null && byKey(key) !== null) failed(key, message(error));
+      });
+    return;
+  }
   if (byKey(key) === null || forks.failed(key, message(error))) return;
   if (isUntrusted(error)) {
     link.untrusted = true;
@@ -2020,6 +2063,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
   const attempt = (async (): Promise<Reattached> => {
     if (link.handle !== null) return "up";
     link.busy = true;
+    link.takingUp = handle;
     byHandle.set(handle, key);
     link.held = claim(handle);
     // What the run said while the window was away is not known here.
@@ -2097,6 +2141,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       return gone ? "gone" : "failed";
     } finally {
       link.busy = false;
+      if (link.takingUp === handle) link.takingUp = null;
     }
   })();
   const attaching = attempt.then((how) => how === "up");
@@ -2120,7 +2165,27 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
  * that was cut off answered.
  */
 export async function readAgain(key: string, handle: string, line: string | null): Promise<Reattached> {
+  return layAgain(key, handle, line, false);
+}
+
+/**
+ * Has a row follow the run another client started its session again on,
+ * laid anew from it. The run the row leaves is stopped once the new one
+ * is taken up, so the session never runs twice; where the new run was
+ * gone, the row keeps the run and the thread it had.
+ */
+export async function followElsewhere(key: string, handle: string): Promise<Reattached> {
+  const had = linkFor(key).handle;
+  const how = await layAgain(key, handle, null, true);
+  if (how === "up" && had !== null && had !== handle) letGo(had);
+  return how;
+}
+
+async function layAgain(key: string, handle: string, line: string | null, keeps: boolean): Promise<Reattached> {
   const link = linkFor(key);
+  const had = link.handle;
+  const beganIt = link.beganIt;
+  const announced = link.announced;
   if (link.handle !== null && byHandle.get(link.handle) === key) byHandle.delete(link.handle);
   link.handle = null;
   const was = link.conversation;
@@ -2131,6 +2196,17 @@ export async function readAgain(key: string, handle: string, line: string | null
   link.conversation = fresh;
   const how = await reattach(key, handle);
   if (how === "up" && line !== null) fresh.readAgainAt(said, line);
+  if (how !== "up" && keeps && had !== null && link.handle === null) {
+    link.handle = had;
+    byHandle.set(had, key);
+    link.conversation = was;
+    link.beganIt = beganIt;
+    link.announced = announced;
+    // What `had` sent while it was off `byHandle` waits among the early
+    // events.
+    for (const body of claim(had)) deliver(key, link, body);
+    return how;
+  }
   if (how === "gone") {
     const session = byKey(key);
     if (session !== null) endedThere(session, link);

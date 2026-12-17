@@ -24,8 +24,8 @@ vi.mock("$lib/integrated.svelte", () => ({
     handles[key] = handle;
     return "up";
   },
-  readAgain: async (key: string, handle: string) => {
-    calls.push(`read again ${key} ${handle}`);
+  followElsewhere: async (key: string, handle: string) => {
+    calls.push(`follow ${key} ${handle}`);
     handles[key] = handle;
     return "up";
   },
@@ -150,7 +150,7 @@ describe("another computer's starts", () => {
   it("started again elsewhere are followed by the row holding the token", () => {
     adopt(started());
     expect(adopt(started({ id: "chord://box#int-9" }))).toBe("relinked");
-    expect(calls.at(-1)).toBe("read again k0 chord://box#int-9");
+    expect(calls.at(-1)).toBe("follow k0 chord://box#int-9");
     expect(rows).toHaveLength(1);
   });
 

@@ -81,6 +81,10 @@ test.describe("a session another computer started", () => {
     await page.getByTestId("session-row").click();
     const { id: again } = await studioStarts(page, "tok-studio", first.conversation ?? undefined);
     await expect(page.getByTestId("session-row")).toHaveCount(1);
+    // The run the row leaves is stopped, so the session never runs twice.
+    await expect
+      .poll(() => page.evaluate((id) => (window as unknown as { __integrated: { holds(id: string): boolean } }).__integrated.holds(id), first.id))
+      .toBe(false);
     const field = page.getByTestId("composer-input");
     await field.fill("Still here");
     await page.keyboard.press("Enter");
