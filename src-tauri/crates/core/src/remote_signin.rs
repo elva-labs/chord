@@ -46,6 +46,7 @@ use crate::account_signin::device::{Clock, DeviceCode, SystemClock};
 use crate::account_signin::http::Ureq;
 use crate::account_signin::{self as signin, Cancel, Client, SignedOut, UnkeptKey};
 use crate::account_store::{self, AccountStore};
+use crate::kept_name;
 
 /// How often a pairing is read while it waits for an answer.
 pub const PAIRING_POLL: Duration = Duration::from_secs(3);
@@ -459,21 +460,49 @@ pub fn host_name() -> String {
 /// out again.
 pub fn run_sign_in(home: &Path, key: bool) -> Result<bool, Error> {
     let client = client_to_sign_in(home)?;
+    let folder = crate::home::dir(home);
+    let name = name_to_register(&folder);
     let mut terminal = StdTerminal;
-    sign_in(
+    let outcome = sign_in(
         &client,
         &SystemClock,
         &Cancel::new(),
         &mut terminal,
         Options { key },
-        &host_name(),
-    )
-    .map(|outcome| matches!(outcome, Outcome::Registered { .. }))
+        &name,
+    )?;
+    let registered = matches!(outcome, Outcome::Registered { .. });
+    if registered {
+        if let Err(error) = kept_name::keep(&folder, kept_name::Of::Remote, &name) {
+            eprintln!("This machine's name was not kept: {error}");
+        }
+    }
+    Ok(registered)
+}
+
+/// The name a sign-in registers this machine under: the one it last had in
+/// an account, kept in `folder`, the app's folder, else its host name.
+pub fn name_to_register(folder: &Path) -> String {
+    kept_name::read(folder, kept_name::Of::Remote).unwrap_or_else(host_name)
+}
+
+/// Keeps this machine's name in the account in `folder`, the app's folder,
+/// so that a later sign-in registers it under that name again. A name
+/// another machine gave it reaches it this way. Answers the name kept,
+/// where the account could be read and its label opens.
+pub fn keep_own_name(client: &Client, folder: &Path) -> Option<String> {
+    let listed = account_devices::list(client).ok()?;
+    let this = listed.devices.into_iter().find(|machine| machine.current)?;
+    let label = this.label.ok()?;
+    kept_name::keep(folder, kept_name::Of::Remote, &label).ok()?;
+    Some(label.to_string())
 }
 
 /// `chord-remote sign-out`.
 pub fn run_sign_out(home: &Path) -> Result<(), Error> {
-    let out = sign_out(&client(home)?)?;
+    let client = client(home)?;
+    keep_own_name(&client, &crate::home::dir(home));
+    let out = sign_out(&client)?;
     println!("{}", describe_sign_out(&out));
     Ok(())
 }

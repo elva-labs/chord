@@ -39,9 +39,10 @@ signed out first.
 
 It then takes the account key by pairing, printing a code to type in Chord on
 a computer signed in to the account, or, with `--key`, by having the account
-key typed, registers itself as a device of the account under the machine's
-host name, and keeps a machine id of its own in `~/.chord/remote/machine`,
-which is never sent to the account.
+key typed, registers itself as a device of the account under the name it
+last had in an account, or the machine's host name the first time, and
+keeps a machine id of its own in `~/.chord/remote/machine`, which is never
+sent to the account.
 
 Its account record lives in the system keychain, the macOS keychain or a
 Secret Service on Linux, when it answers and can be written at sign-in.
@@ -128,9 +129,19 @@ as it starts, when its window takes the focus, when it writes a change of
 its own and at least every five minutes: a rename is one of those changes,
 and on reading it a machine lists the machines again and shows the new name
 in the footer, the hover, the tags and the dialog without Settings being
-opened. A machine renamed by another takes that name as its own, and keeps
-it when it later signs in again. A machine with no window is renamed from
-any desktop of the account.
+opened. A machine renamed by another takes that name as its own. A machine
+away for longer than the account keeps its changes lists the machines again
+when it is back, so it shows the names changed meanwhile.
+
+Each computer keeps on its disk, in its Chord folder, the name it last had
+in an account, apart from what signing out deletes, and a sign-in on that
+computer registers it under that name again, in any account. The app keeps
+the name each time it lists the machines. `chord-remote` keeps the name it
+signs in under, and reads its name from the account again as
+`chord-remote sign-out` runs, so a name another machine gave it is kept
+once it signs out that way; a machine removed from the account by another
+keeps the name it had when it was last kept. A machine with no window is
+renamed from any desktop of the account.
 
 ### A project with an ssh:// path
 

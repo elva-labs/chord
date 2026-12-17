@@ -403,6 +403,35 @@ fn status_reads_the_store_and_sign_out_wipes_it() {
 }
 
 #[test]
+fn a_name_another_machine_gave_is_kept_over_a_sign_out_for_the_next_sign_in() {
+    let w = world(true);
+    let folder = w.store.folder().to_path_buf();
+    assert_eq!(name_to_register(&folder), host_name());
+    let terminal = Scripted::answering(&[true]);
+    terminal
+        .secrets
+        .lock()
+        .unwrap()
+        .push_back(w.key.to_text().to_string());
+    w.sign_in(&terminal, Options { key: true }).unwrap();
+    account_devices::rename(&w.holder, Some(&id(9)), "Build box in the attic").unwrap();
+
+    assert_eq!(
+        keep_own_name(&w.client, &folder).as_deref(),
+        Some("Build box in the attic")
+    );
+    sign_out(&w.client).unwrap();
+
+    assert!(w.store.load().unwrap().is_none());
+    assert_eq!(name_to_register(&folder), "Build box in the attic");
+    assert_eq!(
+        crate::kept_name::read(&folder, crate::kept_name::Of::App),
+        None,
+        "the app's own name is apart"
+    );
+}
+
+#[test]
 fn the_daemons_store_is_kept_in_the_apps_folder() {
     let home = Scratch::new("remote-store-folder");
     let client = client(home.path()).unwrap();

@@ -2299,3 +2299,46 @@ fn this_machines_label_that_no_key_opens_is_written_again() {
     );
     assert_eq!(read.unwrap(), "Home MacBook");
 }
+
+#[test]
+fn a_chosen_name_is_kept_over_a_sign_out_for_the_next_registration() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.here.rename_machine(None, "Home MacBook").unwrap();
+    let SignOut::SignedOut { .. } = world.here.sign_out().unwrap() else {
+        panic!("signed out");
+    };
+    assert!(world.store.load().unwrap().is_none());
+    world.here.inner().slot().this_label = None;
+    assert_eq!(world.here.inner().machine_name(), "Home MacBook");
+    assert_eq!(world.here.overview().machine_name, "Home MacBook");
+}
+
+#[test]
+fn a_label_of_its_own_that_does_not_open_keeps_the_last_name_to_mend_with() {
+    let world = World::new(true);
+    world.register(2);
+    world.register(3);
+    world.here.rename_machine(None, "Home MacBook").unwrap();
+    let folder = world.store.folder().to_path_buf();
+    std::fs::remove_file(crate::kept_name::path(&folder, crate::kept_name::Of::App)).unwrap();
+    world
+        .server
+        .state()
+        .devices
+        .get_mut(&id(2))
+        .unwrap()
+        .label
+        .0[30] ^= 1;
+    world.server.state().unreachable.insert("devices/me".into());
+    let machines = world.here.machines().unwrap();
+    let this = machines.iter().find(|machine| machine.current).unwrap();
+    assert_eq!(this.label, None, "the mend did not reach the account");
+    assert_eq!(world.here.overview().machine_name, "Home MacBook");
+
+    world.server.state().unreachable.clear();
+    let machines = world.here.machines().unwrap();
+    let this = machines.iter().find(|machine| machine.current).unwrap();
+    assert_eq!(this.label.as_deref(), Some("Home MacBook"));
+}

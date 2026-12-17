@@ -91,6 +91,7 @@ use crate::account_sync::{
     SystemClock, Time,
 };
 use crate::events::{self, Sink};
+use crate::kept_name;
 use crate::plugins::{Plugins, SourceInfo};
 use crate::settings::{self, Settings};
 
@@ -1751,10 +1752,15 @@ impl Inner {
             .filter(|machine| phones::is_phone(machine.platform))
             .map(|machine| machine.id)
             .collect();
-        slot.this_label = machines
+        // A label of its own that does not open leaves the name it was
+        // last listed by, which a mend writes again.
+        let this_label = machines
             .iter()
             .find(|machine| machine.current)
             .and_then(|machine| machine.label.clone());
+        if let Some(label) = &this_label {
+            slot.this_label = Some(label.clone());
+        }
         let now = self.time.now();
         slot.machines.at = Some(now);
         slot.machines.clock = listed
@@ -1770,12 +1776,17 @@ impl Inner {
         slot.poked = true;
         drop(slot);
         self.poked.notify_all();
+        if let Some(label) = this_label {
+            if let Err(error) = kept_name::keep(wiring.store.folder(), kept_name::Of::App, &label) {
+                eprintln!("account: this machine's name was not kept: {error}");
+            }
+        }
         Ok(machines)
     }
 
     /// Writes this machine's name as its label where the account holds
     /// one for it that no key opens, so that every machine can read it
-    /// again: the name it was last listed by, else the operating system's.
+    /// again: [its name](Self::machine_name) as last known.
     fn mend_label(&self, client: &Client, listed: &mut account_devices::Machines) {
         let Some(this) = listed
             .devices
@@ -1817,11 +1828,15 @@ impl Inner {
     }
 
     /// This machine's name: its name in the account when the machines were
-    /// listed, otherwise the operating system's.
+    /// last listed, else the name it last had in an account, kept on the
+    /// disk over a sign-out, else the operating system's.
     fn machine_name(&self) -> String {
-        self.slot()
-            .this_label
-            .clone()
+        if let Some(label) = self.slot().this_label.clone() {
+            return label;
+        }
+        self.wiring
+            .get()
+            .and_then(|wiring| kept_name::read(wiring.store.folder(), kept_name::Of::App))
             .unwrap_or_else(|| host_name().to_string())
     }
 
