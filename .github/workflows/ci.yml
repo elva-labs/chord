@@ -9,16 +9,20 @@ name: CI
 # platforms reject still fails on the pull request.
 # The core's tests on macOS and Windows, the real app on Linux and the phone
 # app on an Android emulator run in the queue and the release only. The
-# real app's Windows job takes far longer, so it runs when the release
-# workflow calls this one before it builds, where a failure blocks the
-# release, or on request from the Actions tab.
+# queue builds the phone app for Android only for a group that changes what
+# it is built from, and runs it on the emulator for that or for a change to
+# the device check; the release does both always. The real app's Windows
+# job takes far longer, so it runs when the release workflow calls this one
+# before it builds, where a failure blocks the release, or on request from
+# the Actions tab.
 # Pull requests merge through the merge queue, which runs this on each
 # group before it lands on main; "CI passed" is the one check the queue
 # requires. A pull request skips the jobs its changed files cannot affect;
-# the queue and the release run all of them. A push to main runs no tests,
-# as the queue has tested that exact commit: it builds what the jobs build
-# and saves the caches that pull requests and the queue restore, since a
-# cache saved on a queue branch is not readable from any other branch.
+# the queue runs all of them but those two phone jobs, and the release all
+# of them. A push to main runs no tests, as the queue has tested that exact
+# commit: it builds what the jobs build and saves the caches that pull
+# requests and the queue restore, since a cache saved on a queue branch is
+# not readable from any other branch.
 # A pull request that adds or changes tests also runs those tests many
 # times over under load; the queue does not.
 on:
