@@ -2476,7 +2476,8 @@ pub fn gate_add(
             rounds: None,
             later: Default::default(),
         };
-        // Checked as the team would be with every gate the run has.
+        // Checked as the team would be with every gate the run has that an
+        // agent of the team approves.
         let mut whole = run.team.clone();
         whole.gates = gates
             .iter()
@@ -2487,20 +2488,15 @@ pub fn gate_add(
                 rounds: None,
                 later: Default::default(),
             })
-            .chain([gate.clone()])
             .collect();
-        // What the run began with may name agents the team no longer has;
-        // only the gate being added must name one it has.
-        let gone = team::gone(&whole, &[])
-            .into_iter()
-            .filter(|agent| !agent.eq_ignore_ascii_case(&gate.who))
-            .map(|agent| team::Member {
-                agent,
-                models: Vec::new(),
-                later: Default::default(),
-            })
-            .collect::<Vec<_>>();
-        whole.members.extend(gone);
+        // What the run began with may name agents the team no longer has.
+        // They are left out, so only the gate being added must name one it
+        // has, and only the agents it has count towards the most it may.
+        let has = |agent: &String| run.team.member(agent.trim()).is_some();
+        whole.plan = whole.plan.filter(has);
+        whole.build = whole.build.filter(has);
+        whole.gates.retain(|gate| has(&gate.who));
+        whole.gates.push(gate.clone());
         team::check_team(registry, &whole)?;
         let who = run
             .team

@@ -7133,6 +7133,27 @@ fn an_agent_taken_out_of_the_team_starts_no_more_and_its_sessions_go_on() {
 }
 
 #[test]
+fn agents_taken_out_of_a_full_team_leave_room_for_a_gate() {
+    let (home, _dir) = started("full-team", QUICK_FIX, &[]);
+    let home = home.path();
+    let names: Vec<String> = (1..=team::MOST_MEMBERS)
+        .map(|n| format!("Agent {n}"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    with_quick_fix(home, &names, &[]);
+
+    // The run's own gate and its building name two agents more than those.
+    let registry = crate::adapter::test_registry();
+    let added = gate_add(registry, home, "lead", "agent 16", When::Change, None).unwrap();
+    assert_eq!((added.who.as_str(), added.id), ("Agent 16", 2));
+    assert!(
+        gate_add(registry, home, "lead", "Agent 16", When::Change, None)
+            .unwrap_err()
+            .contains("twice")
+    );
+}
+
+#[test]
 fn a_run_whose_team_is_unchanged_in_the_settings_keeps_its_record_as_written() {
     let (home, _dir) = started("unedited", QUICK_FIX, &[]);
     let home = home.path();
