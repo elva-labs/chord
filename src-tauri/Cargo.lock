@@ -780,6 +780,7 @@ dependencies = [
  "libc",
  "ml-dsa",
  "ml-kem",
+ "qrcode",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
  "rumqttc-v5-next",

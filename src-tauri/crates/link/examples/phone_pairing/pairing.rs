@@ -26,7 +26,7 @@ use chord_link::scratch::Scratch;
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
-const DESKTOP: &str = "Pairing test desktop";
+pub const DESKTOP: &str = "Pairing test desktop";
 const PHONE: &str = "Pairing test phone";
 
 const ME: PhoneSelf<'static> = PhoneSelf {
@@ -65,7 +65,13 @@ pub fn main() -> Result<()> {
         ["sign-in", folder] => sign_in(&issuer, Path::new(folder), false),
         ["sign-in", folder, "--reset"] => sign_in(&issuer, Path::new(folder), true),
         ["run", folder] => run(&issuer, Path::new(folder)),
-        _ => Err("usage: phone_pairing (sign-in <folder> [--reset] | run <folder>)".into()),
+        ["offer", folder] => {
+            crate::offer::offer(&*desktop_client(issuer.as_str(), Path::new(folder))?)
+        }
+        _ => Err(
+            "usage: phone_pairing (sign-in <folder> [--reset] | run <folder> | offer <folder>)"
+                .into(),
+        ),
     }
 }
 
