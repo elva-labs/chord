@@ -79,12 +79,9 @@ struct Shield {
     on: bool,
 }
 
+/// The store's refusal in its own words, which never hold an item's bytes.
 fn refused(error: KeychainError) -> PlatformError {
-    let (KeychainError::Unavailable(why)
-    | KeychainError::Locked(why)
-    | KeychainError::Failed(why)
-    | KeychainError::Files(why)) = error;
-    PlatformError::Refused(why)
+    PlatformError::Refused(error.to_string())
 }
 
 /// Gives the platform verifier the app's context, and checks its Kotlin
