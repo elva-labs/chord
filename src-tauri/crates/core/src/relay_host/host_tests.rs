@@ -756,3 +756,27 @@ fn a_host_on_a_new_connection_says_it_is_here_before_what_waits_for_the_pace() {
         FrameKind::Here
     );
 }
+
+#[test]
+fn what_went_on_a_session_that_ended_does_not_go_again() {
+    let mut world = world();
+    world.host.connected(1, UNIX, false, world.t0);
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    let hello = client
+        .send(&outgoing(r#"{"id":0,"method":"hello"}"#), now)
+        .unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &hello[0], now, UNIX);
+    world.host.send(session_id, r#"{"id":1,"ok":{}}"#, now);
+    world.host.client_gone(session_id, now);
+
+    // Only the close, sent once the session ended, goes again.
+    let out = world.host.connected(2, UNIX, true, now);
+    let again: Vec<FrameKind> = frames(&out)[1..]
+        .iter()
+        .map(|(_, frame)| FrameHeader::parse(frame).unwrap().0.kind)
+        .collect();
+    assert_eq!(again, [FrameKind::Close]);
+}

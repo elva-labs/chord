@@ -37,6 +37,7 @@ pub struct Sent {
 struct Kept {
     at: Instant,
     to: Id,
+    session: Id,
     frame: Vec<u8>,
 }
 
@@ -47,15 +48,18 @@ impl Sent {
             self.again -= 1;
             return;
         }
-        self.forget_before(now);
-        let of_a_session =
-            FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session != NO_SESSION);
-        if !of_a_session {
+        self.forget_old(now);
+        let Some(session) = FrameHeader::parse(frame)
+            .ok()
+            .map(|(header, _)| header.session)
+            .filter(|session| *session != NO_SESSION)
+        else {
             return;
-        }
+        };
         self.frames.push_back(Kept {
             at: now,
             to,
+            session,
             frame: frame.to_vec(),
         });
         self.bytes += frame.len();
@@ -68,7 +72,7 @@ impl Sent {
     /// the latest first: the frames a change of connection lost are the
     /// last ones published before it.
     pub fn again(&mut self, now: Instant, to: Option<Id>) -> Vec<(Id, Vec<u8>)> {
-        self.forget_before(now);
+        self.forget_old(now);
         let again: Vec<(Id, Vec<u8>)> = self
             .frames
             .iter()
@@ -80,7 +84,8 @@ impl Sent {
         again
     }
 
-    fn forget_before(&mut self, now: Instant) {
+    /// Forgets the frames older than [`RESEND_WINDOW`] at `now`.
+    pub fn forget_old(&mut self, now: Instant) {
         while self
             .frames
             .front()
@@ -88,6 +93,21 @@ impl Sent {
         {
             self.pop();
         }
+    }
+
+    /// Forgets the frames of `session`, which ended.
+    pub fn forget_session(&mut self, session: Id) {
+        self.retain(|kept| kept.session != session);
+    }
+
+    /// Keeps only the frames published to devices `keep` says.
+    pub fn keep_devices(&mut self, keep: impl Fn(&Id) -> bool) {
+        self.retain(|kept| keep(&kept.to));
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Kept) -> bool) {
+        self.frames.retain(|kept| keep(kept));
+        self.bytes = self.frames.iter().map(|kept| kept.frame.len()).sum();
     }
 
     fn pop(&mut self) {
@@ -178,6 +198,29 @@ mod tests {
         let later = t0 + RESEND_WINDOW;
         assert_eq!(publish_again(&mut sent, later, None), vec![(id(1), new)]);
         assert!(publish_again(&mut sent, later + Duration::from_secs(1), None).is_empty());
+    }
+
+    #[test]
+    fn the_frames_of_an_ended_session_or_a_device_let_go_are_forgotten() {
+        let t0 = Instant::now();
+        let mut sent = Sent::default();
+        let (a, b, c) = (frame(1, 1, 1), frame(2, 1, 1), frame(3, 1, 1));
+        sent.sent(t0, id(1), &a);
+        sent.sent(t0, id(1), &b);
+        sent.sent(t0, id(2), &c);
+        sent.forget_session(id(1));
+        sent.keep_devices(|device| *device != id(2));
+        assert_eq!(publish_again(&mut sent, t0, None), vec![(id(1), b)]);
+    }
+
+    #[test]
+    fn old_frames_are_forgotten_with_nothing_sent() {
+        let t0 = Instant::now();
+        let mut sent = Sent::default();
+        sent.sent(t0, id(1), &frame(1, 1, 1));
+        sent.forget_old(t0 + RESEND_WINDOW);
+        assert!(sent.frames.is_empty());
+        assert_eq!(sent.bytes, 0);
     }
 
     #[test]

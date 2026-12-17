@@ -160,6 +160,9 @@ impl Host {
     pub fn set_peers(&mut self, peers: Peers, withheld: bool, now: Instant) -> Vec<Out> {
         self.peers = peers;
         self.withheld = withheld;
+        let allowed = |device: &Id| self.peers.allowed(device).is_ok();
+        self.sent.keep_devices(allowed);
+        self.connections.retain(|device, _| allowed(device));
         let ending: Vec<(Id, CloseReason)> = self
             .sessions
             .iter()
@@ -329,6 +332,7 @@ impl Host {
         }
         let due = self.checks.poll(now);
         self.queue_all(due);
+        self.sent.forget_old(now);
         out.extend(self.flush(now));
         out
     }
@@ -507,6 +511,7 @@ impl Host {
         let Some(mut held) = self.sessions.remove(&session) else {
             return Vec::new();
         };
+        self.sent.forget_session(session);
         if let End::Close(reason) = end {
             let frame = held.session.close(reason);
             self.queue(Some(held.peer), frame);

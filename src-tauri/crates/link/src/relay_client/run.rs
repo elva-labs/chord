@@ -1054,6 +1054,7 @@ impl<H: Hosts> Running<H> {
         }
         let due = self.checks.poll(now);
         self.outbox.extend(due);
+        self.sent.forget_old(now);
     }
 
     /// Ends a session: a `close` goes when this side ends it, and the
@@ -1062,6 +1063,7 @@ impl<H: Hosts> Running<H> {
         let Some(mut held) = self.sessions.remove(&session) else {
             return;
         };
+        self.sent.forget_session(session);
         if let End::Close(reason) = end {
             let frame = held.session.close(reason);
             self.outbox.push_back((held.peer, frame));
@@ -1131,6 +1133,8 @@ impl<H: Hosts> Running<H> {
                 }
                 self.withheld = withheld;
                 self.peers = peers;
+                self.sent
+                    .keep_devices(|device| self.peers.allowed(device).is_ok());
                 let disallowed = {
                     let mut shared = lock(&self.shared);
                     let before = shared.heard.len();
