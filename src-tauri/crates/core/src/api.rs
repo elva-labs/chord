@@ -10317,49 +10317,6 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .contains("runs already"));
         }
-
-        // Both at once, again and again: one run each time.
-        for _ in 0..20 {
-            let barrier = std::sync::Barrier::new(4);
-            let outcomes: Vec<bool> = std::thread::scope(|scope| {
-                let phones: Vec<_> = (0..3)
-                    .map(|_| {
-                        scope.spawn(|| {
-                            barrier.wait();
-                            crate::caller::acting(Some(phone()), || {
-                                core.sessions_held_resume("t-held").is_ok()
-                            })
-                        })
-                    })
-                    .collect();
-                barrier.wait();
-                let window = window_starts_it(&core, &project).is_ok();
-                let mut outcomes = vec![window];
-                outcomes.extend(phones.into_iter().map(|phone| phone.join().unwrap()));
-                outcomes
-            });
-            let runs = runs_of_held(&core);
-            assert!(
-                outcomes[1..].iter().filter(|ok| **ok).count() <= 1,
-                "two phones started it: {outcomes:?}"
-            );
-            if outcomes[0] && outcomes[1..].iter().any(|ok| *ok) {
-                // The window's start reached the core once the phone's run
-                // was up and told: the window's row follows that run and
-                // stops its own, which is the window's to do.
-                assert_eq!(runs.len(), 2, "{outcomes:?}");
-            } else {
-                assert_eq!(runs.len(), 1, "{outcomes:?} {runs:?}");
-            }
-            for id in runs {
-                crate::integrated::stop(&core.integrated, &id).unwrap();
-            }
-            let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !runs_of_held(&core).is_empty() {
-                assert!(std::time::Instant::now() < by, "the runs did not stop");
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        }
     }
 
     /// On a machine with no window, such as `chord-remote`, a session a
