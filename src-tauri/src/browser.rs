@@ -25,11 +25,6 @@ use tauri::{
 
 #[cfg(any(target_os = "macos", test))]
 pub mod capture;
-#[cfg(target_os = "linux")]
-mod layer;
-
-#[cfg(target_os = "linux")]
-pub use layer::install as install_layer;
 
 /// How long a load-failure check waits for a host to answer before it
 /// reports the tab as unreachable.
@@ -444,8 +439,6 @@ async fn open_tab(
     }
     #[cfg(target_os = "macos")]
     capture::paint_while_covered(&webview)?;
-    #[cfg(target_os = "linux")]
-    layer::adopt(&webview, bounds)?;
 
     // Whose tabs are on screen, and whether the browser is showing at all,
     // can have changed while the view was built, so the view is shown or
@@ -501,14 +494,7 @@ fn place_and_show(window: &Window, browser: &Browser, id: TabId) -> Result<(), S
     webview.show().map_err(|e| e.to_string())
 }
 
-/// Moves `webview` to `rect`, in the layer the tabs sit in.
-#[cfg(target_os = "linux")]
-fn set_rect(webview: &Webview<Wry>, rect: Rectangle) -> Result<(), String> {
-    layer::place(webview, rect)
-}
-
 /// Moves `webview` to `rect` over the window's own webview.
-#[cfg(not(target_os = "linux"))]
 fn set_rect(webview: &Webview<Wry>, (x, y, w, h): Rectangle) -> Result<(), String> {
     webview
         .set_bounds(tauri::Rect {

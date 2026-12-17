@@ -91,10 +91,9 @@ most sites refuse to be framed, and the agent could not reach into one. The
 rectangle is followed on a resize and, since a
 pane's column eases its width with no resize event of its own, on every
 frame while the rectangle is still moving, settling once it has stood still
-for a few frames running. On Linux, WebKitGTK views in one window stack in a
-column and share its height, so the app's own page is put under a layer of
-its own as the window opens, and each tab's view is moved into that layer
-and placed there by coordinates.
+for a few frames running. On Linux, the window holds the app's own page and
+every tab's view in one container that places each by coordinates, with a
+tab's view drawn over the page.
 
 The native view floats above everything the app draws, so it is hidden for
 as long as a menu or a dialog is drawn over the viewer's body, and placed
