@@ -50,7 +50,7 @@
         <Markdown text={segment.part.text} />
       </div>
     {:else if segment.kind === "work"}
-      <WorkFold parts={segment.parts} {root} {review} />
+      <WorkFold parts={segment.parts} fold={segment.key} {root} {review} />
     {:else if segment.kind === "plan"}
       <div class="plan" data-testid="plan" data-find="plan-{segment.part.at}">
         <div class="plan-head" data-find-skip><Icon name="plan" size={13} />Plan</div>

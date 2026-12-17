@@ -227,12 +227,16 @@ test.describe("an integrated session", () => {
     // While the turn runs the thinking is work, folded with the command.
     await expect(run.getByTestId("work-line")).toHaveCount(1);
     await expect(run.getByTestId("agent-thought")).toHaveCount(0);
+    // A line opened while the turn runs stays open once it ends.
+    await run.getByTestId("work-line").click();
+    await expect(run.getByTestId("work-line")).toHaveAttribute("aria-expanded", "true");
     await agent(page, `f.endTurn("${H}");`);
     const thought = run.getByTestId("agent-thought");
     await expect(thought).toBeVisible();
     await expect(thought).toContainText("It is kept in the browser's local storage, so it survives reloads.");
     await expect(run.getByTestId("work-line")).toHaveCount(1);
     await expect(run.getByTestId("work-line")).toContainText(/ran 1 command$/);
+    await expect(run.getByTestId("work-line")).toHaveAttribute("aria-expanded", "true");
     const line = (await run.getByTestId("work-line").boundingBox())!;
     const said = (await thought.boundingBox())!;
     expect(line.y + line.height).toBeLessThanOrEqual(said.y);

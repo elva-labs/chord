@@ -36,7 +36,12 @@ export type Segment =
   | { kind: "text"; part: TextPart }
   | { kind: "plan"; part: PlanPart }
   | { kind: "question"; part: QuestionPart }
-  | { kind: "work"; parts: (ToolCall | TextPart)[]; key: string }
+  | {
+      kind: "work";
+      parts: (ToolCall | TextPart)[];
+      /** The key its line opens and shuts by, as `foldKey` gives it. */
+      key: string;
+    }
   | { kind: "thought"; part: TextPart };
 
 /** Thinking the workbench's own calls follow is drawn in sight, as the
@@ -48,8 +53,16 @@ export function segments(parts: Part[], over = false): Segment[] {
   const thoughts = thoughtAnswers(parts);
   const said = over ? lastBeforeWork(parts) : null;
   const closing = said !== null && !thoughts.has(said) ? said : null;
+  // A work line is keyed by the part it starts with while the run goes
+  // on, the closing thinking included, so it keeps its key, and so stays
+  // open or shut, once that thinking moves under it.
+  let start: TextPart | null = null;
   for (const part of parts) {
-    if (!drawnPart(part) || part === closing) continue;
+    if (!drawnPart(part)) continue;
+    if (part === closing) {
+      if (out[out.length - 1]?.kind !== "work") start = part;
+      continue;
+    }
     if (part.kind === "thinking" && thoughts.has(part)) out.push({ kind: "thought", part });
     else if (part.kind === "text") out.push({ kind: "text", part });
     else if (part.kind === "plan") out.push({ kind: "plan", part });
@@ -59,12 +72,8 @@ export function segments(parts: Part[], over = false): Segment[] {
     } else {
       const last = out[out.length - 1];
       if (last?.kind === "work") last.parts.push(part);
-      else
-        out.push({
-          kind: "work",
-          parts: [part],
-          key: part.kind === "tool" ? part.call : part.block,
-        });
+      else out.push({ kind: "work", parts: [part], key: foldKey("work", start ?? part) });
+      start = null;
     }
   }
   if (closing !== null) out.push({ kind: "thought", part: closing });
@@ -1561,7 +1570,7 @@ export function heldIn(
         ]);
         add(asked.request, around, lines(pieces));
       } else {
-        const work = [...around, foldKey("work", segment.parts[0])];
+        const work = [...around, segment.key];
         for (const part of segment.parts) {
           const step = [...work, foldKey("step", part)];
           if (part.kind !== "tool") {

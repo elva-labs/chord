@@ -469,6 +469,19 @@ describe("Chord's wait and notify in a run", () => {
     expect(shape([empty(), thought("Yes, it persists."), bash()])).toEqual(["work:thinking+thinking+Bash"]);
   });
 
+  it("keep a work line's key once what the run said last moves out from under it", () => {
+    const keys = (parts: Part[], over: boolean) =>
+      segments(parts, over).flatMap((segment) => (segment.kind === "work" ? [segment.key] : []));
+    const said = text({ kind: "thinking", block: "t-1", text: "Yes, it persists." });
+    const bash = call({ call: "c-1", name: "Bash" });
+    expect(keys([said, bash], false)).toEqual(["work:t-1"]);
+    expect(keys([said, bash], true)).toEqual(["work:t-1"]);
+    // A line that started before the thinking keeps the key it started with.
+    const first = call({ call: "c-0", name: "Bash" });
+    expect(keys([first, said, bash], false)).toEqual(["work:c-0"]);
+    expect(keys([first, said, bash], true)).toEqual(["work:c-0"]);
+  });
+
   it("leave thinking in sight when empty thinking stands between it and them, in either order", () => {
     const thought = text({ kind: "thinking", block: "m#1", text: "Yes: the cache is fixed." });
     const empty = text({ kind: "thinking", block: "m#0", text: "" });
