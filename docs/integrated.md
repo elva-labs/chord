@@ -369,7 +369,9 @@ where Chord's server is available. The tool takes a `resource` with
 `uri`, `mimeType` and `text`, and optional objects `arguments` and
 `structuredContent`. It validates the supplied resource and returns a
 text acknowledgement. The session pairs that acknowledgement with the
-input of the same call. The harness's ordinary approval policy applies.
+input of the same call. A reads-only session may offer this local view
+because it has no tools and changes nothing. The harness's ordinary
+approval policy still applies.
 
 The core keeps eight self-contained views per session. HTML and results
 each have a limit of 256 KiB and arguments 64 KiB. Claude Code keeps up

@@ -1050,7 +1050,9 @@ subagent calls have text alone.
 
 All three harnesses can show a self-contained view returned with a tool
 result or supplied through Chord's `present_app` tool. These views support
-local interaction only. A resource URI alone needs Codex 0.178.0 or later.
+local interaction only. A reads-only session may offer a local `present_app`
+view because it has no tools and changes nothing. The ordinary approval
+policy still applies. A resource URI alone needs Codex 0.178.0 or later.
 Claude Code and Antigravity CLI give Chord no way to read a URI through
 the tool's existing connection. See [what each harness supplies](../integrated.md#mcp-apps).
 

@@ -4466,7 +4466,10 @@ mod tests {
 
     #[test]
     fn each_tool_left_to_the_mode_while_reading_only_is_one_the_server_offers() {
-        let mut offered = test_tools();
+        let mut offered = started_with(
+            &[(crate::adapter::VIEW_VAR, crate::adapter::CONVERSATION_VIEW)],
+            test_tools,
+        );
         offered.push(name_tool());
         offered.extend(test_conductor_tools());
         offered.extend(run_tools());
