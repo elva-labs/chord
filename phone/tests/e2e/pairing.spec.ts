@@ -255,3 +255,58 @@ for (const scheme of ["light", "dark"] as const) {
     });
   }
 }
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`a troubled finish offers Cancel at the foot, ${scheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await installFakePhone(page, { pairing: { state: "finishing", trouble: true } });
+    await page.goto("/");
+    const cancel = page.getByTestId("cancel");
+    await expect(cancel).toBeVisible();
+    const bounds = await box(cancel);
+    expect(bounds.x).toBe(24);
+    expect(bounds.width).toBe(364);
+    expect(bounds.y + bounds.height).toBe(891);
+    await page.evaluate(() => document.fonts.ready);
+    if (process.env.CHORD_PAIRING_SHOTS)
+      await page.screenshot({ path: `${process.env.CHORD_PAIRING_SHOTS}/finishing-cancel-${scheme}.png`, scale: "css" });
+    await cancel.click();
+    await expect(page.getByTestId("welcome")).toBeVisible();
+  });
+}
+
+test("returning from the background requires another Scan tap", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("scan").click();
+  await expect(page.getByTestId("viewfinder")).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect((await heard(page)).scans).toBe(1);
+  await page.getByTestId("scan").click();
+  await expect(page.getByTestId("viewfinder")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).scans).toBe(2);
+});
+
+
+test("unfinished camera cleanup leaves Welcome usable for retry and typed entry", async ({ page }) => {
+  await installFakePhone(page, { scanError: "The camera is still closing. Try Scan again or type the code." });
+  await page.goto("/");
+  await page.getByTestId("scan").click();
+  await expect(page.getByText("The camera is still closing. Try Scan again or type the code.")).toBeVisible();
+  await expect(page.getByTestId("scan")).toBeEnabled();
+  await expect(page.getByTestId("type-code")).toBeEnabled();
+  await page.getByTestId("scan").click();
+  await expect(page.getByTestId("viewfinder")).toBeVisible();
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("type-code")).toBeVisible();
+  await page.getByTestId("type-code").click();
+  await expect(page.getByTestId("code-field")).toBeVisible();
+});

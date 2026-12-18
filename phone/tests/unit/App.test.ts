@@ -169,3 +169,28 @@ describe("App", () => {
     await vi.waitFor(() => expect(written()).toBe(""));
   });
 });
+
+it("review842 clears old-account drafts when removal is learned before the list", async () => {
+  const fake = fakePhone();
+  fake.setGate({ state: "open", ask: false });
+  fake.setSessions(inAccount);
+  fake.setPairing({ state: "paired", login: "first-account" });
+  window.__CHORD_PHONE__ = fake.phone;
+  const app = render(App);
+  await vi.waitFor(() => expect(app.queryByTestId("sessions")).not.toBeNull());
+  outboxOf("studio", "tok-1").text = "First account private draft";
+  fake.tell({ state: "locked", ask: false });
+  await vi.waitFor(() => expect(fake.sessionListeners()).toBe(0));
+  fake.setPairing({ state: "unpaired", ended: "removed" });
+  fake.setSessions({ ...inAccount, inAccount: false });
+  // The initial sessions read after unlock is delayed; pairing already says removed.
+  fake.phone.sessions = () => new Promise(() => {});
+  fake.tell({ state: "open", ask: false });
+  await vi.waitFor(() => expect(app.queryByTestId("welcome")).not.toBeNull());
+  fake.setPairing({ state: "joined", digits: "123 456", desktop: "other", phone: "phone", trouble: false });
+  fake.setPairing({ state: "finishing", trouble: false });
+  fake.setPairing({ state: "paired", login: "second-account" });
+  fake.setSessions(inAccount);
+  await vi.waitFor(() => expect(app.queryByTestId("sessions")).not.toBeNull());
+  expect(outboxOf("studio", "tok-1").text).toBe("");
+});

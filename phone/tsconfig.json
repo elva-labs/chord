@@ -17,6 +17,7 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "paths": {
+      "$lib/components/conversation/McpApp.svelte": ["./src/components/McpApp.svelte"],
       "$lib/core": ["./src/core.ts"],
       "$lib/*": ["../src/lib/*"],
       "$lib": ["../src/lib"]

@@ -230,6 +230,7 @@ struct Kept {
     labels: Mutex<Vec<String>>,
     gone: Mutex<Option<Gone>>,
     stopped: AtomicUsize,
+    blocked: std::sync::atomic::AtomicBool,
 }
 
 impl Follower for Kept {
@@ -238,8 +239,9 @@ impl Follower for Kept {
         *self.gone.lock().unwrap() = Some(gone);
     }
 
-    fn stop(&self) {
+    fn stop(&self) -> bool {
         self.stopped.fetch_add(1, Ordering::SeqCst);
+        !self.blocked.load(Ordering::SeqCst)
     }
 }
 
@@ -285,7 +287,7 @@ impl Phone {
         Self::over(
             desk,
             Scratch::new("phone-pairing"),
-            MemoryKeychain::default(),
+            MemoryKeychain::service_owner(),
             Canned::default(),
             timing,
         )
@@ -1266,11 +1268,12 @@ fn a_phone_removed_from_its_account_wipes_everything_and_says_so() {
     let (desk, phone) = paired();
     let records = phone.home.path().join("records.json");
     std::fs::write(&records, b"{}").unwrap();
+    let stops = phone.follower.stopped.load(Ordering::SeqCst);
     phone.follower.removed();
     assert_eq!(phone.unpaired(), Some(Ended::Removed));
     assert!(phone.keeps_nothing());
     assert!(!records.exists());
-    assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), 1);
+    assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), stops + 1);
     let phone = phone.restarted(&desk);
     assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
 }
@@ -1559,4 +1562,383 @@ fn the_page_is_told_what_it_draws_and_nothing_more() {
         serde_json::to_value(crate::ScanEnd::NoServices).unwrap(),
         serde_json::json!({ "ended": "no-services" })
     );
+}
+
+#[test]
+fn review842_cancel_survives_process_death() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    hold.arm("/finish");
+    desk.add(&mut pairing);
+    until("finish is held", || hold.holding());
+    assert_eq!(phone.pairing.cancel().unwrap(), View::Cancelling);
+    // Snapshot the durable state at the exact process-death boundary.
+    let snapshot = phone.chain.copy();
+    let restarted = Phone::over(
+        &desk,
+        Scratch::new("review842-restarted"),
+        snapshot,
+        Canned::default(),
+        QUICK,
+    );
+    let result = restarted.until("restart resolves", |v| {
+        matches!(v, View::Paired { .. } | View::Unpaired { .. })
+    });
+    hold.release();
+    phone.unpaired();
+    assert!(
+        matches!(result, View::Unpaired { .. }),
+        "cancelled phone restarted as {result:?}"
+    );
+}
+
+#[test]
+fn cancellation_never_follows_after_a_crash_at_any_durable_write() {
+    for boundary in ["/poll", "/finish"] {
+        let desk = Desk::new();
+        let hold = Hold::over(&desk);
+        let phone = Phone::new(&desk);
+        let mut pairing = desk.open();
+        phone
+            .pairing
+            .enter(&typed(&pairing), Source::Typed)
+            .unwrap();
+        desk.request(&mut pairing);
+        phone.digits();
+        hold.arm(boundary);
+        if boundary == "/poll" {
+            until("poll held", || hold.holding());
+        }
+        desk.add(&mut pairing);
+        until("network boundary held", || hold.holding());
+        phone.chain.record_changes();
+        phone.pairing.cancel().unwrap();
+        hold.release();
+        phone.unpaired();
+        let snapshots = phone.chain.snapshots();
+        assert!(snapshots.len() > 2);
+        for snapshot in snapshots {
+            let restarted = Phone::over(
+                &desk,
+                Scratch::new("cancel-write-boundary"),
+                snapshot,
+                Canned::default(),
+                QUICK,
+            );
+            let view = restarted.until("restart resolves cancellation", |view| {
+                matches!(
+                    view,
+                    View::Unpaired { .. } | View::Paired { .. } | View::Stuck { .. }
+                )
+            });
+            assert!(!matches!(view, View::Paired { .. }));
+            assert_eq!(restarted.follower.followed(), 0);
+        }
+    }
+}
+
+#[test]
+fn cancel_before_the_poll_saves_survives_restart() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    hold.arm("/poll");
+    until("poll held before saving", || hold.holding());
+    desk.add(&mut pairing);
+    assert_eq!(phone.pairing.cancel().unwrap(), View::Cancelling);
+    let copy = phone.chain.copy();
+    let restarted = Phone::over(
+        &desk,
+        Scratch::new("cancel-before-save"),
+        copy,
+        Canned::default(),
+        QUICK,
+    );
+    restarted.unpaired();
+    assert_eq!(restarted.follower.followed(), 0);
+    hold.release();
+    phone.unpaired();
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn cancel_is_not_acknowledged_if_its_intent_cannot_be_saved() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    hold.arm("/poll");
+    until("poll held", || hold.holding());
+    phone.chain.stop_after(Some(0));
+    assert!(phone.pairing.cancel().is_err());
+    assert!(matches!(phone.pairing.view(), View::Joined { .. }));
+    phone.chain.stop_after(None);
+    phone.pairing.cancel().unwrap();
+    hold.release();
+    phone.unpaired();
+}
+
+#[test]
+fn damaged_index_never_loses_the_unwiped_state_on_retry_or_restart() {
+    let (desk, phone) = paired();
+    phone.chain.set_service_owner(false);
+    until("following", || phone.follower.followed() == 1);
+    phone.chain.tamper("index", Some(b"damaged".to_vec()));
+    let phone = phone.restarted(&desk);
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Damaged
+        }
+    );
+    phone.pairing.reset().unwrap();
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
+    phone.pairing.retry().unwrap();
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
+    let restarted = Phone::over(
+        &desk,
+        Scratch::new("damaged-index-restart"),
+        phone.chain.copy(),
+        Canned::default(),
+        QUICK,
+    );
+    assert_eq!(
+        restarted.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
+}
+
+#[test]
+fn review842_resumed_finish_can_be_cancelled() {
+    let (desk, phone) = added(|desk, pairing, _| {
+        desk.server
+            .state()
+            .unreachable
+            .insert(format!("phone-pairings/{}/finish", pairing.pairing()));
+    });
+    phone.until("finishing", |v| matches!(v, View::Finishing { .. }));
+    let restarted = Phone::over(
+        &desk,
+        Scratch::new("review842-resume"),
+        phone.chain.copy(),
+        phone.canned.clone(),
+        QUICK,
+    );
+    assert!(
+        restarted.pairing.cancel().is_ok(),
+        "a resumed finish refuses Cancel"
+    );
+}
+
+#[test]
+fn conversation_operations_cannot_cross_an_account_generation() {
+    let (desk, phone) = paired();
+    until("following", || phone.follower.followed() == 1);
+    let before = phone.pairing.seen().account.unwrap();
+    assert!(phone.pairing.in_account(before, || Ok(())).is_ok());
+    phone.follower.removed();
+    phone.unpaired();
+    assert!(phone
+        .pairing
+        .in_account::<()>(before, || panic!("old account operation ran"))
+        .is_err());
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    desk.add(&mut pairing);
+    phone.paired();
+    let after = phone.pairing.seen().account.unwrap();
+    assert_ne!(before, after);
+    assert!(phone
+        .pairing
+        .in_account::<()>(before, || panic!("old account operation ran"))
+        .is_err());
+    assert!(phone.pairing.in_account(after, || Ok(())).is_ok());
+}
+
+#[test]
+fn a_wipe_waits_for_confirmed_quiescence() {
+    let (_desk, phone) = paired();
+    until("following", || phone.follower.followed() == 1);
+    phone.follower.blocked.store(true, Ordering::SeqCst);
+    phone.follower.removed();
+    phone.until("removal resolves", |v| {
+        matches!(v, View::Unpaired { .. } | View::Stuck { .. })
+    });
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
+    assert!(
+        phone.store.load().unwrap().is_some(),
+        "keys must stay until writers stop"
+    );
+    assert!(leaving(phone.home.path()));
+    phone.follower.blocked.store(false, Ordering::SeqCst);
+    phone.pairing.retry().unwrap();
+    phone.unpaired();
+    assert!(phone.keeps_nothing());
+}
+
+#[test]
+fn a_scan_rejected_before_provider_binding_stays_active_until_dismantled() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    platform.reject_before_binding();
+    let app = Arc::new(app_phone(platform.clone()));
+    let end = scanning(&app, &phone);
+    until("scanner starts", || platform.scanning() == 1);
+    put_away(&app);
+    let premature = Mutex::new(None);
+    until("cancel settles or returns", || {
+        *premature.lock().unwrap() = end.try_recv().ok();
+        premature.lock().unwrap().is_some() || platform.settling()
+    });
+    let premature = premature.into_inner().unwrap();
+    assert!(
+        premature.as_ref().is_none_or(Result::is_err),
+        "scan succeeded before the provider listener settled"
+    );
+    assert!(app.scans.is_open());
+    platform.bind();
+    if premature.is_none() {
+        let answer = ending(&end).expect("the scan answers after binding");
+        assert!(answer == Ok(crate::ScanEnd::Cancelled) || answer.is_err());
+    }
+    crate::retry_camera_cleanup(app.platform.clone(), app.scans.clone()).unwrap();
+    assert!(!app.scans.is_open());
+}
+
+#[test]
+fn backgrounding_ends_a_pending_camera_prompt_and_requires_a_new_scan() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    platform.hold_prompt();
+    let app = Arc::new(app_phone(platform.clone()));
+    let end = scanning(&app, &phone);
+    until("permission prompt", || platform.asking() == 1);
+    crate::scan_foreground(app.platform.clone(), app.scans.clone(), false);
+    crate::scan_foreground(app.platform.clone(), app.scans.clone(), true);
+    platform.allow(Ok(true));
+    // An answer to the old permission prompt cannot arm another camera.
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
+    assert_eq!(platform.scans_started(), 0);
+}
+
+#[test]
+fn a_failed_camera_settlement_is_retried_by_the_next_scan() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let platform = Arc::new(StandIn::default());
+    let app = app_phone(platform.clone());
+    platform.fail_settlement(true);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert!(crate::scan(&app, &phone.pairing).is_err());
+    assert!(app.scans.is_open());
+    platform.fail_settlement(false);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert_eq!(
+        crate::scan(&app, &phone.pairing),
+        Ok(crate::ScanEnd::Cancelled)
+    );
+    assert!(!app.scans.is_open());
+    assert_eq!(platform.scans_started(), 2);
+}
+
+#[test]
+fn cancel_retries_a_failed_camera_settlement() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let platform = Arc::new(StandIn::default());
+    let app = app_phone(platform.clone());
+    platform.fail_settlement(true);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert!(crate::scan(&app, &phone.pairing).is_err());
+    put_away(&app);
+    until("cancel retries the failing barrier", || {
+        platform.settlements() >= 2
+    });
+    assert!(app.scans.is_open());
+    platform.fail_settlement(false);
+    put_away(&app);
+    until("cancel releases the recovered camera", || {
+        !app.scans.is_open()
+    });
+}
+
+#[test]
+fn an_unanswered_camera_barrier_returns_to_a_recoverable_page() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    platform.reject_before_binding();
+    let app = Arc::new(app_phone(platform.clone()));
+    let end = scanning(&app, &phone);
+    until("scanner starts", || platform.scanning() == 1);
+    put_away(&app);
+    until("native settlement starts", || platform.settling());
+    let answer = ending(&end);
+    let owned = app.scans.is_open();
+    let retry = crate::scan(&app, &phone.pairing);
+    let starts = platform.scans_started();
+    let barriers = platform.settlements();
+    platform.bind();
+    assert!(
+        matches!(answer, Some(Err(_))),
+        "unanswered barrier stranded Scan: {answer:?}"
+    );
+    assert!(owned, "unconfirmed native setup lost its owner");
+    assert!(retry.is_err(), "a new scan bypassed pending cleanup");
+    assert_eq!(starts, 1);
+    assert_eq!(barriers, 1, "retries must retain the unanswered barrier");
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    let next = scanning(&app, &phone);
+    until("the recovered camera starts a new scan", || {
+        platform.scans_started() == 2
+    });
+    platform.bind();
+    assert_eq!(ending(&next), Some(Ok(crate::ScanEnd::Cancelled)));
+    assert!(!app.scans.is_open());
 }

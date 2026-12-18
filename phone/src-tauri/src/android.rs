@@ -374,6 +374,17 @@ impl Platform for Android {
         }
     }
 
+    fn settle_scan(&self) -> Result<(), PlatformError> {
+        self.system
+            .run_mobile_plugin::<()>("settleCamera", ())
+            .map_err(|_| PlatformError::Refused("the camera provider did not settle".into()))?;
+        self.scanner
+            .as_ref()
+            .ok_or(PlatformError::Unavailable)?
+            .run_mobile_plugin::<()>("cancel", ())
+            .map_err(|_| PlatformError::Refused("the camera did not close".into()))
+    }
+
     fn cancel_scan(&self) {
         if let Some(scanner) = &self.scanner {
             if scanner.run_mobile_plugin::<()>("cancel", ()).is_err() {

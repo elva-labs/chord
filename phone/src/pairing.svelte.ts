@@ -1,3 +1,6 @@
+import { closeTalk } from "./talk.svelte";
+import { clearOutboxes } from "./outbox.svelte";
+import { completed, setAccountGeneration } from "./phone";
 import type { PairingEnded, PairingTrouble, PairingView, Phone, ScanEnd } from "./phone";
 import { current, home, push, replace, back } from "./route.svelte";
 
@@ -39,6 +42,11 @@ const rootStates: ReadonlySet<PairingView["state"]> = new Set(["joined", "finish
 function told(view: PairingView) {
   const held = pairing.view.number;
   if (view.number !== undefined && held !== undefined && view.number < held) return;
+  if (pairing.view.state === "paired" && (view.state !== "paired" || view.account !== pairing.view.account)) {
+    closeTalk();
+    clearOutboxes();
+  }
+  setAccountGeneration(view.state === "paired" ? view.account ?? null : null);
   const moved = view.state !== pairing.view.state;
   pairing.view = view;
   if (moved && rootStates.has(view.state)) home();
@@ -145,7 +153,7 @@ export async function resetPhone(phone: Phone): Promise<void> {
   try {
     told(await phone.pairReset());
   } catch (error) {
-    pairing.said = words(error, "That did not work. Try again.");
+    if (!completed(error)) pairing.said = words(error, "That did not work. Try again.");
   } finally {
     pairing.busy = false;
   }
@@ -159,7 +167,7 @@ export async function retryPairing(phone: Phone): Promise<void> {
   try {
     told(await phone.pairRetry());
   } catch (error) {
-    pairing.said = words(error, "That did not work. Try again.");
+    if (!completed(error)) pairing.said = words(error, "That did not work. Try again.");
   } finally {
     pairing.busy = false;
   }
@@ -199,7 +207,7 @@ export async function scanCode(phone: Phone): Promise<void> {
   try {
     end = await phone.pairScan();
   } catch (error) {
-    pairing.said = words(error, "The code did not go through. Try again.");
+    if (!completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
     end = { ended: "cancelled" };
   } finally {
     pairing.scanning = false;
@@ -234,7 +242,7 @@ export async function enterCode(phone: Phone, code: string): Promise<void> {
   try {
     told(await phone.pairCode(code));
   } catch (error) {
-    pairing.said = words(error, "The code did not go through. Try again.");
+    if (!completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
   } finally {
     pairing.entering = false;
   }
@@ -245,8 +253,8 @@ export async function enterCode(phone: Phone, code: string): Promise<void> {
 export async function cancelPairing(phone: Phone): Promise<void> {
   try {
     told(await phone.pairCancel());
-  } catch {
-    // No pairing was under way any more: it had ended or finished.
+  } catch (error) {
+    if (!completed(error)) pairing.said = words(error, "The cancellation could not be saved. Try again.");
   }
 }
 

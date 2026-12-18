@@ -231,7 +231,8 @@ async function main() {
 
   step("the pairing starts once the stores open, and a build with no account service pairs with none");
   await until("the pairing read", async () => (await page.invoke("pairing")).state !== "starting");
-  expect("the pairing", await page.invoke("pairing"), { state: "no-service" });
+  const pairing = await page.invoke("pairing");
+  expect("the pairing", { state: pairing.state, account: pairing.account }, { state: "no-service", account: null });
   expect("a code typed", await page.invoke("pair_code", { code: "HX4F9KQ2" }), {
     refused: "This build of Chord talks to no account.",
   });

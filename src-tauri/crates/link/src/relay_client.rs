@@ -129,6 +129,8 @@ pub struct Heard {
 /// heard, by device.
 #[derive(Default)]
 struct Shared {
+    /// A quit fences every subsequent write of account files.
+    quitting: bool,
     standing: Option<Standing>,
     heard: HashMap<Id, Heard>,
     /// The devices attached to this device while it hosts.
@@ -319,11 +321,14 @@ impl<H: Hosts> RelayClient<H> {
 
     /// Stops the client as the app quits, waiting up to `within` for every
     /// machine attached to have been told this machine's Chord is quitting.
-    pub fn quit(&self, within: Duration) {
+    pub fn quit(&self, within: Duration) -> bool {
+        lock(&self.shared).quitting = true;
         let (done, wait) = mpsc::channel();
-        if self.events.send(Event::Quit(done)).is_ok() {
-            let _ = wait.recv_timeout(within);
-        }
+        self.events.send(Event::Quit(done)).is_err()
+            || !matches!(
+                wait.recv_timeout(within),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            )
     }
 
     /// Hands the runner `event`, as the device's hosting calls do.

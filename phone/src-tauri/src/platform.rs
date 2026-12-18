@@ -94,6 +94,7 @@ impl fmt::Debug for Scanned {
 /// Something the platform says changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
+    Foreground(bool),
     Lock(Lock),
     /// Whether the phone has a screen lock, a PIN, pattern or password.
     Secured(bool),
@@ -177,6 +178,10 @@ pub trait Platform: Send + Sync {
     /// Puts the camera away, ending a scan under way as cancelled. A cancel
     /// that comes before the camera is up may be lost.
     fn cancel_scan(&self);
+    /// Waits until pending native setup cannot bind, then dismantles again.
+    fn settle_scan(&self) -> Result<(), PlatformError> {
+        Ok(())
+    }
 }
 
 /// A platform that provides nothing. It says the phone is locked and
@@ -293,6 +298,10 @@ mod stand_in {
         holds_prompt: bool,
         allows: Vec<Result<bool, PlatformError>>,
         asking: u32,
+        rejects_early: bool,
+        settling: bool,
+        settlement_fails: bool,
+        settlements: u32,
         binds_late: bool,
         bound: bool,
     }
@@ -321,6 +330,10 @@ mod stand_in {
                     holds_prompt: false,
                     allows: Vec::new(),
                     asking: 0,
+                    rejects_early: false,
+                    settling: false,
+                    settlement_fails: false,
+                    settlements: 0,
                     binds_late: false,
                     bound: true,
                 }),
@@ -468,6 +481,24 @@ mod stand_in {
 
         /// Each scan from now on has its camera up only at
         /// [`StandIn::bind`], and loses a cancel before.
+        pub fn reject_before_binding(&self) {
+            let mut state = self.state();
+            state.binds_late = true;
+            state.rejects_early = true;
+        }
+
+        pub fn settlements(&self) -> u32 {
+            self.state().settlements
+        }
+
+        pub fn fail_settlement(&self, fails: bool) {
+            self.state().settlement_fails = fails;
+        }
+
+        pub fn settling(&self) -> bool {
+            self.state().settling
+        }
+
         pub fn bind_late(&self) {
             self.state().binds_late = true;
         }
@@ -589,9 +620,28 @@ mod stand_in {
             }
         }
 
+        fn settle_scan(&self) -> Result<(), PlatformError> {
+            let mut state = self.state();
+            state.settlements += 1;
+            if state.settlement_fails {
+                return Err(PlatformError::Unavailable);
+            }
+            if state.rejects_early {
+                state.settling = true;
+                while !state.bound {
+                    state = self
+                        .scanned
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                state.bound = false;
+            }
+            Ok(())
+        }
+
         fn cancel_scan(&self) {
             let mut state = self.state();
-            if state.scanning > 0 && !state.bound {
+            if state.scanning > 0 && !state.bound && !state.rejects_early {
                 return;
             }
             state.scans_cancelled += 1;

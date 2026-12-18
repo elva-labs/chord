@@ -765,3 +765,59 @@ test("a start that fails fails every message that waits for it", async () => {
     ["Second", "failed"],
   ]);
 });
+
+it("does not resend a send acknowledged as completed after locking", async () => {
+  const fake = fakePhone();
+  fake.answerCall("integrated_send", () => { throw { message: "Command completed while locked.", completed: true }; });
+  const box = outboxOf("studio", "tok-1");
+  await box.send(fake.phone, crypto.randomUUID(), "once", [], 0);
+  expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
+  expect(box.unsent[0]?.state).toBe("held");
+});
+
+it.each([false, true])("restores a completed locked withdrawal only in its original outbox (cleared: %s)", async (cleared) => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("Keep this text");
+  const message = Object.values(talk.conversation.messages).find((m) => m.text === "Keep this text")!;
+  message.images = [{ mediaType: "image/png", data: "saved" }] as typeof message.images;
+  fake.answerCall("integrated_withdraw", () => {
+    fake.tellItem({ event: { type: "message", id: "run", message: message.id, state: "withdrawn", error: null, text: null, images: [] } });
+    if (cleared) clearOutboxes();
+    throw { message: "Command completed while locked.", completed: true };
+  });
+  const box = outboxOf(MACHINE, TOKEN);
+  await talk.takeBack(message);
+  expect(box.text).toBe(cleared ? "" : "Keep this text");
+  expect(box.images).toEqual(cleared ? [] : message.images);
+  expect(outboxOf("other-account", TOKEN).text).toBe("");
+  expect(fake.calls.filter((c) => c.method === "integrated_withdraw")).toHaveLength(1);
+});
+
+it("acknowledges completed configuration and send-now without private results or a false failure", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const settings = { ...talk.conversation.settings };
+  for (const method of ["integrated_configure", "integrated_send_now"] as const)
+    fake.answerCall(method, () => { throw { completed: true }; });
+  await talk.configure({ model: "sonnet" });
+  expect(talk.configureError).toBeNull();
+  expect(talk.conversation.settings).toEqual(settings);
+  await talk.sendNow();
+});
+
+it("continues a send after a completed locked resume without restarting it", async () => {
+  const fake = machine(null);
+  fake.answerCall("sessions_held_resume", () => {
+    fake.setRun(snapshot());
+    throw { completed: true };
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("After starting");
+  expect(fake.calls.filter((c) => c.method === "integrated_send")).toHaveLength(2);
+  expect(outboxOf(MACHINE, TOKEN).unsent.at(-1)?.state).toBe("held");
+  expect(fake.calls.filter((c) => c.method === "sessions_held_resume")).toHaveLength(1);
+});

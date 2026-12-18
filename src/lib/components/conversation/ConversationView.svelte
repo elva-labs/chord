@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { setContext } from "svelte";
+  import { appSession } from "$lib/mcpApp";
   import { capsOf, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
   import { core } from "$lib/core";
@@ -114,6 +116,7 @@
   shareCaller(() => session.token);
 
   let link = $derived(linkFor(session.key));
+  setContext(appSession, () => link.handle);
   let conversation = $derived(link.conversation);
   let profile = $derived(harnessProfile(session.agent));
   let caps = $derived(capsOf(session.agent));

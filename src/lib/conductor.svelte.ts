@@ -44,6 +44,7 @@ import {
   accountOf,
   accounts,
   dirFor,
+  missingHarness,
   dirsOf,
   hasAccounts,
   names,
@@ -115,7 +116,7 @@ import {
   type SessionStatus,
 } from "$lib/sessions.svelte";
 import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
-import type { HarnessId, ReviewStep, Workflow, WorkflowStep, WorkStep } from "$lib/core";
+import type { HarnessId, ReviewStep, RunState, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
 import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
@@ -3034,6 +3035,8 @@ async function startFitted(
   // The caller waits on the session's turns and is answered through
   // Chord's tools, so a harness whose turns are not heard is not started.
   if (!capsOf(agent).heard) return refused(unheardReason(agent));
+  const missing = wanted === null ? null : missingHarness(wanted.account, agent);
+  if (missing !== null) return refused(missing);
   const under = underFor(request, project, agent, wanted);
   // On another machine the account is one that machine has.
   const askedThere = asksThere(project, agent, under.account);
@@ -3054,8 +3057,10 @@ async function startFitted(
         bare,
       }
     : null;
-  const beyond =
-    fit?.beyond ?? (role !== null && leadsTeam(request) ? await gateBeyond(request, role.title) : null);
+  const run = role !== null && leadsTeam(request) ? await ledRun(request) : null;
+  const beyond = fit?.beyond ?? (role === null ? null : gateBeyond(request, role.title, run));
+  const teammate = fit === null && wanted === null && role !== null &&
+    run?.run.team.members.some((member) => sameName(member.agent, role.title)) === true;
   if (wantsCatalog(request, agent)) await askCatalog(agent, project, hostOf(project));
   const asked = effortAsked(request, agent);
   if (asked !== null && typeof asked === "object") return refused(asked.refusal);
@@ -3066,7 +3071,7 @@ async function startFitted(
     );
   const cannotFit = unfitted(callingSession(request), agent);
   if (cannotFit !== null) return refused(cannotFit);
-  const unasked = !startAsk.every && beyond === null && ownStart(request, project, agent, account);
+  const unasked = !startAsk.every && beyond === null && ownStart(request, project, agent, account, teammate);
   if (unasked && mayChangeModel(oneLine(prompt))) return refused(UNASKED_PROMPT);
   const given = givenMode(callingSession(request), agent);
   const answer = unasked
@@ -3395,8 +3400,9 @@ function underFor(
 /**
  * Whether a start is the caller's to make without asking the user: the
  * caller is a session the workbench runs, and the session would run in the
- * caller's own project, on a worktree of it or not, on the caller's agent,
- * under the caller's account, while the window knows the caller's mode and
+ * caller's own project, on a worktree of it or not. A lead starting a
+ * teammate without naming an account may cross harnesses and logins.
+ * Otherwise both must match. The window knows the caller's mode and
  * can place it on the scale of modes. The same agent and account mean the
  * same login and the same directory of the agent's own settings. The
  * session begins in the caller's mode, so it begins in no more than the
@@ -3407,10 +3413,10 @@ function underFor(
  * is asked about, an agent the workbench did not start, which has no
  * project of its own to the workbench, among them.
  */
-function ownStart(request: Placed, project: string, agent: HarnessId, account: string | null): boolean {
+function ownStart(request: Placed, project: string, agent: HarnessId, account: string | null, teammate: boolean): boolean {
   const calling = callingSession(request);
-  if (calling === null || calling.project !== project || calling.agent !== agent || calling.account !== account)
-    return false;
+  if (calling === null || calling.project !== project) return false;
+  if (!teammate && (calling.agent !== agent || calling.account !== account)) return false;
   if (uncompared(calling)) return true;
   const now = modeNow(calling);
   return now !== null && fitMode(calling.agent, now, agent) !== null;
@@ -3684,11 +3690,8 @@ function notAllowed(beyond: Beyond): string {
     starts a team's gate is asked about. */
 const leadsTeam = (request: Placed) => switches.agents && (callingSession(request)?.team ?? null) !== null;
 
-/** The round a member of a team's run would go on in, where the agent
-    `agent` approves a gate of the run the caller leads that waits for the
-    user: put to the user as a round past the gate's limit. Null where the
-    caller leads no run, or no gate of that agent waits for the user. */
-async function gateBeyond(request: Placed, agent: string): Promise<Beyond | null> {
+/** The run this session leads, shared by the membership and gate checks. */
+async function ledRun(request: Placed): Promise<RunState | null> {
   const lead = callingSession(request);
   if (lead === null) return null;
   let state;
@@ -3698,6 +3701,16 @@ async function gateBeyond(request: Placed, agent: string): Promise<Beyond | null
     return null;
   }
   if (state == null || state.run.lead !== lead.token) return null;
+  return state;
+}
+
+/** The round a member of a team's run would go on in, where the agent
+    `agent` approves a gate of the run the caller leads that waits for the
+    user: put to the user as a round past the gate's limit. Null where the
+    caller leads no run, or no gate of that agent waits for the user. */
+function gateBeyond(request: Placed, agent: string, state: RunState | null): Beyond | null {
+  const lead = callingSession(request);
+  if (lead === null || state === null) return null;
   const gate = state.gates.find(
     (held) => gateHolds(held) && held.atLimit && sameName(held.gate.who, agent),
   );
@@ -3713,20 +3726,13 @@ async function gateBeyond(request: Placed, agent: string): Promise<Beyond | null
   };
 }
 
-/** The agent of the member of the caller's run a session is, by its token
-    or its id. */
-async function memberAgent(request: Placed, token: string | null, id: string | null): Promise<string | null> {
-  const lead = callingSession(request);
-  if (lead === null) return null;
-  try {
-    const state = await core().runState(lead.project, lead.token);
-    const member = (state?.members ?? []).find(
-      (one) => (token !== null && one.token === token) || (id !== null && one.session === id),
-    );
-    return member?.agent ?? null;
-  } catch {
-    return null;
-  }
+/** The gate round a resume or send needs, by the member's token or id. */
+async function memberGate(request: Placed, token: string | null, id: string | null): Promise<Beyond | null> {
+  const state = await ledRun(request);
+  const member = state?.members?.find(
+    (one) => (token !== null && one.token === token) || (id !== null && one.session === id),
+  );
+  return member === undefined ? null : gateBeyond(request, member.agent, state);
 }
 
 /** Allows the gate the user said yes to another round, on the run as the
@@ -3935,8 +3941,7 @@ async function resumeSession(
   // A member of the caller's team run given more work, whose agent's gate
   // waits for the user, goes on in a round the user allows.
   if (beyond === null && prompt !== null && flow.workflow === null && leadsTeam(request)) {
-    const member = await memberAgent(request, open?.token ?? null, id);
-    if (member !== null) beyond = await gateBeyond(request, member);
+    beyond = await memberGate(request, open?.token ?? null, id);
   }
 
   let started = false;
@@ -4211,8 +4216,7 @@ async function sendText(request: Placed): Promise<Answered> {
   // A line to a finished member of the caller's team run, whose agent's
   // gate waits for the user, asks for a round the user allows.
   if (round === null && flow.workflow === null && leadsTeam(request) && finished(session)) {
-    const member = await memberAgent(request, session.token, session.id);
-    const beyond = member === null ? null : await gateBeyond(request, member);
+    const beyond = await memberGate(request, session.token, session.id);
     if (beyond !== null) {
       const answer = await askUser(request, session.project, typed, false, null, null, beyond);
       if (callerGone(request)) return refused(CALLER_GONE);

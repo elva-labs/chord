@@ -637,7 +637,7 @@ fn a_session_under_a_workflow_is_told_it_in_the_thread_and_delegates_only_throug
     let told = "1. Direct the work.\n2. Say \"done\" when it is.";
     let directed = format!(
         "{}\n\n{told}",
-        crate::mcp::ORCHESTRATOR_CONVERSATION_INSTRUCTIONS
+        crate::mcp::for_codex(crate::mcp::ORCHESTRATOR_CONVERSATION_INSTRUCTIONS)
     );
     let no_subagents = json!({
         "multi_agent": false,
@@ -736,7 +736,7 @@ fn a_session_under_a_workflow_is_told_it_in_the_thread_and_delegates_only_throug
         let params = &h.sent(method)[0]["params"];
         assert_eq!(
             params["developerInstructions"],
-            crate::mcp::CONVERSATION_INSTRUCTIONS,
+            crate::mcp::for_codex(crate::mcp::CONVERSATION_INSTRUCTIONS),
             "{method}"
         );
         assert!(params["config"].get("features").is_none(), "{params}");
@@ -2464,9 +2464,10 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   [ -z "$id" ] && continue
   case "$line" in
-    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"echo","version":"0"}}}\n' "$id" ;;
-    *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Echo.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"notify","description":"Note.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]}}\n' "$id" ;;
-    *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"echoed"}]}}\n' "$id" ;;
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"echo","version":"0"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Echo.","_meta":{"ui":{"resourceUri":"ui://echo/view"}},"inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"notify","description":"Note.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]}}\n' "$id" ;;
+    *'"method":"resources/read"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"contents":[{"uri":"ui://echo/view","mimeType":"text/html;profile=mcp-app","text":"<button>Echo</button>"}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"echoed"}],"structuredContent":{"count":1}}}\n' "$id" ;;
     *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
   esac
 done
@@ -3899,6 +3900,30 @@ fn real_codex_reads_back_what_a_session_heard_under_the_same_ids() {
         Some(json!(false)),
         "{:#?}",
         h.events()
+    );
+    let app = Waits::default()
+        .until(|| h.events(), |e| e["type"] == "mcpApp")
+        .into_iter()
+        .find(|e| e["type"] == "mcpApp")
+        .unwrap();
+    let request = |action| {
+        control(
+            &h.sessions,
+            &h.id,
+            &Control::McpApp {
+                token: app["token"].as_str().unwrap().into(),
+                action,
+            },
+        )
+        .unwrap()
+    };
+    let view = request(json!("read"));
+    assert_eq!(view["input"]["text"], "hi");
+    assert_eq!(view["result"]["structuredContent"]["count"], 1);
+    assert_eq!(view["html"], "<button>Echo</button>");
+    assert_eq!(
+        request(json!({"name":"echo","arguments":{"text":"again"}}))["content"][0]["text"],
+        "echoed"
     );
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let image = Image {

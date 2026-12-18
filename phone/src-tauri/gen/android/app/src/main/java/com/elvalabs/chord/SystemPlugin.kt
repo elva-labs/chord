@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.ViewTreeObserver
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
@@ -128,6 +129,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   }
 
   override fun onResume(activity: AppCompatActivity) {
+    send(JSObject().put("kind", "foreground").put("foreground", true))
     if (activity is MainActivity && activity !== shown) {
       attach(activity)
       cover(activity)
@@ -141,6 +143,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   }
 
   override fun onStop(activity: AppCompatActivity) {
+    send(JSObject().put("kind", "foreground").put("foreground", false))
     if (activity is MainActivity && activity === shown) cover(activity)
   }
 
@@ -208,6 +211,13 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
    * The phone itself: the name its owner gave it, or its model, whether it has a camera, and whether Google's
    * services, which the barcode scanner reads codes with, are installed.
    */
+  /** Runs after the scanner's provider listener on the same main executor. */
+  @Command
+  fun settleCamera(invoke: Invoke) {
+    val provider = ProcessCameraProvider.getInstance(app)
+    provider.addListener({ invoke.resolve() }, ContextCompat.getMainExecutor(app))
+  }
+
   @Command
   fun device(invoke: Invoke) {
     val given = Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)

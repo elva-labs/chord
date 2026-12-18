@@ -298,7 +298,7 @@ Default, in any case, for the harnesses' own login, for work the user asked
 to have done under a particular login, or for work a session under a
 named account moves to the other login once that account has reached its
 limit. One that names an account there is not is refused with the names
-there are, Default among them. A start under another account than its
+there are, Default among them. A start that names another account than its
 starter's is asked about as any start under another login is (see [what
 the user is asked](#what-the-user-is-asked)). A start that
 names none runs under the account of the session that started it when that
@@ -316,7 +316,10 @@ start does there is in [harness
 accounts](reference/settings.md#harness-accounts). An
 account handed on that keeps no directory for the harness being started runs
 that harness on its own directory, as a blank directory does anywhere. A
-session resumed comes back under the account it ran under.
+session resumed comes back under the account it ran under. An explicit account
+choice with no entry for the harness is refused before starting, naming
+the account, harness and accounts with a directory, including Default.
+A blank directory deliberately uses the harness's own login, as in the window.
 
 A start names no [Codex profile](reference/sessions.md#codex-profiles). A
 session started runs under its starter's when both run Codex under the
@@ -962,14 +965,17 @@ permissions with Codex's Full access. A Codex session started from Claude
 Code's Auto begins in Auto review, and a Claude Code session started from
 Auto review in Auto.
 A session on the starter's harness begins in the starter's own mode. One on
-another harness, which is always asked about, begins in the widest of its
+another harness begins in the widest of its
 harness's modes that goes no further than the starter's, or in the narrowest
 it has where none is that narrow, as Read only for a Codex session
 started from Plan.
 
 A start there on another harness or under another account runs under
 another login and other settings, and is asked about as a start anywhere
-else is. A start on a harness or a model its workflow's step does not allow
+else is. A [team](teams.md) lead starting one of its team's agents in its
+own project without naming an account is an exception. The window allows
+that start across harnesses and accounts under the same mode checks.
+A start on a harness or a model its workflow's step does not allow
 is refused before anything is asked. The session's row and the answer to
 the starter say what was started either way.
 

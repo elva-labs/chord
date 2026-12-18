@@ -11,12 +11,19 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub message: String,
+    #[serde(skip_serializing_if = "not_completed")]
+    pub completed: bool,
+}
+
+fn not_completed(completed: &bool) -> bool {
+    !completed
 }
 
 impl Failure {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            completed: false,
         }
     }
 }

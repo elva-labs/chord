@@ -170,14 +170,24 @@ over.
 
 ## The agent's tools
 
-With the hooks go eight tools for the agent, offered over MCP by the daemon,
-which the app puts on the machine alongside. The first, `show`, is the pattern
-for the rest. Called with a file, a range of lines and a note, it opens the
+Chord installs the daemon alongside the hooks. It offers the agent tools
+over MCP. The first, `show`, is the pattern for the rest. Called with a file, a range of lines and a note, it opens the
 file in the changes pane's viewer, scrolled to the lines with them highlighted
 and the note above, in the project the agent runs in, brought forward if it
 was not on screen. The daemon tells the agent when to reach for it as it
-connects: when the user asks where something is, or an answer points at a
-place in a file, once, for the place being talked about. Claude Code is
+connects. It asks Claude Code to open the relevant lines when the user
+asks where something is or the answer points to a place in a file.
+
+Chord asks Codex to use prose for routine work, progress, status, summaries
+and questions. Mentioning a file or describing edits alone calls for
+neither opening the viewer nor pasting code or diffs. Codex is asked to
+use `show` when the user asks to see or locate code, `diff` when they ask
+to see changes and `present` for visuals and documents they ask to see
+or have made for them. Otherwise it should show only what the user needs
+to see to make a concrete decision, before asking the related question.
+These instructions guide the agent. The viewer still opens when called.
+
+Claude Code is
 pointed at the server in its own per-project state, the state file of
 every account in the settings as well as the harness's own, so a session
 under any of them has the tools; Codex in the project's
@@ -191,6 +201,10 @@ a file is the harness's own: the core changes its one entry and writes the
 rest back as it found it, comments, headers, dotted keys, inline tables,
 line breaks and a byte order mark included, and one it cannot parse or
 whose servers are not a table it leaves alone rather than replaces.
+
+A session drawn as a conversation can also call `present_app` to offer a
+[self-contained MCP app](integrated.md#self-contained-views) in a tool step.
+The harness decides when to ask permission for this call.
 
 The entry lets some of the server's own tools run without asking, each by
 a line of its own, `tools.notify.approval_mode = "approve"`:

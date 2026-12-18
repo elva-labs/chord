@@ -179,3 +179,12 @@ describe("Scan", () => {
     expect(current()).toEqual({ screen: "code" });
   });
 });
+
+it("offers Cancel on a troubled finish and reports an unsaved cancellation", async () => {
+  const fake = fakePhone();
+  fake.phone.pairCancel = async () => { throw { message: "Cancellation could not be saved" }; };
+  window.__CHORD_PHONE__ = fake.phone;
+  render(Finishing, { trouble: true });
+  await fireEvent.click(screen.getByTestId("cancel"));
+  await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Cancellation could not be saved"));
+});
