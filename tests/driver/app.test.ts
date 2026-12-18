@@ -933,36 +933,72 @@ describe("the real app", () => {
     await closeViewer(driver);
   });
 
-  it("isolates an MCP app from the window and relays its messages", async () => {
-    const html = appDocument(`<script>
+  // WebView2 runs the app's own scripts in every frame, so a page can find
+  // the way to the commands there, and what counts is that a command sent
+  // from a frame does nothing. The frame here asks for another frame's
+  // document to be let go, which shows in what that address then answers.
+  it.each([
+    ["an MCP app", appDocument],
+    ["a presented page", (html: string) => `<!doctype html>${html}`],
+  ])("isolates %s from the window and its commands", async (_, framed) => {
+    const kept = "<!doctype html><script>parent.postMessage('kept', '*')</script>";
+    const asks = framed(`<script>
       let readable = false;
       try { readable = !!top.document; } catch {}
-      parent.postMessage({jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-        name: "seen", arguments: {readable, ipc: typeof window.__TAURI_INTERNALS__},
-      }}, "*");
+      const address = "ADDRESS";
+      const send = (message) => parent.postMessage({jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: {name: "seen", arguments: message}}, "*");
+      const asked = window.__TAURI_INTERNALS__?.invoke?.("forget_page_frame", {address});
+      Promise.race([
+        Promise.resolve(asked).then(() => asked === undefined ? "no way" : "answered", () => "refused"),
+        new Promise((after) => setTimeout(after, 3000, "no answer")),
+      ]).then((said) => send({readable, said}));
     </script>`);
-    const result = await app.driver.executeAsyncScript(
-      function (doc: string, done: (value: unknown) => void) {
+    const result = (await app.driver.executeAsyncScript(
+      function (kept: string, asks: string, done: (value: unknown) => void) {
         const { invoke } = (window as unknown as {
           __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<string> };
         }).__TAURI_INTERNALS__;
-        invoke("page_frame", { html: doc, drawing: null }).then((address) => {
-          const frame = document.createElement("iframe");
-          frame.setAttribute("sandbox", "allow-scripts");
-          const receive = (event: MessageEvent) => {
-            if (event.source !== frame.contentWindow) return;
-            window.removeEventListener("message", receive);
-            frame.remove();
-            invoke("forget_page_frame", { address }).then(() => done({ origin: event.origin, ...event.data.params.arguments }));
-          };
-          window.addEventListener("message", receive);
-          frame.src = address;
-          document.body.append(frame);
-        }, done);
+        const drawn = (address: string) =>
+          new Promise<MessageEvent>((resolve) => {
+            const frame = document.createElement("iframe");
+            frame.setAttribute("sandbox", "allow-scripts");
+            const receive = (event: MessageEvent) => {
+              if (event.source !== frame.contentWindow) return;
+              window.removeEventListener("message", receive);
+              frame.remove();
+              resolve(event);
+            };
+            window.addEventListener("message", receive);
+            frame.src = address;
+            document.body.append(frame);
+          });
+        const answers = async (address: string) =>
+          (await drawn(`${address}?${Math.random()}`)).data === "kept" ? "kept" : "gone";
+        (async () => {
+          const other = await invoke("page_frame", { html: kept, drawing: null });
+          const own = await invoke("page_frame", {
+            html: asks.replace("ADDRESS", other),
+            drawing: null,
+          });
+          const event = await drawn(own);
+          const after = await answers(other);
+          await invoke("forget_page_frame", { address: other });
+          const letGo = await answers(other);
+          await invoke("forget_page_frame", { address: own });
+          return { origin: event.origin, ...event.data.params.arguments, after, letGo };
+        })().then(done, (error) => done({ error: String(error) }));
       },
-      html,
-    );
-    expect(result).toEqual({ origin: "null", readable: false, ipc: "undefined" });
+      kept,
+      asks,
+    )) as unknown;
+    expect(result).toEqual({
+      origin: "null",
+      readable: false,
+      said: expect.stringMatching(/^(no way|no answer|refused)$/),
+      after: "kept",
+      letGo: "gone",
+    });
   });
 
   // An HTML page presented the same way loads the pictures in its own
