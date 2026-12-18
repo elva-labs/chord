@@ -1461,6 +1461,48 @@ pub fn changed_paths(
     since: Option<&str>,
     tree: &str,
 ) -> Result<Vec<String>, String> {
+    let key = [since, Some(tree)]
+        .iter()
+        .flatten()
+        .all(|id| whole_id(id))
+        .then(|| [from, since.unwrap_or_default(), tree].map(str::to_string));
+    if let Some(key) = &key {
+        let kept = LISTED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(paths) = kept.as_ref().and_then(|kept| kept.get(key)) {
+            return Ok(paths.clone());
+        }
+    }
+    let paths = changed_paths_read(dir, from, since, tree)?;
+    if let Some(key) = key.filter(|_| paths.len() <= LISTED_KEPT) {
+        let mut kept = LISTED.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = kept.get_or_insert_with(HashMap::new);
+        // Each entry counts as one more, so lists of no path end too.
+        let held: usize = kept.values().map(|paths| paths.len() + 1).sum();
+        if held + paths.len() >= LISTED_KEPT {
+            kept.clear();
+        }
+        kept.insert(key, paths.clone());
+    }
+    Ok(paths)
+}
+
+/// The paths listed by [`changed_paths`], by the folder they are measured
+/// from and the commit and the tree they differ between, each of which
+/// names its contents; the commit empty where there is none.
+static LISTED: std::sync::Mutex<Option<HashMap<[String; 3], Vec<String>>>> =
+    std::sync::Mutex::new(None);
+
+/// How many paths are kept in all before they are all let go.
+const LISTED_KEPT: usize = 200_000;
+
+fn changed_paths_read(
+    dir: &Path,
+    from: &str,
+    since: Option<&str>,
+    tree: &str,
+) -> Result<Vec<String>, String> {
+    #[cfg(test)]
+    tests::READ.with(|read| read.set(read.get() + 1));
     let listed = match since {
         Some(commit) => printed(as_named(dir).args([
             "diff",
@@ -1692,8 +1734,14 @@ fn status_byte(status: git2::Delta) -> Result<u8, String> {
     })
 }
 
-/// The changes hashed, by the commits and the tree they were hashed for.
-/// Each of the three names its contents, so a hash kept here stays true.
+/// Whether the text is an object's full id, which names its contents.
+fn whole_id(text: &str) -> bool {
+    text.len() >= 40 && git2::Oid::from_str(text).is_ok()
+}
+
+/// The changes hashed, by the commits and the tree they were hashed for, a
+/// commit that is none empty. Each of the three names its contents, so a
+/// hash kept here stays true.
 static HASHED: std::sync::Mutex<Option<HashMap<[String; 3], String>>> = std::sync::Mutex::new(None);
 
 /// How many hashes are kept before they are all let go.
@@ -1721,13 +1769,16 @@ pub fn change_hash(
     since: Option<&str>,
     tree: &str,
 ) -> Result<String, String> {
-    let whole = |text: &str| text.len() >= 40 && git2::Oid::from_str(text).is_ok();
-    let key = match (start.or(since), since) {
-        (Some(start), Some(since)) if whole(start) && whole(since) && whole(tree) => {
-            Some([start.to_string(), since.to_string(), tree.to_string()])
-        }
-        _ => None,
-    };
+    let key = [
+        start.or(since).filter(|_| since.is_some()),
+        since,
+        Some(tree),
+    ];
+    let key = key
+        .iter()
+        .flatten()
+        .all(|id| whole_id(id))
+        .then(|| key.map(|id| id.unwrap_or_default().to_string()));
     if let Some(key) = &key {
         let kept = HASHED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hash) = kept.as_ref().and_then(|kept| kept.get(key)) {
@@ -1752,6 +1803,8 @@ fn change_hashed(
     since: Option<&str>,
     tree: &str,
 ) -> Result<String, String> {
+    #[cfg(test)]
+    tests::READ.with(|read| read.set(read.get() + 1));
     let repo = open(dir)?;
     let failed = |e: git2::Error| e.message().to_string();
     let new = repo
@@ -2153,7 +2206,11 @@ pub(crate) fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid)
 /// The newest commit both are or come after, by the commits' own objects
 /// and nothing else in the repository; see [`shared`]. None where they
 /// share no history that is here.
-fn newest_shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Option<git2::Oid> {
+pub(crate) fn newest_shared(
+    repo: &Repository,
+    one: git2::Oid,
+    other: git2::Oid,
+) -> Option<git2::Oid> {
     let found = shared(repo, one, other);
     found.iter().copied().find(|commit| {
         let before_another = found
@@ -2539,8 +2596,14 @@ pub fn worktree_remove(project: &Path, name: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// How many changes this thread hashed or listed the paths of.
+        pub(crate) static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     use crate::scratch::Scratch;
     use std::io::Write as _;
     use std::process::Command;
@@ -4265,7 +4328,8 @@ mod tests {
             landed: None,
             pushed: None,
         };
-        let known = crate::default_branch::read(&run, &[], crate::default_branch::Patience::Answer);
+        let known =
+            crate::default_branch::read(&run, &[], &[], crate::default_branch::Patience::Answer);
         super::merged(dir, tree, start, known.tip.as_deref())
     }
 

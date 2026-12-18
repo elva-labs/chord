@@ -3362,7 +3362,14 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
                 "The change in {} is {change}, counted from {}.",
                 place.folder.display(),
                 match &place.base {
-                    Some(base) => format!("the commit {base}"),
+                    Some(base) => match &place.by {
+                        Some(crate::run::CountedBy::Branch(branch)) =>
+                            format!("the commit {base}, by {branch}"),
+                        Some(crate::run::CountedBy::Joining) => format!(
+                            "the commit {base}, the one it was at when the first member joined there: earlier commits are not in the change"
+                        ),
+                        None => format!("the commit {base}"),
+                    },
                     None => "no commit, every file being new".to_string(),
                 }
             ),
@@ -6627,6 +6634,61 @@ mod tests {
         assert!(crate::run::end(&home, "lead").unwrap());
         assert!(run_tools_of(Some("lead")).is_empty());
         assert!(run_tools_of(Some("sec")).is_empty());
+    }
+
+    /// An agent gives its tool servers a set time to list their tools and
+    /// goes without a server that takes longer, so the list waits on no
+    /// folder, however large. Hashing a folder writes its files to the
+    /// repository's objects, which shows whether one was.
+    #[test]
+    fn a_runs_tools_are_listed_without_hashing_a_folder() {
+        let (home, folder) = in_a_run("run-list-unhashed");
+        std::fs::write(folder.join("large.txt"), "A file nobody hashed.\n").unwrap();
+        let object = git2::Oid::hash_object(
+            git2::ObjectType::Blob,
+            &std::fs::read(folder.join("large.txt")).unwrap(),
+        )
+        .unwrap();
+        let hashed = || {
+            let repo = git2::Repository::open(&folder).unwrap();
+            let there = repo.odb().unwrap().exists(object);
+            there
+        };
+        crate::run::went_on(&home, "sec", "sec-87654321").unwrap();
+        for (session, wanted) in [("sec", "verdict"), ("dev", "gates"), ("lead", "plan")] {
+            let listed = listed_names(&home, Some(session));
+            assert!(listed.iter().any(|name| name == wanted), "{session}");
+            assert!(!hashed(), "{session}");
+        }
+        called(&home, "sec", "gates", json!({}));
+        assert!(hashed(), "the gates are read from the folder as it stands");
+    }
+
+    #[test]
+    fn a_run_that_ended_gives_no_session_its_tools() {
+        let (home, _folder) = in_a_run("run-list-ended");
+        let none = listed_names(&home, Some("other"));
+        for session in ["lead", "sec", "dev"] {
+            assert_ne!(listed_names(&home, Some(session)), none, "{session}");
+        }
+        assert!(crate::run::end(&home, "lead").unwrap());
+        for session in ["lead", "sec", "dev"] {
+            assert_eq!(listed_names(&home, Some(session)), none, "{session}");
+        }
+    }
+
+    #[test]
+    fn a_member_that_approves_a_gate_is_given_verdict_whatever_of_its_run_cannot_be_read() {
+        let (home, folder) = in_a_run("run-list-unread");
+        let given = || listed_names(&home, Some("sec")).contains(&"verdict".to_string());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(given(), "a folder is gone");
+        let store = crate::run::folder(&home).join(crate::run::FILE);
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute("UPDATE runs SET team = 'unread'", [])
+            .unwrap();
+        assert!(given(), "the team does not read");
     }
 
     #[test]

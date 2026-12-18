@@ -172,10 +172,11 @@ or put in at, another place in the file are another change. Its path, its
 mode, a rename, a deletion and the contents of a binary file count as
 well. The lead's checkout counts from the commit the run began at, and a
 member's own folder or worktree from the newest commit it shares with
-that one. A folder nothing changed in is left out, and so are the folders
-of members that only read, and a member's folder that no longer exists,
-which `gates` names. So is a folder whose work is all merged into the
-default branch of the remote the run follows, as far as Chord knows that
+that one. A folder in [another repository](#work-in-another-repository)
+counts from a commit of its own. A folder nothing changed in is left out,
+and so are the folders of members that only read, and a member's folder
+that no longer exists, which `gates` names. So is a folder whose work is all merged into the
+default branch of the remote its repository follows, as far as Chord knows that
 branch (see [the remote a run follows](#the-remote-a-run-follows)): with
 nothing uncommitted, its commit is on that branch, comes before it, or has
 that branch's files. That branch counts only where it comes after the
@@ -403,20 +404,36 @@ branch as it is here when the remote's is the same or comes after it. What was
 taken is kept with the run and needs no asking again, so a remote that is out
 of reach later changes nothing already known.
 
-The remote is asked once about each commit the branch moves to, whatever comes
-of it, and again only after a fetch in a folder of the run or once Chord was
-started again. It is asked with no prompt of git's own, but an SSH agent that
-asks the user about each use of a key asks for this one too. The window and
-the gates tool wait for the answer, for 10 seconds at most. A hook, such as
-the one that holds the lead's stop, waits 2 seconds and then holds while the
-asking goes on.
+Where others merge to the branch all the time, the remote is mostly at a
+commit not fetched here yet. Chord then fetches that branch's objects from
+the recorded address, to see whether the commit known here is on it. This
+moves no branch or tag, leaves `FETCH_HEAD` and where a shallow clone is cut
+off as they are, and needs git 2.29 or later. It may take up to two minutes,
+which no reading waits for: the gate holds, says that Chord still waits for
+the answer, and the next reading once it is done has it. A fetch that takes
+longer is ended, and Chord fetches nothing from that branch for the next ten
+minutes, while it still asks where the branch is, so a `git fetch` of one's
+own clears the gate at once. Git may leave what it had downloaded by then in
+the repository as a file named `tmp_pack_` and some letters under
+`objects/pack`, which `git gc` removes once it is two weeks old and
+`git prune` at once.
+
+The remote is asked once about each commit the branch moves to, whatever
+comes of it, and again only after a fetch in a folder of the run or once
+Chord was started again. It is asked with no prompt of git's own, but an SSH
+agent that asks the user about each use of a key asks for this one too, and
+once more for a fetch. The window and the gates tool wait for the answer, for
+15 seconds at most. A hook, such as the one that holds the lead's stop, waits
+2 seconds and then holds while the asking goes on.
 
 What is new on the branch counts as the run's, and is held by the gate, where:
 
 - the remote does not answer within 10 seconds, cannot be reached, or has no
   such branch. `git fetch` once it can be reached has Chord ask again;
 - the branch here is not what the remote holds, or the remote has moved on
-  to a commit not fetched yet, which a fetch sets right;
+  to a commit that Chord could not fetch, which a fetch sets right;
+- the remote was given another name here, or removed. The gate says the name
+  to give it back where a remote at its address has another;
 - git's settings for reaching the remote, such as `url.<base>.insteadOf`,
   `core.sshCommand` or a credential helper, are not those it had when the
   run began;
@@ -429,7 +446,7 @@ What is new on the branch counts as the run's, and is held by the gate, where:
 - the run follows no branch: none was known when it began, or a Chord that
   records none began it.
 
-Nothing at all counts as merged, old or new, while a repository of the run has
+Nothing in a repository counts as merged, old or new, while it has
 an `info/grafts` file, or its `shallow` file is not as it was when its folder
 joined the run. Both can have git give a commit other parents than its own, and
 so show a reviewer another history than the real one. `git fetch --depth` and
@@ -445,6 +462,74 @@ gate's agent approving the change clears the gate in each case.
 These checks do not prove that work on the default branch was reviewed. The
 end of [what a run holds](#what-a-run-holds) lists the ways past them, and
 branch protection on the remote is the real check for those.
+
+### Work in another repository
+
+A member may work in a repository other than the lead's, in a checkout or
+worktree of it. One that shares history with the commit the run began at,
+such as a clone of the lead's, is measured as the lead's own: what counts as
+merged is what the lead's repository has fetched. Where a clone has fetched
+newer commits of the default branch they are in its change, and `gates` says
+to run `git fetch` in the lead's folder. Any other is measured by its own
+remote and never by the lead's:
+
+- the change counts from the newest commit the folder shares with the
+  default branch of the remote that repository follows. Commits made there
+  before the member joined count unless they are on that branch;
+- a rebase on that branch moves the base, and work that reached it is
+  merged;
+- a clean worktree on that branch has no change and holds nothing.
+
+The run's sessions were at work before that member joined, so nothing the
+repository says of itself by then is taken on its word: not where its
+remote's branch is, nor when it got there. The remote, its address and its
+settings are recorded when the first member joins there, and hold for every
+member that joins there later. The branch counts once the remote at that
+address has the commit the branch is at here, and git's log shows no push to
+it from a repository of the run since the run began. The joining waits for
+none of this. The next reading of the run asks the remote, with the same
+limits as for [the lead's](#the-remote-a-run-follows), and once it has
+confirmed the branch that is kept, and the branch is followed on from there
+as the lead's is.
+
+Until then, or where the remote cannot confirm it, every file in the folder
+counts as new, and `gates` says why and what clears it. These hold until
+the gate's agent approves the change:
+
+- a push to that branch since the run began, by git's log in a repository
+  of the run. One from before the run holds nothing, as where the owner
+  pushes to the default branch from the same clone. One whose date cannot
+  be read holds;
+- a remote that was there when a member joined and has been removed since
+  before it confirmed the branch;
+- a repository whose default branch Chord could not read when the first
+  member joined there: its remote's address is a path, that branch was never
+  fetched, or it is a copy without a remote of a repository the run already
+  works in. The same goes for a repository put where a member joined in a
+  folder that was in none, or that shared no commit with the lead's, unless
+  it is a worktree of a repository the run already works in, which counts as
+  the rest of that one does. This stands for the rest of the run. A remote
+  added, changed or fetched since may be the sessions' own making, so it is
+  never asked, and only the approval or the user's waiver clears the gate.
+
+For a branch that was confirmed, `gates` names the branch and the remote's
+address beside the commit the change counts from, with line breaks and other
+characters that do not show written as their codes. Check the address: one
+changed before the first member joined there is the one Chord asks.
+
+A repository with no remote at all counts from the commit checked out when
+the first member joined there, also where a remote is added later. Nothing
+says which commits were there before the run, so `gates` and the gate's own
+line say that earlier commits are not in the change. One with no commit yet
+counts from none: every file is new.
+
+A member recorded by a Chord that measured only the lead's repository has no
+commit to count from. It is given one in the same way, with the remote
+recorded when the run is first read. Where there is none to record then, it
+is given none for the rest of the run.
+
+An approval or waiver given on every file as new does not cover the change
+counted from a commit found later.
 
 ### Another round
 
@@ -744,6 +829,10 @@ A session in a run has tools of the run beside
   went out of date, the lead's keep, whether the run stands handed over,
   and the agents the run may start now.
 
+Which of them a session is given is read from the run's record alone, with
+none of the run's folders, however large they are: an agent goes without
+every tool of a server that takes too long to list them.
+
 ## What a run holds
 
 The holds stop a session's mistakes, not a session set on getting round
@@ -947,16 +1036,28 @@ What the holds do not see:
 - a push to the followed remote's default branch that git does not record in
   a repository of the run. Git records one only when it is made to a remote
   by its name, such as `git push origin main`. One to the remote's address,
-  such as `git push https://example.com/p.git HEAD:main`, one from a clone no
-  session of the run works in, one made through the host's API, and one whose
-  record was edited out before Chord next read the run leave none. The work is
-  then on the remote's default branch as if merged there, and is left out of
-  the change once fetched;
+  such as `git push https://example.com/p.git HEAD:main`, one from a clone
+  no session of the run works in, one made through the host's API, and one
+  whose record was edited out before Chord next read the run leave none. In
+  another repository than the lead's, one recorded under a forged date from
+  before the run does the same as a record edited out. The work is then on
+  the remote's default branch as if merged there, and is left out of the
+  change once fetched. Neither does one made after the remote-tracking
+  branch was moved by hand to the commit pushed;
+- commits made in another repository with no remote before the first member
+  joins there. A session can take the remote away first. The change counts
+  from the commit checked out at the joining, and `gates` and the gate's
+  line say that earlier commits are not in it;
+- another address given to the remote of another repository, or other git
+  settings for reaching it, before the first member joins there. Chord then
+  asks that server, and `gates` names the address as git has it, which a
+  setting such as `url.<base>.insteadOf` can still send elsewhere;
 - a change to how the remote is reached that is not in git's settings: in
   `~/.ssh/config` or the SSH keys, in the `PATH` that git and `ssh` are found
   on, in those programs themselves, or in the machine's name lookup. A
   session that makes one can have another server answer for the remote.
 
-The real check for these two is branch protection on the remote. With a
-default branch that takes no direct push and only reviewed pull requests, no
-work gets there unreviewed, whatever the gate was led to believe.
+The real check for pushes to the default branch is branch protection on the
+remote. With a default branch that takes no direct push and only reviewed
+pull requests, no work gets there unreviewed, whatever the gate was led to
+believe.
