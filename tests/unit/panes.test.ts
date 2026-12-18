@@ -890,7 +890,7 @@ describe("SessionsPane", () => {
     expect(more).toHaveAttribute("title", "New session, make inactive, close");
     await fireEvent.click(more);
     const item = within(head).getByTestId("project-menu-inactive");
-    const items = () => within(head).getAllByRole("menuitem").map((one) => one.textContent!.trim());
+    const items = () => within(head).getAllByRole("menuitem").map((one) => one.querySelector("span")!.textContent!.trim());
     const before = items();
     const pane = head.closest<HTMLElement>(".nav")!;
     for (let at = 0; at < before.indexOf("Make inactive"); at += 1) await fireEvent.keyDown(pane, { key: "ArrowDown" });
@@ -903,10 +903,13 @@ describe("SessionsPane", () => {
     await fireEvent.keyDown(pane, { key: "Enter" });
     expect(workspace.open).toHaveLength(2);
     expect(projects.filed).toEqual({});
-    expect(more).toHaveAttribute("title", "New session, close");
+    expect(more).toHaveAttribute("title", "New session, make inactive, close");
+    expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent(
+      "A terminal session may be working",
+    );
   });
 
-  it("offers Make inactive only for a listed project nothing running holds there", async () => {
+  it("offers Make inactive for a listed project, disabled with the reason while something holds it", async () => {
     workspace.open.push(repo("/repo", "repo"), repo("/old", "old"));
     workspace.active = "/repo";
     touch("/old", Date.now() - 30 * 24 * 3600 * 1000);
@@ -919,13 +922,39 @@ describe("SessionsPane", () => {
     expect(item).not.toHaveClass("destructive");
     expect(item.nextElementSibling).toHaveAttribute("role", "separator");
 
-    const live = create("/repo");
-    started(live.key, "pty-1", "s-1");
+    const reasons = async (hold: (row: ReturnType<typeof create>) => void, words: string) => {
+      const row = create("/repo");
+      row.kind = "integrated";
+      started(row.key, "pty-" + row.key, "s-" + row.key);
+      hold(row);
+      await fireEvent.click(within(head).getByTestId("project-more"));
+      await fireEvent.click(within(head).getByTestId("project-more"));
+      const held = within(head).getByTestId("project-menu-inactive");
+      expect(held).toBeDisabled();
+      expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent(words);
+      expect(held).toHaveAccessibleName(`Make inactive ${words}`);
+      row.status = "exited";
+      row.working = false;
+      row.needs = null;
+      row.unread = false;
+    };
+    await reasons((row) => (row.working = true), "A session is working");
+    await reasons((row) => (row.needs = "permission"), "A session waits for your answer");
+    await reasons((row) => (row.unread = true), "A session is unread");
+    const two = [create("/repo"), create("/repo")];
+    for (const row of two) {
+      row.kind = "integrated";
+      started(row.key, "pty-" + row.key, "s-" + row.key);
+      row.working = true;
+    }
     await fireEvent.click(within(head).getByTestId("project-more"));
     await fireEvent.click(within(head).getByTestId("project-more"));
-    expect(within(head).getByTestId("close-project")).toBeInTheDocument();
-    expect(within(head).queryByTestId("project-menu-inactive")).toBeNull();
-
+    expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent("2 sessions are working");
+    for (const row of two) row.working = false;
+    await fireEvent.click(within(head).getByTestId("project-more"));
+    await fireEvent.click(within(head).getByTestId("project-more"));
+    expect(within(head).getByTestId("project-menu-inactive")).toBeEnabled();
+    expect(within(head).queryByTestId("project-menu-inactive-detail")).toBeNull();
     await fireEvent.click(screen.getByTestId("inactive-fold"));
     const idle = document.querySelector<HTMLElement>('[data-row="idle:/old"]')!;
     await fireEvent.click(within(idle).getByTestId("project-more"));
