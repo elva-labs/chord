@@ -1,0 +1,287 @@
+import {
+  awayOf,
+  dotOf,
+  drawn,
+  followSessions,
+  following,
+  GREEN_FOR,
+  lastSeenLine,
+  loadView,
+  needsWords,
+  putAway,
+  relayLine,
+  resetSessions,
+  setGroup,
+  setOrder,
+  take,
+  timeWords,
+  view,
+} from "../../src/sessions.svelte";
+import type { SessionsList } from "../../src/phone";
+import { LAB, machine, mockupList, NOW, NUC, session, STUDIO } from "../lists";
+import { fakePhone } from "./fakePhone";
+
+const MINUTE = 60_000;
+const DAY = 86_400_000;
+
+const shown = (over: Partial<Parameters<typeof drawn>[1]> = {}) => ({
+  group: "needs" as const,
+  order: "used" as const,
+  machine: null,
+  query: "",
+  putAway: {},
+  ...over,
+});
+
+const tokens = (sessions: { token: string }[]) => sessions.map((session) => session.token);
+
+afterEach(() => {
+  resetSessions();
+  localStorage.clear();
+});
+
+describe("a row", () => {
+  it("draws the desktop's dots", () => {
+    expect(dotOf(session("a", "", { waits: "question", unread: true }), NOW)).toBe("permission");
+    expect(dotOf(session("a", "", { unread: true }), NOW)).toBe("unread");
+    expect(dotOf(session("a", "", { running: true }), NOW)).toBe("live working");
+    expect(dotOf(session("a", ""), NOW)).toBe("live");
+    expect(dotOf(session("a", "", { lastTurn: NOW - GREEN_FOR - MINUTE }), NOW)).toBe("stale");
+    expect(dotOf(session("a", "", { live: false }), NOW)).toBe("");
+    expect(dotOf(session("a", "", { held: false }), NOW)).toBe("away");
+    expect(dotOf(session("a", "", { held: false, running: true }), NOW)).toBe("away working");
+  });
+
+  it("says how long ago, or now while a turn runs", () => {
+    expect(timeWords(session("a", "", { running: true, lastTurn: NOW - DAY }), NOW)).toBe("now");
+    expect(timeWords(session("a", "", { lastTurn: NOW - 20_000 }), NOW)).toBe("now");
+    expect(timeWords(session("a", "", { lastTurn: NOW - 14 * MINUTE }), NOW)).toBe("14m");
+    expect(timeWords(session("a", "", { lastTurn: NOW - 3 * 60 * MINUTE }), NOW)).toBe("3h");
+    expect(timeWords(session("a", "", { lastTurn: NOW - 2 * DAY }), NOW)).toBe("2d");
+    expect(timeWords(session("a", "", { lastTurn: null, started: NOW - 5 * MINUTE }), NOW)).toBe("5m");
+    expect(timeWords(session("a", "", { lastTurn: null, started: null }), NOW)).toBe("");
+  });
+
+  it("says what a session that needs you waits on", () => {
+    expect(needsWords(session("a", "", { waits: "permission" }))).toBe("Wants your permission");
+    expect(needsWords(session("a", "", { waits: "question", unread: true }))).toBe("Has a question");
+    expect(needsWords(session("a", "", { unread: true }))).toBe("Finished");
+    expect(needsWords(session("a", ""))).toBeNull();
+  });
+});
+
+describe("a machine away", () => {
+  const seen = Math.floor((NOW - 30 * MINUTE) / 1000);
+
+  it("says it is asleep or offline with when it was last seen, and can be put away", () => {
+    const asleep = awayOf(machine(NUC, "nuc", { state: "asleep", lastSeen: seen }), NOW);
+    expect(asleep?.text).toMatch(/^nuc is asleep\./);
+    expect(asleep?.seen).toMatch(/^Last seen \d/);
+    expect(asleep).toMatchObject({ tryNow: true, closable: true });
+    expect(awayOf(machine(NUC, "nuc", { state: "offline", lastSeen: seen }), NOW)?.text).toMatch(/^nuc is offline\./);
+  });
+
+  it("says how to open a machine closed to others, and what to update on one too old", () => {
+    const closed = awayOf(machine(NUC, "nuc", { state: "closed" }), NOW);
+    expect(closed?.text).toContain("Let your other machines open this one");
+    expect(closed).toMatchObject({ seen: null, closable: false });
+    expect(awayOf(machine(NUC, "nuc", { follows: "update" }), NOW)?.text).toMatch(/^Chord on nuc is too old/);
+    expect(awayOf(machine(NUC, "nuc", { state: "app_update" }), NOW)?.text).toMatch(/^This app is too old/);
+  });
+
+  it("names a machine whose name does not open as another machine", () => {
+    expect(awayOf(machine(NUC, "", { name: null, state: "asleep" }), NOW)?.text).toMatch(/^Another machine is asleep/);
+  });
+
+  it("says nothing of a machine online", () => {
+    expect(awayOf(machine(STUDIO, "studio"), NOW)).toBeNull();
+  });
+
+  it("says when it was last seen: a time today, else how long ago", () => {
+    expect(lastSeenLine(0, NOW)).toBeNull();
+    expect(lastSeenLine(Math.floor((NOW - DAY) / 1000), NOW)).toBe("Last seen yesterday");
+    expect(lastSeenLine(Math.floor((NOW - 4 * DAY) / 1000), NOW)).toBe("Last seen 4 days ago");
+  });
+});
+
+describe("the relay's line", () => {
+  const at = (state: string) => relayLine({ ...mockupList(), relay: { state } as SessionsList["relay"] });
+
+  it("is there only while the relay is not connected", () => {
+    expect(at("connected")).toBeNull();
+    expect(at("signed_out")?.text).toMatch(/^Reaching/);
+    expect(at("connecting")).toEqual({ text: expect.stringMatching(/^Reaching/), tryNow: false });
+    expect(at("waiting")).toEqual({ text: expect.stringMatching(/^Can't reach/), tryNow: true });
+    expect(at("upgrade")?.tryNow).toBe(false);
+    expect(at("blocked")?.text).toMatch(/is off for now/);
+  });
+});
+
+describe("the list as drawn", () => {
+  it("pins what needs you on top and groups the rest by project, most recent first", () => {
+    const list = drawn(mockupList(), shown(), NOW);
+    expect(tokens(list.needs)).toEqual(["relay", "flaky"]);
+    expect(list.projects.map((group) => group.name)).toEqual(["chord", "demo", "garden"]);
+    expect(tokens(list.projects[0].sessions)).toEqual(["pairing", "review", "notes", "term"]);
+    expect(list.inactive.map((group) => group.name).sort()).toEqual(["atlas", "beacon", "cartography"]);
+    expect(list.relay).toBeNull();
+  });
+
+  it("draws a machine asleep dimmed, with its card under its project", () => {
+    const garden = drawn(mockupList(), shown(), NOW).projects.find((group) => group.name === "garden");
+    expect(garden).toMatchObject({ dim: true, away: { device: NUC, closable: true } });
+    const chord = drawn(mockupList(), shown(), NOW).projects[0];
+    expect(chord).toMatchObject({ dim: false, away: null });
+  });
+
+  it("keeps asking rows in their project when grouped by project only", () => {
+    const list = drawn(mockupList(), shown({ group: "project" }), NOW);
+    expect(list.needs).toEqual([]);
+    expect(tokens(list.projects[0].sessions)).toEqual(["pairing", "relay", "flaky", "review", "notes", "term"]);
+  });
+
+  it("orders the projects by name", () => {
+    const list = drawn(mockupList(), shown({ order: "name" }), NOW);
+    expect(list.projects.map((group) => group.name)).toEqual(["chord", "demo", "garden"].sort());
+    expect(list.inactive.map((group) => group.name)).toEqual(["atlas", "beacon", "cartography"]);
+  });
+
+  it("shows one machine's sessions for its chip", () => {
+    const list = drawn(mockupList(), shown({ machine: LAB }), NOW);
+    expect(list.needs).toEqual([]);
+    expect(list.projects.map((group) => group.name)).toEqual(["demo"]);
+  });
+
+  it("narrows to the sessions and projects whose names hold the search", () => {
+    expect(tokens(drawn(mockupList(), shown({ query: "FLAKY" }), NOW).needs)).toEqual(["flaky"]);
+    const demo = drawn(mockupList(), shown({ query: "demo" }), NOW);
+    expect(demo.projects.flatMap((group) => tokens(group.sessions))).toEqual(["suite", "fixtures"]);
+  });
+
+  it("leaves out a card put away while the machine was last seen as it is", () => {
+    const list = mockupList();
+    const nuc = list.machines.find((candidate) => candidate.device === NUC)!;
+    const away = drawn(list, shown({ putAway: { [NUC]: nuc.lastSeen } }), NOW);
+    expect(away.projects.find((group) => group.name === "garden")?.away).toBeNull();
+    const seenSince = drawn(list, shown({ putAway: { [NUC]: nuc.lastSeen - 60 } }), NOW);
+    expect(seenSince.projects.find((group) => group.name === "garden")?.away).not.toBeNull();
+  });
+
+  it("puts the card of a machine away with no projects under its name", () => {
+    const list = mockupList();
+    list.machines.push(machine("0404040404040404", "attic", { state: "closed", follows: "synced" }));
+    const attic = drawn(list, shown(), NOW).projects.find((group) => group.name === "attic");
+    expect(attic).toMatchObject({ sessions: [], dim: true, away: { closable: false } });
+    expect(drawn(list, shown({ query: "x" }), NOW).projects.some((group) => group.name === "attic")).toBe(false);
+  });
+
+  it("says once at the top that the relay is not reached, in place of every machine's card", () => {
+    const list = { ...mockupList(), relay: { state: "waiting" } as SessionsList["relay"] };
+    const drawnList = drawn(list, shown(), NOW);
+    expect(drawnList.relay?.tryNow).toBe(true);
+    expect([...drawnList.projects, ...drawnList.inactive].every((group) => group.away === null)).toBe(true);
+  });
+
+  it("keeps a project with a turn running out of Inactive however old its rows", () => {
+    const list: SessionsList = {
+      inAccount: true,
+      relay: { state: "connected" },
+      machines: [machine(STUDIO, "studio")],
+      sessions: [session("a", "Long run", { running: true, started: NOW - 40 * DAY, lastTurn: NOW - 40 * DAY })],
+    };
+    expect(drawn(list, shown(), NOW).inactive).toEqual([]);
+  });
+});
+
+describe("the view", () => {
+  it("keeps the grouping and ordering across starts", () => {
+    setGroup("project");
+    setOrder("name");
+    resetSessions();
+    loadView();
+    expect(view).toMatchObject({ group: "project", order: "name" });
+  });
+
+  it("passes over what it does not know", () => {
+    localStorage.setItem("chord-phone-sessions-view", JSON.stringify({ group: "machine", order: 3 }));
+    localStorage.setItem("chord-phone-put-away", "[1]");
+    loadView();
+    expect(view).toMatchObject({ group: "needs", order: "used", putAway: {} });
+    localStorage.setItem("chord-phone-put-away", "{not json");
+    loadView();
+    expect(view.putAway).toEqual({});
+  });
+
+  it("keeps a card put away until its machine is seen online", () => {
+    take(mockupList());
+    const nuc = following.list!.machines.find((candidate) => candidate.device === NUC)!;
+    putAway(awayOf(nuc, NOW)!);
+    expect(view.putAway).toEqual({ [NUC]: nuc.lastSeen });
+    view.putAway = {};
+    loadView();
+    expect(view.putAway).toEqual({ [NUC]: nuc.lastSeen });
+
+    const back = mockupList();
+    back.machines = back.machines.map((candidate) =>
+      candidate.device === NUC ? { ...candidate, state: "online", follows: "held" } : candidate,
+    );
+    take(back);
+    expect(view.putAway).toEqual({});
+    loadView();
+    expect(view.putAway).toEqual({});
+  });
+
+  it("puts away no card that only says the machine is asleep or offline", () => {
+    take(mockupList());
+    putAway(awayOf(machine(NUC, "nuc", { state: "closed" }), NOW)!);
+    expect(view.putAway).toEqual({});
+  });
+
+  it("shows all machines again when the one chosen leaves the account", () => {
+    view.machine = LAB;
+    take(mockupList());
+    expect(view.machine).toBe(LAB);
+    const without = mockupList();
+    without.machines = without.machines.filter((candidate) => candidate.device !== LAB);
+    take(without);
+    expect(view.machine).toBeNull();
+  });
+});
+
+describe("followSessions", () => {
+  it("takes the list as it stands and each one after, until stopped", async () => {
+    const fake = fakePhone();
+    fake.setSessions(mockupList());
+    const stop = await followSessions(fake.phone);
+    expect(following.list?.sessions).toHaveLength(mockupList().sessions.length);
+
+    const fewer = { ...mockupList(), sessions: [session("only", "Only one")] };
+    fake.setSessions(fewer);
+    expect(tokens(following.list!.sessions)).toEqual(["only"]);
+
+    stop();
+    fake.setSessions(mockupList());
+    expect(tokens(following.list!.sessions)).toEqual(["only"]);
+  });
+
+  it("keeps a list the event brought while the app was asked", async () => {
+    const fake = fakePhone();
+    fake.setSessions(mockupList());
+    vi.mocked(fake.phone.sessions).mockImplementationOnce(async () => {
+      const snapshot = mockupList();
+      fake.setSessions({ ...mockupList(), sessions: [session("newer", "Newer")] });
+      return snapshot;
+    });
+    await followSessions(fake.phone);
+    expect(tokens(following.list!.sessions)).toEqual(["newer"]);
+  });
+
+  it("waits for the event when the app cannot say yet", async () => {
+    const fake = fakePhone();
+    vi.mocked(fake.phone.sessions).mockRejectedValueOnce(new Error("not yet"));
+    await followSessions(fake.phone);
+    expect(following.list).toBeNull();
+    fake.setSessions(mockupList());
+    expect(following.list).not.toBeNull();
+  });
+});

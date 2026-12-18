@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { RelayMachine, RelayStanding } from "./core";
 
 /**
  * What only a phone does, beside the core it shares with the desktop.
@@ -48,6 +49,63 @@ export interface Insets {
 
 export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
+/** What a session waits on from the person. */
+export type Waits = "question" | "permission";
+
+/** How the phone follows a machine's sessions: by what the machine told
+    over its connection, while a connection to it opens, or by the synced
+    records while it is away or too old to tell. */
+export type Follows = "held" | "connecting" | "update" | "synced";
+
+/** One of the account's machines that hold sessions. */
+export interface FollowedMachine {
+  device: string;
+  /** Its name in the account, none when its label does not open. */
+  name: string | null;
+  platform: string;
+  state: RelayMachine["state"];
+  /** When the account last saw it, in seconds. */
+  lastSeen: number;
+  follows: Follows;
+}
+
+/** One session of the list. */
+export interface ListedSession {
+  token: string;
+  /** The device of the machine it lives on. */
+  machine: string;
+  /** What it is grouped under: its folder there, or its project's record. */
+  project: string;
+  projectName: string;
+  title: string | null;
+  harness: string | null;
+  /** In milliseconds, by its machine's clock. */
+  started: number | null;
+  lastTurn: number | null;
+  /** A turn runs; null where that is not known. */
+  running: boolean | null;
+  /** A run is up for it. */
+  live: boolean;
+  unread: boolean;
+  terminal: boolean;
+  waits: Waits | null;
+  /** Its machine told it; a synced one comes from the account's records. */
+  held: boolean;
+}
+
+/** The sessions list as the app's Rust makes it. */
+export interface SessionsList {
+  /** The phone follows an account. The relay's own standing may say it is
+      signed out a while, as while its token is renewed. */
+  inAccount: boolean;
+  relay: RelayStanding;
+  machines: FollowedMachine[];
+  sessions: ListedSession[];
+}
+
+/** The event the list comes in each time it changes. */
+export const SESSIONS_CHANGED = "chord-sessions";
+
 export interface Phone {
   gate(): Promise<GateView>;
   /** Calls `heard` with each change of the lock, until the function it
@@ -59,6 +117,13 @@ export interface Phone {
   /** Opens the system's settings where a screen lock is set. */
   openLockSettings(): Promise<void>;
   stage(): Promise<Stage>;
+  /** The sessions list as it stands. */
+  sessions(): Promise<SessionsList>;
+  /** Calls `heard` with the list each time it changes, until the returned
+      function is called. */
+  onSessions(heard: (list: SessionsList) => void): Promise<() => void>;
+  /** Tries every machine of the account again now. */
+  tryNow(): Promise<void>;
   /** The insets as the system reports them now. */
   insets(): Insets;
   /** Calls `heard` each time the insets change, until the returned
@@ -99,6 +164,9 @@ const tauriPhone: Phone = {
   unlock: () => invoke<Unlocked>("unlock"),
   openLockSettings: () => invoke<void>("open_lock_settings"),
   stage: () => invoke<Stage>("stage"),
+  sessions: () => invoke<SessionsList>("sessions"),
+  onSessions: (heard) => listen<SessionsList>(SESSIONS_CHANGED, (event) => heard(event.payload)),
+  tryNow: () => invoke("sessions_try_now"),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
     const listener = () => heard(tauriPhone.insets());
@@ -123,6 +191,11 @@ const detachedPhone: Phone = {
   async stage() {
     return { issuer: null, production: false };
   },
+  async sessions() {
+    return { inAccount: false, relay: { state: "signed_out" }, machines: [], sessions: [] };
+  },
+  onSessions: async () => () => {},
+  async tryNow() {},
   insets: () => NO_INSETS,
   onInsets: () => () => {},
   systemBars() {},

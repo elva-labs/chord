@@ -1,0 +1,158 @@
+//! The sessions a machine holds, as its core answers `sessions_held` and
+//! tells of them in the `sessions_held` event.
+//!
+//! The rows are read as the core writes them, camelCase, keeping only what
+//! the phone's list shows. A field the phone does not read is passed over,
+//! and one a later build adds is too.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The event a machine's core sends each time the sessions it holds change.
+pub const SESSIONS_HELD: &str = "sessions_held";
+
+/// What a session waits on from the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Waits {
+    Question,
+    Permission,
+}
+
+/// One session a machine holds.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldRow {
+    pub token: String,
+    /// The project's folder on that machine.
+    pub project: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub harness: String,
+    /// In milliseconds, by that machine's clock.
+    #[serde(default)]
+    pub started: Option<u64>,
+    #[serde(default)]
+    pub last_turn: Option<u64>,
+    /// A turn runs; none where that is not known.
+    #[serde(default)]
+    pub running: Option<bool>,
+    /// The id of its run, while one is up.
+    #[serde(default)]
+    pub run: Option<String>,
+    #[serde(default)]
+    pub unread: bool,
+    #[serde(default)]
+    pub terminal: bool,
+    #[serde(default)]
+    pub waits: Option<Waits>,
+}
+
+/// The rows of an answer to `sessions_held`, `{ rows }`. A row that does
+/// not read is left out.
+pub fn answered(answer: &Value) -> Vec<HeldRow> {
+    rows_of(&answer["rows"])
+}
+
+fn rows_of(rows: &Value) -> Vec<HeldRow> {
+    rows.as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| serde_json::from_value(row.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What changed among the sessions a machine holds: each row that is new
+/// or differs, and the tokens of those that went.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub rows: Vec<HeldRow>,
+    pub gone: Vec<String>,
+}
+
+impl Changes {
+    /// The changes a `sessions_held` event carries.
+    pub fn read(payload: &Value) -> Self {
+        Changes {
+            rows: rows_of(&payload["rows"]),
+            gone: payload["gone"]
+                .as_array()
+                .map(|gone| {
+                    gone.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Applies the changes to `held`: each row goes in place of the one with
+    /// its token, or at the end, and each gone token's row leaves.
+    pub fn apply(&self, held: &mut Vec<HeldRow>) {
+        held.retain(|row| !self.gone.contains(&row.token));
+        for row in &self.rows {
+            match held.iter_mut().find(|held| held.token == row.token) {
+                Some(held) => *held = row.clone(),
+                None => held.push(row.clone()),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(token: &str, title: &str) -> Value {
+        json!({
+            "token": token, "project": "/work/chord", "title": title, "harness": "claude",
+            "conversation": "c-1", "harnessAccount": null, "started": 1, "lastTurn": 2,
+            "running": true, "cwd": null, "starter": null, "run": "r-1", "model": "opus",
+            "mode": "default", "unread": true, "terminal": false, "waits": "permission",
+            "effort": null, "profile": null, "readsOnly": null,
+        })
+    }
+
+    #[test]
+    fn reads_the_rows_a_core_answers_and_passes_over_one_that_does_not_read() {
+        let rows = answered(&json!({ "rows": [row("t-1", "Fix it"), { "token": 4 }] }));
+        assert_eq!(
+            rows,
+            vec![HeldRow {
+                token: "t-1".into(),
+                project: "/work/chord".into(),
+                title: Some("Fix it".into()),
+                harness: "claude".into(),
+                started: Some(1),
+                last_turn: Some(2),
+                running: Some(true),
+                run: Some("r-1".into()),
+                unread: true,
+                terminal: false,
+                waits: Some(Waits::Permission),
+            }]
+        );
+        assert!(answered(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn a_row_from_an_older_build_reads_with_what_it_has() {
+        let rows = answered(&json!({ "rows": [{ "token": "t", "project": "/p" }] }));
+        assert_eq!(rows[0].running, None);
+        assert!(!rows[0].unread && !rows[0].terminal && rows[0].waits.is_none());
+    }
+
+    #[test]
+    fn changes_replace_rows_by_token_add_new_ones_and_drop_gone_ones() {
+        let mut held = answered(&json!({ "rows": [row("a", "A"), row("b", "B")] }));
+        Changes::read(&json!({ "rows": [row("b", "B2"), row("c", "C")], "gone": ["a"] }))
+            .apply(&mut held);
+        let titles: Vec<_> = held.iter().map(|row| row.title.clone().unwrap()).collect();
+        assert_eq!(titles, ["B2", "C"]);
+    }
+}

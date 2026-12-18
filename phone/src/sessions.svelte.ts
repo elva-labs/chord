@@ -1,0 +1,398 @@
+/**
+ * The phone's sessions list: the list the app's Rust makes, and how the
+ * screen draws it.
+ *
+ * By default what needs the person, a session that asks or that finished
+ * unread, is pinned on top across projects as Needs you, and every other
+ * session stands under its project with its machine as a tag. The view
+ * menu groups by project only instead, where asking rows stay in their
+ * project, and orders the projects by last used or by name. The chips
+ * show one machine's sessions, and the search field narrows the list to
+ * the sessions and projects whose names hold what is typed. A project with
+ * nothing live or asking and nothing for a week folds under Inactive, as
+ * the desktop's default.
+ *
+ * A machine that is away says so under each of its projects, as the
+ * desktop does for a remote one: asleep or offline with when it was last
+ * seen and Try now, closed to other machines with how to open it, too old
+ * with what to update. Its rows are those that sync, drawn dimmed. The
+ * card of a machine asleep or offline can be put away; it stays away, across
+ * starts too, until the machine is seen online again. While the relay is
+ * not connected one line at the top says so in place of every machine's.
+ *
+ * The view and the cards put away are kept in the page's storage.
+ */
+
+import type { FollowedMachine, ListedSession, Phone, SessionsList } from "./phone";
+
+export type Grouping = "needs" | "project";
+export type Ordering = "used" | "name";
+
+/** The list as the app last gave it, none before it has, and whether the
+    app failed to give one when last asked. */
+export const following = $state<{ list: SessionsList | null; failed: boolean }>({ list: null, failed: false });
+
+export const view = $state<{
+  group: Grouping;
+  order: Ordering;
+  /** The machine the chips show alone, by device; null for all. */
+  machine: string | null;
+  query: string;
+  inactiveOpen: boolean;
+  /** The cards put away, by device, with when the machine was last seen
+      as it went. */
+  putAway: Record<string, number>;
+}>({ group: "needs", order: "used", machine: null, query: "", inactiveOpen: false, putAway: {} });
+
+const VIEW_KEY = "chord-phone-sessions-view";
+const PUT_AWAY_KEY = "chord-phone-put-away";
+
+/** Green within this, then yellow, as the desktop's dots. */
+export const GREEN_FOR = 4 * 86_400_000;
+/** A project with nothing for this long folds under Inactive. */
+export const INACTIVE_AFTER = 7 * 86_400_000;
+
+/** Reads the view and the cards put away as the last run left them. A
+    value of a shape this version does not know is passed over. */
+export function loadView() {
+  const kept = read(VIEW_KEY);
+  if (kept.group === "needs" || kept.group === "project") view.group = kept.group;
+  if (kept.order === "used" || kept.order === "name") view.order = kept.order;
+  const putAway: Record<string, number> = {};
+  for (const [device, since] of Object.entries(read(PUT_AWAY_KEY))) if (typeof since === "number") putAway[device] = since;
+  view.putAway = putAway;
+}
+
+function read(key: string): Record<string, unknown> {
+  try {
+    const kept = JSON.parse(localStorage.getItem(key) ?? "{}") as unknown;
+    return kept !== null && typeof kept === "object" && !Array.isArray(kept) ? (kept as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function keep(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Kept for this run only.
+  }
+}
+
+export function setGroup(group: Grouping) {
+  view.group = group;
+  keep(VIEW_KEY, { group: view.group, order: view.order });
+}
+
+export function setOrder(order: Ordering) {
+  view.order = order;
+  keep(VIEW_KEY, { group: view.group, order: view.order });
+}
+
+/** Shows one machine's sessions alone, or all with null. */
+export function showMachine(device: string | null) {
+  view.machine = device;
+}
+
+/** Takes in a new list: a machine seen online has its card shown again the
+    next time it is away. */
+export function take(list: SessionsList) {
+  following.list = list;
+  let forgot = false;
+  for (const machine of list.machines) {
+    if (machine.state === "online" && view.putAway[machine.device] !== undefined) {
+      delete view.putAway[machine.device];
+      forgot = true;
+    }
+  }
+  if (forgot) keep(PUT_AWAY_KEY, view.putAway);
+  if (view.machine !== null && !list.machines.some((machine) => machine.device === view.machine)) view.machine = null;
+}
+
+/** Follows the list the app gives until the returned function is called. */
+export async function followSessions(phone: Phone): Promise<() => void> {
+  loadView();
+  following.failed = false;
+  let heard = false;
+  let stop = () => {};
+  try {
+    stop = await phone.onSessions((list) => {
+      heard = true;
+      take(list);
+    });
+    const now = await phone.sessions();
+    // A list the event brought meanwhile is newer.
+    if (!heard) take(now);
+  } catch {
+    // The event may still bring it.
+    following.failed = true;
+  }
+  return stop;
+}
+
+/** The machine's name for a sentence, or for its start. */
+export function machineName(machine: FollowedMachine | undefined): string {
+  return machine?.name ?? "another machine";
+}
+
+function atStart(words: string): string {
+  return words === "another machine" ? "Another machine" : words;
+}
+
+/** When a session was last active: now while a turn runs, else its last
+    turn, else its start. */
+export function activeAt(session: ListedSession, now: number): number {
+  if (session.running === true) return now;
+  return session.lastTurn ?? session.started ?? 0;
+}
+
+/** Whether a session needs the person: it asks, or it finished unread. */
+export function needsYou(session: ListedSession): boolean {
+  return session.waits !== null || session.unread;
+}
+
+/** The dot's classes, as the desktop's: a ring while it asks, the accent
+    while unread, green and breathing while a turn runs, green or yellow by
+    how lately a live one was active, the quiet grey once it ended. A
+    session of a machine away, which only its records tell, is an open
+    circle. */
+export function dotOf(session: ListedSession, now: number): string {
+  if (session.waits !== null) return "permission";
+  if (session.unread) return "unread";
+  if (!session.held) return session.running ? "away working" : "away";
+  if (session.running) return "live working";
+  if (!session.live) return "";
+  return now - activeAt(session, now) <= GREEN_FOR ? "live" : "stale";
+}
+
+/** The time a row shows: now while a turn runs, else how long ago. */
+export function timeWords(session: ListedSession, now: number): string {
+  if (session.running === true) return "now";
+  const at = session.lastTurn ?? session.started;
+  if (at === null) return "";
+  const minutes = Math.floor(Math.max(0, now - at) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d`;
+  return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** What the second line of a row that needs the person says. */
+export function needsWords(session: ListedSession): string | null {
+  if (session.waits === "permission") return "Wants your permission";
+  if (session.waits === "question") return "Has a question";
+  if (session.unread) return "Finished";
+  return null;
+}
+
+/** What a machine away says under each of its projects. */
+export interface Away {
+  device: string;
+  text: string;
+  /** When it was last seen, where that says anything. */
+  seen: string | null;
+  tryNow: boolean;
+  /** It says only that the machine is asleep or offline. */
+  closable: boolean;
+}
+
+export function awayOf(machine: FollowedMachine, now: number): Away | null {
+  const name = machineName(machine);
+  const card = (text: string, seen: boolean, closable: boolean): Away => ({
+    device: machine.device,
+    text,
+    seen: seen ? lastSeenLine(machine.lastSeen, now) : null,
+    tryNow: true,
+    closable,
+  });
+  if (machine.state === "app_update")
+    return card(`This app is too old for Chord on ${name}. Update it to see all of ${name}'s sessions here.`, false, false);
+  if (machine.follows === "update")
+    return card(
+      `Chord on ${name} is too old to tell its sessions to this phone. Update it there to see all of them here.`,
+      false,
+      false,
+    );
+  if (machine.state === "asleep")
+    return card(`${atStart(name)} is asleep. Its sessions wait there and come back when it wakes.`, true, true);
+  if (machine.state === "offline")
+    return card(
+      `${atStart(name)} is offline. Once it is on and Chord runs there, its sessions come back here.`,
+      true,
+      true,
+    );
+  if (machine.state === "closed")
+    return card(
+      `${atStart(name)} doesn't let other machines open it. To see all its sessions here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+      false,
+      false,
+    );
+  return null;
+}
+
+/** When a machine was last seen: the time of day where that was today,
+    else how long ago. */
+export function lastSeenLine(seconds: number, now: number): string | null {
+  if (seconds <= 0) return null;
+  const seen = new Date(seconds * 1000);
+  if (seen.toDateString() === new Date(now).toDateString())
+    return `Last seen ${seen.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  const days = Math.max(1, Math.round((now - seconds * 1000) / 86_400_000));
+  return days === 1 ? "Last seen yesterday" : `Last seen ${days} days ago`;
+}
+
+/** The line at the top while the relay is not connected, or null. */
+export function relayLine(list: SessionsList): { text: string; tryNow: boolean } | null {
+  switch (list.relay.state) {
+    case "connected":
+      return null;
+    case "starting":
+    case "connecting":
+    case "signed_out":
+      return { text: "Reaching your machines. Showing the sessions that sync.", tryNow: false };
+    case "waiting":
+      return { text: "Can't reach your machines. Showing the sessions that sync.", tryNow: true };
+    case "upgrade":
+      return { text: "This app is too old to reach your machines. Update it to see all their sessions.", tryNow: false };
+    default:
+      return {
+        text: "Opening machines through your Chord account is off for now. Showing the sessions that sync.",
+        tryNow: true,
+      };
+  }
+}
+
+/** A project of one machine, as the list draws it. */
+export interface ProjectGroup {
+  key: string;
+  name: string;
+  machine: FollowedMachine | undefined;
+  sessions: ListedSession[];
+  away: Away | null;
+  /** Its machine is away: its rows are drawn dimmed. */
+  dim: boolean;
+  activeAt: number;
+}
+
+export interface Drawn {
+  needs: ListedSession[];
+  projects: ProjectGroup[];
+  inactive: ProjectGroup[];
+  relay: { text: string; tryNow: boolean } | null;
+}
+
+const byActivity = (now: number) => (a: ListedSession, b: ListedSession) =>
+  activeAt(b, now) - activeAt(a, now) || a.token.localeCompare(b.token);
+
+/** The list as the screen draws it, from the list the app gave and the
+    view. */
+export function drawn(
+  list: SessionsList,
+  shown: Pick<typeof view, "group" | "order" | "machine" | "query" | "putAway">,
+  now: number,
+): Drawn {
+  const machines = new Map(list.machines.map((machine) => [machine.device, machine]));
+  const relay = relayLine(list);
+  const query = shown.query.trim().toLowerCase();
+  const matches = (session: ListedSession) =>
+    query === "" ||
+    (session.title ?? session.harness ?? "").toLowerCase().includes(query) ||
+    session.projectName.toLowerCase().includes(query);
+  const sessions = list.sessions
+    .filter((session) => shown.machine === null || session.machine === shown.machine)
+    .filter(matches)
+    .sort(byActivity(now));
+
+  const pinned = shown.group === "needs";
+  const needs = pinned ? sessions.filter(needsYou) : [];
+  const groups = new Map<string, ProjectGroup>();
+  const away = (machine: FollowedMachine | undefined) => {
+    if (machine === undefined || relay !== null) return null;
+    const card = awayOf(machine, now);
+    if (card === null || (card.closable && shown.putAway[machine.device] === machine.lastSeen)) return null;
+    return card;
+  };
+  for (const session of sessions) {
+    const key = `${session.machine}\n${session.project}`;
+    let group = groups.get(key);
+    if (group === undefined) {
+      const machine = machines.get(session.machine);
+      group = {
+        key,
+        name: session.projectName,
+        machine,
+        sessions: [],
+        away: away(machine),
+        dim: machine !== undefined && machine.follows !== "held",
+        activeAt: 0,
+      };
+      groups.set(key, group);
+    }
+    group.activeAt = Math.max(group.activeAt, activeAt(session, now));
+    if (!(pinned && needsYou(session))) group.sessions.push(session);
+  }
+  // A machine away whose card would stand under none of its projects has
+  // it under its own name, while no search narrows the list.
+  if (query === "")
+    for (const machine of list.machines) {
+      if (shown.machine !== null && shown.machine !== machine.device) continue;
+      if ([...groups.values()].some((group) => group.machine === machine)) continue;
+      const card = away(machine);
+      if (card === null) continue;
+      groups.set(`${machine.device}\n`, {
+        key: `${machine.device}\n`,
+        name: machineName(machine),
+        machine: undefined,
+        sessions: [],
+        away: card,
+        dim: true,
+        activeAt: 0,
+      });
+    }
+
+  const ordered = [...groups.values()]
+    .filter((group) => group.sessions.length > 0 || group.away !== null)
+    .sort((a, b) =>
+      shown.order === "name"
+        ? a.name.localeCompare(b.name) || machineName(a.machine).localeCompare(machineName(b.machine))
+        : b.activeAt - a.activeAt || a.key.localeCompare(b.key),
+    );
+  const inUse = (group: ProjectGroup) =>
+    group.away !== null ||
+    now - group.activeAt <= INACTIVE_AFTER ||
+    list.sessions.some(
+      (session) =>
+        `${session.machine}\n${session.project}` === group.key && (session.running === true || needsYou(session)),
+    );
+  return {
+    needs,
+    projects: ordered.filter(inUse),
+    inactive: ordered.filter((group) => !inUse(group)),
+    relay,
+  };
+}
+
+/** Puts away a machine's card until it is next seen online. */
+export function putAway(away: Away) {
+  if (!away.closable) return;
+  const machine = following.list?.machines.find((candidate) => candidate.device === away.device);
+  if (machine === undefined) return;
+  view.putAway[away.device] = machine.lastSeen;
+  keep(PUT_AWAY_KEY, view.putAway);
+}
+
+/** Test seam. */
+export function resetSessions() {
+  following.list = null;
+  following.failed = false;
+  view.group = "needs";
+  view.order = "used";
+  view.machine = null;
+  view.query = "";
+  view.inactiveOpen = false;
+  view.putAway = {};
+}

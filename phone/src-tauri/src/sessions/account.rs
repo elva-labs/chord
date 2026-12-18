@@ -1,0 +1,351 @@
+//! Following over the account a paired phone's client is in: the relay
+//! client with no hosting, the account's machines, and the record reader.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chord_link::account_crypto::phone_pairing;
+use chord_link::account_crypto::wire::{Id, Platform};
+use chord_link::account_devices;
+use chord_link::account_records::{Reader, Synced};
+use chord_link::account_signin::Client;
+use chord_link::connection::Carried;
+use chord_link::relay::mqtt::Carrier;
+use chord_link::relay_client::{
+    map_path, removals_path, rows, ClientAccount, Listed, NoHost, RelayClient, Row, Standing,
+};
+
+use super::follow::{wait_after, Changed, Records, Relay};
+
+/// How often the account's machines are listed again, besides when the
+/// records say they changed and when asked to look.
+const LIST_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// The account's machines as last listed, kept for as long as the phone
+/// follows the account, across the relay clients it closes in the
+/// background and starts again.
+///
+/// The listing goes to the network on a thread of its own, so asking for
+/// the machines never waits on it: it answers the last listing, and starts
+/// a new one when that is old, when asked to look, or when there is none.
+/// A listing that fails keeps the last one and is tried again after a wait
+/// that doubles, up to a minute; a look tries it at once.
+#[derive(Default)]
+pub struct Listing {
+    listed: Mutex<Kept>,
+    /// Asked to look: the next ask lists again, whatever the wait.
+    stale: AtomicBool,
+    /// A listing is under way.
+    listing: AtomicBool,
+}
+
+#[derive(Default)]
+struct Kept {
+    machines: Vec<Listed>,
+    /// When the machines were last listed, none before they were.
+    at: Option<Instant>,
+    /// The listings that failed since the last one that did not.
+    failed: u32,
+    /// When a listing failed last.
+    failed_at: Option<Instant>,
+}
+
+impl Listing {
+    /// Marks the listing old, so the next ask lists again.
+    pub fn look(&self) {
+        self.stale.store(true, Ordering::SeqCst);
+    }
+
+    /// The machines as last listed. Starts listing them with `list` on a
+    /// thread of its own when that is due, calling `changed` once it is
+    /// done.
+    pub fn ask(
+        self: &Arc<Self>,
+        list: impl FnOnce() -> Result<Vec<Listed>, String> + Send + 'static,
+        changed: Changed,
+    ) -> Vec<Listed> {
+        let (machines, due) = {
+            let listed = lock(&self.listed);
+            let old = listed.at.is_none_or(|at| at.elapsed() >= LIST_EVERY);
+            let waited = listed
+                .failed_at
+                .is_none_or(|at| at.elapsed() >= wait_after(listed.failed.saturating_sub(1)));
+            let due = self.stale.load(Ordering::SeqCst) || (old && waited);
+            (clone_listed(&listed.machines), due)
+        };
+        if due && !self.listing.swap(true, Ordering::SeqCst) {
+            self.stale.store(false, Ordering::SeqCst);
+            let listing = Arc::clone(self);
+            thread::spawn(move || {
+                let listed = list();
+                {
+                    let mut kept = lock(&listing.listed);
+                    match listed {
+                        Ok(machines) => {
+                            *kept = Kept {
+                                machines,
+                                at: Some(Instant::now()),
+                                failed: 0,
+                                failed_at: None,
+                            };
+                        }
+                        Err(_) => {
+                            kept.failed += 1;
+                            kept.failed_at = Some(Instant::now());
+                        }
+                    }
+                }
+                listing.listing.store(false, Ordering::SeqCst);
+                changed();
+            });
+        }
+        machines
+    }
+}
+
+/// The relay client of a phone, which hosts nothing, and the account's
+/// machines it lists.
+pub struct AccountRelay {
+    client: Client,
+    relay: RelayClient<NoHost>,
+    listing: Arc<Listing>,
+    changed: Changed,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl AccountRelay {
+    /// Starts the relay client of `client`, keeping its machine map and
+    /// removals in `folder`, answering other devices' checks of record
+    /// versions from `reader`, and listing the account's machines into
+    /// `listing`.
+    pub fn start(
+        client: Client,
+        reader: Arc<Reader>,
+        listing: Arc<Listing>,
+        folder: &Path,
+        changed: Changed,
+    ) -> Self {
+        let relay = RelayClient::start(
+            Arc::new(ClientAccount::new(client.clone())),
+            NoHost,
+            vec![Carrier::Tls, Carrier::WebSocket],
+            map_path(folder),
+            removals_path(folder),
+            reader,
+            Arc::clone(&changed),
+        );
+        AccountRelay {
+            client,
+            relay,
+            listing,
+            changed,
+        }
+    }
+
+    /// The account's machines as last listed, listed again on a thread of
+    /// its own when due.
+    fn listed(&self) -> Vec<Listed> {
+        let client = self.client.clone();
+        self.listing.ask(
+            move || {
+                let machines = account_devices::list(&client).map_err(|error| error.to_string())?;
+                Ok(machines
+                    .devices
+                    .into_iter()
+                    .filter(|machine| phone_pairing::platform_name(machine.platform).is_none())
+                    .map(|machine| Listed {
+                        device: machine.id,
+                        name: machine.label.ok().map(|label| label.to_string()),
+                        platform: platform_name(machine.platform),
+                        chord_version: machine.chord_version,
+                        last_seen: machine.last_seen,
+                        current: machine.current,
+                    })
+                    .collect())
+            },
+            Arc::clone(&self.changed),
+        )
+    }
+}
+
+fn clone_listed(listed: &[Listed]) -> Vec<Listed> {
+    listed
+        .iter()
+        .map(|machine| Listed {
+            device: machine.device,
+            name: machine.name.clone(),
+            platform: machine.platform.clone(),
+            chord_version: machine.chord_version.clone(),
+            last_seen: machine.last_seen,
+            current: machine.current,
+        })
+        .collect()
+}
+
+/// A platform as the account names it.
+fn platform_name(platform: Platform) -> String {
+    serde_json::to_value(platform)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+impl Relay for AccountRelay {
+    fn standing(&self) -> Standing {
+        self.relay.standing()
+    }
+
+    /// While the relay is not connected nothing is heard of any machine,
+    /// so each is offline.
+    fn rows(&self) -> Vec<Row> {
+        let connected = self.relay.standing() == Standing::Connected;
+        let mut rows = rows(&self.listed(), &self.relay.heard(), self.relay.machines());
+        if !connected {
+            for row in &mut rows {
+                row.state = "offline";
+                row.choosable = false;
+            }
+        }
+        rows
+    }
+
+    fn open(&self, device: &str) -> Result<Carried, String> {
+        let device: Id = device
+            .parse()
+            .map_err(|_| format!("{device} is not a machine's id"))?;
+        self.relay.open(device)
+    }
+
+    fn look(&self) {
+        self.listing.look();
+        self.relay.look();
+    }
+
+    fn reconnect(&self) {
+        self.relay.woke();
+    }
+
+    fn stop(&self) {
+        self.relay.stop();
+    }
+}
+
+/// The synced records, from the reader.
+pub struct AccountRecords(pub Arc<Reader>);
+
+impl Records for AccountRecords {
+    fn refresh(&self) -> bool {
+        self.0
+            .refresh()
+            .map(|refreshed| refreshed.devices)
+            .unwrap_or(false)
+    }
+
+    /// Nothing while the records do not read.
+    fn read(&self) -> Synced {
+        self.0.read().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn machine(n: u8) -> Listed {
+        Listed {
+            device: Id::from([n; 16]),
+            name: Some(format!("m{n}")),
+            platform: "linux".into(),
+            chord_version: "1.0.0".into(),
+            last_seen: 0,
+            current: false,
+        }
+    }
+
+    /// Asks `listing`, listing with `answer` and counting into `asked`,
+    /// and waits for the listing to be done when one started.
+    fn ask(
+        listing: &Arc<Listing>,
+        asked: &Arc<Mutex<usize>>,
+        answer: Result<Vec<Listed>, String>,
+    ) -> Vec<Listed> {
+        let (done, wait) = mpsc::channel();
+        let counted = Arc::clone(asked);
+        let machines = listing.ask(
+            move || {
+                *lock(&counted) += 1;
+                answer
+            },
+            Arc::new(move || {
+                let _ = done.send(());
+            }),
+        );
+        let _ = wait.recv_timeout(Duration::from_millis(200));
+        machines
+    }
+
+    fn devices(machines: &[Listed]) -> Vec<Id> {
+        machines.iter().map(|m| m.device).collect()
+    }
+
+    #[test]
+    fn asking_never_waits_on_the_network() {
+        let listing = Arc::new(Listing::default());
+        let at = Instant::now();
+        let machines = listing.ask(
+            || {
+                thread::sleep(Duration::from_millis(500));
+                Ok(vec![machine(1)])
+            },
+            Arc::new(|| {}),
+        );
+        assert!(machines.is_empty());
+        assert!(at.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_listing_is_kept_and_listed_again_only_when_due_or_asked_to_look() {
+        let listing = Arc::new(Listing::default());
+        let asked = Arc::new(Mutex::new(0));
+        ask(&listing, &asked, Ok(vec![machine(1)]));
+        let kept = ask(&listing, &asked, Ok(vec![machine(2)]));
+        assert_eq!(devices(&kept), [Id::from([1; 16])]);
+        assert_eq!(*lock(&asked), 1);
+        listing.look();
+        ask(&listing, &asked, Ok(vec![machine(2)]));
+        assert_eq!(*lock(&asked), 2);
+        assert_eq!(
+            devices(&ask(&listing, &asked, Ok(vec![]))),
+            [Id::from([2; 16])]
+        );
+    }
+
+    #[test]
+    fn a_failed_listing_keeps_the_last_and_waits_before_it_is_tried_again() {
+        let listing = Arc::new(Listing::default());
+        let asked = Arc::new(Mutex::new(0));
+        ask(&listing, &asked, Ok(vec![machine(1)]));
+        listing.look();
+        let kept = ask(&listing, &asked, Err("offline".into()));
+        assert_eq!(devices(&kept), [Id::from([1; 16])]);
+        lock(&listing.listed).at = None;
+        for _ in 0..5 {
+            ask(&listing, &asked, Err("offline".into()));
+        }
+        assert_eq!(*lock(&asked), 2, "a failure is not tried again at once");
+        assert_eq!(
+            devices(&ask(&listing, &asked, Ok(vec![]))),
+            [Id::from([1; 16])]
+        );
+        listing.look();
+        ask(&listing, &asked, Err("offline".into()));
+        assert_eq!(*lock(&asked), 3, "a look tries it at once");
+    }
+}

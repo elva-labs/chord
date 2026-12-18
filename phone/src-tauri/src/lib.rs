@@ -23,6 +23,7 @@ pub mod platform;
 pub mod probe;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod reports;
+pub mod sessions;
 pub mod stage;
 
 use std::sync::Arc;
@@ -96,6 +97,63 @@ async fn stage(phone: State<'_, Phone>) -> Result<stage::Stage, Failure> {
     guarded(&phone, "stage", || Ok(stage::configured())).await
 }
 
+/// The sessions list as it stands. The list comes again in
+/// [`sessions::SESSIONS_CHANGED`] each time it changes.
+#[tauri::command]
+async fn sessions(
+    phone: State<'_, Phone>,
+    sessions: State<'_, sessions::Sessions>,
+) -> Result<sessions::List, Failure> {
+    guarded(&phone, "sessions", || Ok(sessions.list())).await
+}
+
+/// Tries every machine of the account again now, on a thread that may
+/// wait.
+#[tauri::command]
+async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<(), Failure> {
+    require_open(&phone, "sessions_try_now").await?;
+    blocking("sessions_try_now", move || {
+        app.state::<sessions::Sessions>().try_now();
+        Ok(())
+    })
+    .await
+}
+
+/// What hands the page each new sessions list, for
+/// [`sessions::Sessions::follow`] once the phone is in an account.
+pub fn sessions_emitter(app: tauri::AppHandle) -> sessions::follow::Emit {
+    let gate = app.state::<Phone>().gate.clone();
+    while_open(
+        gate,
+        Arc::new(move |list| {
+            let _ = app.emit(sessions::SESSIONS_CHANGED, list);
+        }),
+    )
+}
+
+/// Hands `emit` each list while the app is open, and drops it otherwise:
+/// the page asks for the list each time the app opens.
+fn while_open(gate: Arc<Gate>, emit: sessions::follow::Emit) -> sessions::follow::Emit {
+    Arc::new(move |list| {
+        if gate.is_open() {
+            emit(list);
+        }
+    })
+}
+
+/// Closes the connections a while after the app goes into the background,
+/// as the Activity pauses, and follows again as it resumes.
+fn follow_the_foreground(window: &tauri::Window, event: &tauri::WindowEvent) {
+    #[cfg(mobile)]
+    match event {
+        tauri::WindowEvent::Suspended => window.state::<sessions::Sessions>().background(),
+        tauri::WindowEvent::Resumed => window.state::<sessions::Sessions>().foreground(),
+        _ => {}
+    }
+    #[cfg(not(mobile))]
+    let _ = (window, event);
+}
+
 /// Finds the probe key again, or wraps and keeps one.
 #[cfg(debug_assertions)]
 #[tauri::command]
@@ -136,6 +194,16 @@ async fn probe_tls(
     .await
 }
 
+/// Hands each network to `moved` in turn on a thread of its own, so a slow
+/// `moved` holds back no report of the phone locking.
+fn on_its_own_thread(moved: impl Fn(platform::Network) + Send + 'static) -> gate::Moved {
+    let (send, networks) = std::sync::mpsc::channel();
+    std::thread::spawn(move || networks.into_iter().for_each(moved));
+    Arc::new(move |network| {
+        let _ = send.send(network);
+    })
+}
+
 /// What the phone's system provides this build.
 fn platform(_app: &tauri::AppHandle) -> Arc<dyn Platform> {
     #[cfg(target_os = "android")]
@@ -153,11 +221,20 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         unlock,
         open_lock_settings,
         stage,
+        sessions,
+        sessions_try_now,
         probe_key,
         probe_tls
     ];
     #[cfg(not(debug_assertions))]
-    tauri::generate_handler![gate, unlock, open_lock_settings, stage]
+    tauri::generate_handler![
+        gate,
+        unlock,
+        open_lock_settings,
+        stage,
+        sessions,
+        sessions_try_now
+    ]
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -169,6 +246,8 @@ pub fn run() {
         .plugin(tauri_plugin_biometric::init())
         .plugin(android::plugin());
     builder
+        .manage(sessions::Sessions::default())
+        .on_window_event(follow_the_foreground)
         .setup(|app| {
             let platform = platform(app.handle());
             let handle = app.handle().clone();
@@ -178,11 +257,20 @@ pub fn run() {
                     let _ = handle.emit(GATE_CHANGED, view);
                 }),
             );
+            let handle = app.handle().clone();
+            gate.on_network(on_its_own_thread(move |network| {
+                handle.state::<sessions::Sessions>().network(network);
+            }));
             app.manage(Phone {
-                platform,
+                platform: platform.clone(),
                 gate: gate.clone(),
             });
-            std::thread::spawn(move || gate.start());
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                gate.start();
+                let sessions = handle.state::<sessions::Sessions>();
+                sessions.starts_on(platform.network());
+            });
             Ok(())
         })
         .invoke_handler(commands())
@@ -221,6 +309,61 @@ mod tests {
             tauri::async_runtime::block_on(guarded(&phone, "stage", || Ok(7))),
             Ok(7)
         );
+    }
+
+    #[test]
+    fn a_slow_network_handler_holds_back_no_lock() {
+        use platform::{Lock, Network};
+        use std::sync::mpsc;
+
+        let platform = Arc::new(StandIn::default());
+        let phone = phone(platform.clone());
+        let (release, released) = mpsc::channel::<()>();
+        let (handled, networks) = mpsc::channel();
+        phone.gate.on_network(on_its_own_thread(move |network| {
+            let _ = released.recv();
+            let _ = handled.send(network);
+        }));
+        platform.answer(Ok(Prompted::Passed));
+        phone.gate.unlock();
+
+        let cell = Network::Online { metered: true };
+        platform.set_network(Network::Offline);
+        platform.set_network(cell);
+        platform.set_lock(Lock::Locked);
+        assert!(!phone.gate.is_open());
+        assert!(networks.try_recv().is_err(), "the handler still waits");
+
+        drop(release);
+        assert_eq!(networks.recv(), Ok(Network::Offline));
+        assert_eq!(networks.recv(), Ok(cell));
+    }
+
+    #[test]
+    fn a_sessions_list_reaches_the_page_only_while_the_app_is_open() {
+        let platform = Arc::new(StandIn::default());
+        let phone = phone(platform.clone());
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = || sent.load(std::sync::atomic::Ordering::SeqCst);
+        let counted = sent.clone();
+        let emit = while_open(
+            phone.gate.clone(),
+            Arc::new(move |_| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        );
+        let list = sessions::List::signed_out();
+        emit(&list);
+        assert_eq!(count(), 0);
+
+        platform.answer(Ok(Prompted::Passed));
+        phone.gate.unlock();
+        emit(&list);
+        assert_eq!(count(), 1);
+
+        platform.set_lock(platform::Lock::Locked);
+        emit(&list);
+        assert_eq!(count(), 1);
     }
 
     #[test]
