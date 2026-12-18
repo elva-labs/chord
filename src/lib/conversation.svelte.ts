@@ -224,6 +224,9 @@ export interface PlanPart extends Timed {
 
 export interface QuestionPart extends Timed {
   kind: "question";
+  /** The window's own name for the part, unique among every part it
+      draws: a request id can be asked again in one run of the agent. */
+  key: string;
   request: string;
   questions: IntegratedQuestion[];
   /** Per question, the answer; null in place of a secret one. */
@@ -355,6 +358,10 @@ export interface Request {
   error: string | null;
   at: number | null;
 }
+
+/** Counts question parts across every conversation in the window, so a
+    part copied into a fork keeps a key no part there has. */
+let questionCount = 0;
 
 export class Conversation {
   /** The agent's id for the conversation, the one resuming takes. */
@@ -1355,7 +1362,7 @@ export class Conversation {
           const call = this.#calls.get(request.asked.call);
           if (call !== undefined) call.answer = { choice: event.choice, message: event.message, ...by };
         }
-        const question = this.#question(event.request);
+        const question = request.asked.type === "questionAsked" ? this.#question(event.request) : null;
         if (question !== null) {
           question.outcome =
             event.inChat !== undefined ? "inChat" : event.choice === "deny" ? "declined" : "answered";
@@ -2076,6 +2083,7 @@ export class Conversation {
       const at = now ?? this.#clock();
       this.#container(asked.parent, at).push({
         kind: "question",
+        key: `q${++questionCount}`,
         request: asked.request,
         questions: asked.questions,
         answers: null,
@@ -2125,7 +2133,7 @@ export class Conversation {
           at: now,
         });
     }
-    const question = this.#question(id);
+    const question = request.asked.type === "questionAsked" ? this.#question(id) : null;
     if (question !== null && question.outcome === "open") {
       question.outcome = "withdrawn";
       question.until = now;

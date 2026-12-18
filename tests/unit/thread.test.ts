@@ -113,6 +113,7 @@ describe("how a run is drawn", () => {
   it("keeps an open question out of the thread, for the dock, and a settled one in", () => {
     const question = (outcome: "open" | "answered") => ({
       kind: "question" as const,
+      key: outcome,
       request: outcome,
       questions: [],
       answers: null,

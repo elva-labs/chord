@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/svelte";
+import Parts from "$lib/components/conversation/Parts.svelte";
 import { Conversation, type Entry, type ToolCall } from "$lib/conversation.svelte";
 import { fakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
 import { carriedBy, carries, typedWords, unansweredNote } from "$lib/instructions";
@@ -747,6 +749,70 @@ describe("a conversation a window comes to late", () => {
       ["Keep it?", "answered", [["yes"]]],
       ["Drop it?", "answered", [["no"]]],
     ]);
+  });
+
+  it("leaves a settled question as it was when a permission asked under its id is answered", () => {
+    const conversation = new Conversation(() => 1_000);
+    conversation.apply({ type: "turnStarted", messages: [] } as never);
+    conversation.apply({
+      type: "questionAsked",
+      request: "0",
+      call: null,
+      parent: null,
+      questions: [{ header: "Keep", question: "Keep it?", options: [], multiple: false, secret: false, other: true }],
+    });
+    conversation.apply({ type: "answered", request: "0", choice: "allow", answers: [["yes"]], message: null });
+    for (const choice of ["deny", "allow"] as const) {
+      conversation.apply({
+        type: "permissionAsked",
+        request: "0",
+        call: null,
+        parent: null,
+        tool: "commandExecution",
+        input: { command: "rm x" },
+        truncated: false,
+        description: null,
+        path: null,
+        readsOnly: false,
+        choices: [{ choice: "allow", remembers: null, message: false }],
+      } as never);
+      conversation.apply({ type: "answered", request: "0", choice, answers: null, message: null });
+    }
+    const questions = conversation.entries
+      .flatMap((entry) => (entry.kind === "agent" ? entry.parts : []))
+      .flatMap((part) => (part.kind === "question" ? [[part.outcome, part.answers]] : []));
+    expect(questions).toEqual([["answered", [["yes"]]]]);
+  });
+
+  it("draws a question the core put back after each of two restarts in one run of the agent", () => {
+    const conversation = new Conversation(() => 1_000);
+    const asked = (request: string, beforeRestart: boolean) =>
+      conversation.apply({
+        type: "questionAsked",
+        request,
+        call: null,
+        parent: null,
+        beforeRestart,
+        questions: [{ header: "Which", question: "Which one?", options: [], multiple: false, secret: false, other: true }],
+      });
+    conversation.apply({ type: "turnStarted", messages: [] } as never);
+    asked("a1b2-0", false);
+    for (let restart = 0; restart < 2; restart++) {
+      conversation.endedUnheard();
+      conversation.ended = null;
+      asked("restored:a1b2-0", true);
+    }
+    conversation.apply({ type: "answered", request: "restored:a1b2-0", choice: "allow", answers: [["yes"]], message: null });
+    const runs = conversation.entries.flatMap((entry) => (entry.kind === "agent" ? [entry.parts] : []));
+    const questions = runs.flat().filter((part) => part.kind === "question");
+    expect(new Set(questions.map((part) => part.key)).size).toBe(questions.length);
+    expect(questions.map((part) => [part.request, part.outcome])).toEqual([
+      ["a1b2-0", "withdrawn"],
+      ["restored:a1b2-0", "withdrawn"],
+      ["restored:a1b2-0", "answered"],
+    ]);
+    for (const parts of runs) render(Parts, { props: { parts, root: null } });
+    expect(screen.getAllByText("Which one?")).toHaveLength(3);
   });
 
   it("withdraws what it waits on when the window lets the run go", () => {

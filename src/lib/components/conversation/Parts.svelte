@@ -36,7 +36,7 @@
 </script>
 
 <div class="parts" class:nested>
-  {#each drawn as segment (segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.request : `plan-${segment.part.at}`)}
+  {#each drawn as segment (segment.kind === "work" ? segment.key : segment.kind === "text" || segment.kind === "thought" ? segment.part.block : segment.kind === "question" ? segment.part.key : `plan-${segment.part.at}`)}
     {#if segment.kind === "text"}
       <div class="text" data-testid="agent-text" data-find={segment.part.block}>
         <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested ? undefined : onrun} />
@@ -71,7 +71,7 @@
     {:else if segment.kind === "question"}
       {@const part = segment.part}
       {@const place = elsewhere(part.by)}
-      <div class="asked" data-testid="asked" data-find={part.request}>
+      <div class="asked" data-testid="asked" data-find={part.key}>
         {#each part.questions as question, at (at)}
           <p class="question"><span class="label" data-find-skip>Asked</span><Plain text={question.question} /></p>
           {#if part.outcome === "answered"}
