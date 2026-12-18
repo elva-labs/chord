@@ -6,6 +6,18 @@ export interface View {
   tools: string[];
 }
 
+/** Display only: routing always uses the original identifier. */
+export function appServerName(name: string, limit = 80): string {
+  let out = "";
+  for (const char of name) {
+    const shown = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(char)
+      ? `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩` : char;
+    if (out.length + shown.length > limit) return out + "…";
+    out += shown;
+  }
+  return out;
+}
+
 type Id = string | number;
 export interface Pending {
   id: Id;

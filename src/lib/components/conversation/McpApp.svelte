@@ -1,9 +1,10 @@
 <script lang="ts">
   import { getContext, onDestroy, tick } from "svelte";
+  import Plain from "./Plain.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
   import AskChoices from "$lib/components/AskChoices.svelte";
   import { core } from "$lib/core";
-  import { appDocument, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
+  import { appDocument, appServerName, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
   import { serveFrame } from "$lib/pageFrame";
 
   let { app }: { app: { token: string; server: string } } = $props();
@@ -102,7 +103,8 @@
 <svelte:window onmessage={receive} />
 {#if session?.()}
   <section data-testid="mcp-app" data-app-owner={questionId}>
-    <strong>MCP app · <bdi>{app.server}</bdi></strong>
+    <strong>MCP app · <Plain text={appServerName(app.server)} /></strong>
+    <details><summary>Full server name</summary><div class="server-name"><Plain text={appServerName(app.server, Infinity)} /></div></details>
     {#if status === "closed" || status === "failed"}
       <button onclick={open} data-testid="app-open">Open app</button>
       {#if status === "failed"}App unavailable.{/if}
@@ -119,7 +121,7 @@
         <div use:focusQuestion data-testid="app-consent">
           <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
             onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); answer(false); } }}>
-            {#snippet what()}Run <bdi>{question.name}</bdi> on <bdi>{app.server}</bdi>?{/snippet}
+            {#snippet what()}Run <bdi>{question.name}</bdi> on <Plain text={appServerName(app.server)} />?{/snippet}
             {#snippet thing()}<pre>{JSON.stringify(question.arguments, null, 2)}</pre>{/snippet}
             {#snippet actions()}
               <AskChoices label="App call permission" choices={[
@@ -136,6 +138,9 @@
 
 <style>
   section { border: 1px solid var(--rule); padding: 10px; border-radius: var(--radius); overflow-wrap: anywhere; background: var(--surface); color: var(--ink); font-family: var(--chrome); }
+  details { margin: 4px 0; font-size: 12px; color: var(--ink-2); }
+  summary { cursor: pointer; }
+  .server-name { max-height: 8em; overflow: auto; white-space: pre-wrap; }
   strong { font-size: 12px; font-weight: 500; }
   iframe { display: block; width: 100%; background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--radius); margin: 8px 0; max-height: 60vh; }
   button { border: 0; box-shadow: inset 0 0 0 1px var(--rule-strong); border-radius: var(--radius); padding: 4px 10px; margin: 4px; cursor: pointer; font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); }

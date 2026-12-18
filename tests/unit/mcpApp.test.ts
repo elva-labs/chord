@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { appMessage, bridge } from "$lib/mcpApp";
+import { appMessage, appServerName, bridge } from "$lib/mcpApp";
 
 it("delivers the call once and refuses malformed, oversized and out-of-scope requests", () => {
   const send = vi.fn();
@@ -45,4 +45,12 @@ it("bounds and validates child messages before the relay forwards them", () => {
   const cycle = {}; Object.assign(cycle, { cycle });
   expect(appMessage(request(cycle))).toBe(false);
   expect(appMessage({ jsonrpc: "2.0", id: 2, method: "ui/open-link", params: {} })).toBe(false);
+});
+
+it("bounds server labels and exposes control codes without changing routing names", () => {
+  const name = "demo\n\t\u202e" + "x".repeat(400);
+  expect(appServerName(name)).toContain("⟨U+000A⟩⟨U+0009⟩⟨U+202E⟩");
+  expect(appServerName(name).length).toBeLessThanOrEqual(81);
+  expect(appServerName(name, Infinity)).toContain("x".repeat(400));
+  expect(name).toContain("\u202e");
 });
