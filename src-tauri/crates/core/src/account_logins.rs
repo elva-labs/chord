@@ -98,12 +98,16 @@ impl Core {
         let key = id_key
             .as_ref()
             .or(token_key.as_ref())
+            .cloned()
             .ok_or("a session id or token is required")?;
-        let login = store.keep_login(key, &login)?;
+        let mut proposed = vec![(key.clone(), login.clone())];
         if let Some(token_key) = token_key {
-            store.keep_login(&token_key, &login)?;
+            proposed.push((token_key, login));
         }
-        Ok(login)
+        store
+            .keep_logins(&proposed)?
+            .remove(&key)
+            .ok_or_else(|| "the login was not kept".into())
     }
 
     /// Captures every known old conversation before account directories change.
@@ -199,6 +203,7 @@ pub(crate) fn capture_at(
         .collect();
     let environment = crate::env::environment();
     let held = crate::rewind::Held::new(Some(home));
+    let mut proposed = BTreeMap::new();
     for harness in registry.harnesses_at(Some(home)) {
         let Some(adapter) = registry.adapter_for(&harness.id) else {
             continue;
@@ -243,11 +248,14 @@ pub(crate) fn capture_at(
                                 .and_then(|logins| logins.get(token))
                         })
                         .and_then(|value| serde_json::from_value::<Login>(value.clone()).ok());
-                    store.keep_login(&key, kept.as_ref().unwrap_or(&login))?;
+                    proposed
+                        .entry(key)
+                        .or_insert_with(|| kept.unwrap_or_else(|| login.clone()));
                 }
             }
         }
     }
+    store.keep_logins(&proposed.into_iter().collect::<Vec<_>>())?;
     let after = store.get()?;
     for id in stored
         .data

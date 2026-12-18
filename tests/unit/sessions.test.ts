@@ -1,4 +1,4 @@
-import { withLoginCore } from "../fakeLogins";
+import { fakeLoginCount, withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 import type { HarnessId, SpawnOptions, Transcript, Workflow } from "$lib/core";
@@ -800,6 +800,14 @@ describe("history", () => {
     close(session.key);
     expect(historyFor(A).map((t) => t.id)).toEqual(["theirs"]);
     expect(outsideFor(A)).toEqual([]);
+  });
+
+  it("lists a thousand conversations without saving login snapshots", async () => {
+    historyAnswer = Array.from({ length: 1000 }, (_, at) => ({ id: `past-${at}`, title: "Past", modified: 1000, size: 1, cwd: null }));
+    await loadHistories([A]);
+    expect(sessions.history[A]).toHaveLength(1000);
+    expect(sessions.history[A][0].login).toBeDefined();
+    expect(fakeLoginCount()).toBe(0);
   });
 
   it("reads every project's history from a directory in one request", async () => {

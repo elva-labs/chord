@@ -23,3 +23,5 @@ export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessi
 }
 
 export function resetFakeLogins() { kept.clear(); }
+
+export function fakeLoginCount() { return kept.size; }

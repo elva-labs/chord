@@ -994,12 +994,14 @@ impl SessionStore {
         &self.path
     }
 
-    /// Reads or keeps a session's first resolved login under the cross-process lock.
-    pub fn keep_login(
+    /// Keeps the first login for each key in one write and one announcement.
+    pub fn keep_logins(
         &self,
-        key: &str,
-        login: &crate::account_logins::Login,
-    ) -> Result<crate::account_logins::Login, String> {
+        proposed: &[(String, crate::account_logins::Login)],
+    ) -> Result<BTreeMap<String, crate::account_logins::Login>, String> {
+        if proposed.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let _guard = self
             .writing
             .lock()
@@ -1018,30 +1020,43 @@ impl SessionStore {
         let logins = logins
             .as_object_mut()
             .ok_or("the saved session logins cannot be read")?;
-        if let Some(kept) = logins.get(key) {
-            let mut kept: crate::account_logins::Login = serde_json::from_value(kept.clone())
-                .map_err(|e| format!("the saved login cannot be read: {e}"))?;
-            if kept.existed || !Path::new(&kept.folder).is_dir() {
-                return Ok(kept);
+        let mut result = BTreeMap::new();
+        let mut changed = false;
+        for (key, login) in proposed {
+            let mut kept = match logins.get(key) {
+                Some(value) => {
+                    serde_json::from_value::<crate::account_logins::Login>(value.clone())
+                        .map_err(|error| format!("the saved login cannot be read: {error}"))?
+                }
+                None => login.clone(),
+            };
+            if !kept.existed && Path::new(&kept.folder).is_dir() {
+                kept.existed = true;
             }
-            kept.existed = true;
-            logins.insert(
-                key.into(),
-                serde_json::to_value(&kept).map_err(|e| e.to_string())?,
-            );
+            let value = serde_json::to_value(&kept).map_err(|error| error.to_string())?;
+            if logins.get(key) != Some(&value) {
+                logins.insert(key.clone(), value);
+                changed = true;
+            }
+            result.insert(key.clone(), kept);
+        }
+        if changed {
             data.revision = data.revision.saturating_add(1);
             write_atomic_resolved(&target, &render(&data)?)?;
             self.announce(&data);
-            return Ok(kept);
         }
-        logins.insert(
-            key.into(),
-            serde_json::to_value(login).map_err(|e| e.to_string())?,
-        );
-        data.revision = data.revision.saturating_add(1);
-        write_atomic_resolved(&target, &render(&data)?)?;
-        self.announce(&data);
-        Ok(login.clone())
+        Ok(result)
+    }
+
+    /// Reads or keeps a session's first resolved login under the cross-process lock.
+    pub fn keep_login(
+        &self,
+        key: &str,
+        login: &crate::account_logins::Login,
+    ) -> Result<crate::account_logins::Login, String> {
+        self.keep_logins(&[(key.into(), login.clone())])?
+            .remove(key)
+            .ok_or_else(|| "the login was not kept".into())
     }
 
     /// Reads the store fresh without creating any file.
@@ -1617,6 +1632,35 @@ mod tests {
         let sink = Arc::new(RecordingSink::default());
         let store = SessionStore::new(home.path(), Arc::clone(&sink) as Arc<dyn Sink>);
         (home, sink, store)
+    }
+
+    #[test]
+    fn login_batches_write_once_and_keep_the_first_choice() {
+        let (_home, sink, store) = make_store();
+        let first = crate::account_logins::Login {
+            existed: false,
+            harness: "codex".into(),
+            directory: None,
+            folder: "/scratch/first".into(),
+            default_folder: "/scratch/first".into(),
+            account: None,
+        };
+        let second = crate::account_logins::Login {
+            directory: Some("/scratch/second".into()),
+            folder: "/scratch/second".into(),
+            ..first.clone()
+        };
+        let mut batch = vec![
+            ("codex:one".into(), first.clone()),
+            ("codex:one".into(), second.clone()),
+        ];
+        batch.extend((0..1000).map(|id| (format!("codex:{id}"), first.clone())));
+        assert_eq!(store.keep_logins(&batch).unwrap()["codex:one"], first);
+        assert_eq!(store.get().unwrap().data.revision, 1);
+        assert_eq!(sink.take().len(), 1);
+        assert_eq!(store.keep_login("codex:one", &second).unwrap(), first);
+        assert_eq!(store.get().unwrap().data.revision, 1);
+        assert!(sink.take().is_empty());
     }
 
     #[test]

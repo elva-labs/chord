@@ -720,10 +720,10 @@ export async function loadHistories(projects: string[]) {
         const key = `${source.agent}:${folder}`;
         if (!distinct.has(key)) distinct.set(key, source);
       }
-      const sources = [...distinct.values()];
+      const sources: (typeof initialSources[number] & { login?: import("$lib/core").SessionLogin })[] = [...distinct.values()];
       for (const login of retainedLoginSources(group[0])) {
         if (!distinct.has(`${login.harness}:${login.folder}`))
-          sources.push({ agent: login.harness, account: login.account !== null && names().includes(login.account) ? login.account : null, dir: login.directory ?? undefined });
+          sources.push({ agent: login.harness, account: login.account !== null && names().includes(login.account) ? login.account : null, dir: login.directory ?? undefined, login });
       }
       const before = group.map((project) => sessions.history[project] ?? []);
       /** Each source's answer by project, or null where it could not be
@@ -763,16 +763,12 @@ export async function loadHistories(projects: string[]) {
         sources.map(async ({ agent, account, dir }, index) => {
           try {
             const answer = await core().transcriptsMany(group, agent, dir);
-            for (let at = 0; at < answer.length; at++) {
-              for (const transcript of answer[at] ?? []) {
-                await captureLogin({ project: group[at], agent, account, id: transcript.id, directory: dir });
-              }
-            }
             lists[index] = group.map((_, at) =>
               (answer[at] ?? []).map((transcript) => ({
                 ...transcript,
                 agent,
                 account,
+                login: sources[index].login ?? loginForChoice(group[0], agent, account),
               })),
             );
             if (!storeAsked && group.length > 0 && hostOf(group[0]) !== null) {
@@ -2444,6 +2440,7 @@ export function create(
       runsAs,
     ),
   );
+  if (resumedFrom !== null) live.login = sessions.history[project]?.find(entry => entry.id === resumedFrom && entry.agent === runs)?.login;
   if (missing !== null) live.error = missing;
   live.ownWay = runsAs !== kindFor(runs);
   if (resolving) pending.add(live.key);
