@@ -1,0 +1,69 @@
+import { expect, test } from "@playwright/test";
+import { installFakeCore, PROJECT, startNew } from "./fake";
+
+test("an MCP view receives its result and asks before calling its server", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const html = `<button>Wait</button><script>
+    const button=document.querySelector("button");
+    const post=data=>parent.postMessage({jsonrpc:"2.0",...data},"*");
+    let input;
+    addEventListener("message",({data:m})=>{
+      if(m.method==="ui/resource-teardown")post({id:m.id,result:{}});
+      if(m.id===1) post({method:"ui/notifications/initialized"});
+      if(m.method==="ui/notifications/tool-input") input=m.params.arguments.text;
+      if(m.method==="ui/notifications/tool-result"){
+        button.textContent=input+" "+m.params.structuredContent.count;
+        post({method:"ui/notifications/size-changed",params:{height:240}});
+      }
+      if(m.id===2) button.textContent=m.result?.content[0].text??"Denied";
+    });
+    button.onclick=()=>post({method:"tools/call",id:2,params:{name:"echo",arguments:{text:"again"}}});
+    post({method:"ui/initialize",id:1,params:{protocolVersion:"2026-01-26",appInfo:{name:"echo",version:"1"},appCapabilities:{}}});
+  </script>`;
+  await page.evaluate(`(()=>{
+    const f=window.__integrated;
+    window.__CHORD_CORE__.integratedMcpApp=async(id,token,action)=>{
+      if(id!=="int-1"||token!=="view")throw Error();
+      if(action==="read")return {html:${JSON.stringify(html)},input:{text:"hi"},result:{content:[],structuredContent:{count:1}},tools:["echo"]};
+      window.calls=(window.calls||0)+1;
+      return {content:[{type:"text",text:action.arguments.text}]};
+    };
+    f.send("int-1",crypto.randomUUID(),"echo");
+    f.startTurn("int-1");
+    const call=f.startTool("int-1","mcp__demo__echo",{text:"hi"},{kind:"mcp"});
+    f.finishTool("int-1",call,"echoed");
+    f.endTurn("int-1");
+    f.emit("int-1",{type:"mcpApp",call,token:"view",server:"demo"});
+  })()`);
+  await page.getByTestId("work-line").click();
+  await page.getByTestId("step-row").click();
+  await expect(page.getByTestId("step-output")).toContainText("echoed");
+  await page.getByTestId("app-open").click();
+  const frame = page.getByTestId("app-frame");
+  const button = frame.contentFrame().frameLocator("iframe").getByRole("button");
+  await expect(button).toHaveText("hi 1");
+  await expect(frame).toHaveCSS("height", "240px");
+  await page.evaluate(() => window.postMessage({jsonrpc:"2.0",method:"tools/call",id:2,params:{name:"echo"}},"*"));
+  await button.click();
+  const prompt = page.getByTestId("app-consent");
+  await expect(prompt).toContainText("again");
+  await prompt.getByText("Deny").click();
+  await expect(button).toHaveText("Denied");
+  expect(await page.evaluate("window.calls")).toBeUndefined();
+  await button.click();
+  await prompt.getByText("Allow once").click();
+  await expect(button).toHaveText("again");
+  await page.getByTestId("app-close").click();
+  await expect(frame).toHaveCount(0);
+  await page.getByTestId("app-open").click();
+  await expect(button).toHaveText("hi 1");
+  await button.evaluate(() => { location.href = "https://away.example/"; });
+  await expect(frame).toHaveCount(0);
+  await page.evaluate("window.__CHORD_CORE__.integratedMcpApp=async()=>{throw Error()}");
+  await page.getByTestId("app-open").click();
+  await expect(page.getByTestId("mcp-app")).toContainText("App unavailable");
+  await expect(page.getByTestId("step-output")).toBeVisible();
+});

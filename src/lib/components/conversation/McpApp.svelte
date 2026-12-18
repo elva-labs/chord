@@ -1,0 +1,115 @@
+<script lang="ts">
+  import { getContext, onDestroy } from "svelte";
+  import { core } from "$lib/core";
+  import { appDocument, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
+  import { serveFrame } from "$lib/pageFrame";
+
+  let { app }: { app: { token: string; server: string } } = $props();
+  const session = getContext<(() => string | null) | undefined>(appSession);
+  let frame: HTMLIFrameElement | undefined = $state();
+  let src = $state("");
+  let height = $state(300);
+  let status = $state<"closed" | "loading" | "ready" | "closing" | "failed">("closed");
+  let pending = $state.raw<Pending | null>(null);
+  let host: ReturnType<typeof bridge> | undefined;
+  let release: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout>;
+  let generation = 0;
+  let owner = $state("");
+
+  function receive(event: MessageEvent) {
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (event.data === "navigation-blocked") return close(true);
+    if (status === "closing") {
+      if (event.data?.jsonrpc === "2.0" && event.data.id === "close") close();
+    } else host?.receive(event.data);
+  }
+
+  function dismiss() {
+    if (status !== "ready") return close();
+    pending = null;
+    status = "closing";
+    host?.close();
+    timer = setTimeout(close, 500);
+  }
+
+  function close(failed = false) {
+    generation++;
+    clearTimeout(timer);
+    host?.close();
+    host = undefined;
+    pending = null;
+    release?.();
+    release = undefined;
+    src = "";
+    status = failed ? "failed" : "closed";
+  }
+
+  onDestroy(() => close());
+  $effect(() => {
+    if (src && owner !== session?.()) close();
+  });
+
+  async function open() {
+    const id = session?.();
+    if (!id) return;
+    owner = id;
+    const run = ++generation;
+    status = "loading";
+    timer = setTimeout(() => close(true), 15000);
+    try {
+      const view = await core().integratedMcpApp(id, app.token, "read") as View;
+      if (run !== generation) return;
+      host = bridge(view, message => frame?.contentWindow?.postMessage(message, "*"),
+        () => { clearTimeout(timer); status = "ready"; },
+        size => { if (!pending) height = size; }, request => pending = request);
+      release = serveFrame(appDocument(view.html), address => src = address, () => close(true));
+    } catch {
+      if (run === generation) close(true);
+    }
+  }
+
+  async function answer(allow: boolean) {
+    if (!pending || !host) return;
+    const { name, arguments: args } = pending;
+    const target = host;
+    pending = null;
+    if (!allow || session?.() !== owner) return target.finish();
+    try {
+      target.finish(await core().integratedMcpApp(owner, app.token, { name, arguments: args }));
+    } catch { target.finish(); }
+  }
+</script>
+
+<svelte:window onmessage={receive} />
+{#if session?.()}
+  <section data-testid="mcp-app">
+    <strong>MCP app · <bdi>{app.server}</bdi></strong>
+    {#if status === "closed" || status === "failed"}
+      <button onclick={open} data-testid="app-open">Open app</button>
+      {#if status === "failed"}App unavailable.{/if}
+    {:else}
+      <button onclick={dismiss} data-testid="app-close">Close app</button>
+      {#if status === "loading"}Loading…{/if}
+      {#if src}
+        <iframe bind:this={frame} {src} title="MCP app sandbox" sandbox="allow-scripts"
+          referrerpolicy="no-referrer" hidden={status !== "ready"} style:height="{height}px" data-testid="app-frame"></iframe>
+      {/if}
+      {#if pending}
+        <div data-testid="app-consent">
+          Run <bdi>{pending.name}</bdi> on <bdi>{app.server}</bdi>?
+          <pre>{JSON.stringify(pending.arguments, null, 2)}</pre>
+          <button onclick={() => answer(false)}>Deny</button>
+          <button onclick={() => answer(true)}>Allow once</button>
+        </div>
+      {/if}
+    {/if}
+  </section>
+{/if}
+
+<style>
+  section { border: 1px solid currentColor; padding: 8px; border-radius: 6px; overflow-wrap: anywhere; }
+  iframe { width: 100%; background: white; border: 0; margin-top: 8px; max-height: 60vh; }
+  button { border: 1px solid currentColor; border-radius: 4px; padding: 3px 8px; margin: 4px; cursor: pointer; }
+  pre { max-height: 12em; overflow: auto; white-space: pre-wrap; }
+</style>
