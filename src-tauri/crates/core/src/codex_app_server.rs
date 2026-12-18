@@ -1424,6 +1424,7 @@ struct AppServer {
     /// The account's limits as Codex last answered a read of them, with
     /// what it pushed since merged in.
     rate_limits: Option<Value>,
+    usage_refused: bool,
     /// The skills Codex last listed for the project, which a message
     /// names by a slash and its name.
     skills: Skills,
@@ -2103,6 +2104,7 @@ impl AppServer {
             context_told: (None, None),
             skipped_head: Vec::new(),
             rate_limits: None,
+            usage_refused: false,
             rate_limits_asked: None,
             read_at: None,
             skills: Skills::default(),
@@ -3042,6 +3044,32 @@ impl AppServer {
         self.begin(turn, messages, out);
     }
 
+    fn usage_refusal(&mut self, info: &Value, out: &mut Reading) {
+        if info != "usageLimitExceeded"
+            || self.turn.is_none()
+            || self.interrupt_wanted
+            || self.usage_refused
+        {
+            return;
+        }
+        self.usage_refused = true;
+        let exhausted = self
+            .rate_limits
+            .as_ref()
+            .map(limit_windows)
+            .map(|(_, windows)| {
+                windows
+                    .into_iter()
+                    .filter(|w| w.percent >= 100.0)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        out.events.push(Event::LimitReached {
+            window: exhausted.first().map(|w| w.kind),
+            resets_at: exhausted.iter().filter_map(|w| w.resets_at).min(),
+        });
+    }
+
     fn turn_completed(&mut self, params: &Value, out: &mut Reading) {
         let turn = &params["turn"];
         let id = turn["id"].as_str();
@@ -3148,6 +3176,10 @@ impl AppServer {
             child.queued = None;
         }
         self.roles.clear();
+        if turn["status"] == "failed" {
+            self.usage_refusal(&turn["error"]["codexErrorInfo"], out);
+        }
+        self.usage_refused = false;
         let running = self.turn.take();
         self.ended.extend(text(&turn["id"]).or(running));
         self.failure = None;
@@ -4104,6 +4136,7 @@ impl AppServer {
                         attempts: of,
                     });
                 } else if self.turn.is_some() {
+                    self.usage_refusal(&error["codexErrorInfo"], out);
                     self.failure = Some(message);
                 } else {
                     out.events.push(Event::Error {

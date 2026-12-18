@@ -358,6 +358,7 @@ pub const RUN_UNASKED: &[&str] = &[
     "keep",
     "hand_over",
     "verdict",
+    "review_notes",
     "gates",
 ];
 
@@ -621,7 +622,7 @@ fn switched_off(
         "note" | "notes" if !settings.notes_on => {
             Some("Notes are switched off in Chord's settings, so none are kept or read.")
         }
-        "plan" | "gate_add" | "keep" | "hand_over" | "verdict" | "gates" if !settings.agents_on => {
+        "plan" | "gate_add" | "keep" | "hand_over" | "verdict" | "review_notes" | "gates" if !settings.agents_on => {
             Some("Agents and teams are switched off in Chord's settings, so no run holds or reads gates until they are on again.")
         }
         "start" if !settings.agents_on && named_agent() => {
@@ -1563,6 +1564,16 @@ fn call(
         "gate_add" => gate_add_call(registry, home, session, &arguments),
         "keep" => keep_call(registry, home, session, &arguments),
         "hand_over" => hand_over_call(registry, home, session, &arguments),
+        "review_notes" => {
+            let token = session.ok_or(crate::run::NOT_A_MEMBER)?;
+            let findings = arguments["findings"]
+                .as_str()
+                .ok_or("findings is the recorded review evidence.")?;
+            crate::run::attempts::notes(home, token, findings)?;
+            Ok(said(
+                "Recorded the partial review notes. No verdict was given.",
+            ))
+        }
         "verdict" => verdict_call(registry, home, session, &arguments),
         "gates" => gates_call(registry, home, session),
         "start" | "send" => match start_held_in_run(registry, home, session, &arguments)? {
@@ -2794,7 +2805,15 @@ pub fn describe_selection(selection: Option<&crate::selection::Selection>, cwd: 
 }
 
 /// The tools of the team's run a session is in, by name.
-pub const RUN_TOOLS: &[&str] = &["plan", "gate_add", "keep", "hand_over", "verdict", "gates"];
+pub const RUN_TOOLS: &[&str] = &[
+    "plan",
+    "gate_add",
+    "keep",
+    "hand_over",
+    "verdict",
+    "review_notes",
+    "gates",
+];
 
 /// Every tool of a team's run, as its lead or members see them.
 pub fn run_tools() -> Vec<Value> {
@@ -2804,6 +2823,7 @@ pub fn run_tools() -> Vec<Value> {
         keep_tool(),
         hand_over_tool(),
         verdict_tool(),
+        review_notes_tool(),
         gates_tool(),
     ]
 }
@@ -2825,7 +2845,9 @@ fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
             hand_over_tool(),
             gates_tool(),
         ],
-        Ok(Some(ToolRole::Member { approves: true })) => vec![verdict_tool(), gates_tool()],
+        Ok(Some(ToolRole::Member { approves: true })) => {
+            vec![verdict_tool(), review_notes_tool(), gates_tool()]
+        }
         Ok(Some(ToolRole::Member { approves: false })) => vec![gates_tool()],
         Ok(None) | Err(_) => Vec::new(),
     }
@@ -2891,6 +2913,10 @@ pub fn hand_over_tool() -> Value {
             "required": ["line"]
         }
     })
+}
+
+pub fn review_notes_tool() -> Value {
+    json!({"name":"review_notes", "description":"Saves partial review findings and evidence for a reviewer that continues the same scope after a usage limit. Save concrete findings, evidence and what remains to check. Do not include private reasoning or a transcript. This gives no verdict. Replaces the notes previously saved by this attempt.", "inputSchema":{"type":"object","properties":{"findings":{"type":"string"}},"required":["findings"]}})
 }
 
 pub fn verdict_tool() -> Value {
@@ -6615,7 +6641,10 @@ mod tests {
             run_tools_of(Some("lead")),
             ["plan", "gate_add", "keep", "hand_over", "gates"]
         );
-        assert_eq!(run_tools_of(Some("sec")), ["verdict", "gates"]);
+        assert_eq!(
+            run_tools_of(Some("sec")),
+            ["verdict", "review_notes", "gates"]
+        );
         assert_eq!(
             run_tools_of(Some("dev")),
             ["gates"],

@@ -6211,6 +6211,23 @@ pub fn stop(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Stops the process and waits for its tools and final event before takeover.
+pub fn stop_for_takeover(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
+    let Ok(live) = sessions.get(id) else {
+        return Ok(());
+    };
+    stop(sessions, id)?;
+    if live.wait_gone(Instant::now() + live.deadlines.stop_grace) {
+        return Ok(());
+    }
+    live.kill();
+    if live.wait_gone(Instant::now() + Duration::from_secs(5)) {
+        Ok(())
+    } else {
+        Err("The limited reviewer has not stopped; takeover is held.".into())
+    }
+}
+
 /// Stops every session, and waits, a little longer than one stop takes,
 /// for them to be gone: for the end of the app or of the daemon, so that
 /// no agent outlives either. The requests each waits on the user for are

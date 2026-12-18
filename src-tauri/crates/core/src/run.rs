@@ -4734,6 +4734,12 @@ pub fn verdict(
             .any(|place| place.at_limit && same(&place.folder, read)),
     };
     let attempt = attempts::read(home, token)?;
+    if attempt.as_ref().is_some_and(|a| {
+        a.scope.plan != version
+            || (version.is_none() && read_folder.as_ref() != Some(&a.scope.folder))
+    }) {
+        return Err("The verdict is outside this attempt's review scope.".into());
+    }
     let taking: Vec<&&GateState> = mine
         .iter()
         .filter(|gate| {

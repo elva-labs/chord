@@ -32,6 +32,8 @@ pub struct Signature {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attempt {
+    #[serde(default)]
+    pub launch: Option<Launch>,
     pub token: String,
     pub lead: String,
     pub review: String,
@@ -45,6 +47,37 @@ pub struct Attempt {
     pub state: String,
     pub resets_at: Option<u64>,
     pub reason: Option<String>,
+}
+
+/// The start context, kept without any conversation transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Launch {
+    #[serde(default)]
+    pub choices: Vec<crate::agents::Fallback>,
+    #[serde(default)]
+    pub ask_every_start: bool,
+    #[serde(default)]
+    pub primary: Option<Signature>,
+    pub harness: String,
+    pub project: PathBuf,
+    pub mode: Option<String>,
+    pub account: crate::account::Dirs,
+    pub instructions: String,
+}
+
+/// Updates facts reported by the harness or notes explicitly recorded for handoff.
+pub fn update(home: &Path, token: &str, change: impl FnOnce(&mut Attempt)) -> Result<(), String> {
+    let runs = Runs::open(home)?;
+    runs.at_once(|runs| {
+        if let Some(mut attempt) = get(runs, token)? {
+            if attempt.state == "active" {
+                change(&mut attempt);
+                put(runs, &attempt)?;
+            }
+        }
+        Ok(())
+    })
 }
 
 fn get(runs: &Runs, token: &str) -> Result<Option<Attempt>, String> {
@@ -164,6 +197,22 @@ pub fn replace(
     })
 }
 
+/// Saves evidence for the next reviewer without recording a verdict.
+pub fn notes(home: &Path, token: &str, findings: &str) -> Result<(), String> {
+    if findings.chars().count() > super::FINDINGS_MOST {
+        return Err("The review notes are too long.".into());
+    }
+    let runs = Runs::open(home)?;
+    runs.at_once(|runs| {
+        let mut attempt = get(runs, token)?.ok_or("No review attempt has that token.")?;
+        if attempt.state != "active" {
+            return Err("This attempt no longer owns the review.".into());
+        }
+        attempt.findings = findings.into();
+        put(runs, &attempt)
+    })
+}
+
 /// Called inside the same transaction that writes the verdict.
 pub(super) fn accept(runs: &Runs, token: &str, on: &str, gates: &[i64]) -> Result<(), String> {
     let Some(mut attempt) = get(runs, token)? else {
@@ -186,6 +235,16 @@ mod tests {
 
     fn attempt() -> Attempt {
         Attempt {
+            launch: Some(Launch {
+                choices: Vec::new(),
+                ask_every_start: false,
+                primary: None,
+                project: "/project".into(),
+                harness: "claude-code".into(),
+                mode: Some("default".into()),
+                account: Default::default(),
+                instructions: "Read only.".into(),
+            }),
             token: "review-a".into(),
             lead: "lead".into(),
             review: "scope-1".into(),
@@ -235,6 +294,7 @@ mod tests {
         };
         let next = replace(&home, &old.token, "review-b", signature.clone(), 1).unwrap();
         assert_eq!(next.scope, old.scope);
+        assert_eq!(next.launch, old.launch);
         assert_eq!(next.worktree, old.worktree);
         assert_eq!(next.brief, old.brief);
         assert_eq!(next.findings, old.findings);

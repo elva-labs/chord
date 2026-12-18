@@ -1736,6 +1736,12 @@ export async function handle(request: ConductRequest): Promise<void> {
     const oldest = seen.values().next().value;
     if (oldest !== undefined) seen.delete(oldest);
   }
+  if (request.tool === "review_takeover") {
+    const work = Promise.resolve(run(request));
+    later(request, { caller: request.session ?? outsideCaller(request.cwd), same: request.id, what: "review takeover", work });
+    await work;
+    return;
+  }
   let answered: Answered;
   calling.set(request.id, request);
   try {
@@ -1766,6 +1772,7 @@ function run(request: ConductRequest): Answered | Promise<Answered> {
   // The prompt hook asks for a note, and is given none for a call it
   // cannot hold to a session; it never fails the user's message.
   if (request.tool === "prompt") return promptNote(request);
+  if (request.tool === "review_takeover") return continueReview({ ...request, caller: request.session ?? outsideCaller(request.cwd) });
   const refusal = unplaced(request);
   if (refusal !== null) return refused(refusal);
   const call = wholeIds({ ...request, caller: request.session ?? outsideCaller(request.cwd) });
@@ -2925,6 +2932,41 @@ export function stateOf(session: Session): string {
 
 /** Starts a session for the caller, once the user allows it. With a
     session named, resumes one of the caller's own instead. */
+/** Dispatches the replacement reserved by the core, without transferring a transcript. */
+async function continueReview(request: Placed): Promise<Answered> {
+  const project = text(request, "project");
+  const token = text(request, "token");
+  if (!project || !token) return refused("The review has no saved start.");
+  const attempt = await core().reviewNext(project, token);
+  if (!attempt?.launch) return said("The review stays pending until a saved choice is available.");
+  const launch = attempt.launch;
+  const signature = attempt.signature;
+  const account = signature.account === "Default" ? null : signature.account;
+  const role = agentByTitle(attempt.role, project);
+  if (!role || role.runsAs !== undefined) return refused("The review role is unavailable.");
+  const prompt = `${attempt.brief}\n\nRecorded findings and evidence:\n${attempt.findings || "None saved. Read the whole scope again."}\n\nContinue the same review of ${attempt.scope.on} in ${attempt.scope.folder}. This is round ${attempt.scope.round}. Change no files. Give a verdict only on this scope.`;
+  const agent = signature.harness;
+  const mode = launch.mode === null ? narrowestMode(agent) : fitMode(launch.harness, launch.mode, agent);
+  if (mode === null) return refused("No permission mode preserves this review's hold.");
+  const start = { ...request, arguments: { project, prompt, harness: agent, model: signature.model, role: attempt.role, ...(signature.account ? { account: account } : {}) } };
+  if (startAsk.every || launch.askEveryStart) {
+    const answer = await askUser(start, project, prompt, false, { account: account, bare: null }, { label: accountLabel(account), projects: false, bare: null }, null);
+    if (answer === "no") return refused("The user did not allow the review to continue.");
+  }
+  const looking = sessions.active;
+  const session = create(project, null, agent, attempt.worktree, `${agentNote(attempt.role, launch.instructions, true)}\n\n${prompt}`, signature.model, account, null);
+  session.token = attempt.token;
+  session.modeGiven = mode;
+  session.title = `Review ${attempt.role}`;
+  startAs(session.key, { ...role, readsOnly: true }, signature.effort);
+  conductor.startedBy[session.key] = request.caller;
+  sessions.active = looking;
+  const id = await idFor(session.key);
+  if (id === null) return refused("The replacement review could not start.");
+  remember(request.caller, { id, project, worktree: attempt.worktree, agent, name: session.title, account: account, ...(!startAsk.every && !launch.askEveryStart ? { unasked: true as const } : {}) });
+  return said(`${attempt.role} continues the same review on ${signature.harness} · ${signature.model}${signature.effort ? ` · ${signature.effort}` : ""}. ${attempt.reason ?? "The previous choice reached its usage limit."} Round ${attempt.scope.round} is unchanged. Account: ${signature.account ?? "Default"}.`);
+}
+
 async function startSession(request: Placed): Promise<Answered> {
   const resuming = text(request, "session");
   if (resuming !== null) return resumeSession(request, resuming);

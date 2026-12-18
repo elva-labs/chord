@@ -24,6 +24,8 @@ use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
 #[path = "api_goal_seat.rs"]
 mod goal_seat;
+#[path = "api_review.rs"]
+mod review;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2927,6 +2929,7 @@ impl Core {
             project,
         );
         let joining = self.engage(&run, project, session.as_deref())?;
+        self.review_register(&run)?;
         let compaction = start.compaction(run.compact_at);
         if let Some(session) = session.as_deref().filter(|_| resume && at.is_none()) {
             self.settle_kept_asks(&run, session);
@@ -2973,6 +2976,7 @@ impl Core {
             None => Arc::clone(&self.sink),
         };
         let sink = self.goals_tap(sink, agent, session.clone());
+        let sink = self.review_tap(sink, token);
         // A run started again goes on with the fork's own conversation.
         let kept = Run {
             session: session.clone(),
@@ -5116,6 +5120,7 @@ impl Core {
         let home = self.home.as_deref().ok_or("no home directory")?;
         let _ = crate::run::refresh(&self.registry, home, token);
         Ok(crate::run::state_of(home, token)?.map(|state| {
+            self.review_recover(&state.run.lead);
             let lead_reads_only = self.lead_held(&state.run.lead).is_some();
             crate::run::View {
                 lead_reads_only,

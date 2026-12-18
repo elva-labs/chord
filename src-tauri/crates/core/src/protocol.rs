@@ -1727,6 +1727,10 @@ fn run(
             let p: TeamCheckParams = parse(params)?;
             value(core.team_check(&p.draft, p.editing.as_deref(), &p.folders)?)
         }
+        "review_next" => {
+            let p: RunParams = parse(params)?;
+            value(core.review_next(&p.token)?)
+        }
         "run_state" => {
             let p: RunParams = parse(params)?;
             value(core.run_state(&p.token)?)

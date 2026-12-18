@@ -1696,7 +1696,7 @@ export interface ConductAsking {
 export interface ConductRequest {
   /** What the answer is named after, unique to this call. */
   id: string;
-  tool: "projects" | "sessions" | "start" | "send" | "stop" | "wait" | "read" | "take" | "prompt";
+  tool: "review_takeover" | "projects" | "sessions" | "start" | "send" | "stop" | "wait" | "read" | "take" | "prompt";
   arguments: Record<string, unknown>;
   /** Where the calling agent runs, which says which project it is in. */
   cwd: string;
@@ -2620,6 +2620,23 @@ export interface AgentFallback {
   model: string;
   effort?: string | null;
   account?: string | null;
+}
+
+export interface ReviewAttempt {
+  token: string;
+  lead: string;
+  review: string;
+  role: string;
+  scope: { gate: number; on: string; plan: number | null; folder: string; round: number };
+  worktree: string;
+  brief: string;
+  findings: string;
+  signature: { harness: HarnessId; model: string; effort: string | null; account: string | null; directory: string | null };
+  choice: number;
+  state: string;
+  resetsAt: number | null;
+  reason: string | null;
+  launch: { askEveryStart?: boolean; primary?: ReviewAttempt["signature"] | null; project: string; harness: HarnessId; mode: string | null; account: Record<string, string>; instructions: string } | null;
 }
 
 export interface OwnAgent {
@@ -4608,6 +4625,7 @@ export interface Core {
   /** The team's run the session with this token is in, as its lead or a
       member, read where its project is; null when it is in none. */
   runState(project: string, token: string): Promise<RunState | null>;
+  reviewNext(project: string, token: string): Promise<ReviewAttempt | null>;
   /** The user's waiver of a gate of the run the session with this token
       is in, with why, for the plan or the change as it stands now. A
       reason is required; a gate already waived takes the new one. `seen`

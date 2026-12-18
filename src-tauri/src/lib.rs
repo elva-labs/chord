@@ -2168,6 +2168,25 @@ async fn team_check(
 /// The run a session of a project is in, as its lead or a member, where
 /// it is.
 #[tauri::command]
+async fn review_next(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+) -> Result<Value, String> {
+    let sent = token.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "review_next",
+        move |_| json!({ "token": sent }),
+        move |core, _| core.review_next(&token),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn run_state(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -5012,6 +5031,7 @@ pub fn run() {
             notes_briefing,
             run_end,
             run_state,
+            review_next,
             teams_in_use,
             team_check,
             run_waive,

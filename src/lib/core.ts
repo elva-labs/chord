@@ -124,6 +124,7 @@ import {
   type ReviewTargets,
   type RunAllowance,
   type RunState,
+  type ReviewAttempt,
   type RunWaiver,
   type RunningEntry,
   SIGNED_OUT,
@@ -480,6 +481,7 @@ const tauriCore: Core = {
   teamsInUse: (project) => invoke<Team[]>("teams_in_use", { project }),
   teamCheck: (project, draft, editing, folders) =>
     invoke<TeamProblem[]>("team_check", { project, draft, editing, folders }),
+  reviewNext: (project, token) => invoke<ReviewAttempt | null>("review_next", { project, token }),
   runState: (project, token) => invoke<RunState | null>("run_state", { project, token }),
   runWaive: (project, token, gate, reason, seen) =>
     invoke<RunWaiver>("run_waive", { project, token, gate, reason, seen }),
@@ -1184,6 +1186,7 @@ const detachedCore: Core = {
   async teamCheck() {
     return [];
   },
+  async reviewNext() { return null; },
   async runState() {
     return null;
   },
