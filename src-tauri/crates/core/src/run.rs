@@ -650,9 +650,9 @@ pub struct Place {
     /// read against: that of the remote its repository follows.
     #[serde(skip)]
     pub tip: Option<String>,
-    /// In another repository than the lead's, why what is new on that
-    /// branch is not taken, or the commit the change counts from is not
-    /// known.
+    /// In another repository than the lead's, or a clone of it, why what is
+    /// new on that branch is not taken, or the commit the change counts from
+    /// is not known.
     #[serde(skip)]
     pub unsure: Option<String>,
     /// In another repository than the lead's, what says which commit the
@@ -3705,7 +3705,13 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                 // One that joined since that was read follows none yet.
                 None => {
                     let tip = known.lead.tip.as_deref().filter(|_| member.apart.is_none());
-                    Place::read(folder, &from, member.base.as_deref(), tip)
+                    let mut place = Place::read(folder, &from, member.base.as_deref(), tip);
+                    if member.apart.is_none() && place.changed_any() {
+                        let base = place.base.as_deref();
+                        place.unsure =
+                            default_branch::ahead_of_the_lead(&run, folder, base, &known.lead);
+                    }
+                    place
                 }
             };
             if let Some(apart) = member.apart.as_ref().filter(|_| place.base.is_some()) {

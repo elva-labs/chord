@@ -2206,7 +2206,11 @@ pub(crate) fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid)
 /// The newest commit both are or come after, by the commits' own objects
 /// and nothing else in the repository; see [`shared`]. None where they
 /// share no history that is here.
-fn newest_shared(repo: &Repository, one: git2::Oid, other: git2::Oid) -> Option<git2::Oid> {
+pub(crate) fn newest_shared(
+    repo: &Repository,
+    one: git2::Oid,
+    other: git2::Oid,
+) -> Option<git2::Oid> {
     let found = shared(repo, one, other);
     found.iter().copied().find(|commit| {
         let before_another = found

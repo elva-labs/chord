@@ -338,6 +338,8 @@ pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Pa
             .iter()
             .any(|start| tip != *start && git::from_start(&repo, tip, *start))
     };
+    let known = known.and_then(|known| Oid::from_str(known).ok());
+    let knows = |tip: Oid| known.is_some_and(|known| git::from_start(&repo, known, tip));
     let Some(followed) = &run.followed else {
         if git::followed_ref(&repo).is_some_and(|(.., tip)| says_more(tip)) {
             landed.unsure = Some(held(
@@ -367,10 +369,18 @@ pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Pa
         .ok()
         .and_then(|reference| reference.target())
     else {
+        // What another remote's branch of that name says more is in the
+        // change, and the one recorded is not there to say why.
+        if tips_named(&repo, &followed.branch)
+            .into_iter()
+            .any(|tip| !knows(tip) && says_more(tip))
+        {
+            let (why, clears) = Untaken::Gone.said(followed, &run.folder);
+            landed.unsure = Some(held(&name, &why, clears.as_deref()));
+        }
         return landed;
     };
-    let known = known.and_then(|known| Oid::from_str(known).ok());
-    if known.is_some_and(|known| git::from_start(&repo, known, tip)) || !says_more(tip) {
+    if knows(tip) || !says_more(tip) {
         return landed;
     }
     match taken(&repo, run, &here, tip, members, others, patience) {
@@ -384,6 +394,89 @@ pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Pa
         }
     }
     landed
+}
+
+/// The commits the branch is at on each remote of the repository, as it has
+/// them.
+fn tips_named(repo: &Repository, branch: &str) -> Vec<Oid> {
+    let Ok(remotes) = repo.remotes() else {
+        return Vec::new();
+    };
+    let named = remotes.iter().flatten().flatten();
+    named
+        .filter_map(|remote| {
+            repo.find_reference(&format!("refs/remotes/{remote}/{branch}"))
+                .ok()?
+                .target()
+        })
+        .collect()
+}
+
+/// The name the remote at the address recorded has in the folder's
+/// repository now, where that is another than the one recorded.
+fn named_now(followed: &Followed, folder: &Path) -> Option<String> {
+    let repo = git::open(folder).ok()?;
+    let remotes = repo.remotes().ok()?;
+    let found = remotes.iter().flatten().flatten().find(|name| {
+        *name != followed.remote
+            && repo
+                .find_remote(name)
+                .is_ok_and(|remote| remote.url().ok() == Some(followed.url.as_str()))
+    });
+    found.map(str::to_string)
+}
+
+/// Why commits of the default branch are in the change in `folder`, counted
+/// from `base`, and what clears the gate, where the folder is in a clone of
+/// the lead's repository that has newer ones than the lead's has. What
+/// counts as merged is read in the lead's alone. None where that has them
+/// all, or `landed` says of itself why it holds.
+pub(crate) fn ahead_of_the_lead(
+    run: &Run,
+    folder: &Path,
+    base: Option<&str>,
+    landed: &Landed,
+) -> Option<String> {
+    if landed.unsure.is_some() || git::common_dir(folder) == git::common_dir(&run.folder) {
+        return None;
+    }
+    let repo = git::open(folder).ok()?;
+    let head = repo.head().ok()?.peel_to_commit().ok()?.id();
+    let base = Oid::from_str(base?).ok()?;
+    let tips = match &run.followed {
+        Some(followed) => tips_named(&repo, &followed.branch),
+        None => git::followed_ref(&repo)
+            .map(|(.., tip)| tip)
+            .into_iter()
+            .collect(),
+    };
+    let known = landed.tip.as_ref().and_then(|tip| Oid::from_str(tip).ok());
+    tips.into_iter()
+        .filter_map(|tip| git::newest_shared(&repo, head, tip))
+        .find(|shared| {
+            *shared != base
+                && git::from_start(&repo, *shared, base)
+                && !known.is_some_and(|known| git::from_start(&repo, known, *shared))
+        })?;
+    let (why, clears) = match &run.followed {
+        Some(followed) => (
+            "Chord goes by the lead's repository there, and the lead's repository has not got them.",
+            Some(format!(
+                "run `git fetch {}` in {}",
+                escaped(&followed.remote),
+                run.folder.display()
+            )),
+        ),
+        None => (
+            "Chord has no record of that branch from when the run began.",
+            None,
+        ),
+    };
+    Some(format!(
+        "The change in {} has commits of the default branch that Chord does not count as merged. {why} {}",
+        folder.display(),
+        cleared(clears.as_deref())
+    ))
 }
 
 /// That what is new on the branch `name` is held, `why`, and what clears
@@ -499,9 +592,11 @@ impl Untaken {
             ),
             Untaken::Gone => (
                 format!(
-                    "The repository had the remote {remote} with a branch {branch} when a member of the run joined there, and has it no more."
+                    "The repository had the remote {remote} with a branch {branch} when Chord recorded it for the run, and has it no more."
                 ),
-                None,
+                named_now(followed, folder).map(|now| {
+                    format!("give the remote {} its name {remote} back", escaped(&now))
+                }),
             ),
         }
     }

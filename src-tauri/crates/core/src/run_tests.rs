@@ -8220,3 +8220,68 @@ fn fetching_from_a_remote_runs_nothing_and_makes_nothing_the_repository_s_settin
     assert!(!ran.exists());
     let _ = std::fs::remove_file(&bundle);
 }
+
+#[test]
+fn a_clone_of_the_lead_s_project_ahead_of_it_says_what_clears_the_gate() {
+    let (home, dir, _base, tree_dir, bare) = following_a_remote("clone-ahead");
+    main_gains(&dir, &bare, "src/theirs.rs");
+    let clone = elsewhere(&dir, &bare, "ahead");
+    joins_as(home.path(), "dev2", &clone);
+    assert!(held_there(home.path(), &clone));
+    let fetch = format!("run `git fetch origin` in {}", dir.display());
+    for said in [gates_say(home.path()), refusal(home.path())] {
+        assert!(said.contains("the lead's repository has not got"), "{said}");
+        assert!(said.contains(&fetch), "{said}");
+    }
+    at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
+    assert!(!held_there(home.path(), &clone));
+    let said = gates_say(home.path());
+    assert!(!said.contains("has not got"), "{said}");
+
+    // Its own work alone is held for no such reason.
+    write(&clone, "src/own.rs", "fn own() {}\n");
+    commit(&clone);
+    assert!(held_there(home.path(), &clone));
+    let said = gates_say(home.path());
+    assert!(!said.contains("has not got"), "{said}");
+    for path in [&clone, &tree_dir, &bare] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+#[test]
+fn a_renamed_remote_says_what_clears_the_gate() {
+    let name_back = "give the remote upstream its name origin back";
+    let moves_on = |home: &Path, at: &Path, folder: &Path, bare: &Path| {
+        git(at, &["remote", "rename", "origin", "upstream"]);
+        main_gains(at, bare, "lib/theirs.txt");
+        at_remote(at, bare, &["fetch", "-q", "upstream"]);
+        git(folder, &["reset", "-q", "--hard", "upstream/main"]);
+        assert!(held_there(home, folder));
+        for said in [gates_say(home), refusal(home)] {
+            assert!(said.contains(name_back), "{said}");
+        }
+        git(at, &["remote", "rename", "upstream", "origin"]);
+        let place = now_in(home, folder);
+        assert!(!held_there(home, folder), "{:?}", place.unsure);
+    };
+    // In another repository, once its remote confirmed the branch and before.
+    for confirmed in [true, false] {
+        let label = format!("apart-renamed-{confirmed}");
+        let (home, _dir, other, bare) = in_two_repositories(&label);
+        let tree_dir = worktree(&other, "work");
+        builds_in(home.path(), &tree_dir);
+        if confirmed {
+            assert!(now_in(home.path(), &tree_dir).base.is_some());
+        }
+        moves_on(home.path(), &other, &tree_dir, &bare);
+    }
+    // In the lead's own.
+    let (home, dir, _base, tree_dir, bare) = following_a_remote("renamed");
+    let clean = worktree(&dir, "clean");
+    joins_as(home.path(), "dev2", &clean);
+    moves_on(home.path(), &dir, &clean, &bare);
+    for path in [&tree_dir, &bare] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}

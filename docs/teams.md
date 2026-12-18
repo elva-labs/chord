@@ -422,6 +422,8 @@ What is new on the branch counts as the run's, and is held by the gate, where:
   such branch. `git fetch` once it can be reached has Chord ask again;
 - the branch here is not what the remote holds, or the remote has moved on
   to a commit that Chord could not fetch, which a fetch sets right;
+- the remote was given another name here, or removed. The gate says the name
+  to give it back where a remote at its address has another;
 - git's settings for reaching the remote, such as `url.<base>.insteadOf`,
   `core.sshCommand` or a credential helper, are not those it had when the
   run began;
@@ -455,8 +457,11 @@ branch protection on the remote is the real check for those.
 
 A member may work in a repository other than the lead's, in a checkout or
 worktree of it. One that shares history with the commit the run began at,
-such as a clone of the lead's, is measured as the lead's own. Any other is
-measured by its own remote and never by the lead's:
+such as a clone of the lead's, is measured as the lead's own: what counts as
+merged is what the lead's repository has fetched. Where a clone has fetched
+newer commits of the default branch they are in its change, and `gates` says
+to run `git fetch` in the lead's folder. Any other is measured by its own
+remote and never by the lead's:
 
 - the change counts from the newest commit the folder shares with the
   default branch of the remote that repository follows. Commits made there
