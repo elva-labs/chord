@@ -281,6 +281,12 @@ impl Sessions {
         }
     }
 
+    /// The network the phone is on as the app starts, which the first
+    /// report is told from. A report already heard is newer.
+    pub fn starts_on(&self, network: Network) {
+        self.network.starts_on(network);
+    }
+
     /// The platform reports the network the phone is on: a move onto a
     /// network from another, or from none, connects again.
     pub fn network(&self, network: Network) {
@@ -336,14 +342,20 @@ impl Sessions {
 pub struct NetworkWatch(Mutex<Option<Network>>);
 
 impl NetworkWatch {
+    fn last(&self) -> std::sync::MutexGuard<'_, Option<Network>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes `network` as where the phone is, unless a report said already.
+    pub fn starts_on(&self, network: Network) {
+        self.last().get_or_insert(network);
+    }
+
     /// Whether `network` is a move onto a network: online now, and not on
-    /// this same one before. The first report says only where the phone is.
+    /// this same one before. With nothing known before, a report says only
+    /// where the phone is.
     pub fn moved(&self, network: Network) -> bool {
-        let last = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(network);
+        let last = self.last().replace(network);
         matches!(network, Network::Online { .. }) && last.is_some_and(|last| last != network)
     }
 }
@@ -626,6 +638,20 @@ mod tests {
         assert!(watch.moved(cell));
         assert!(!watch.moved(Network::Offline));
         assert!(watch.moved(cell));
+    }
+
+    #[test]
+    fn the_first_report_after_the_start_is_told_from_the_network_then() {
+        let wifi = Network::Online { metered: false };
+        let cell = Network::Online { metered: true };
+        let watch = NetworkWatch::default();
+        watch.starts_on(wifi);
+        assert!(watch.moved(cell));
+
+        let watch = NetworkWatch::default();
+        watch.moved(cell);
+        watch.starts_on(wifi);
+        assert!(!watch.moved(cell), "a report already heard is newer");
     }
 
     #[test]

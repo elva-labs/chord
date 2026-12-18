@@ -122,8 +122,22 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
 /// What hands the page each new sessions list, for
 /// [`sessions::Sessions::follow`] once the phone is in an account.
 pub fn sessions_emitter(app: tauri::AppHandle) -> sessions::follow::Emit {
+    let gate = app.state::<Phone>().gate.clone();
+    while_open(
+        gate,
+        Arc::new(move |list| {
+            let _ = app.emit(sessions::SESSIONS_CHANGED, list);
+        }),
+    )
+}
+
+/// Hands `emit` each list while the app is open, and drops it otherwise:
+/// the page asks for the list each time the app opens.
+fn while_open(gate: Arc<Gate>, emit: sessions::follow::Emit) -> sessions::follow::Emit {
     Arc::new(move |list| {
-        let _ = app.emit(sessions::SESSIONS_CHANGED, list);
+        if gate.is_open() {
+            emit(list);
+        }
     })
 }
 
@@ -233,11 +247,20 @@ pub fn run() {
                     let _ = handle.emit(GATE_CHANGED, view);
                 }),
             );
+            let handle = app.handle().clone();
+            gate.on_network(Arc::new(move |network| {
+                handle.state::<sessions::Sessions>().network(network);
+            }));
             app.manage(Phone {
-                platform,
+                platform: platform.clone(),
                 gate: gate.clone(),
             });
-            std::thread::spawn(move || gate.start());
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                gate.start();
+                let sessions = handle.state::<sessions::Sessions>();
+                sessions.starts_on(platform.network());
+            });
             Ok(())
         })
         .invoke_handler(commands())
@@ -276,6 +299,33 @@ mod tests {
             tauri::async_runtime::block_on(guarded(&phone, "stage", || Ok(7))),
             Ok(7)
         );
+    }
+
+    #[test]
+    fn a_sessions_list_reaches_the_page_only_while_the_app_is_open() {
+        let platform = Arc::new(StandIn::default());
+        let phone = phone(platform.clone());
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = || sent.load(std::sync::atomic::Ordering::SeqCst);
+        let counted = sent.clone();
+        let emit = while_open(
+            phone.gate.clone(),
+            Arc::new(move |_| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        );
+        let list = sessions::List::signed_out();
+        emit(&list);
+        assert_eq!(count(), 0);
+
+        platform.answer(Ok(Prompted::Passed));
+        phone.gate.unlock();
+        emit(&list);
+        assert_eq!(count(), 1);
+
+        platform.set_lock(platform::Lock::Locked);
+        emit(&list);
+        assert_eq!(count(), 1);
     }
 
     #[test]

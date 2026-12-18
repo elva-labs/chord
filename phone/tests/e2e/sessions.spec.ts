@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { SessionsList } from "../../src/phone";
 import { LAB, NOW, NUC, STUDIO, machine, mockupList, session } from "../lists";
-import { heard, installFakePhone, setSessions } from "./fake";
+import { heard, installFakePhone, setSessions, tellGate } from "./fake";
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 
@@ -303,4 +303,33 @@ test("a relay that says a while it is signed out keeps the list, reaching the ma
   await expect(page.getByTestId("relay-line")).toHaveText(/Reaching your machines\./);
   await expect(page.getByTestId("sessions")).toBeVisible();
   await expect(page.getByTestId("welcome")).toHaveCount(0);
+});
+
+test("a locked app shows no session, and the list as it is now once it opens", async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await installFakePhone(page, { sessions: mockupList(), gate: "locked", unlocks: ["cancelled"] });
+  await page.goto("/");
+  await expect(page.getByTestId("locked")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).unlocks).toBe(1);
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
+  expect((await heard(page)).refused).toBe(0);
+
+  await page.getByTestId("unlock").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await expect(rowNamed(page, "Bound the relay's frame queue")).toBeVisible();
+
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("locked")).toBeVisible();
+  await expect(page.getByTestId("session-row")).toHaveCount(0);
+  const list = mockupList();
+  await setSessions(page, {
+    ...list,
+    sessions: list.sessions.map((row) =>
+      row.title === "Bound the relay's frame queue" ? { ...row, title: "Renamed while locked" } : row,
+    ),
+  });
+
+  await page.getByTestId("unlock").click();
+  await expect(rowNamed(page, "Renamed while locked")).toBeVisible();
+  await expect(rowNamed(page, "Bound the relay's frame queue")).toHaveCount(0);
 });

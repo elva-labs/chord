@@ -12,16 +12,19 @@
 //! with data asks the platform again whether the phone is unlocked and has
 //! a screen lock, so a change whose word was lost still closes the app.
 //!
+//! The platform reports its changes to the lock alone, which passes on the
+//! network it has no use for.
+//!
 //! The lock guards the app, not the keys: the keys stay wrapped by the
 //! keystore whether the app is open or not.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde::Serialize;
 
 use crate::edge::Failure;
-use crate::platform::{Change, Lock, Platform, Prompted};
+use crate::platform::{Change, Lock, Network, Platform, Prompted};
 
 /// What the prompt says it is for.
 pub const REASON: &str = "Unlock Chord";
@@ -69,9 +72,15 @@ pub enum Unlocked {
 /// Called with each change of the lock.
 pub type Told = Arc<dyn Fn(View) + Send + Sync>;
 
+/// Called with each network the platform reports.
+pub type Moved = Arc<dyn Fn(Network) + Send + Sync>;
+
 pub struct Gate {
     platform: Arc<dyn Platform>,
     inner: Mutex<Inner>,
+    /// Whether `inner` is open, read without its lock.
+    open: AtomicBool,
+    moved: OnceLock<Moved>,
     prompting: AtomicBool,
     told: Told,
 }
@@ -94,9 +103,23 @@ impl Gate {
                 state: State::Starting,
                 locks: 0,
             }),
+            open: AtomicBool::new(false),
+            moved: OnceLock::new(),
             prompting: AtomicBool::new(false),
             told,
         })
+    }
+
+    /// Calls `moved` with each network the platform reports, whether the
+    /// app is open or not. Set before [`Gate::start`]; a second is ignored.
+    pub fn on_network(&self, moved: Moved) {
+        let _ = self.moved.set(moved);
+    }
+
+    /// Whether the app was open when last told. It asks the phone nothing
+    /// and waits on no lock, so it answers on any thread and under any lock.
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -253,7 +276,13 @@ impl Gate {
                     }
                     self.set(&mut inner, State::Locked, true)
                 }
-                Change::Network(_) => return,
+                Change::Network(network) => {
+                    drop(inner);
+                    if let Some(moved) = self.moved.get() {
+                        moved(network);
+                    }
+                    return;
+                }
             }
         };
         (self.told)(view);
@@ -261,6 +290,7 @@ impl Gate {
 
     /// Moves to `state`, shielding the app's screen unless it is open.
     fn set(&self, inner: &mut Inner, state: State, ask: bool) -> View {
+        self.open.store(state == State::Open, Ordering::SeqCst);
         if state != State::Open {
             self.platform.shield(true);
         }
@@ -276,6 +306,36 @@ impl Gate {
 mod tests {
     use super::*;
     use crate::platform::{PlatformError, StandIn};
+
+    #[test]
+    fn the_network_is_passed_on_whether_the_app_is_open_or_not() {
+        let platform = Arc::new(StandIn::default());
+        let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let kept = heard.clone();
+        gate.on_network(Arc::new(move |network| kept.lock().unwrap().push(network)));
+        gate.start();
+
+        let cell = Network::Online { metered: true };
+        platform.set_network(Network::Offline);
+        platform.answer(Ok(Prompted::Passed));
+        assert_eq!(gate.unlock(), Unlocked::Opened);
+        platform.set_network(cell);
+        assert_eq!(*heard.lock().unwrap(), vec![Network::Offline, cell]);
+    }
+
+    #[test]
+    fn whether_it_is_open_is_answered_under_the_gates_own_lock() {
+        let started = started(StandIn::default());
+        assert!(!started.gate.is_open());
+        started.platform.answer(Ok(Prompted::Passed));
+        started.gate.unlock();
+        let inner = started.gate.inner();
+        assert!(started.gate.is_open());
+        drop(inner);
+        started.platform.set_lock(Lock::Locked);
+        assert!(!started.gate.is_open());
+    }
 
     struct Started {
         platform: Arc<StandIn>,

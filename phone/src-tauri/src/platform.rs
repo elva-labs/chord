@@ -123,7 +123,9 @@ pub trait Platform: Send + Sync {
     fn prompt(&self, reason: &str) -> Result<Prompted, PlatformError>;
     fn network(&self) -> Network;
     /// Calls `heard` with each change from now on, on a thread of the
-    /// platform's, or fails when the platform cannot report them.
+    /// platform's, or fails when the platform cannot report them. The
+    /// platform reports to one follower, the app's lock, and a second takes
+    /// its place: whatever else needs a change hears it from the lock.
     fn follow(&self, heard: Heard) -> Result<(), PlatformError>;
 }
 
