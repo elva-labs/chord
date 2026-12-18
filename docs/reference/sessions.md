@@ -1039,6 +1039,27 @@ last is drawn again as words come, so a long reply streams as a short one
 does and a selection in what it has already said holds. While an element of
 its HTML is open across blocks, everything it holds counts as the last.
 
+<a id="mcp-apps"></a>
+
+**MCP Apps.** In a live Codex conversation, expand the work and open a
+tool step. Open app loads the server's view inside the step and gives it
+that call's input and result. Only open a view from a server you trust.
+The usual text stays available when a view fails, expires or takes more
+than 15 seconds to start. Older calls in a resumed conversation, other
+harnesses and subagents have text alone.
+
+When a view asks to run another tool, Chord shows the server, tool and
+arguments outside the view. Allow once sends that call to the same server
+and gives the view its answer. Deny refuses it. Closing the view discards
+its state. A call already sent can still take effect.
+
+Views must work inline with the scripts and styles they carry. They run
+in two sandboxed frames with the restrictions of a
+[presented page](../hooks.md), including the limits on blocking network
+hints and WebRTC. Chord grants no file access, external links, forms,
+storage, popups or access to the conversation. A view cannot ask Chord
+to send a message or switch to full screen.
+
 What the agent did between two things it said folds into one line, such as
 Worked for 3m, changed 3 files, ran 1 command, which opens into the steps:
 each tool call with what it did to what, its input, a command's output as it

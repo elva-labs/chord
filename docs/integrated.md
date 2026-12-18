@@ -222,6 +222,29 @@ thread tells no goal: the goal Chord kept stays as it was, no goal goes to
 Chord's judge in its place, and the session goes on as before. See
 [goals](reference/sessions.md#goals).
 
+### MCP Apps
+
+For a successful MCP call in the main conversation, Codex 0.178.0 or
+later is asked for the named server's tools with `mcpServerStatus/list`
+on that thread. The tool's `_meta.ui.resourceUri` must name a `ui://`
+resource and agree with any URI on the call. The core keeps up to 16
+views per session and sends the window an opaque handle for each.
+
+Opening the view asks the same thread, server and environment for
+`mcpServer/resource/read` with the original call id. Chord accepts a text
+resource of type `text/html;profile=mcp-app` up to 1 MiB, with up to 64 KiB
+for the input and identifiers and 256 KiB for the result. It speaks the
+[2026-01-26 MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx).
+After initialization the view receives the arguments and result, including
+structured content and tool metadata. It can report its height. Close app
+asks it to tear down and waits up to half a second.
+
+The view can request one tool call at a time. Chord offers only the
+server's app-visible tools, excluding connector tools, and sends an
+approved call through `mcpServer/tool/call` with the original routing.
+The view supplies only the name and arguments. See
+[MCP Apps in a session](reference/sessions.md#mcp-apps).
+
 ## How Antigravity CLI is started
 
 Antigravity CLI runs as `agy acp`, which speaks the Agent Client Protocol:
@@ -964,6 +987,7 @@ events, counted from 1:
   output**, streamed, for a harness that streams it; and **tool finished**:
   the result as text, and the files the call created, updated, deleted or
   moved, each with its content or its hunks.
+- **MCP app** gives the call, server and view handle for a tool step.
 - **plan**: the harness's plan, written out or as a list of steps, whole
   each time it changes; and **turn diff**: everything the turn has changed
   so far as one diff, for a harness that keeps one.
