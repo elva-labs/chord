@@ -49,8 +49,8 @@
   {#if choices.length === 0}<p>No other choices. Wait for this model to be available.</p>{/if}
   <ol>
     {#each choices as choice, i (choice)}
-      <li draggable="true" ondragstart={() => (grabbed = i)} ondragover={(event) => event.preventDefault()} ondrop={(event) => { event.preventDefault(); move(grabbed, i); grabbed = -1; }} data-testid="agent-fallback-row">
-        <button type="button" class="grip" aria-label={`Move choice ${i + 1}. Use Up or Down`} onkeydown={(event) => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); move(i, i + (event.key === "ArrowUp" ? -1 : 1)); } }}>⠿</button>
+      <li draggable="true" ondragstart={(event) => { grabbed=i; event.dataTransfer?.setData("text/plain",String(i)); if(event.dataTransfer) event.dataTransfer.effectAllowed="move"; }} ondragover={(event) => event.preventDefault()} ondrop={(event) => { event.preventDefault(); move(grabbed, i); grabbed = -1; }} data-testid="agent-fallback-row">
+        <button type="button" class="grip" draggable="true" aria-label={`Move choice ${i + 1}. Use Up or Down`} onkeydown={(event) => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); move(i, i + (event.key === "ArrowUp" ? -1 : 1)); } }}>⠿</button>
         <span class="position">{i + 1}</span>
         <div class="choice">
           <span>{harnessName(choice.harness)} · {modelLabel(choice.harness, choice.model)}</span>
@@ -58,6 +58,7 @@
             <label>Effort <select bind:value={choice.effort} aria-label={`Effort for choice ${i + 1}`}><option value={null}>Harness's effort</option>{#each efforts(choice) as effort}<option value={effort}>{effortName(effort)}</option>{/each}</select></label>
             <label>Account <select bind:value={choice.account} aria-label={`Account for choice ${i + 1}`}><option value={null}>Session's account</option><option value="Default">Default</option>{#each [...new Set([...names(), ...(choice.account && choice.account !== "Default" ? [choice.account] : [])])] as name}<option value={name}>{name}</option>{/each}</select></label>
           </div>
+          {#if choice.account && choice.account !== "Default" && choice.account in accounts.list}<small>Login: {accounts.list[choice.account][choice.harness] || "Harness's own"}</small>{:else if choice.account === "Default"}<small>Login: Harness's own</small>{/if}
           {#if unavailable(choice)}<small>{unavailable(choice)}</small>{/if}
         </div>
         <span class="arrows"><button type="button" aria-label={`Move choice ${i + 1} up`} disabled={i === 0} onclick={() => move(i, i - 1)}>↑</button><button type="button" aria-label={`Move choice ${i + 1} down`} disabled={i === choices.length - 1} onclick={() => move(i, i + 1)}>↓</button></span>
@@ -65,11 +66,10 @@
       </li>
     {/each}
   </ol>
-  <div class="add"><select bind:value={adding} aria-label="Fallback to add"><option value="">Choose a model</option>{#each options as option (modelKey(option))}<option value={modelKey(option)}>{harnessName(option.agent)} · {option.label}</option>{/each}</select><button type="button" onclick={add} disabled={!adding}>+ Add choice</button></div>
-  <p>Drag the grip or use its ↑ ↓ keys.</p>
+  <div class="add"><select bind:value={adding} aria-label="Fallback to add"><option value="">Choose a model</option>{#each options as option (modelKey(option))}<option value={modelKey(option)}>{harnessName(option.agent)} · {option.label}</option>{/each}</select><button type="button" onclick={add} disabled={!adding}>+ Add choice</button><span class="hint">Drag the grip or use its ↑ ↓ keys.</span></div>
   {#if fallbackProblem(draft)}<p class="error" role="alert" data-testid="agent-fallback-problem">{fallbackProblem(draft)}</p>{/if}
   <p>Account: follows the session unless a choice names one. Each harness uses that account's login.</p>
-  <p>Saving allows these choices to start for this role in the lead's project, under the accounts named here. Asking before every start still applies.</p>
+  <p>Saving allows these choices for this role and these accounts in the lead's project. Ask before every start still applies.</p>
   <span aria-live="polite" class="live">{announcement}</span>
 </details>
 
@@ -91,5 +91,8 @@
   .add { gap: 8px; }
   .add button { border: 1px solid var(--rule-strong); border-radius: var(--control-radius, 6px); padding: 4px 10px; }
   .error { color: var(--del); }
+  .hint { color: var(--ink-2); font-size: 11.5px; }
+  .add { flex-wrap: wrap; }
+  .live:empty { min-height: 0; }
   .live { display: block; min-height: 16px; color: var(--ink-2); font-size: 11.5px; }
 </style>

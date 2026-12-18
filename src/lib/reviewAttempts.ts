@@ -1,9 +1,12 @@
+import { harnessLabel } from "$lib/harness.svelte";
+import { modelLabel } from "$lib/models";
+import { effortName } from "$lib/settingChoices";
 import type { ReviewAttempt, RunGateState, RunState } from "$lib/core";
 
 /** Attempts belonging to the current review, or to the verdict shown in its record. */
 export function gateAttempts(run: RunState | null, gate: RunGateState): ReviewAttempt[] {
   const all = (run?.attempts ?? []).filter((a) => a.scope.gate === gate.gate.id);
-  const verdict = all.find((a) => a.token === gate.verdict?.token);
+  const verdict = all.find((a) => a.token === gate.verdict?.token && a.scope.on === gate.verdict?.on);
   const current = all.filter((a) => a.scope.plan !== null
     ? run?.plan?.version === a.scope.plan && run.plan.hash === a.scope.on
     : run?.places.some((p) => p.folder === a.scope.folder && "ok" in p.change && p.change.ok === a.scope.on));
@@ -12,12 +15,14 @@ export function gateAttempts(run: RunState | null, gate: RunGateState): ReviewAt
 }
 
 export function resetTime(seconds: number): string {
-  return new Date(seconds * 1000).toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+  const date = new Date(seconds * 1000);
+  const now = new Date();
+  return date.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", timeZoneName: "short", ...(date.toDateString() === now.toDateString() ? {} : { month: "short", day: "numeric" }), ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }
 
 export function attemptSignature(attempt: ReviewAttempt): string {
   const s = attempt.signature;
-  return `${s.harness} · ${s.model}${s.effort ? ` · ${s.effort}` : ""} · Account: ${s.account ?? "Default"}`;
+  return `${harnessLabel(s.harness)} · ${modelLabel(s.harness,s.model,s.account)}${s.effort ? ` · ${effortName(s.effort)}` : ""} · Account: ${s.account ?? "Default"}`;
 }
 
 export function reviewLine(attempts: ReviewAttempt[]): string | null {
@@ -32,6 +37,12 @@ export function reviewLine(attempts: ReviewAttempt[]): string | null {
     const count = (last.launch?.choices?.length ?? 0) + 1;
     return `Pending · ${latest.size >= count ? "All choices at limit" : "No choice can run yet"}${reset}`;
   }
-  if (last.choice > 0 || last.reason) return `${last.state === "completed" ? "Reviewed" : "Reviewing"} · ${last.signature.model} · ${last.reason ?? "after a usage limit"}`;
+  const previous = attempts.at(-2);
+  const reason = previous ? `after ${modelLabel(previous.signature.harness, previous.signature.model)} usage limit` : (last.reason ?? "after a usage limit");
+  if (last.choice > 0 || last.reason) return `${last.state === "completed" ? "Reviewed" : "Reviewing"} · ${modelLabel(last.signature.harness,last.signature.model,last.signature.account)} · ${reason}`;
   return null;
+}
+
+export function attemptState(attempt: ReviewAttempt): string {
+  return ({active:"Working",limited:"At limit",superseded:"At limit",completed:"Verdict recorded",held:"Waiting for an allowed start"} as Record<string,string>)[attempt.state] ?? attempt.state;
 }

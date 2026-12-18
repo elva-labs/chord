@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { attemptSignature, gateAttempts, resetTime, reviewLine } from "$lib/reviewAttempts";
+  import { attemptState, attemptSignature, gateAttempts, resetTime, reviewLine } from "$lib/reviewAttempts";
   import { retryReview } from "$lib/conductor.svelte";
   import { tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
@@ -904,7 +904,7 @@
           <p>{reviewLine(gateAttempts(run, shown)) ?? "Reviewer attempts"}</p>
           {#each gateAttempts(run, shown) as attempt (attempt.token)}
             <p data-testid="gate-attempt"><b>{attemptSignature(attempt)}</b><br />
-              {attempt.state} · Round {attempt.scope.round} · Reads only · {attempt.worktree}<br />
+              {attemptState(attempt)} · Round {attempt.scope.round} · Reads only · {attempt.worktree}<br />
               Directory: {attempt.signature.directory ?? "Harness's own"}
               {#if attempt.resetsAt !== null}<br />Reset: {resetTime(attempt.resetsAt)}{:else if attempt.state === "limited" || attempt.state === "superseded"}<br />Reset time unknown{/if}
               {#if attempt.reason}<br />{attempt.reason}{/if}

@@ -1769,6 +1769,9 @@
     outline: none;
   }
 
+  .dialog:has(:global([data-testid="agent-fallbacks"])) { width: min(1120px, 94vw); height: min(840px, 94vh); }
+  .dialog:has(:global([data-testid="agent-fallbacks"])) .col { max-width: none; }
+
   :global(:root[data-look="modern"]) .dialog {
     --title-top: 18px;
   }
