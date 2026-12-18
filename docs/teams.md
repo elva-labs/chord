@@ -818,8 +818,7 @@ A session in a run has tools of the run beside
 
 Which of them a session is given is read from the run's record alone, with
 none of the run's folders, however large they are: an agent goes without
-every tool of a server that takes too long to list them. Where the record
-cannot be read all of them are listed, and a call says what is wrong.
+every tool of a server that takes too long to list them.
 
 ## What a run holds
 

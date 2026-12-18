@@ -33,10 +33,14 @@ function expect(what, actual, wanted) {
   if (!same) throw new Error(`${what}: wanted ${JSON.stringify(wanted)}, got ${JSON.stringify(actual)}`);
 }
 
-/** The window with the focus, or null when none has it, as just after the
-    phone wakes. */
+/** The window that takes the keys, or null when none does, as just after the
+    phone wakes. The input dispatcher is asked, since the window manager names
+    a new window a moment before its keys go there, and a key pressed in
+    between goes to the window behind it. */
 function focus() {
-  return shell("dumpsys window").match(/mCurrentFocus=(Window\{[^}]*\})/)?.[1] ?? null;
+  const windows = shell("dumpsys input").match(/^ *FocusedWindows:(.*(?:\n +displayId=.*)*)/m)?.[1];
+  if (windows === undefined) throw new Error("the input dispatcher names no focused windows");
+  return windows.match(/displayId=0, name='([^']*)'/)?.[1] ?? null;
 }
 
 /** The keyguard's window, and the system's prompt for the phone's code. */
@@ -193,6 +197,7 @@ async function leaveTrace(folder) {
   keep("app.log", () => adb("logcat", "-d", "-v", "threadtime", `--pid=${pid()}`));
   keep("system.log", () => adb("logcat", "-d", "-v", "threadtime", "-s",
     "BiometricService", "BiometricPrompt", "AuthController", "AuthService", "ActivityTaskManager", "WindowManager",
+    "InputDispatcher", "AndroidRuntime",
     "Tauri/Console", "chromium", "RustStdoutStderr"));
 }
 

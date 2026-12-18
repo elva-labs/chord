@@ -1445,18 +1445,6 @@ impl Runs {
         }))
     }
 
-    /// Whether a lead leads a run that has not ended.
-    fn goes_on(&self, lead: &str) -> Result<bool, String> {
-        self.conn
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM runs
-                 WHERE lead = ?1 AND lead NOT IN (SELECT lead FROM ended))",
-                params![lead],
-                |row| row.get(0),
-            )
-            .map_err(failed)
-    }
-
     /// What is known of the default branches the work of the lead's run is
     /// measured against, its own and that of each other repository its
     /// members change files in, keeping what was found out. A remote may be
@@ -3554,6 +3542,42 @@ pub fn state_of_at_once(home: &Path, token: &str) -> Result<Option<State>, Strin
     }
 }
 
+/// The role that determines which run tools a session can use.
+pub(crate) enum ToolRole {
+    Lead,
+    Member { approves: bool },
+}
+
+/// Reads the session's role from the store's rows alone. Returns None
+/// unless the session leads or belongs to a run that has not ended.
+pub(crate) fn tool_role(home: &Path, token: &str) -> Result<Option<ToolRole>, String> {
+    let file = folder(home).join(FILE);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let conn = RUNS.open_read_only(&file)?;
+    conn.query_row(
+        "SELECT r.lead = ?1 AS is_lead,
+                EXISTS (SELECT 1 FROM gates WHERE lead = r.lead AND who = m.agent COLLATE NOCASE)
+         FROM runs r LEFT JOIN members m ON m.lead = r.lead AND m.token = ?1
+         WHERE r.lead IN (?1, (SELECT lead FROM members WHERE token = ?1))
+           AND r.lead NOT IN (SELECT lead FROM ended)
+         ORDER BY is_lead DESC LIMIT 1",
+        params![token],
+        |row| {
+            Ok(if row.get(0)? {
+                ToolRole::Lead
+            } else {
+                ToolRole::Member {
+                    approves: row.get(1)?,
+                }
+            })
+        },
+    )
+    .optional()
+    .map_err(failed)
+}
+
 /// The lead of the run the session a token names is in, as its lead or a
 /// member, or none.
 pub fn lead_of(home: &Path, token: &str) -> Result<Option<String>, String> {
@@ -3561,42 +3585,6 @@ pub fn lead_of(home: &Path, token: &str) -> Result<Option<String>, String> {
         Some(runs) => runs.lead_of(token),
         None => Ok(None),
     }
-}
-
-/// What a session is in a run that has not ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Part {
-    Lead,
-    /// A member whose agent one of the run's gates waits on.
-    Approver,
-    Member,
-}
-
-/// What the session a token names is in its run, or none where it is in
-/// no run that goes on. Read from the run's record, with neither its team
-/// nor any of its folders, so it takes no longer for a large one.
-pub fn part_of(home: &Path, token: &str) -> Result<Option<Part>, String> {
-    let Some(runs) = Runs::existing(home)? else {
-        return Ok(None);
-    };
-    if runs.goes_on(token)? {
-        return Ok(Some(Part::Lead));
-    }
-    let Some(member) = runs.member(token)? else {
-        return Ok(None);
-    };
-    if !runs.goes_on(&member.lead)? {
-        return Ok(None);
-    }
-    let approves = runs
-        .gates(&member.lead)?
-        .iter()
-        .any(|gate| gate.who.eq_ignore_ascii_case(&member.agent));
-    Ok(Some(if approves {
-        Part::Approver
-    } else {
-        Part::Member
-    }))
 }
 
 /// Whether the session a token names is in a run that holds, as its lead

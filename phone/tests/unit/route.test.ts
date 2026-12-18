@@ -1,4 +1,4 @@
-import { back, current, followHistory, push, resetRoute, route } from "../../src/route.svelte";
+import { back, covered, current, followHistory, push, resetRoute, route } from "../../src/route.svelte";
 
 let stop: () => void = () => {};
 
@@ -54,5 +54,49 @@ describe("the back stack", () => {
     stop();
     popTo(0);
     expect(route.stack).toHaveLength(2);
+  });
+
+  describe("what covers a screen", () => {
+    beforeEach(() => push({ screen: "session", machine: "m", token: "t" }));
+
+    it("is put away by the system's back, which leaves the screen where it is", () => {
+      const close = vi.fn();
+      covered(close);
+      popTo(1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(current().screen).toBe("session");
+      popTo(0);
+      expect(current().screen).toBe("sessions");
+    });
+
+    it("leaves the history as it was when the page puts it away", () => {
+      const went = vi.spyOn(history, "back").mockImplementation(() => {});
+      const close = vi.fn();
+      const uncover = covered(close);
+      uncover();
+      expect(went).toHaveBeenCalledOnce();
+      popTo(1);
+      expect(close).not.toHaveBeenCalled();
+      expect(current().screen).toBe("session");
+      uncover();
+      expect(went).toHaveBeenCalledOnce();
+      went.mockRestore();
+    });
+
+    it("waits for the entry of the last one to be left", () => {
+      const went = vi.spyOn(history, "back").mockImplementation(() => {});
+      const pushed = vi.spyOn(history, "pushState");
+      covered(() => {})();
+      const close = vi.fn();
+      covered(close);
+      expect(pushed).toHaveBeenCalledOnce();
+      popTo(1);
+      expect(pushed).toHaveBeenCalledTimes(2);
+      expect(close).not.toHaveBeenCalled();
+      popTo(1);
+      expect(close).toHaveBeenCalledOnce();
+      went.mockRestore();
+      pushed.mockRestore();
+    });
   });
 });

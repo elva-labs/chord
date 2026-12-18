@@ -448,7 +448,13 @@ impl Connection {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        self.send(method, params, timeout, false)
+        self.send(method, params, timeout, None, false)
+    }
+
+    /// The same as [`Connection::call`], over the opening `opening` only:
+    /// once the stream ended, or another was opened, nothing is sent.
+    pub fn call_on(&self, opening: u64, method: &str, params: Value) -> Result<Value, String> {
+        self.send(method, params, CALL_TIMEOUT, Some(opening), false)
     }
 
     /// The hello that opens every opening, naming where this end was in
@@ -458,7 +464,7 @@ impl Connection {
         if let Some(resume) = self.place.lock().expect("place lock").resume() {
             params["resume"] = resume;
         }
-        self.send("hello", params, timeout, true)
+        self.send("hello", params, timeout, None, true)
     }
 
     fn send(
@@ -466,6 +472,7 @@ impl Connection {
         method: &str,
         params: Value,
         timeout: Duration,
+        on: Option<u64>,
         hello: bool,
     ) -> Result<Value, String> {
         if !self.is_alive() {
@@ -481,10 +488,12 @@ impl Connection {
         .map_err(|e| e.to_string())?;
         let written = {
             let mut link = self.link.lock().expect("link lock");
-            match link.as_mut().filter(|_| self.is_alive()) {
+            // Counted under the link's lock, as each opening is.
+            let opening = self.opening.load(Ordering::SeqCst);
+            let goes = self.is_alive() && on.is_none_or(|on| on == opening);
+            match link.as_mut().filter(|_| goes) {
                 None => None,
                 Some(link) => {
-                    let opening = self.opening.load(Ordering::SeqCst);
                     self.pending
                         .lock()
                         .expect("pending lock")

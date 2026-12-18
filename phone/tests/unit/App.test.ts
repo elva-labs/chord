@@ -1,6 +1,7 @@
 import { render } from "@testing-library/svelte";
 import App from "../../src/App.svelte";
 import { lock } from "../../src/gate.svelte";
+import { clearOutboxes, outboxOf } from "../../src/outbox.svelte";
 import type { SessionsList } from "../../src/phone";
 import { resetSessions } from "../../src/sessions.svelte";
 import { fakePhone } from "./fakePhone";
@@ -8,6 +9,7 @@ import { fakePhone } from "./fakePhone";
 afterEach(() => {
   delete window.__CHORD_PHONE__;
   resetSessions();
+  clearOutboxes();
   lock.state = "starting";
 });
 
@@ -76,5 +78,39 @@ describe("App", () => {
     fake.tell({ state: "open", ask: false });
     await vi.waitFor(() => expect(fake.phone.sessions).toHaveBeenCalledTimes(2));
     expect(fake.sessionListeners()).toBe(1);
+  });
+
+  it("keeps what was written through a lock, and clears it without a screen lock or an account", async () => {
+    const fake = fakePhone();
+    const list = (inAccount: boolean): SessionsList => ({
+      inAccount,
+      relay: { state: "connected" },
+      machines: [],
+      sessions: [],
+    });
+    fake.setSessions(list(true));
+    window.__CHORD_PHONE__ = fake.phone;
+    const app = render(App);
+    await vi.waitFor(() => expect(lock.state).toBe("locked"));
+    const open = async () => {
+      fake.tell({ state: "open", ask: false });
+      await vi.waitFor(() => expect(app.queryByTestId("sessions")).not.toBeNull());
+    };
+    const written = () => outboxOf("studio", "tok-1").text;
+
+    await open();
+    outboxOf("studio", "tok-1").text = "Half a thought";
+    fake.tell({ state: "locked", ask: false });
+    await vi.waitFor(() => expect(app.queryByTestId("sessions")).toBeNull());
+    await open();
+    expect(written()).toBe("Half a thought");
+
+    fake.tell({ state: "no-screen-lock", ask: false });
+    await vi.waitFor(() => expect(written()).toBe(""));
+
+    await open();
+    outboxOf("studio", "tok-1").text = "Another";
+    fake.setSessions(list(false));
+    await vi.waitFor(() => expect(written()).toBe(""));
   });
 });

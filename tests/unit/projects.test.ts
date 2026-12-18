@@ -18,7 +18,9 @@ vi.mock("$lib/core", () => ({
 import {
   adoptInactiveAfter,
   file,
+  holdings,
   holdsActive,
+  holdsFiled,
   inactiveAfterSettings,
   historyDue,
   isActive,
@@ -285,13 +287,138 @@ describe("a project filed by hand", () => {
     started(row.key, "pty-1", "s-1");
     row.changedAt = NOW - DAY;
     row.activeAt = row.changedAt;
+    row.working = true;
     expect(holdsActive("/repo")).toBe(true);
     expect(isActive("/repo", null, NOW)).toBe(true);
+    row.working = false;
     row.status = "exited";
     row.unread = true;
     expect(isActive("/repo", null, NOW)).toBe(true);
     row.unread = false;
     expect(isActive("/repo", null, NOW)).toBe(false);
+  });
+
+  describe("a project filed by hand with sessions at rest", () => {
+    /** A live conversation with nothing going on, as filed at NOW. */
+    const resting = (project = "/repo") => {
+      const row = create(project);
+      row.kind = "integrated";
+      started(row.key, "pty-" + row.key, "s-" + row.key);
+      row.changedAt = NOW - DAY;
+      row.activeAt = row.changedAt;
+      return row;
+    };
+
+    it("stays filed while a conversation, or a terminal session that is still, is at rest", () => {
+      const talk = resting();
+      const term = create("/repo");
+      started(term.key, "pty-t", "s-t");
+      term.changedAt = NOW - DAY;
+      term.activeAt = term.changedAt;
+      expect(holdings("/repo")).toEqual({ working: 0, asking: 0, unread: 0 });
+      expect(holdsActive("/repo")).toBe(true);
+      expect(holdsFiled("/repo")).toBe(false);
+      file("/repo", NOW);
+      expect(isActive("/repo", null, NOW)).toBe(false);
+      expect(talk.status).toBe("running");
+    });
+
+    it("holds the project while a session works, with background tasks or a delegated turn, or is starting", () => {
+      const row = resting();
+      for (const hold of [
+        () => (row.working = true),
+        () => (row.delegated = true),
+        () => (row.background = ["tests"]),
+        () => (row.status = "starting"),
+      ]) {
+        row.working = false;
+        row.delegated = false;
+        row.background = [];
+        row.status = "running";
+        hold();
+        expect(holdings("/repo").working).toBe(1);
+        expect(holdsFiled("/repo")).toBe(true);
+      }
+    });
+
+    it("holds the project while a session waits for an answer or is unread", () => {
+      const row = resting();
+      row.needs = "permission";
+      expect(holdings("/repo")).toMatchObject({ asking: 1, working: 0 });
+      row.needs = null;
+      row.unread = true;
+      expect(holdings("/repo")).toMatchObject({ unread: 1, asking: 0 });
+      row.status = "exited";
+      expect(holdings("/repo").unread).toBe(1);
+      row.unread = false;
+      expect(holdsFiled("/repo")).toBe(false);
+    });
+
+    it("holds the project for a terminal session seen working, not one that is still", () => {
+      const term = create("/repo");
+      started(term.key, "pty-t", "s-t");
+      expect(holdsFiled("/repo")).toBe(false);
+      term.working = true;
+      expect(holdings("/repo").working).toBe(1);
+    });
+
+    it("is not brought back by a row drawn again, or a run coming up, after a reload", () => {
+      const row = resting();
+      file("/repo", NOW);
+      row.changedAt = NOW + 1000;
+      expect(isActive("/repo", null, NOW + 2000)).toBe(false);
+      row.activeAt = NOW + 1500;
+      expect(isActive("/repo", null, NOW + 2000)).toBe(true);
+    });
+
+    it("does not count a session that is not running", () => {
+      const row = create("/repo");
+      row.status = "dormant";
+      expect(holdsFiled("/repo")).toBe(false);
+    });
+
+    it("comes back out when the session begins work, asks, or is unread, and stays out once it rests", () => {
+      const row = resting();
+      file("/repo", NOW);
+      expect(isActive("/repo", null, NOW)).toBe(false);
+      row.working = true;
+      row.changedAt = NOW + 1;
+      expect(isActive("/repo", null, NOW + 1)).toBe(true);
+      row.working = false;
+      row.needs = "permission";
+      expect(isActive("/repo", null, NOW + 2)).toBe(true);
+      row.needs = null;
+      row.changedAt = NOW + 3;
+      row.activeAt = NOW + 3;
+      // What happened after the filing counts through the span.
+      expect(isActive("/repo", null, NOW + 4)).toBe(true);
+      // Active again, a live session keeps it so as it does any project.
+      expect(isActive("/repo", null, NOW + 8 * DAY)).toBe(true);
+      row.status = "exited";
+      expect(isActive("/repo", null, NOW + 8 * DAY)).toBe(false);
+    });
+
+    it("keeps a session at rest holding a project that folds by itself", () => {
+      resting();
+      expect(holdsActive("/repo")).toBe(true);
+      expect(isActive("/repo", null, NOW + 30 * DAY)).toBe(true);
+    });
+
+    it("counts the sessions a session started, drawn under it", () => {
+      const lead = resting();
+      const kid = create("/other");
+      kid.kind = "integrated";
+      started(kid.key, "pty-k", "s-k");
+      conductor.startedBy[kid.key] = lead.token;
+      expect(holdsFiled("/repo")).toBe(false);
+      kid.working = true;
+      expect(holdsFiled("/repo")).toBe(true);
+      expect(holdsFiled("/other")).toBe(false);
+      expect(holdings("/repo").working).toBe(1);
+      kid.working = false;
+      expect(holdsFiled("/repo")).toBe(false);
+      expect(lead.status).toBe("running");
+    });
   });
 
   // A machine whose clock runs ahead dates its transcripts after now.

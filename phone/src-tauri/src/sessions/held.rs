@@ -30,6 +30,17 @@ pub struct HeldRow {
     pub title: Option<String>,
     #[serde(default)]
     pub harness: String,
+    /// The harness's id for its conversation, which its history is read
+    /// by and which starting it again goes on from.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// The name of the harness account it runs under there, none for the
+    /// harness's own.
+    #[serde(default)]
+    pub harness_account: Option<String>,
+    /// The folder it works in, where that is not the project's.
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// In milliseconds, by that machine's clock.
     #[serde(default)]
     pub started: Option<u64>,
@@ -110,7 +121,7 @@ mod tests {
 
     fn row(token: &str, title: &str) -> Value {
         json!({
-            "token": token, "project": "/work/chord", "title": title, "harness": "claude",
+            "token": token, "project": "/work/chord", "title": title, "harness": "claude-code",
             "conversation": "c-1", "harnessAccount": null, "started": 1, "lastTurn": 2,
             "running": true, "cwd": null, "starter": null, "run": "r-1", "model": "opus",
             "mode": "default", "unread": true, "terminal": false, "waits": "permission",
@@ -127,7 +138,10 @@ mod tests {
                 token: "t-1".into(),
                 project: "/work/chord".into(),
                 title: Some("Fix it".into()),
-                harness: "claude".into(),
+                harness: "claude-code".into(),
+                conversation: Some("c-1".into()),
+                harness_account: None,
+                cwd: None,
                 started: Some(1),
                 last_turn: Some(2),
                 running: Some(true),

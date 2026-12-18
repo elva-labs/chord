@@ -121,9 +121,13 @@ class MainActivity : TauriActivity() {
       val covered = windowInsets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
       )
+      // The keyboard's inset takes in the navigation bar under it, so the
+      // page lifts what stands at its foot by the larger of the two.
+      val keyboard = windowInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       val density = view.resources.displayMetrics.density
       insets = """{"top":${covered.top / density},"right":${covered.right / density},""" +
-        """"bottom":${covered.bottom / density},"left":${covered.left / density}}"""
+        """"bottom":${covered.bottom / density},"left":${covered.left / density},""" +
+        """"keyboard":${keyboard / density}}"""
       webView.evaluateJavascript("window.dispatchEvent(new Event('chord-insets'))", null)
       windowInsets
     }

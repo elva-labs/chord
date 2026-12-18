@@ -9,6 +9,9 @@ import { modelLabel } from "$lib/models";
 import { byKey, cannotDirect } from "$lib/sessions.svelte";
 import { switches } from "$lib/switches.svelte";
 import { modelName, offeredModel } from "$lib/thread";
+import { effortName, inUse, type Choice } from "$lib/runChoices";
+
+export { effortChoices, effortInUse, effortName, modelChoices, type Choice } from "$lib/runChoices";
 import { workflowGist, workflows } from "$lib/workflows.svelte";
 
 /**
@@ -18,49 +21,8 @@ import { workflowGist, workflows } from "$lib/workflows.svelte";
  * ready and as each change of model told; a tick marks the one in use.
  */
 
-export interface Choice {
-  value: string;
-  name: string;
-  about: string | null;
-  /** The one in use; absent where the menu lists actions, not choices. */
-  on?: boolean;
-  /** It cannot be chosen here: its line says why. */
-  off?: boolean;
-  /** It only reads: a lock stands at the end of its name. */
-  lock?: boolean;
-  /** A few words at the end of its name's line, ahead of the lock where
-      there is one. */
-  end?: string;
-  /** An icon ahead of its name. */
-  icon?: string;
-  /** The icon is a warning, drawn in the warning's colour. */
-  warns?: boolean;
-  /** A rule is drawn above it, setting it apart from the choices before. */
-  rule?: boolean;
-  /** The part of the list it is in, which starts with this heading under a
-      rule, after the choices that have none. */
-  section?: string;
-}
-
 /** Claude Code's entry for its own default model. */
 const DEFAULT_MODEL = "default";
-
-/** The model the session runs on, as the agent offers it where it does. */
-function inUse(conversation: Conversation): string | null {
-  const current = conversation.settings.model;
-  return offeredModel(conversation, current)?.value ?? current;
-}
-
-/** The models the agent offers. */
-export function modelChoices(conversation: Conversation): Choice[] {
-  const current = inUse(conversation);
-  return (conversation.ready?.models ?? []).map((model) => ({
-    value: model.value,
-    name: model.name ?? model.value,
-    about: model.description,
-    on: model.value === current,
-  }));
-}
 
 /** A mode as the chip and the menu name it: by the agent's own name for a
     mode it offers, and in plain words for one it runs in from its own
@@ -191,48 +153,6 @@ export function readsOnlySwitch(
       true,
     );
   return says(`File edits are refused and the agent is told to change nothing. Commands go by ${name}.`);
-}
-
-/** What an effort is called, and a line on what it does where the agent
-    says nothing of it, for the efforts the agents name. Any other is shown
-    as it is written. */
-const EFFORTS: Record<string, { name: string; about: string }> = {
-  minimal: { name: "Minimal", about: "Hardly any thinking" },
-  low: { name: "Low", about: "Quick, little thinking" },
-  medium: { name: "Medium", about: "Balanced" },
-  high: { name: "High", about: "Thorough" },
-  xhigh: { name: "Extra high", about: "More thorough still" },
-  max: { name: "Max", about: "Slowest, for the hardest problems" },
-  ultra: { name: "Ultra", about: "Hands parts of the task to subagents" },
-};
-
-/** An effort as it is shown in a menu: `High`. */
-export function effortName(effort: string): string {
-  return EFFORTS[effort]?.name ?? effort;
-}
-
-/** The efforts the model the session runs on takes, each said in the
-    agent's words where it has some for it. */
-export function effortChoices(conversation: Conversation): Choice[] {
-  const effort = conversation.settings.effort;
-  const words = offeredModel(conversation, conversation.settings.model)?.effortDescriptions ?? {};
-  return conversation.efforts.map((value) => ({
-    value,
-    name: effortName(value),
-    about: words[value] ?? EFFORTS[value]?.about ?? null,
-    on: value === effort,
-  }));
-}
-
-/** The effort the session runs at, or null where there is none: before the
-    agent has said, or where it offers the model in use with no efforts to
-    take. Where nothing says which efforts the model takes, the effort is
-    the one the agent last named. */
-export function effortInUse(conversation: Conversation): string | null {
-  const effort = conversation.settings.effort;
-  if (effort === null || conversation.efforts.length > 0) return effort;
-  const offered = offeredModel(conversation, conversation.settings.model);
-  return offered !== null && offered.efforts.length === 0 ? null : effort;
 }
 
 /** The model the session runs on as it is named, or null before the agent

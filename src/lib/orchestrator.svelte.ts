@@ -213,7 +213,22 @@ export function chatStarted(chat: Session): Session[] {
   return startedRows(chat).filter(isLive);
 }
 
-drawnWith({ ownFor, childrenOf, parentOf });
+/** What a live session is up to that its conversation or an ask says: a
+    secret or a question open, or a turn, a compaction or a message waiting
+    for one. A message that failed to send or was dropped is no work. A
+    started session is a row of its own, held by its own state. */
+function doing(session: Session): "working" | "asking" | null {
+  if (secretWaits(session.token)) return "asking";
+  if (session.kind !== "integrated") return null;
+  const conversation = linkFor(session.key).conversation;
+  if (conversation.open.length > 0) return "asking";
+  const pending = conversation.waiting.some(
+    (message) => message.state !== "failed" && message.state !== "dropped",
+  );
+  return conversation.working || pending ? "working" : null;
+}
+
+drawnWith({ ownFor, childrenOf, parentOf, doing });
 
 /** A worktree found under a project, with the project it is under. */
 export type LeftTree = Worktree & { project: string };

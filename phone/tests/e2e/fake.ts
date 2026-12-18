@@ -1,6 +1,22 @@
 import type { Page } from "@playwright/test";
-import type { Core } from "../../src/core";
-import type { GateState, GateView, Insets, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
+import type { ConversationItem, GateState, GateView, Insets, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+
+/** A session's conversation as its machine answers it: the snapshot of
+    its run, or null where it runs no process until it is started again,
+    and what its history holds. */
+export interface FakeConversation {
+  snapshot: IntegratedSnapshot | null;
+  history: IntegratedHistory | null;
+  /** Why the history could not be read, where it could not. */
+  historyError?: string;
+  /** The machine never answers a send, so the message stays sending. */
+  holdSends?: boolean;
+  /** Why the machine refuses a send, where it does. */
+  sendError?: string;
+  /** The session starts again only once the spec says so. */
+  holdStart?: boolean;
+}
 
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
@@ -15,6 +31,8 @@ export interface FakePhone {
   settingsFail?: boolean;
   /** The sessions list; a phone that follows no account without it. */
   sessions?: SessionsList;
+  /** The conversations of the sessions, by token. */
+  conversations?: Record<string, FakeConversation>;
 }
 
 /** What the page did through the fakes, read back by a spec. */
@@ -27,6 +45,10 @@ export interface Heard {
   refused: number;
   /** How often Try now was pressed. */
   tried: number;
+  /** The calls made of conversations, in turn. */
+  calls: { machine: string; token: string; method: string; params: Record<string, unknown> }[];
+  /** The conversation followed, as `machine/token`, or null. */
+  followed: string | null;
 }
 
 /**
@@ -40,7 +62,83 @@ export interface Heard {
  */
 export async function installFakePhone(page: Page, options: FakePhone = {}) {
   await page.addInitScript((options: FakePhone) => {
-    const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0 };
+    const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null };
+    const conversations = options.conversations ?? {};
+    const items: ConversationItem[] = [];
+    const itemListeners = new Set<(item: ConversationItem) => void>();
+    let machine = "";
+    let token = "";
+    /** The starts under way, each ended by the spec. */
+    const starts: (() => void)[] = [];
+    const notRunning = { message: "The session is not running." };
+    const tellItem = (said: Pick<ConversationItem, "event" | "again">) => {
+      const item: ConversationItem = { n: items.length + 1, machine, token, ...said };
+      items.push(item);
+      if (gate !== "open") return;
+      for (const listener of itemListeners) listener(item);
+    };
+    const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run" } });
+    const requireOpen = () => {
+      if (gate === "open") return;
+      heard.refused += 1;
+      throw { message: "Chord is locked." };
+    };
+    const answer = async (device: string, of: string, method: string, params: Record<string, unknown>): Promise<unknown> => {
+      const writes = method === "integrated_send" || method === "sessions_held_resume";
+      if (!writes && (device !== machine || of !== token)) throw { message: "That conversation is not open." };
+      const followed = conversations[of];
+      if (followed === undefined) throw { message: "The machine is not reachable." };
+      const told = device === machine && of === token;
+      switch (method) {
+        case "integrated_snapshot":
+          if (followed.snapshot === null) throw notRunning;
+          return followed.snapshot;
+        case "integrated_history":
+          if (followed.historyError !== undefined) throw { message: followed.historyError };
+          return followed.history;
+        case "integrated_send": {
+          if (followed.snapshot === null) throw notRunning;
+          if (followed.holdSends) return new Promise(() => {});
+          if (followed.sendError !== undefined) throw { message: followed.sendError };
+          if (!told) return null;
+          const queued = followed.snapshot.turn;
+          tellEvent({
+            type: "message",
+            message: params.message as string,
+            state: queued ? "queued" : "sent",
+            error: null,
+            text: params.text as string,
+            images: (params.images as never[]) ?? [],
+          });
+          return null;
+        }
+        case "integrated_withdraw":
+          tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
+          return null;
+        case "integrated_configure": {
+          if (followed.snapshot === null) throw notRunning;
+          const settings = { ...followed.snapshot.settings, ...params };
+          followed.snapshot.settings = settings;
+          return settings;
+        }
+        case "sessions_held_resume":
+          if (followed.snapshot !== null) throw { message: "The session runs already." };
+          if (followed.holdStart) await new Promise<void>((resolve) => starts.push(resolve));
+          followed.snapshot = {
+            state: "idle",
+            turn: false,
+            settings: { model: null, mode: null, effort: null },
+            efforts: [],
+            ready: null,
+            requests: [],
+            messages: [],
+            limits: null,
+          };
+          return { id: "run", machine: device, token: of };
+        default:
+          return null;
+      }
+    };
     let insets: Insets = options.insets ?? { top: 0, right: 0, bottom: 0, left: 0 };
     const listeners = new Set<(insets: Insets) => void>();
     let gate: GateState = options.gate ?? "open";
@@ -55,6 +153,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const core: Core = {
       async openUrl(url) {
         heard.opened.push(url);
+      },
+      async copyText() {},
+      async historyImages(_of, refs) {
+        return refs.map(() => null);
       },
     };
     const phone: Phone = {
@@ -97,6 +199,31 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       async tryNow() {
         heard.tried += 1;
       },
+      async conversationFollow(device, followed) {
+        requireOpen();
+        machine = device;
+        token = followed;
+        heard.followed = `${device}/${followed}`;
+        return items.length;
+      },
+      async conversationUnfollow(device, followed) {
+        if (device !== machine || followed !== token) return;
+        token = "";
+        heard.followed = null;
+      },
+      async conversationSince(n) {
+        requireOpen();
+        return items.slice(n);
+      },
+      async onConversation(listener) {
+        itemListeners.add(listener);
+        return () => itemListeners.delete(listener);
+      },
+      async conversationCall(device, of, method, params = {}) {
+        requireOpen();
+        heard.calls.push({ machine: device, token: of, method, params });
+        return answer(device, of, method, params) as never;
+      },
       insets: () => insets,
       onInsets(listener) {
         listeners.add(listener);
@@ -116,6 +243,9 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (gate !== "open") return;
       for (const listener of sessionListeners) listener(next);
     };
+    page.__TELL_EVENT__ = tellEvent;
+    page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
+    page.__END_STARTS__ = () => starts.splice(0).forEach((end) => end());
     page.__MOVE_INSETS__ = (next: Insets) => {
       insets = next;
       for (const listener of listeners) listener(next);
@@ -143,4 +273,24 @@ export async function setSessions(page: Page, list: SessionsList) {
     (list) => (window as unknown as { __SET_SESSIONS__: (l: SessionsList) => void }).__SET_SESSIONS__(list),
     list,
   );
+}
+
+/** Tells the page an event of the conversation it follows, as the app's
+    Rust does when its machine sends one. */
+export async function tellEvent(page: Page, event: IntegratedEventBody) {
+  await page.evaluate(
+    (event) => (window as unknown as { __TELL_EVENT__: (e: IntegratedEventBody) => void }).__TELL_EVENT__(event),
+    event,
+  );
+}
+
+/** Tells the page to read its conversation again, as the app's Rust does
+    once a machine is back that could not send what came meanwhile. */
+export async function tellAgain(page: Page) {
+  await page.evaluate(() => (window as unknown as { __TELL_AGAIN__: () => void }).__TELL_AGAIN__());
+}
+
+/** Ends the starts the machine holds. */
+export async function endStarts(page: Page) {
+  await page.evaluate(() => (window as unknown as { __END_STARTS__: () => void }).__END_STARTS__());
 }

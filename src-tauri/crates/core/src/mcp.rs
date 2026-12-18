@@ -2793,30 +2793,26 @@ pub fn run_tools() -> Vec<Value> {
     ]
 }
 
-/// The tools of the team's run the session is in: the lead writes the
-/// plan, adds gates, keeps approvals and records the hand-over, a member
-/// whose agent approves a gate gives verdicts, and each reads the gates.
-/// None for a session in no run. An agent goes without a server whose list
-/// takes it too long, so this reads the run's record alone and none of its
-/// folders. Where the record cannot be read every one is listed, and a
-/// call says why it is refused.
+/// Every session in the run gets `gates`. The lead also gets `plan`,
+/// `gate_add`, `keep` and `hand_over`. A member whose agent approves a gate
+/// also gets `verdict`. A session outside a run or with an unreadable
+/// store has no run tools.
 fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
-    use crate::run::Part;
+    use crate::run::ToolRole;
     let Some(token) = session else {
         return Vec::new();
     };
-    match crate::run::part_of(home, token) {
-        Ok(None) => Vec::new(),
-        Ok(Some(Part::Lead)) => vec![
+    match crate::run::tool_role(home, token) {
+        Ok(Some(ToolRole::Lead)) => vec![
             plan_tool(),
             gate_add_tool(),
             keep_tool(),
             hand_over_tool(),
             gates_tool(),
         ],
-        Ok(Some(Part::Approver)) => vec![verdict_tool(), gates_tool()],
-        Ok(Some(Part::Member)) => vec![gates_tool()],
-        Err(_) => run_tools(),
+        Ok(Some(ToolRole::Member { approves: true })) => vec![verdict_tool(), gates_tool()],
+        Ok(Some(ToolRole::Member { approves: false })) => vec![gates_tool()],
+        Ok(None) | Err(_) => Vec::new(),
     }
 }
 
@@ -6537,7 +6533,22 @@ mod tests {
 
     #[test]
     fn a_runs_tools_are_listed_to_its_lead_and_members_only() {
-        let (home, _folder) = in_a_run("run-list");
+        let (home, folder) = in_a_run("run-list");
+        drop(folder);
+        let file = crate::run::folder(&home).join(crate::run::FILE);
+        let runs = rusqlite::Connection::open(&file).unwrap();
+        runs.execute("UPDATE members SET agent = lower(agent)", [])
+            .unwrap();
+        let journal_mode = || {
+            runs.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+                .unwrap()
+        };
+        let data_version = || {
+            runs.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(journal_mode(), "wal");
+        let before = data_version();
         let run_tools_of = |session| {
             listed_names(&home, session)
                 .into_iter()
@@ -6556,6 +6567,17 @@ mod tests {
         );
         assert!(run_tools_of(Some("other")).is_empty());
         assert_eq!(listed_names(&home, Some("other")).len(), 33);
+
+        assert_eq!(journal_mode(), "wal");
+        assert_eq!(
+            data_version(),
+            before,
+            "listing writes nothing to the store"
+        );
+        drop(runs);
+        assert!(crate::run::end(&home, "lead").unwrap());
+        assert!(run_tools_of(Some("lead")).is_empty());
+        assert!(run_tools_of(Some("sec")).is_empty());
     }
 
     /// An agent gives its tool servers a set time to list their tools and
@@ -6611,13 +6633,6 @@ mod tests {
             .execute("UPDATE runs SET team = 'unread'", [])
             .unwrap();
         assert!(given(), "the team does not read");
-        for beside in ["runs.db-wal", "runs.db-shm"] {
-            let _ = std::fs::remove_file(store.with_file_name(beside));
-        }
-        std::fs::write(&store, "no database").unwrap();
-        assert!(given(), "the store does not read");
-        let told = called(&home, "sec", "gates", json!({}));
-        assert_eq!(told["isError"], true, "{told}");
     }
 
     #[test]
