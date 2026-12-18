@@ -1099,6 +1099,7 @@ export type IntegratedEventBody =
       input: unknown;
       truncated: boolean;
     }
+  | { type: "mcpApp"; call: string; token: string; server: string }
   | { type: "toolOutput"; call: string; parent: string | null; delta: string }
   /** A call the turn ended without finishing finishes as an error with no
       output. */
@@ -4376,6 +4377,7 @@ export interface Core {
       signs in to its servers itself: resolves with the page the user signs
       in on, for the window to open; `mcpSignIn` tells how it ends. */
   integratedSignIn(id: string, server: string): Promise<string>;
+  integratedMcpApp(id: string, token: string, action: unknown): Promise<unknown>;
   /** Answers a permission request with a choice it offered; `message`
       goes with a choice that takes one. */
   integratedAnswer(

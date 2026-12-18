@@ -181,6 +181,7 @@ export interface ToolCall extends Timed {
   kind: "tool";
   call: string;
   parent: string | null;
+  app?: { token: string; server: string };
   /** The agent's own name for the tool. */
   name: string;
   tool: IntegratedToolKind;
@@ -1285,6 +1286,12 @@ export class Conversation {
         if (call === undefined || call.done) break;
         call.output += event.delta;
         call.until = now;
+        break;
+      }
+      case "mcpApp": {
+        const call = this.#calls.get(event.call);
+        if (call?.tool === "mcp" && call.done && !call.error && !call.parent)
+          call.app = { token: event.token, server: event.server };
         break;
       }
       case "toolFinished": {

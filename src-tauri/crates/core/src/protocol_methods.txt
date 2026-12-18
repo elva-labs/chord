@@ -43,6 +43,7 @@ integrated_configure
 integrated_held
 integrated_history
 integrated_interrupt
+integrated_mcp_app
 integrated_reply
 integrated_review
 integrated_rewind

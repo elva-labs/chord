@@ -468,6 +468,13 @@ struct IntegratedCompactParams {
 }
 
 #[derive(Deserialize)]
+struct IntegratedMcpAppParams {
+    id: String,
+    token: String,
+    action: Value,
+}
+
+#[derive(Deserialize)]
 struct IntegratedSignInParams {
     id: String,
     server: String,
@@ -1261,6 +1268,10 @@ fn run(
             let p: IntegratedReviewParams = parse(params)?;
             core.integrated_review(&p.id, p.target)?;
             Ok(Value::Null)
+        }
+        "integrated_mcp_app" => {
+            let p: IntegratedMcpAppParams = parse(params)?;
+            core.integrated_mcp_app(&p.id, p.token, p.action)
         }
         "integrated_sign_in" => {
             let p: IntegratedSignInParams = parse(params)?;
@@ -3412,6 +3423,10 @@ mod tests {
                 json!({ "id": "int-none", "command": "11111111-1111-4111-8111-111111111111" }),
             ),
             ("integrated_compact", json!({ "id": "int-none" })),
+            (
+                "integrated_mcp_app",
+                json!({"id":"int-none","token":"t","action":{}}),
+            ),
             (
                 "integrated_sign_in",
                 json!({ "id": "int-none", "server": "linear" }),

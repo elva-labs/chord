@@ -2995,3 +2995,33 @@ fn an_agent_that_offers_no_fork_ends_the_fork_saying_so() {
     assert!(why.contains("cannot fork a conversation"), "{why}");
     assert!(h.sent("session/new").is_empty());
 }
+
+#[test]
+fn antigravity_session_opens_a_present_app_call_locally() {
+    let args = json!({"resource":{"uri":"ui://demo/app","mimeType":"text/html;profile=mcp-app","text":"<button>View</button>"},"structuredContent":{"n":3}});
+    let answer = crate::mcp_apps::present(&args).unwrap();
+    let scenario=[
+        opened(),prompted(),
+        update(&json!({"sessionUpdate":"tool_call","toolCallId":"c","name":"call_mcp_tool","title":"MCP Tool present_app","kind":"execute","status":"pending","rawInput":{"ServerName":"chord","ToolName":"present_app","Arguments":args}}).to_string()),
+        update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","content":[{"type":"content","content":answer["content"][0]}]}).to_string()),
+        format!(r#"say {{"jsonrpc":"2.0","id":{PROMPT},"result":{{"stopReason":"end_turn"}}}}"#),
+        closed(),
+    ].join("\n");
+    let h = begin("present-app", &scenario);
+    h.until_type("ready");
+    h.send("show");
+    let events = h.until_type("turnEnded");
+    let app = events.iter().find(|e| e["type"] == "mcpApp").unwrap();
+    let view = control(
+        &h.sessions,
+        &h.id,
+        &Control::McpApp {
+            token: app["token"].as_str().unwrap().into(),
+            action: json!("read"),
+        },
+    )
+    .unwrap();
+    assert_eq!(view["result"]["structuredContent"]["n"], 3);
+    assert_eq!(view["tools"], json!([]));
+    h.stop();
+}
