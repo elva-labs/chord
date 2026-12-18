@@ -3087,8 +3087,8 @@ impl AppServer {
             })
             .unwrap_or_default();
         out.events.push(Event::LimitReached {
-            window: exhausted.first().map(|w| w.kind),
-            resets_at: exhausted.iter().filter_map(|w| w.resets_at).min(),
+            window: exhausted.iter().max_by_key(|w| w.resets_at).map(|w| w.kind),
+            resets_at: exhausted.iter().filter_map(|w| w.resets_at).max(),
         });
     }
 

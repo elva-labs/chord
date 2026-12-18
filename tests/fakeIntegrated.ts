@@ -629,7 +629,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     forksAtMessage: true,
     forkCommand: "/fork",
     restartsOnGoingBack: false,
-    goesOnAfterLimit: false,
+    goesOnAfterLimit: true,
     goesOnFromNotes: true,
     hasProfiles: true,
     listsModels: true,

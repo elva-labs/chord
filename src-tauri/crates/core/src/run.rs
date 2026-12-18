@@ -4735,22 +4735,9 @@ pub fn verdict(
             .iter()
             .any(|place| place.at_limit && same(&place.folder, read)),
     };
-    let attempt = attempts::read(home, token)?;
-    if attempt.as_ref().is_some_and(|a| {
-        a.scope.plan != version
-            || (version.is_none() && read_folder.as_ref() != Some(&a.scope.folder))
-    }) {
-        return Err("The verdict is outside this attempt's review scope.".into());
-    }
     let taking: Vec<&&GateState> = mine
         .iter()
-        .filter(|gate| {
-            gate.standing != Standing::Waived
-                && !at_limit(gate)
-                && attempt
-                    .as_ref()
-                    .is_none_or(|a| a.scope.gate == gate.gate.id)
-        })
+        .filter(|gate| gate.standing != Standing::Waived && !at_limit(gate))
         .collect();
     if taking.is_empty() {
         let gate = mine[0];
@@ -4775,6 +4762,8 @@ pub fn verdict(
             token,
             &seen,
             &taking.iter().map(|g| g.gate.id).collect::<Vec<_>>(),
+            version,
+            read_folder.as_deref(),
         )?;
         for gate in &taking {
             runs.conn

@@ -33,7 +33,19 @@ fn request(sink: &Arc<dyn Sink>, attempt: &Attempt) {
 
 /// One wake at the earliest known reset, restored from the run after restart.
 fn schedule(sink: Arc<dyn Sink>, attempt: Attempt, at: u64) {
-    schedule_with(sink, attempt, at, seconds(), std::thread::sleep);
+    schedule_with(sink, attempt, at, seconds(), move |_| {
+        wait_until(at, seconds, std::thread::sleep);
+    });
+}
+
+fn wait_until(at: u64, now: impl Fn() -> u64, mut wait: impl FnMut(Duration)) {
+    loop {
+        let remaining = at.saturating_sub(now());
+        if remaining == 0 {
+            break;
+        }
+        wait(Duration::from_secs(remaining.min(20)));
+    }
 }
 
 fn schedule_with(
@@ -178,6 +190,7 @@ fn register(
             state: "active".into(),
             resets_at: None,
             limited_at: None,
+            reported_signature: None,
             reason: None,
         },
     )
@@ -202,6 +215,9 @@ impl Core {
         let Some(home) = self.home.as_deref() else {
             return Ok(());
         };
+        if run.session.is_some() {
+            return Ok(());
+        }
         register(&self.registry, self.settings()?, home, run)
     }
 
@@ -212,6 +228,9 @@ impl Core {
         let Some(attempt) = attempts::read(home, token)? else {
             return Ok(());
         };
+        if run.session.is_some() || attempt.choice == 0 {
+            return Ok(());
+        }
         let launch = attempt
             .launch
             .as_ref()
@@ -256,6 +275,9 @@ impl Core {
         let Some(a) = attempts::read(home, token)? else {
             return Ok(());
         };
+        if run.session.is_some() || a.choice == 0 {
+            return Ok(());
+        }
         let launch = a
             .launch
             .as_ref()
@@ -590,20 +612,37 @@ struct Tap {
     register: Option<Registration>,
 }
 impl Sink for Tap {
-    fn emit(&self, event: &str, payload: Value) {
+    fn emit(&self, event: &str, mut payload: Value) {
+        let body = payload.get("event").unwrap_or(&payload);
+        if event == crate::integrated::INTEGRATED_EVENT
+            && body["type"] == "limitReached"
+            && attempts::read(&self.home, &self.token)
+                .ok()
+                .flatten()
+                .is_some_and(|a| {
+                    a.state == "active" && a.launch.is_some_and(|l| !l.choices.is_empty())
+                })
+        {
+            let body = if payload.get("event").is_some() {
+                &mut payload["event"]
+            } else {
+                &mut payload
+            };
+            body["reviewTakeover"] = json!(true);
+        }
+        self.sink.emit(event, payload.clone());
         if event == crate::integrated::INTEGRATED_EVENT {
             if let Some(register) = &self.register {
                 register(payload.get("event").unwrap_or(&payload));
             }
         }
-        self.sink.emit(event, payload.clone());
         if event != crate::integrated::INTEGRATED_EVENT {
             return;
         }
         let body = payload.get("event").unwrap_or(&payload);
         match body["type"].as_str() {
             Some("ready" | "configured") => {
-                let _ = attempts::update(&self.home, &self.token, |a| {
+                let _ = attempts::reported(&self.home, &self.token, |a| {
                     if let Some(model) = body["model"].as_str() {
                         a.signature.model = model.into();
                     }
@@ -653,7 +692,7 @@ mod tests {
             QUICK_FIX,
             &[("review-a", "Reviewer", true)],
         );
-        let a = Attempt {
+        let mut a = Attempt {
             token: "review-a".into(),
             lead: "lead".into(),
             review: "review".into(),
@@ -679,6 +718,7 @@ mod tests {
             state: "active".into(),
             resets_at: None,
             limited_at: None,
+            reported_signature: None,
             reason: None,
             launch: Some(Launch {
                 choices: Vec::new(),
@@ -691,6 +731,14 @@ mod tests {
                 instructions: "Read only.".into(),
             }),
         };
+        a.choice = 1;
+        a.launch.as_mut().unwrap().choices = vec![crate::agents::Fallback {
+            harness: "claude-code".into(),
+            model: "opus".into(),
+            effort: Some("high".into()),
+            account: None,
+            later: Default::default(),
+        }];
         attempts::begin(&home, &a).unwrap();
         let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
         assert!(core.starts_reading_only(Some(false), Some(&a.token)));
@@ -724,12 +772,25 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         let registered = Arc::new(Mutex::new(Vec::new()));
         let registered_events = registered.clone();
+        let forwarded = recorder.clone();
         let tap = Tap {
             sink: recorder.clone(),
             home: home.to_path_buf(),
             token: a.token.clone(),
             limit: Mutex::new(None),
             register: Some(Arc::new(move |event| {
+                assert!(
+                    forwarded
+                        .events
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(
+                            |(name, payload)| name == crate::integrated::INTEGRATED_EVENT
+                                && payload.get("event").unwrap_or(payload) == event
+                        ),
+                    "The window receives the event before registration reads git."
+                );
                 registered_events.lock().unwrap().push(event.clone());
             })),
         };
@@ -782,8 +843,43 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
+            .any(|(_, p)| p["type"] == "limitReached" && p["reviewTakeover"] == true));
+        for state in ["limited", "held", "superseded", "completed"] {
+            let conn = rusqlite::Connection::open(crate::run::folder(&home).join(crate::run::FILE))
+                .unwrap();
+            conn.execute("UPDATE review_attempts SET state=?1,data=json_set(data,'$.state',?1) WHERE token=?2", rusqlite::params![state,a.token]).unwrap();
+            let mut start = start.clone();
+            start.session = Some("conversation".into());
+            start.model = Some("another-model".into());
+            start.config_dir = Some("/user-chosen/login".into());
+            core.review_start_context(&mut start).unwrap();
+            assert_eq!(start.config_dir.as_deref(), Some("/user-chosen/login"));
+            core.review_start_check(&start).unwrap();
+            assert!(core.starts_reading_only(Some(false), Some(&a.token)));
+        }
+
+        assert!(recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
             .any(|(name, _)| name == crate::show::CONDUCT_REQUEST));
     }
+    #[test]
+    fn reset_wait_uses_wall_time_after_the_machine_sleeps() {
+        let clock = std::cell::Cell::new(100);
+        let waits = std::cell::RefCell::new(Vec::new());
+        wait_until(
+            1000,
+            || clock.get(),
+            |duration| {
+                waits.borrow_mut().push(duration);
+                clock.set(1200);
+            },
+        );
+        assert_eq!(*waits.borrow(), [Duration::from_secs(20)]);
+    }
+
     #[test]
     fn a_saved_reset_wakes_once_at_its_deadline_without_polling() {
         let home = crate::scratch::Scratch::new("review-reset-wake");
@@ -927,6 +1023,7 @@ mod selection_tests {
             state: "active".into(),
             resets_at: None,
             limited_at: None,
+            reported_signature: None,
             reason: None,
             launch: Some(Launch {
                 primary: Some(primary),

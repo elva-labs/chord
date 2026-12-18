@@ -9165,3 +9165,36 @@ fn codex_present_app_is_local_even_without_discovery() {
     };
     assert_eq!(reply["html"], "<button>Open</button>");
 }
+
+#[test]
+fn exhausted_codex_windows_reset_when_the_last_one_opens() {
+    for (session, week, reset, kind) in [
+        (100, 100, 1_900_500_000, LimitKind::Weekly),
+        (100, 20, 1_900_000_000, LimitKind::Session),
+    ] {
+        let (mut driver, id) = ready_reading();
+        read(
+            &mut driver,
+            rate_limits_read(&id, rate_limits(session, week)),
+        );
+        turn(&mut driver, "Review it.");
+        let out = read(
+            &mut driver,
+            notification(
+                "error",
+                json!({"threadId":THREAD,"turnId":"turn-1","willRetry":false,"error":{"message":"No usage left","codexErrorInfo":"usageLimitExceeded"}}),
+            ),
+        );
+        assert_eq!(
+            out.events
+                .iter()
+                .filter_map(|e| if let Event::LimitReached { window, resets_at } = e {
+                    Some((*window, *resets_at))
+                } else {
+                    None
+                })
+                .collect::<Vec<_>>(),
+            vec![(Some(kind), Some(reset))]
+        );
+    }
+}

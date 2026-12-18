@@ -33,6 +33,8 @@ pub struct Signature {
 #[serde(rename_all = "camelCase")]
 pub struct Attempt {
     #[serde(default)]
+    pub reported_signature: Option<Signature>,
+    #[serde(default)]
     pub limited_at: Option<u64>,
     #[serde(default)]
     pub launch: Option<Launch>,
@@ -77,6 +79,29 @@ pub fn update(home: &Path, token: &str, change: impl FnOnce(&mut Attempt)) -> Re
                 change(&mut attempt);
                 put(runs, &attempt)?;
             }
+        }
+        Ok(())
+    })
+}
+
+/// Facts from a resumed conversation sign its next verdict, without changing its last one.
+pub fn reported(home: &Path, token: &str, change: impl FnOnce(&mut Attempt)) -> Result<(), String> {
+    let runs = Runs::open(home)?;
+    runs.at_once(|runs| {
+        if let Some(mut attempt) = get(runs, token)? {
+            match attempt.state.as_str() {
+                "active" => change(&mut attempt),
+                "completed" => {
+                    let mut next = attempt.clone();
+                    if let Some(signature) = &attempt.reported_signature {
+                        next.signature = signature.clone();
+                    }
+                    change(&mut next);
+                    attempt.reported_signature = Some(next.signature);
+                }
+                _ => return Ok(()),
+            }
+            put(runs, &attempt)?;
         }
         Ok(())
     })
@@ -204,6 +229,7 @@ pub fn replace(
             state: "active".into(),
             resets_at: None,
             limited_at: None,
+            reported_signature: None,
             ..old
         };
         put(runs, &next)?;
@@ -248,15 +274,32 @@ pub fn resume(home: &Path, token: &str) -> Result<Attempt, String> {
 }
 
 /// Called inside the same transaction that writes the verdict.
-pub(super) fn accept(runs: &Runs, token: &str, on: &str, gates: &[i64]) -> Result<(), String> {
+pub(super) fn accept(
+    runs: &Runs,
+    token: &str,
+    on: &str,
+    gates: &[i64],
+    plan: Option<i64>,
+    folder: Option<&Path>,
+) -> Result<(), String> {
     let Some(mut attempt) = get(runs, token)? else {
         return Ok(());
     };
-    if attempt.state != "active" {
-        return Err("This review attempt was replaced or already gave its verdict.".into());
+    if !matches!(attempt.state.as_str(), "active" | "completed") {
+        return Err("This review attempt no longer owns the review.".into());
     }
-    if attempt.scope.on != on || !gates.contains(&attempt.scope.gate) {
-        return Err("The verdict is outside this attempt's review scope.".into());
+    attempt.scope.on = on.into();
+    attempt.scope.plan = plan;
+    if let Some(folder) = folder {
+        attempt.scope.folder = folder.into();
+    }
+    if !gates.contains(&attempt.scope.gate) {
+        if let Some(gate) = gates.first() {
+            attempt.scope.gate = *gate;
+        }
+    }
+    if let Some(signature) = attempt.reported_signature.take() {
+        attempt.signature = signature;
     }
     attempt.state = "completed".into();
     put(runs, &attempt)
@@ -304,6 +347,7 @@ mod tests {
             state: "active".into(),
             resets_at: None,
             limited_at: None,
+            reported_signature: None,
             reason: None,
         }
     }
@@ -313,6 +357,78 @@ mod tests {
         let runs = Runs::open(home).unwrap();
         put(&runs, &a).unwrap();
         a
+    }
+
+    #[test]
+    fn owning_attempt_takes_rereads_and_withdrawals_on_every_ordinary_gate() {
+        use crate::run::{self, Read};
+        use crate::team::When;
+        let mut team = run::tests::team(crate::team::QUICK_FIX);
+        let mut gate = team.gates[0].clone();
+        gate.when = When::Plan;
+        team.gates.insert(0, gate);
+        let (home, dir) =
+            run::tests::started_with("review-reread", &team, &[("review-a", "Reviewer", true)]);
+        let plan = run::plan(&home, "lead", "First plan", &[]).unwrap();
+        let mut a = attempt();
+        a.worktree = dir.to_path_buf();
+        a.scope.folder = dir.to_path_buf();
+        a.scope.plan = Some(plan.version);
+        a.scope.on = plan.hash;
+        begin(&home, &a).unwrap();
+        let ordinary = run::state(&home, "lead").unwrap().unwrap();
+        assert!(!crate::mcp::gates_text(&ordinary).contains("Review attempt"));
+        let mut takeover = ordinary.clone();
+        takeover.attempts[0].limited_at = Some(1);
+        let mut finished = takeover.attempts[0].clone();
+        finished.token = "next-reviewer".into();
+        finished.signature.harness = "codex".into();
+        takeover.attempts.push(finished);
+        let text = crate::mcp::gates_text(&takeover);
+        assert!(text.contains("Continued after Claude Code · Opus reached its usage limit."));
+        assert!(!text.contains("directory"));
+        assert!(!text.contains(".claude-review"));
+        let next = run::plan(&home, "lead", "Another plan", &[]).unwrap();
+        run::tests::write(&dir, "src/main.rs", "fn main() { changed() }\n");
+        let current = run::state(&home, "lead").unwrap().unwrap().places[0]
+            .change
+            .clone()
+            .unwrap();
+        for when in [When::Plan, When::Change] {
+            let read = || {
+                if when == When::Plan {
+                    Read::Plan {
+                        version: next.version,
+                    }
+                } else {
+                    Read::Change {
+                        folder: Some(&dir),
+                        change: &current,
+                    }
+                }
+            };
+            run::verdict(&home, &a.token, read(), true, "Approved", "", None).unwrap();
+            run::verdict(
+                &home,
+                &a.token,
+                read(),
+                false,
+                "Approval withdrawn",
+                "",
+                None,
+            )
+            .unwrap();
+            let saved = super::read(&home, &a.token).unwrap().unwrap();
+            assert_eq!(
+                saved.scope.plan,
+                (when == When::Plan).then_some(next.version)
+            );
+            assert_ne!(saved.scope.on, a.scope.on);
+        }
+        assert_eq!(
+            Runs::open(&home).unwrap().verdicts("lead").unwrap().len(),
+            4
+        );
     }
 
     #[test]
@@ -340,9 +456,9 @@ mod tests {
         );
         let runs = Runs::open(&home).unwrap();
         assert!(runs
-            .at_once(|r| accept(r, &old.token, "change", &[1]))
+            .at_once(|r| accept(r, &old.token, "change", &[1], None, None))
             .is_err());
-        runs.at_once(|r| accept(r, "review-b", "change", &[1]))
+        runs.at_once(|r| accept(r, "review-b", "change", &[1], None, None))
             .unwrap();
         assert!(!limited(&home, "review-b", None).unwrap());
         assert!(replace(&home, "review-b", "review-c", signature, 2).is_err());
@@ -359,7 +475,7 @@ mod tests {
         first.worktree = dir.to_path_buf();
         begin(&home, &first).unwrap();
         let runs = Runs::open(&home).unwrap();
-        runs.at_once(|r| accept(r, &first.token, "change", &[1]))
+        runs.at_once(|r| accept(r, &first.token, "change", &[1], None, None))
             .unwrap();
         let mut next = first.clone();
         next.review = "scope-2".into();
@@ -388,7 +504,8 @@ mod tests {
         let verdict = std::thread::spawn(move || {
             let runs = Runs::open(&path).unwrap();
             ready.wait();
-            runs.at_once(|r| accept(r, &token, "change", &[1])).is_ok()
+            runs.at_once(|r| accept(r, &token, "change", &[1], None, None))
+                .is_ok()
         });
         barrier.wait();
         let moved = limited(&home, &a.token, None).unwrap();
@@ -400,14 +517,37 @@ mod tests {
         let home = Scratch::new("review-attempts-verdict");
         let a = seed(&home);
         let runs = Runs::open(&home).unwrap();
-        assert!(runs
-            .at_once(|r| accept(r, &a.token, "other", &[1]))
-            .is_err());
-        runs.at_once(|r| accept(r, &a.token, "change", &[1]))
+        runs.at_once(|r| {
+            accept(
+                r,
+                &a.token,
+                "other",
+                &[1],
+                Some(2),
+                Some(Path::new("/another")),
+            )
+        })
+        .unwrap();
+        let updated = read(&home, &a.token).unwrap().unwrap();
+        assert_eq!(updated.scope.on, "other");
+        assert_eq!(updated.scope.plan, Some(2));
+        assert_eq!(updated.scope.folder, Path::new("/another"));
+        runs.at_once(|r| accept(r, &a.token, "change", &[1], None, None))
             .unwrap();
         assert!(!limited(&home, &a.token, Some(123)).unwrap());
-        assert!(runs
-            .at_once(|r| accept(r, &a.token, "change", &[1]))
-            .is_err());
+        reported(&home, &a.token, |a| {
+            a.signature.model = "sonnet".into();
+        })
+        .unwrap();
+        assert_eq!(
+            read(&home, &a.token).unwrap().unwrap().signature.model,
+            "opus"
+        );
+        runs.at_once(|r| accept(r, &a.token, "change", &[1], None, None))
+            .unwrap();
+        assert_eq!(
+            read(&home, &a.token).unwrap().unwrap().signature.model,
+            "sonnet"
+        );
     }
 }

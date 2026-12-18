@@ -142,7 +142,7 @@ pub const CODEX_HARNESS: Description = Description {
         fork_command: Some("/fork"),
         files_back: false,
         restarts_on_going_back: false,
-        goes_on_after_limit: false,
+        goes_on_after_limit: true,
         goes_on_from_notes: true,
         has_profiles: true,
         lists_models: true,

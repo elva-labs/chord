@@ -3380,14 +3380,44 @@ fn asks_line(gate: &crate::run::GateState) -> String {
 /// and the hash of the change in each folder with the commit it is
 /// counted from.
 pub(crate) fn gates_text(state: &crate::run::State) -> String {
+    let registry = crate::adapter::Registry::default();
     let mut lines = vec![state.line()];
-    for attempt in &state.attempts {
+    for attempt in state.attempts.iter().filter(|a| {
+        state
+            .attempts
+            .iter()
+            .any(|other| other.review == a.review && other.limited_at.is_some())
+    }) {
         let signature = &attempt.signature;
-        lines.push(format!("Review attempt for gate #{}: {} · {} · effort {} · account {} · directory {}. State: {}. Round {} unchanged. {}{}",
+        let previous = state
+            .attempts
+            .iter()
+            .find(|a| a.review == attempt.review && a.limited_at.is_some());
+        let continued = previous
+            .filter(|a| a.token != attempt.token)
+            .map(|a| {
+                format!(
+                    " Continued after {} · {} reached its usage limit.",
+                    registry
+                        .adapter_for(&a.signature.harness)
+                        .map(|h| h.describe().product.as_ref())
+                        .unwrap_or(&a.signature.harness),
+                    registry
+                        .adapter_for(&a.signature.harness)
+                        .and_then(|h| h
+                            .describe()
+                            .models
+                            .iter()
+                            .find(|m| m.id == a.signature.model)
+                            .map(|m| m.label.as_ref()))
+                        .unwrap_or(&a.signature.model)
+                )
+            })
+            .unwrap_or_default();
+        lines.push(format!("Review attempt for gate #{}: {} · {} · effort {} · account {}. State: {}. Round {} unchanged.{}{}",
             attempt.scope.gate, signature.harness, signature.model,
             signature.effort.as_deref().unwrap_or("harness default"), signature.account.as_deref().unwrap_or("Default"),
-            signature.directory.as_deref().unwrap_or("harness's own"), attempt.state, attempt.scope.round,
-            attempt.reason.as_deref().unwrap_or(""), attempt.resets_at.map(|at|format!(" Reset: {at} seconds since epoch.")).unwrap_or_default()));
+            attempt.state, attempt.scope.round, continued, attempt.resets_at.map(|at|format!(" Reset: {at} seconds since epoch.")).unwrap_or_default()));
     }
     if let Some(plan) = &state.plan {
         lines.push(format!(
