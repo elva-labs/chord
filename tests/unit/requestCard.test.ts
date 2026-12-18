@@ -142,3 +142,20 @@ describe("RequestCard", () => {
     expect(answers.keepDraft).toHaveBeenLastCalledWith("q-2", expect.any(Array), { picked: [["One"]], own: [""] });
   });
 });
+
+for (const touch of [false, true]) for (const who of [null, { name: "Worker", step: null, where: "/work" }]) it(`remembered rules reveal direction controls and zero-width characters (touch ${touch}, other session ${who !== null})`, () => {
+  const { conversation, request } = asked({ type: "permissionAsked", request: "p", call: null, parent: null, tool: "Bash", input: { command: "test" }, truncated: false, description: null, path: null, readsOnly: false, choices: [{ choice: "allowSession", remembers: "scope\u202eend\u200b", message: false }] });
+  const app = render(RequestCard, { request, conversation, agent: "Claude", who, root: "/work", armed: true, id: "rule", answers: given(), touch });
+  expect(app.getAllByTestId("unseen-character")).toHaveLength(2);
+  expect(app.getByTestId("choice-means").textContent).not.toContain("\u202e");
+});
+
+for (const touch of [false, true]) it(`Escape from deny preserves desktop words and clears touch words (touch ${touch})`, async () => {
+  const { conversation, request } = asked({ type: "permissionAsked", request: "deny", call: null, parent: null, tool: "Bash", input: { command: "test" }, truncated: false, description: null, path: null, readsOnly: false, choices: [{ choice: "deny", remembers: null, message: true }] });
+  const app = render(RequestCard, { request, conversation, agent: "Claude", who: null, root: "/work", armed: true, id: "deny", answers: given(), touch });
+  await fireEvent.click(app.getByTestId("choice-deny"));
+  await fireEvent.input(app.getByTestId("deny-words"), { target: { value: "Keep these words" } });
+  await fireEvent.keyDown(app.getByTestId("deny-words"), { key: "Escape" });
+  await fireEvent.click(app.getByTestId("choice-deny"));
+  expect(app.getByTestId("deny-words")).toHaveValue(touch ? "" : "Keep these words");
+});

@@ -1281,6 +1281,10 @@ impl<H: Hosts> Running<H> {
     }
 
     fn keep_removals(&self, me: &Identity, log: &RemovalLog) {
+        let shared = lock(&self.shared);
+        if shared.quitting {
+            return;
+        }
         let kept = KeptRemovals {
             log: log.clone(),
             device: me.device,

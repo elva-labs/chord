@@ -116,9 +116,9 @@ export function unguarded(agent: HarnessId, mode: string): boolean {
 /** Whether a session that reads only in `mode` puts what its sandbox does
     not let a command do to the user, a reviewer of the agent's own set
     aside: in a harness that holds it by a read-only sandbox, in any mode
-    that asks. */
+    that asks and in Full access while reading only is on. */
 export function asksUserInSandbox(agent: HarnessId, mode: string): boolean {
-  return harnessDescriptor(agent)?.readsOnly?.by === "sandbox" && !unguarded(agent, mode);
+  return harnessDescriptor(agent)?.readsOnly?.by === "sandbox" && (mode === "full-access" || !unguarded(agent, mode));
 }
 
 /** How the settings file holds a kept mode: as itself, or as another mode

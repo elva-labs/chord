@@ -181,8 +181,10 @@ export function timeWords(session: ListedSession, now: number): string {
   return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-/** What the second line of a row that needs the person says. */
+/** What the second line of a row that needs the person says: what it waits
+    for, or on an older machine that does not say, only on what. */
 export function needsWords(session: ListedSession): string | null {
+  if (session.waits !== null && session.waitsFor) return session.waitsFor;
   if (session.waits === "permission") return "Wants your permission";
   if (session.waits === "question") return "Has a question";
   if (session.unread) return "Finished";

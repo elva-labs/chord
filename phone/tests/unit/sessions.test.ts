@@ -65,6 +65,8 @@ describe("a row", () => {
   it("says what a session that needs you waits on", () => {
     expect(needsWords(session("a", "", { waits: "permission" }))).toBe("Wants your permission");
     expect(needsWords(session("a", "", { waits: "question", unread: true }))).toBe("Has a question");
+    expect(needsWords(session("a", "", { waits: "permission", waitsFor: "Wants to run ls" }))).toBe("Wants to run ls");
+    expect(needsWords(session("a", "", { waits: "question", waitsFor: "Go on?", unread: true }))).toBe("Go on?");
     expect(needsWords(session("a", "", { unread: true }))).toBe("Finished");
     expect(needsWords(session("a", ""))).toBeNull();
   });

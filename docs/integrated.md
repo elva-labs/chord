@@ -110,13 +110,15 @@ ready carries it.
 A mode is Codex's approval policy and sandbox together, with who answers
 what the policy asks: read only, which asks before it changes anything;
 auto, which changes files and runs commands in the project and asks the
-user before going beyond it; auto review, which works in the same sandbox
-and has Codex's reviewer decide what goes beyond it; and full access, which
-asks for nothing, not even for an MCP tool that would ask, which fails
-instead. A user configuration that sets another pair shows as that pair,
-such as `untrusted, workspace-write`, which is not among the modes and
-which a session switched away from cannot switch back to. Auto and auto
-review keep the folders the user's configuration lets Codex write to and
+user before going beyond it; auto review, which works in the same
+sandbox and has Codex's reviewer decide what goes beyond it; and full
+access, which runs without asking while the session is allowed to edit.
+Reading only keeps its sandbox and asks the user before a command can go
+outside it, as [permissions](#permissions) describes. A user
+configuration that sets another pair shows as that pair, such as
+`untrusted, workspace-write`, which is not among the modes and which a
+session switched away from cannot switch back to. Auto and auto review
+keep the folders the user's configuration lets Codex write to and
 whether it may reach the network. Codex takes the model, the effort and
 the mode with each message, so a change of any is settled by Chord,
 answers at once, and goes with the next message; a change made while a
@@ -178,8 +180,9 @@ worktree's index, branches and objects in the repository's own git
 directory, which is outside the sandbox, so a `git add` or a `git commit`
 there asks for approval. In Auto the user answers. In Auto review Codex's
 reviewer answers unless the session reads only or belongs to a
-[team run](teams.md#what-a-run-holds). A team member allowed to edit
-still needs the user's approval to stage or commit local changes there.
+[team run](teams.md#what-a-run-holds). In Auto and Auto review, a team
+member allowed to edit still needs the user's approval to stage or commit
+local changes there.
 
 Chord's tool server is attached to each thread through the
 thread's own configuration, under the name the hooks install it by, so it
@@ -588,14 +591,16 @@ reading only, Chord refuses to turn it off until the run ends.
 What reading only comes to depends on the mode beside it. In Claude
 Code's Bypass permissions the edit tools are still refused, but every
 command runs, so only what the agent is told keeps one from changing
-files. In Codex's Full access the sandbox is read-only and nothing is
-asked, so a command that needs more fails. In its Auto review the questions
-come to the user rather than to Codex's reviewer. Antigravity CLI reads
-only by its Plan mode: it works in Plan meanwhile, and goes back to the
-mode chosen once reading only ends. A harness added by a
-[manifest](manifests.md) is held by the mode its manifest names for it,
-else by turning down each edit it asks about, which holds only in a mode
-that asks before one.
+files. In Codex's Full access, reading only keeps the read-only sandbox
+but uses the on-request policy, with the user answering. A command that
+needs more permission asks; a file change is refused. The mode stays
+Full access, and its chip says Reads only. A gate's waiver changes no
+reading role. In Auto review the questions come to the user rather than
+to Codex's reviewer. Antigravity CLI reads only by its Plan mode: it
+works in Plan meanwhile, and goes back to the mode chosen once reading
+only ends. A harness added by a [manifest](manifests.md) is held by the
+mode its manifest names for it, else by turning down each edit it asks
+about, which holds only in a mode that asks before one.
 
 In a Claude Code or Codex session in Chord, Chord's own tools that only
 change what the viewer shows, show, diff and present, and a plugin's tool
@@ -826,7 +831,8 @@ say so.
 
 In a team's run, a Codex request to run a command that pushes or opens or
 merges a pull request is turned down without asking while a gate holds the
-hand-over, and the conversation says which gate holds it. Such a request
+hand-over. The conversation says what holds it and the agent gets the
+same reason, with the gates tool to see what clears it. Such a request
 reaches Chord in auto review too, since a session in a run sends its
 approvals to the user. A turn keeps the reviewer it began with, so
 Codex's reviewer still answers in a turn during which agents were switched
@@ -838,6 +844,13 @@ while the run holds handing over, since a push may go out by it with no
 command to judge, or of anything while the session reads only. A command Codex
 runs without asking, whatever the reason, is not seen (see
 [teams](teams.md#what-a-run-holds)).
+
+Full access in a session allowed to edit uses Codex's unrestricted sandbox
+and asks for nothing, in a team run too. A command it runs without asking
+is not seen by the run's holds. Reading only instead keeps the read-only
+sandbox with on-request approvals sent to the user, on the thread's start
+or resume and each turn Chord starts. A change to the mode or reading role
+applies to the next turn. Codex's own turns inherit the last policy.
 
 A question the harness asks the user is a request of its own, answered with
 a reply rather than a permission: each question with its options, whether

@@ -161,6 +161,7 @@ pub const PHONE_METHODS: &[&str] = &[
     "running",
     "sessions_held",
     "sessions_held_read",
+    "sessions_held_unread",
     "sessions_held_resume",
     "integrated_snapshot",
     "integrated_history",

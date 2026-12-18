@@ -127,6 +127,7 @@ export function relayDone(): IntegratedHistory {
     or at rest where `working` is false. */
 export function relaySnapshot(working = true): IntegratedSnapshot {
   return {
+    run: "run-2",
     state: working ? "working" : "idle",
     turn: working,
     settings: { model: "opus", mode: null, effort: "high" },
@@ -145,11 +146,13 @@ export const ASKS_TO_RUN: Extract<IntegratedEventBody, { type: "permissionAsked"
   call: "c8",
   parent: null,
   tool: "Bash",
+  description: "Runs the relay tests.",
   input: { command: "cargo test -p chord-core relay::", description: "Runs the relay's tests." },
   readsOnly: false,
   choices: [
     { choice: "allow", remembers: null, message: false },
     { choice: "allowSession", remembers: "Allow cargo test for this session", message: false },
     { choice: "deny", remembers: null, message: true },
+    { choice: "allowAlways", remembers: "Allow cargo test in this project", message: false },
   ],
 } as never;

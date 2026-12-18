@@ -37,6 +37,12 @@ export interface RequestAnswers {
   draft(request: string): QuestionDraft;
   /** Keeps the draft of a question as it now stands. */
   keepDraft(request: string, questions: IntegratedQuestion[], draft: QuestionDraft): void;
+  /** The words kept to go with a deny not sent yet, where the window
+      keeps them: the card opens with them in its field. */
+  denyWords?(request: string): string;
+  /** Keeps those words as they now stand; null once the user went back
+      to the choices. */
+  keepDenyWords?(request: string, words: string | null): void;
 }
 
 /** How much of a command, path or name a card's line shows; the rest is a
