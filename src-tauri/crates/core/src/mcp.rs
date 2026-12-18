@@ -2798,37 +2798,27 @@ pub fn run_tools() -> Vec<Value> {
     ]
 }
 
-/// The tools of the team's run the session is in: the lead writes the
-/// plan, adds gates, keeps approvals and records the hand-over, a member
-/// whose agent approves a gate gives verdicts, and each reads the gates. None for a session in no
-/// run, or a store that cannot be read.
+/// Every session in the run gets `gates`. The lead also gets `plan`,
+/// `gate_add`, `keep` and `hand_over`. A member whose agent approves a gate
+/// also gets `verdict`. A session outside a run or with an unreadable
+/// store has no run tools.
 fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
+    use crate::run::ToolRole;
     let Some(token) = session else {
         return Vec::new();
     };
-    let Ok(Some(state)) = crate::run::state_of_at_once(home, token) else {
-        return Vec::new();
-    };
-    let mut listed = Vec::new();
-    if state.run.lead == token {
-        listed.extend([plan_tool(), gate_add_tool(), keep_tool(), hand_over_tool()]);
-    } else {
-        let member = crate::run::Runs::existing(home)
-            .ok()
-            .flatten()
-            .and_then(|runs| runs.member(token).ok().flatten());
-        let approves = member.is_some_and(|member| {
-            state
-                .gates
-                .iter()
-                .any(|gate| gate.gate.who.eq_ignore_ascii_case(&member.agent))
-        });
-        if approves {
-            listed.push(verdict_tool());
-        }
+    match crate::run::tool_role(home, token) {
+        Ok(Some(ToolRole::Lead)) => vec![
+            plan_tool(),
+            gate_add_tool(),
+            keep_tool(),
+            hand_over_tool(),
+            gates_tool(),
+        ],
+        Ok(Some(ToolRole::Member { approves: true })) => vec![verdict_tool(), gates_tool()],
+        Ok(Some(ToolRole::Member { approves: false })) => vec![gates_tool()],
+        Ok(None) | Err(_) => Vec::new(),
     }
-    listed.push(gates_tool());
-    listed
 }
 
 pub fn plan_tool() -> Value {
@@ -6564,7 +6554,22 @@ mod tests {
 
     #[test]
     fn a_runs_tools_are_listed_to_its_lead_and_members_only() {
-        let (home, _folder) = in_a_run("run-list");
+        let (home, folder) = in_a_run("run-list");
+        drop(folder);
+        let file = crate::run::folder(&home).join(crate::run::FILE);
+        let runs = rusqlite::Connection::open(&file).unwrap();
+        runs.execute("UPDATE members SET agent = lower(agent)", [])
+            .unwrap();
+        let journal_mode = || {
+            runs.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+                .unwrap()
+        };
+        let data_version = || {
+            runs.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(journal_mode(), "wal");
+        let before = data_version();
         let run_tools_of = |session| {
             listed_names(&home, session)
                 .into_iter()
@@ -6583,6 +6588,17 @@ mod tests {
         );
         assert!(run_tools_of(Some("other")).is_empty());
         assert_eq!(listed_names(&home, Some("other")).len(), 33);
+
+        assert_eq!(journal_mode(), "wal");
+        assert_eq!(
+            data_version(),
+            before,
+            "listing writes nothing to the store"
+        );
+        drop(runs);
+        assert!(crate::run::end(&home, "lead").unwrap());
+        assert!(run_tools_of(Some("lead")).is_empty());
+        assert!(run_tools_of(Some("sec")).is_empty());
     }
 
     #[test]
