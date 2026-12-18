@@ -95,6 +95,7 @@ pub struct SessionView {
     /// A run is up for it.
     pub live: bool,
     pub run: Option<String>,
+    pub instance: Option<String>,
     pub unread: bool,
     pub terminal: bool,
     pub waits: Option<Waits>,
@@ -515,6 +516,7 @@ pub fn list(
                     running: Some(session.running),
                     live: false,
                     run: None,
+                    instance: None,
                     unread: false,
                     terminal: false,
                     waits: None,
@@ -590,6 +592,7 @@ fn told(device: &str, session: &HeldRow) -> SessionView {
         running: session.running,
         live: session.run.is_some(),
         run: session.run.clone(),
+        instance: session.instance.clone(),
         unread: session.unread,
         terminal: session.terminal,
         waits: session.waits,
@@ -800,6 +803,7 @@ mod tests {
             [
                 "harness",
                 "held",
+                "instance",
                 "lastTurn",
                 "live",
                 "machine",

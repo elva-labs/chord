@@ -11,6 +11,7 @@
    * ask the whole window waits on, centred over it.
    */
   interface Props extends Omit<HTMLAttributes<HTMLDivElement>, "children"> {
+    scroll?: boolean;
     variant?: "ask" | "offer" | "sheet";
     /** Who wants what. */
     what: Snippet;
@@ -39,6 +40,7 @@
   }
 
   let {
+    scroll = false,
     variant = "ask",
     what,
     mark,
@@ -66,15 +68,25 @@
     <p id={whatId}>{@render what()}</p>
     {@render aside?.()}
   </div>
-  {#if fact}<p class="fact" id={factId}>{@render fact()}</p>{/if}
-  {#if thing}<div class="thing" class:code data-testid={thingTestid}>{@render thing()}</div>{/if}
-  {@render children?.()}
+  {#snippet content()}
+    {#if fact}<p class="fact" id={factId}>{@render fact()}</p>{/if}
+    {#if thing}<div class="thing" class:code data-testid={thingTestid}>{@render thing()}</div>{/if}
+    {@render children?.()}
+  {/snippet}
+  {#snippet explanation()}{#if means}<p class="means" id={meansId} data-testid="choice-means">{@render means()}</p>{/if}{/snippet}
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  {#if scroll}<div class="reading" data-testid="permission-reading" tabindex="0" role="region" aria-label="Request and permission scope">{@render content()}{@render explanation()}</div>{:else}{@render content()}{/if}
   {#if actions}<div class="actions">{@render actions()}</div>{/if}
-  {#if means}<p class="means" id={meansId} data-testid="choice-means">{@render means()}</p>{/if}
+  {#if !scroll}{@render explanation()}{/if}
   {#if error !== null}<p class="error" data-testid="dock-error"><Plain text={error} /></p>{/if}
 </div>
 
 <style>
+  .reading { flex: 1 1 auto; min-height: min(6lh, 120px); overflow: auto; }
+  .reading :global(.body) { flex: none; overflow: visible; }
+  .reading .thing { max-height: none; overflow: visible; }
+  .reading > :global(*) + :global(*) { margin-top: 8px; }
+
   .ask-card {
     --indent: calc(var(--ask-dot) + 9px);
     --ask-dot: 8px;

@@ -323,13 +323,13 @@ function longNames() {
 }
 
 /** Draws every word twice as large, as Android does at a text size of 200%. */
-async function twiceTheText(page: Page) {
-  await page.evaluate(() => {
-    const sized = [...document.querySelectorAll<HTMLElement>(".composer, .composer *")].map(
+async function twiceTheText(page: Page, selector = ".composer, .composer *") {
+  await page.evaluate((selector) => {
+    const sized = [...document.querySelectorAll<HTMLElement>(selector)].map(
       (element) => [element, parseFloat(getComputedStyle(element).fontSize)] as const,
     );
     for (const [element, size] of sized) element.style.fontSize = `${size * 2}px`;
-  });
+  }, selector);
 }
 
 for (const width of [320, 360, 412])
@@ -547,7 +547,7 @@ test("a long command scrolls with the permission heading and choices in reach", 
   const allow = await box(page, "choice-allow");
   expect(allow.y + allow.height).toBeLessThan(915);
   await expect(page.getByTestId("permission-object")).toContainText("line 59");
-  const scrolls = await page.getByTestId("permission-object").evaluate((element) => element.scrollHeight > element.clientHeight);
+  const scrolls = await page.getByTestId("permission-reading").evaluate((element) => element.scrollHeight > element.clientHeight);
   expect(scrolls).toBe(true);
 });
 
@@ -607,3 +607,41 @@ for (const method of ["integrated_reply", "integrated_answer", "integrated_inter
     await expect(page.getByText(/Not sent|Stop was not sent/)).toHaveCount(0);
   });
 }
+
+for (const scheme of ["light", "dark"] as const) for (const large of [false, true]) {
+  test(`lasting scope scrolls whole above the keyboard, ${scheme}, large ${large}`, async ({ page }) => {
+    const scope = `${"dangerous-scope ".repeat(150)}LAST-SCOPE-WORDS`;
+    await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [{ ...ASKS_TO_RUN, choices: [{ choice: "allowSession", remembers: scope, message: false }, { choice: "deny", remembers: null, message: true }] }] }, history: relayHistory() }, { scheme });
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 330 });
+    if (large) await twiceTheText(page, ".dock, .dock *");
+    const reading = page.getByTestId("permission-reading");
+    const allow = page.getByTestId("choice-allowSession");
+    await expect(allow).toBeVisible();
+    const bounds = await reading.boundingBox();
+    expect(bounds!.height).toBeGreaterThan(70);
+    await reading.focus();
+    await page.keyboard.press("End");
+    await page.clock.runFor(500);
+    await expect.poll(() => reading.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(async () => { const end = await page.getByTestId("choice-keeps").last().boundingBox(); return end!.y + end!.height; }).toBeLessThanOrEqual(bounds!.y + bounds!.height + 1);
+    await shoot(page, `scope-${scheme}${large ? "-large" : ""}`);
+    await reading.evaluate((element) => { element.scrollTop = 0; });
+    const command = await page.getByTestId("permission-object").boundingBox();
+    expect(command!.y).toBeGreaterThanOrEqual(bounds!.y);
+    expect((await allow.boundingBox())!.y + (await allow.boundingBox())!.height).toBeLessThanOrEqual(585);
+  });
+}
+
+test("secret answers clear on lock and leaving the page", async ({ page }) => {
+  await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [{ type: "questionAsked", request: "secret", call: null, parent: null, questions: [{ question: "Secret?", secret: true, options: [], other: true, multiple: false, header: null }] }] }, history: relayHistory() });
+  await page.getByTestId("question-secret").fill("private answer");
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("question-secret")).toHaveValue("");
+  await page.getByTestId("question-secret").fill("another private answer");
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+  await expect(page.getByTestId("question-secret")).toHaveValue("");
+});

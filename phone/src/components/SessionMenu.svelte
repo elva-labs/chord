@@ -35,7 +35,7 @@
     busy = true;
     error = null;
     try {
-      await account.sessionAction(shown.machine, shown.token, method, { run: shown.run, turn: shown.lastTurn });
+      await account.sessionAction(shown.machine, shown.token, method, { run: shown.run, instance: shown.instance, turn: shown.lastTurn });
       done(method);
     } catch (failure) {
       if (completed(failure)) {

@@ -113,7 +113,7 @@ export interface Shown {
   readAgain(): void;
 }
 
-export interface AskDelivery { run: string; state: "flight" | "taken" | "unsure"; error: string | null; params: Record<string, unknown> }
+export interface AskDelivery { run: string; state: "flight" | "taken" | "unsure"; error: string | null; evidence: string | null; reply: boolean; secrets: number[] }
 
 export class Outbox {
   readonly deliveries = new Map<string, AskDelivery>();
@@ -155,7 +155,10 @@ export class Outbox {
   keepAsk(request: string, change: Partial<AskDraft>) {
     if (this.#cleared) return;
     const was = this.#asks.get(request) ?? { picked: [], own: [], secret: [], deny: "" };
-    this.#asks.set(request, { ...was, ...change });
+    const next = { ...was, ...change };
+    next.own = next.own.map((text, at) => next.secret[at] ? "" : text);
+    next.picked = next.picked.map((picked, at) => next.secret[at] ? [] : picked);
+    this.#asks.set(request, next);
   }
 
   /** The requests an answer is begun to. */

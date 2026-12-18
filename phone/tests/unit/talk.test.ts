@@ -790,6 +790,7 @@ test("an answer names the displayed run and session and ignores a double tap", a
   fake.answerCall("integrated_reply", () => new Promise<void>((done) => { finish = done; }));
   const sent = talk.reply("ask-1", [["words"]]);
   await talk.reply("ask-1", [["words"]]);
+  await vi.waitFor(() => expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1));
   const calls = fake.calls.filter((call) => call.method === "integrated_reply");
   expect(calls).toHaveLength(1);
   expect(calls[0]).toMatchObject({ machine: MACHINE, token: TOKEN, params: { run: "run-2", request: "ask-1", answers: [["words"]] } });
@@ -837,7 +838,7 @@ for (const failure of [null, { message: LOCKED }, { message: "the connection clo
     if (failure && "unsure" in failure) await vi.waitFor(() => expect(talk.stopError).toContain("did not get there"));
     const calls = fake.calls.filter((call) => call.method === "integrated_interrupt");
     expect(calls).toHaveLength(1);
-    expect(calls[0].params).toEqual({ run: "run-2" });
+    expect(calls[0].params).toMatchObject({ run: "run-2" });
     if (failure && !("unsure" in failure)) expect(talk.conversation.interrupting).toBe(false);
     talk.close();
   });
@@ -964,5 +965,39 @@ test("a completed Stop waits for the machine after unlock without claiming failu
   await talk.retry();
   expect(talk.conversation.interrupting).toBe(false);
   expect(fake.calls.filter((call) => call.method === "integrated_interrupt")).toHaveLength(1);
+  talk.close();
+});
+
+test("a new daemon with reused ids releases the old draft, while a reconnect preserves it", async () => {
+  const fake = machine(snapshot({ instance: "boot-a", run: "int-1", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const box = outboxOf(MACHINE, TOKEN);
+  box.keepAsk(talk.askKey("ask-1"), { own: ["old draft"], secret: [false] });
+  const key = talk.askKey("ask-1");
+  await talk.retry();
+  expect(talk.askKey("ask-1")).toBe(key);
+  fake.setRun(snapshot({ instance: "boot-b", run: "int-1", requests: [ASK as never] }));
+  await talk.retry();
+  expect(talk.askKey("ask-1")).not.toBe(key);
+  expect(box.text).toContain("old draft");
+  talk.close();
+});
+
+for (const secret of [false, true]) test(`reply evidence releases text and settled entries (secret ${secret})`, async () => {
+  const ask = { ...ASK, questions: [{ ...ASK.questions[0], secret }] };
+  const fake = machine(snapshot({ run: "run-2", requests: [ask as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const box = outboxOf(MACHINE, TOKEN);
+  box.keepAsk(talk.askKey("ask-1"), { own: ["private payload"], secret: [secret] });
+  if (secret) expect(box.ask(talk.askKey("ask-1"))?.own).toEqual([""]);
+  await talk.reply("ask-1", [["private payload"]]);
+  expect(JSON.stringify([...box.deliveries.values()])).not.toContain("private payload");
+  expect([...box.deliveries.values()].every((delivery) => delivery.evidence === null)).toBe(true);
+  fake.setRun(snapshot({ run: "run-2", requests: [] }));
+  await talk.retry();
+  expect(box.deliveries.size).toBe(0);
+  expect(box.asked).toEqual([]);
   talk.close();
 });

@@ -35,6 +35,13 @@ import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
 import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
 
+async function evidence(params: Record<string, unknown>, reply: boolean, secrets: number[]): Promise<string> {
+  const answers = Array.isArray(params.answers) ? params.answers.map((value, at) => secrets.includes(at) ? null : value) : null;
+  const text = JSON.stringify(reply ? answers : [params.choice ?? null, params.message ?? null]);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /** Where reading the conversation stands. */
 export type Phase = "reading" | "open" | "failed";
 
@@ -193,8 +200,14 @@ export class Talk {
     if (body.type === "answered" && event.id === this.run) {
       const key = this.askKey(body.request);
       const attempt = this.#answers.get(key);
-      const same = attempt && (attempt.params.choice === undefined ? JSON.stringify(attempt.params.answers) === JSON.stringify(body.answers) : attempt.params.choice === body.choice && (attempt.params.message ?? null) === body.message);
-      if (same) { this.#outbox.answered(key); this.#answers.delete(key); }
+      this.#answers.delete(key);
+      if (attempt) void (async () => {
+        const same = attempt.state === "taken" || (attempt.evidence !== null && attempt.evidence === await evidence(body as unknown as Record<string, unknown>, attempt.reply, attempt.secrets));
+        if (this.#closed) return;
+        if (same) this.#outbox.answered(key);
+        else this.#returnDraft(key);
+        this.#answers.delete(key);
+      })();
       else this.#returnDraft(key);
     }
   }
@@ -303,6 +316,9 @@ export class Talk {
     for (const id of this.#outbox.asked) {
       if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);
     }
+    for (const key of this.#answers.keys()) {
+      if (!fresh.open.some((request) => this.askKey(request.request) === key)) this.#answers.delete(key);
+    }
     for (const request of fresh.open) {
       const answer = this.#answers.get(this.askKey(request.request));
       if (answer?.state === "unsure") {
@@ -344,6 +360,7 @@ export class Talk {
       say where the snapshot stands among them, what the events say the
       session waits on counts over it. */
   #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null) {
+    this.instance = snapshot?.instance ?? null;
     this.run = snapshot?.run ?? null;
     const held = this.#held ?? [];
     this.#held = null;
@@ -395,6 +412,7 @@ export class Talk {
     if (!this.#closed) await this.#readAgain();
   }
 
+  instance = $state<string | null>(null);
   #stopping: string | null = null;
   stopError = $state<string | null>(null);
 
@@ -406,7 +424,7 @@ export class Talk {
     this.#stopping = run;
     this.conversation.interrupting = true;
     try {
-      await this.#phone.conversationCall(this.machine, this.token, "integrated_interrupt", { run });
+      await this.#phone.conversationCall(this.machine, this.token, "integrated_interrupt", { run, instance: this.instance });
     } catch (error) {
       if (this.#closed || this.run !== run) return;
       if (completed(error)) return;
@@ -449,7 +467,7 @@ export class Talk {
   }
 
   askKey(request: string): string {
-    return JSON.stringify([this.run, request]);
+    return JSON.stringify([this.instance, this.run, request]);
   }
 
   answer(request: string, choice: PermissionChoice, message?: string) {
@@ -469,16 +487,23 @@ export class Talk {
     const run = this.run;
     const key = this.askKey(request);
     if (this.#closed || run === null || !this.conversation.open.some((ask) => ask.request === request) || (this.#answers.has(key) && this.#answers.get(key)?.error === null)) return;
-    const answer = { run, state: "flight" as "flight" | "taken" | "unsure", error: null as string | null, params };
+    const answer = { run, state: "flight" as "flight" | "taken" | "unsure", error: null as string | null, evidence: null as string | null, reply: method === "integrated_reply", secrets: [] as number[] };
     this.#answers.set(key, answer);
     this.conversation.answering(request, true);
+    const instance = this.instance;
     try {
-      await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run });
+      const asked = this.conversation.open.find((ask) => ask.request === request)?.asked;
+      answer.secrets = asked?.type === "questionAsked" ? asked.questions.flatMap((question, at) => question.secret ? [at] : []) : [];
+      answer.evidence = await evidence(params, answer.reply, answer.secrets);
+      if (this.#closed || this.run !== run || this.instance !== instance) { this.#answers.delete(key); return; }
+      await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run, instance });
       answer.state = "taken";
+      answer.evidence = null;
       this.#outbox.answered(key);
     } catch (error) {
       if (completed(error)) {
         answer.state = "taken";
+        answer.evidence = null;
         this.#outbox.answered(key);
         return;
       }

@@ -89,6 +89,7 @@
   let settled = $state(false);
   $effect(() => {
     void talk?.run;
+    void talk?.instance;
     void asked?.request;
     settled = false;
     const timer = setTimeout(() => { settled = true; }, SETTLE);
@@ -99,7 +100,7 @@
     openPage() {},
     reply: (request, answers) => void talk?.reply(request, answers),
     draft: (request) => outbox.ask(talk!.askKey(request)) ?? { picked: [], own: [] },
-    keepDraft: (request, questions, draft) => outbox.keepAsk(talk!.askKey(request), { ...draft, secret: questions.map((question) => question.secret === true) }),
+    keepDraft: (request, questions, draft) => outbox.keepAsk(talk!.askKey(request), { picked: draft.picked.map((picked, at) => questions[at]?.secret ? [] : picked), own: draft.own.map((words, at) => questions[at]?.secret ? "" : words), secret: questions.map((question) => question.secret === true) }),
     denyWords: (request) => outbox.ask(talk!.askKey(request))?.deny ?? "",
     keepDenyWords: (request, words) => outbox.keepAsk(talk!.askKey(request), { deny: words ?? "" }),
   };
@@ -156,7 +157,7 @@
         </div>
       {:else if asked !== null}
         <div class="dock" data-testid="conversation-ask">
-          {#key talk.run}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session.project} armed={settled && reachable && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
+          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session.project} armed={settled && reachable && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
 
         </div>
       {:else}
@@ -181,7 +182,7 @@
   {/if}
 </main>
 
-{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
+{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
 
 <style>
   .conversation {
@@ -366,9 +367,9 @@
   .dock :global(.chip) { display: inline-block; margin: 0 6px 0 0; }
   .dock :global(input) { height: 40px; background: transparent; font-size: 14.5px; }
   .dock :global(.box) { width: 20px; height: 20px; }
-  .dock :global(.choice) { height: 40px; position: relative; }
+  .dock :global(.choice) { min-height: 40px; height: auto; position: relative; }
   .dock :global(.choice::after) { content: ""; position: absolute; inset: -4px 0; }
-  .dock :global(.thing) { flex-shrink: 1; min-height: 0; overflow: auto; }
+
   .ask {
     display: flex;
     gap: 10px;
