@@ -6,6 +6,7 @@ import {
   accounts,
   accountsSettings,
   addAccount,
+  editAccount,
   accountHarnesses,
   ownLoginHarnesses,
   adoptAccounts,
@@ -83,6 +84,29 @@ describe("adding and removing", () => {
     expect(dirFor("Lab", "codex")).toBeUndefined();
   });
 
+  it("keeps explicit Default distinct from an absent harness", () => {
+    expect(addAccount("Shared", { "claude-code": "", codex: "" })).toBeNull();
+    expect(accountsSettings().list.Shared.directories).toEqual({ "claude-code": "", codex: "" });
+    expect(missingHarness("Shared", "codex")).toBeNull();
+    expect(addAccount("Partial", { "claude-code": "" })).toBeNull();
+    expect(missingHarness("Partial", "codex")).not.toBeNull();
+  });
+
+  it("edits one bundle without moving an account sharing its old directory", async () => {
+    addAccount("Work", { codex: "/scratch/shared", "future-harness": "/scratch/unknown" } as AccountDirs);
+    addAccount("Personal", { codex: "/scratch/shared" });
+    setEverywhere("Work"); setOverride(A, "Work"); pickAccount(B, "Work");
+    expect(await editAccount("Work", "Team", { codex: "/scratch/new", "future-harness": "/scratch/unknown" } as AccountDirs)).toBeNull();
+    expect(dirFor("Personal", "codex")).toBe("/scratch/shared");
+    expect(dirFor("Team", "codex")).toBe("/scratch/new");
+    expect(accounts.everywhere).toBe("Team");
+    expect(accounts.overrides[A]).toBe("Team");
+    expect(accounts.picked[B]).toBe("Team");
+    removeAccount("Team");
+    expect(dirFor("Personal", "codex")).toBe("/scratch/shared");
+    expect(accounts.picked[B]).toBeUndefined();
+  });
+
   it("refuses a name that will not do, and says why", () => {
     expect(addAccount("", suggest(""))).toMatch(/needs a name/);
     expect(addAccount("Work", suggest("Work"))).toBeNull();
@@ -92,7 +116,7 @@ describe("adding and removing", () => {
     for (const own of [OWN_LABEL, OWN_LABEL.toLowerCase(), ` ${OWN_LABEL.toUpperCase()} `])
       expect(addAccount(own, suggest("x"))).toBe("Default is the harnesses' own login, so no account can be called that.");
     expect(addAccount("x".repeat(41), suggest("x"))).toMatch(/at most/);
-    expect(addAccount("Blank", { "claude-code": "", codex: undefined })).toMatch(
+    expect(addAccount("Blank", {})).toMatch(
       /at least one harness/,
     );
     expect(names()).toEqual(["Work"]);
