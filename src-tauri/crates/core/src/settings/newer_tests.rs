@@ -311,7 +311,7 @@ fn a_file_the_last_releases_wrote_reads_and_writes_as_it_did_there() {
     assert_eq!(file_of(&store), expected);
 }
 
-#[path = "../settings_beta27.rs"]
+#[path = "beta27.rs"]
 mod beta27;
 
 #[test]

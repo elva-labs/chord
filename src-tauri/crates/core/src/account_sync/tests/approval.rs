@@ -454,7 +454,7 @@ fn shared_harness_logins_keep_equal_directories_and_wait_for_approval() {
         .find(|item| item.kind == "harness-accounts")
         .unwrap();
     b.engine
-        .approve(&item.kind, &item.id, &item.digest, T0 + 6_001)
+        .approve(item.kind, &item.id, &item.digest, T0 + 6_001)
         .unwrap();
     let accounts = b.settings().accounts;
     assert_eq!(
@@ -493,7 +493,7 @@ fn shared_harness_logins_keep_equal_directories_and_wait_for_approval() {
         .find(|item| item.kind == "harness-accounts")
         .unwrap();
     b.engine
-        .approve(&item.kind, &item.id, &item.digest, T0 + 13_001)
+        .approve(item.kind, &item.id, &item.digest, T0 + 13_001)
         .unwrap();
     assert_eq!(
         b.settings().accounts.list["Work"]

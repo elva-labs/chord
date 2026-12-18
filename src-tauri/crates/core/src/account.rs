@@ -1,11 +1,10 @@
 //! The account a session runs under.
 //!
-//! An account is a login kept apart from the others: for each harness, a
-//! directory of its own, which the harness is pointed at through its
+//! An account chooses a login for each harness. Accounts sharing a login
+//! hold the same directory value. Each directory holds the harness's login,
+//! settings and past sessions, and the harness receives it through its
 //! directory variable (`CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for
-//! Codex). Each directory holds that harness's login, its settings and its
-//! record of past sessions, so the sessions an account has had are read from
-//! the same place the harness is pointed at.
+//! Codex). Sessions retain their resolved directory when an account changes.
 //!
 //! A harness that only the home moves (Antigravity CLI, `HOME`) is given a
 //! home of its own instead: the account's directory is that home, and the
@@ -15,8 +14,8 @@
 //! The window keeps the accounts, by name, in the settings of the machine
 //! it runs on, and gives the core directories rather than names: a session
 //! on a remote machine runs under directories on that machine, spelled with
-//! `~` for its home. A harness the account names no directory for runs on
-//! its own, its default directory under the home.
+//! `~` for its home. An explicit Default choice uses the harness’s own
+//! directory. A missing choice is refused when a start names that account.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

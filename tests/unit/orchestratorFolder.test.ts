@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Where the core says the folder is, and what the window asked it to do
@@ -10,7 +11,7 @@ const fake = {
 vi.mock("$lib/core", () => ({
   core: () =>
     new Proxy(
-      {
+      withLoginCore({
         async orchestratorDir() {
           if (fake.dir === null) throw new Error("no core");
           return fake.dir;
@@ -21,7 +22,7 @@ vi.mock("$lib/core", () => ({
           const resolved = path === LINKED ? DIR : path;
           return { path: resolved, name: resolved.split("/").at(-1)!, repository: resolved, isGit: true };
         },
-      },
+      }),
       {
         get(target, name: string) {
           if (name in target) return target[name as keyof typeof target];

@@ -157,8 +157,16 @@ fn resolve_at(
     })
 }
 
-pub(crate) fn has_nondefault(home: &Path, registry: &crate::adapter::Registry, dirs: &account::Dirs) -> bool {
-    dirs.0.iter().any(|(harness, directory)| !directory.is_empty() && resolve_at(registry, home, harness, Some(directory), None).map_or(true, |login| login.folder != login.default_folder))
+pub(crate) fn has_nondefault(
+    home: &Path,
+    registry: &crate::adapter::Registry,
+    dirs: &account::Dirs,
+) -> bool {
+    dirs.0.iter().any(|(harness, directory)| {
+        !directory.is_empty()
+            && resolve_at(registry, home, harness, Some(directory), None)
+                .map_or(true, |login| login.folder != login.default_folder)
+    })
 }
 
 /// Captures old logins under the settings writer's lock, including synced changes.
@@ -172,7 +180,9 @@ pub(crate) fn capture_at(
     if stored.unreadable {
         return Err("The session store cannot be read; accounts cannot be changed.".into());
     }
-    if stored.data.mine.is_empty() && stored.data.tokens.is_empty() { return Ok(()); }
+    if stored.data.mine.is_empty() && stored.data.tokens.is_empty() {
+        return Ok(());
+    }
     let projects: Vec<_> = stored
         .data
         .mine

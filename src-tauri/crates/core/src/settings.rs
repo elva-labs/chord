@@ -564,7 +564,12 @@ fn stored_account(value: &Value, strict: bool) -> Result<Account, String> {
         directories: Dirs(directories),
         extra: fields
             .iter()
-            .filter(|(key, _)| !["directories", "own", "claude", "codex"].contains(&key.as_str()))
+            .filter(|(key, _)| {
+                !["directories", "own"].contains(&key.as_str())
+                    && !EARLIER_KEYS
+                        .iter()
+                        .any(|(_, mirror)| key.as_str() == *mirror)
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     })
@@ -2665,8 +2670,14 @@ impl Store {
             let next = apply(&self.registry, &current, &change)?;
             if change.get("accounts").is_some() {
                 for (name, account) in &next.accounts.list {
-                    if !crate::account_logins::has_nondefault(&self.home, &self.registry, &account.directories) {
-                        return Err(format!("{name} needs at least one login that is not Default’s."));
+                    if !crate::account_logins::has_nondefault(
+                        &self.home,
+                        &self.registry,
+                        &account.directories,
+                    ) {
+                        return Err(format!(
+                            "{name} needs at least one login that is not Default’s."
+                        ));
                     }
                 }
             }
