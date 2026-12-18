@@ -629,12 +629,15 @@ fn with_earlier_keys(fields: &mut Map<String, Value>, settings: &Settings) {
         }
         for (harness, key) in EARLIER_KEYS {
             let dir = account.directories.0.get(harness);
-            match dir.filter(|dir| !dir.trim().is_empty()) {
+            match dir {
+                Some(dir) if dir.trim().is_empty() => {
+                    written.remove(key);
+                }
                 Some(dir) => {
                     written.insert(key.into(), dir.as_str().into());
                 }
                 None => {
-                    written.remove(key);
+                    written.insert(key.into(), Value::Null);
                 }
             }
         }
@@ -1223,6 +1226,21 @@ fn account(
     value: &Value,
 ) -> Result<Account, String> {
     account_name(name)?;
+    let raw: Vec<_> = match value.get("directories") {
+        Some(Value::Object(directories)) => directories.values().collect(),
+        None => EARLIER_KEYS
+            .iter()
+            .filter_map(|(_, key)| value.get(key))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if let Some(dir) = raw
+        .iter()
+        .filter_map(|value| value.as_str())
+        .find(|dir| dir.trim().is_empty())
+    {
+        return Err(format!("a directory of {name} is a path, not {dir:?}"));
+    }
     let account = stored_account(value, true).map_err(|_| account_shape(registry, name))?;
     for dir in account.directories.0.values() {
         if !dir.is_empty() && !is_directory(dir) {

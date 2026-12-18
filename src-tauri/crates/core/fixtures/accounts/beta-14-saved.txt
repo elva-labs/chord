@@ -79,6 +79,7 @@ Work {"claude-code": "~/.claude-work"}
     "list": {
       "Work": {
         "claude": "~/.claude-work",
+        "codex": null,
         "directories": {
           "claude-code": "~/.claude-work"
         }
@@ -126,6 +127,7 @@ Work {"claude-code": "~/.claude-work", "codex": "~/.codex-work"}
     "everywhere": null,
     "list": {
       "Lab": {
+        "claude": null,
         "codex": "~/.codex-lab",
         "directories": {
           "codex": "~/.codex-lab"

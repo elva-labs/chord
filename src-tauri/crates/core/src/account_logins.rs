@@ -292,11 +292,6 @@ impl Request {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
-#[path = "account_logins_beta27.rs"]
-mod beta27;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{events::testing::Recorder, scratch::Scratch, session_store::SessionStore};
@@ -470,34 +465,30 @@ mod tests {
     }
 
     #[test]
-    fn released_beta27_reader_and_writer_preserve_resolved_logins() {
-        let home = Scratch::new("login-beta27");
-        let store = SessionStore::new(&home, Arc::new(Recorder::default()));
-        let login = Login {
-            existed: false,
-            harness: "codex".into(),
-            directory: Some(home.join("login").display().to_string()),
-            folder: home.join("login").display().to_string(),
-            default_folder: home.join("default").display().to_string(),
-            account: Some("Work".into()),
-        };
-        store.keep_login("codex:conversation", &login).unwrap();
-        let released = beta27::SessionStore::new(&home, Arc::new(Recorder::default()));
-        assert!(released.get().unwrap().stored);
-        released
-            .update(
-                &beta27::Change::Adopt {
-                    project: "/scratch/project".into(),
-                    id: "conversation".into(),
-                },
-                Some(0),
-            )
-            .unwrap();
-        let saved = store.get().unwrap();
-        assert_eq!(
-            saved.data.extra["sessionLogins"]["codex:conversation"],
-            serde_json::to_value(login).unwrap()
-        );
+    fn beta27_round_trip_keeps_named_and_default_launch_choices() {
+        let fixture: serde_json::Value = serde_json::from_str(
+            include_str!("../fixtures/accounts/beta27-sessions.txt")
+                .split_once("\n\n")
+                .unwrap()
+                .1,
+        )
+        .unwrap();
+        let expected = &fixture["written"]["sessionLogins"];
+        for key in ["written", "beta27"] {
+            let home = Scratch::new("login-beta27");
+            let store = SessionStore::new(&home, Arc::new(Recorder::default()));
+            std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+            std::fs::write(store.path(), serde_json::to_string(&fixture[key]).unwrap()).unwrap();
+            let saved = store.get().unwrap();
+            assert!(!saved.unreadable);
+            assert_eq!(&saved.data.extra["sessionLogins"], expected);
+            let named: Login =
+                serde_json::from_value(expected["codex:conversation"].clone()).unwrap();
+            let default: Login = serde_json::from_value(expected["codex:default"].clone()).unwrap();
+            assert_eq!(named.directory.as_deref(), Some("/scratch/home/login"));
+            assert_eq!(default.directory, None);
+            assert_eq!(default.folder, default.default_folder);
+        }
     }
 
     #[test]
