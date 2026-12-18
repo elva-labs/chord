@@ -8,6 +8,11 @@ const M1: &str = "11111111-1111-4111-8111-111111111111";
 const M2: &str = "22222222-2222-4222-8222-222222222222";
 const THREAD: &str = "thread-1";
 
+/// The key the driver gives the request the server sent under `raw`.
+fn key(driver: &AppServer, raw: &str) -> String {
+    format!("{}-{raw}", driver.mark)
+}
+
 fn launch_with<'a>(
     vars: &'a HashMap<String, String>,
     adjust: impl FnOnce(&mut Launch<'a>),
@@ -1430,7 +1435,7 @@ fn approvals_offer_the_neutral_choices_and_say_what_each_remembers() {
     else {
         panic!("{out:?}");
     };
-    assert_eq!(request, "0");
+    assert_eq!(*request, key(&driver, "0"));
     assert_eq!(call.as_deref(), Some("call_1"));
     assert_eq!(tool, "commandExecution");
     assert_eq!(input["command"], "touch a", "the call's input");
@@ -1490,7 +1495,8 @@ fn approvals_offer_the_neutral_choices_and_say_what_each_remembers() {
 
     // Each answer is the decision the choice means, under the server's id.
     let answer = |driver: &mut AppServer, request: &str, choice| -> Value {
-        serde_json::from_str(&driver.answer(request, choice, Some("ignored")).unwrap()).unwrap()
+        let request = key(driver, request);
+        serde_json::from_str(&driver.answer(&request, choice, Some("ignored")).unwrap()).unwrap()
     };
     let line = answer(&mut driver, "0", Choice::AllowAlways);
     assert_eq!(line["id"], 0);
@@ -1499,7 +1505,9 @@ fn approvals_offer_the_neutral_choices_and_say_what_each_remembers() {
         json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch"]}})
     );
     assert!(
-        driver.answer("0", Choice::Allow, None).is_err(),
+        driver
+            .answer(&key(&driver, "0"), Choice::Allow, None)
+            .is_err(),
         "answered once"
     );
     let line = answer(&mut driver, "1", Choice::AllowAlways);
@@ -1509,7 +1517,9 @@ fn approvals_offer_the_neutral_choices_and_say_what_each_remembers() {
         "x.dev"
     );
     assert!(
-        driver.answer("2", Choice::AllowAlways, None).is_err(),
+        driver
+            .answer(&key(&driver, "2"), Choice::AllowAlways, None)
+            .is_err(),
         "not offered"
     );
     assert_eq!(
@@ -1549,8 +1559,45 @@ fn a_command_with_nothing_proposed_offers_nothing_to_keep_from_now_on() {
             Choice::Cancel
         ]
     );
+    let line: Value = serde_json::from_str(
+        &driver
+            .answer(&key(&driver, "7"), Choice::Deny, None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(line["result"]["decision"], "decline");
+}
+
+#[test]
+fn each_process_keys_its_requests_apart_though_the_server_numbers_them_the_same() {
+    // Codex numbers its requests from 0 in each process: an earlier run's
+    // request and a later run's under the same number are two requests.
+    let ask = |command: &str| {
+        server_request(
+            0,
+            "item/commandExecution/requestApproval",
+            json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "c", "command": command}),
+        )
+    };
+    let mut earlier = ready();
+    turn(&mut earlier, M1);
+    let mut later = ready();
+    turn(&mut later, M1);
+    let first = events(&mut earlier, &[ask("ls")]);
+    let second = events(&mut later, &[ask("rm -rf build")]);
+    let request = |event: &Event| match event {
+        Event::PermissionAsked { request, .. } => request.clone(),
+        other => panic!("{other:?}"),
+    };
+    let (first, second) = (request(&first[0]), request(&second[0]));
+    assert_ne!(first, second);
+    assert!(first.ends_with("-0") && second.ends_with("-0"));
+    // An answer goes only to the process that asked it, under the
+    // server's own id.
+    assert!(later.answer(&first, Choice::Allow, None).is_err());
     let line: Value =
-        serde_json::from_str(&driver.answer("7", Choice::Deny, None).unwrap()).unwrap();
+        serde_json::from_str(&later.answer(&second, Choice::Deny, None).unwrap()).unwrap();
+    assert_eq!(line["id"], 0);
     assert_eq!(line["result"]["decision"], "decline");
 }
 
@@ -1582,7 +1629,7 @@ fn a_question_takes_options_words_and_secrets_and_a_reply_by_id() {
     else {
         panic!("{out:?}");
     };
-    assert_eq!(request, "5");
+    assert_eq!(*request, key(&driver, "5"));
     assert_eq!(call.as_deref(), Some("call_q"));
     assert_eq!(questions[0].options[0].description.as_deref(), Some("warm"));
     assert_eq!(questions[0].options[1].description, None);
@@ -1593,13 +1640,17 @@ fn a_question_takes_options_words_and_secrets_and_a_reply_by_id() {
     assert_eq!(questions[1].header, None);
     assert!(questions[2].other);
     assert!(
-        driver.answer("5", Choice::Allow, None).is_err(),
+        driver
+            .answer(&key(&driver, "5"), Choice::Allow, None)
+            .is_err(),
         "a reply, not a permission"
     );
-    assert!(driver.reply("5", Some(&[vec!["Red".into()]])).is_err());
+    assert!(driver
+        .reply(&key(&driver, "5"), Some(&[vec!["Red".into()]]))
+        .is_err());
     let error = driver
         .reply(
-            "5",
+            &key(&driver, "5"),
             Some(&[vec!["Green".into()], vec!["x".into()], vec!["y".into()]]),
         )
         .unwrap_err();
@@ -1607,7 +1658,7 @@ fn a_question_takes_options_words_and_secrets_and_a_reply_by_id() {
     let line: Value = serde_json::from_str(
         &driver
             .reply(
-                "5",
+                &key(&driver, "5"),
                 Some(&[
                     vec!["Red".into()],
                     vec!["hunter2".into()],
@@ -1633,7 +1684,8 @@ fn a_question_takes_options_words_and_secrets_and_a_reply_by_id() {
             json!({"turnId": "turn-1", "itemId": "q", "questions": [{"id": "a", "header": "", "question": "?"}]}),
         )],
     );
-    let line: Value = serde_json::from_str(&driver.reply("6", None).unwrap()).unwrap();
+    let line: Value =
+        serde_json::from_str(&driver.reply(&key(&driver, "6"), None).unwrap()).unwrap();
     assert_eq!(line["result"], json!({"answers": {}}));
 }
 
@@ -1642,7 +1694,10 @@ fn a_reply_in_the_chat_declines_the_question_with_no_answers() {
     let mut driver = ready();
     turn(&mut driver, M1);
     assert!(driver.steers_replies());
-    assert!(driver.reply_in_chat("7").is_err(), "nothing asked");
+    assert!(
+        driver.reply_in_chat(&key(&driver, "7")).is_err(),
+        "nothing asked"
+    );
     events(
         &mut driver,
         &[server_request(
@@ -1652,10 +1707,17 @@ fn a_reply_in_the_chat_declines_the_question_with_no_answers() {
                    "options": [{"label": "Red", "description": ""}, {"label": "Blue", "description": ""}]}]}),
         )],
     );
-    let line: Value = serde_json::from_str(&driver.reply_in_chat("7").unwrap()).unwrap();
+    let line: Value =
+        serde_json::from_str(&driver.reply_in_chat(&key(&driver, "7")).unwrap()).unwrap();
     assert_eq!(line, json!({"id": 7, "result": {"answers": {}}}));
-    assert!(driver.reply_in_chat("7").is_err(), "settled once");
-    assert!(driver.reply("7", None).is_err(), "settled once");
+    assert!(
+        driver.reply_in_chat(&key(&driver, "7")).is_err(),
+        "settled once"
+    );
+    assert!(
+        driver.reply(&key(&driver, "7"), None).is_err(),
+        "settled once"
+    );
 }
 
 #[test]
@@ -1725,21 +1787,29 @@ fn a_form_from_an_mcp_server_is_asked_as_questions_and_accepted_or_declined() {
     else {
         panic!("{out:?}");
     };
-    assert_eq!(request, "20");
+    assert_eq!(*request, key(&driver, "20"));
     assert_eq!(questions.len(), 2);
     assert_eq!(
         questions[0].question,
         "The tickets MCP server asks: Name the ticket. Title"
     );
     assert_eq!(questions[1].question, "The tickets MCP server asks: urgent");
-    assert!(driver.answer("20", Choice::Allow, None).is_err());
+    assert!(driver
+        .answer(&key(&driver, "20"), Choice::Allow, None)
+        .is_err());
     let error = driver
-        .reply("20", Some(&[vec!["Crash".into()], vec!["Maybe".into()]]))
+        .reply(
+            &key(&driver, "20"),
+            Some(&[vec!["Crash".into()], vec!["Maybe".into()]]),
+        )
         .unwrap_err();
     assert!(error.contains("not one of the options"), "{error}");
     let line: Value = serde_json::from_str(
         &driver
-            .reply("20", Some(&[vec!["Crash".into()], vec!["Yes".into()]]))
+            .reply(
+                &key(&driver, "20"),
+                Some(&[vec!["Crash".into()], vec!["Yes".into()]]),
+            )
             .unwrap(),
     )
     .unwrap();
@@ -1747,10 +1817,14 @@ fn a_form_from_an_mcp_server_is_asked_as_questions_and_accepted_or_declined() {
         line,
         json!({"id": 20, "result": {"action": "accept", "content": {"title": "Crash", "urgent": true}}})
     );
-    assert!(driver.reply("20", None).is_err(), "settled once");
+    assert!(
+        driver.reply(&key(&driver, "20"), None).is_err(),
+        "settled once"
+    );
 
     events(&mut driver, &[form_request(21, schema)]);
-    let line: Value = serde_json::from_str(&driver.reply("21", None).unwrap()).unwrap();
+    let line: Value =
+        serde_json::from_str(&driver.reply(&key(&driver, "21"), None).unwrap()).unwrap();
     assert_eq!(
         line,
         json!({"id": 21, "result": {"action": "decline", "content": null}})
@@ -1776,12 +1850,15 @@ fn a_form_field_left_blank_that_is_not_required_is_left_out_of_the_answer() {
         .collect();
     assert_eq!(optional, [(Some("Notes"), true), (Some("Title"), false)]);
     let error = driver
-        .reply("24", Some(&[vec!["Some notes".into()], vec![]]))
+        .reply(
+            &key(&driver, "24"),
+            Some(&[vec!["Some notes".into()], vec![]]),
+        )
         .unwrap_err();
     assert!(error.contains("Title has no answer"), "{error}");
     let line: Value = serde_json::from_str(
         &driver
-            .reply("24", Some(&[vec![], vec!["Crash".into()]]))
+            .reply(&key(&driver, "24"), Some(&[vec![], vec!["Crash".into()]]))
             .unwrap(),
     )
     .unwrap();
@@ -1797,19 +1874,23 @@ fn a_form_left_open_is_cancelled_by_a_message_or_the_turn_ending() {
     turn(&mut driver, M1);
     let schema = json!({"type": "object", "properties": {}});
     events(&mut driver, &[form_request(22, schema.clone())]);
-    let line: Value = serde_json::from_str(&driver.reply_in_chat("22").unwrap()).unwrap();
+    let line: Value =
+        serde_json::from_str(&driver.reply_in_chat(&key(&driver, "22")).unwrap()).unwrap();
     assert_eq!(
         line,
         json!({"id": 22, "result": {"action": "cancel", "content": null}})
     );
-    assert!(driver.reply_in_chat("22").is_err(), "settled once");
+    assert!(
+        driver.reply_in_chat(&key(&driver, "22")).is_err(),
+        "settled once"
+    );
 
     events(&mut driver, &[form_request(23, schema)]);
     let reading = read(&mut driver, completed("interrupted"));
     assert_eq!(
         reading.events[0],
         Event::Withdrawn {
-            request: "23".into()
+            request: key(&driver, "23")
         }
     );
     let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
@@ -2140,14 +2221,14 @@ fn a_request_settled_elsewhere_is_withdrawn_and_one_left_at_the_end_answered_no(
     assert_eq!(
         out,
         [Event::Withdrawn {
-            request: "0".into()
+            request: key(&driver, "0")
         }]
     );
     let reading = read(&mut driver, completed("interrupted"));
     assert_eq!(
         reading.events[0],
         Event::Withdrawn {
-            request: "1".into()
+            request: key(&driver, "1")
         }
     );
     let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
@@ -7468,12 +7549,16 @@ fn a_subagent_s_request_asks_under_the_call_that_started_it() {
     assert!(reading.writes.is_empty(), "it waits for the user");
     assert!(
         matches!(&reading.events[..], [Event::PermissionAsked { request, call: None, parent: Some(parent), .. }]
-            if request == "41" && parent == "sp"),
+            if *request == key(&driver, "41") && parent == "sp"),
         "{:?}",
         reading.events
     );
-    let line: Value =
-        serde_json::from_str(&driver.answer("41", Choice::Allow, None).unwrap()).unwrap();
+    let line: Value = serde_json::from_str(
+        &driver
+            .answer(&key(&driver, "41"), Choice::Allow, None)
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(line["id"], 41);
     assert_eq!(line["result"]["decision"], "accept");
 
@@ -7489,10 +7574,9 @@ fn a_subagent_s_request_asks_under_the_call_that_started_it() {
     );
     let reading = read(&mut driver, completed("completed"));
     assert!(
-        reading
-            .events
-            .iter()
-            .any(|event| matches!(event, Event::Withdrawn { request } if request == "42")),
+        reading.events.iter().any(
+            |event| matches!(event, Event::Withdrawn { request } if *request == key(&driver, "42"))
+        ),
         "{:?}",
         reading.events
     );
@@ -7798,14 +7882,12 @@ fn child_elicits(id: i64, thread: &str) -> Value {
 }
 
 /// Whether a reading withdraws a request, and answers the agent for it.
-fn withdraws(reading: &Reading, id: i64) -> bool {
-    reading
-        .events
+fn withdraws(driver: &AppServer, reading: &Reading, id: i64) -> bool {
+    reading.events.iter().any(
+        |e| matches!(e, Event::Withdrawn { request } if *request == key(driver, &id.to_string())),
+    ) && written(&reading.writes)
         .iter()
-        .any(|e| matches!(e, Event::Withdrawn { request } if *request == id.to_string()))
-        && written(&reading.writes)
-            .iter()
-            .any(|line| line["id"] == id && line.get("result").is_some())
+        .any(|line| line["id"] == id && line.get("result").is_some())
 }
 
 #[test]
@@ -7864,8 +7946,15 @@ fn a_subagent_s_end_withdraws_what_it_asked_however_it_ends() {
         );
         read(&mut driver, child_elicits(96, "child-2"));
         let reading = read(&mut driver, end);
-        assert!(withdraws(&reading, 92), "{how}: {:?}", reading.events);
-        assert!(!withdraws(&reading, 96), "{how}: the other's stays");
+        assert!(
+            withdraws(&driver, &reading, 92),
+            "{how}: {:?}",
+            reading.events
+        );
+        assert!(
+            !withdraws(&driver, &reading, 96),
+            "{how}: the other's stays"
+        );
         let withdrawn = reading
             .events
             .iter()

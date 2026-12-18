@@ -17,7 +17,8 @@
 //! command is queued under the same lock as the state it changes.
 //!
 //! Events reach the window through the [`Sink`] as [`INTEGRATED_EVENT`],
-//! each carrying the id of the session it belongs to.
+//! each carrying the id of the session it belongs to and `seq`, its place
+//! among that session's events, counted from 1.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1179,10 +1180,12 @@ impl Event {
     }
 }
 
-/// An event, with the session it belongs to, as it goes out.
+/// An event, with the session it belongs to and its place among that
+/// session's events, as it goes out.
 #[derive(Serialize)]
 struct Payload<'a> {
     id: &'a str,
+    seq: u64,
     #[serde(flatten)]
     event: &'a Event,
 }
@@ -1706,7 +1709,9 @@ pub struct Settings {
 /// shell or other, in the order they started, each as its start went out;
 /// `commands` every command of the user's queued or running, in the order
 /// sent, each as its last event told it, the running one with its output
-/// so far.
+/// so far; `seq` the place of the last event that went out before it, 0
+/// when none did, so that a window that heard events around it can tell
+/// which came before it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -1724,6 +1729,7 @@ pub struct Snapshot {
     pub resumed_at: Option<u64>,
     pub tasks: Vec<Event>,
     pub commands: Vec<Event>,
+    pub seq: u64,
     /// Where the session was started to compact, where the core knows.
     #[serde(flatten)]
     pub compaction: Option<Compaction>,
@@ -2583,6 +2589,7 @@ impl Tracker {
             resumed_at: self.resumed_at,
             tasks: self.started.clone(),
             commands: self.commands.clone(),
+            seq: 0,
             compaction: None,
         }
     }
@@ -2741,11 +2748,13 @@ fn asked_by(event: &Event) -> Option<&str> {
 type Line = (String, Sender<Result<(), String>>);
 
 /// What goes out of a session, in order, through the thread that talks to
-/// the sink: events, the replies they explain, and what runs once the
+/// the sink: events, the replies they explain, a mark answered with the
+/// place of the last event out before it, and what runs once the
 /// session's last event is out.
 enum Out {
     Event(Event),
     Reply(Sender<Result<Value, Unanswered>>, Result<Value, Unanswered>),
+    Mark(Sender<u64>),
     Last(Box<dyn FnOnce() + Send>),
 }
 
@@ -4249,13 +4258,23 @@ fn watch_handovers(live: &Arc<Live>) {
 
 /// Hands what a session puts out to the sink, in order, until its last.
 fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
+    let mut seq = 0;
     loop {
         match outbox.next() {
             Out::Event(event) => {
-                events::emit(sink, INTEGRATED_EVENT, &Payload { id, event: &event });
+                seq += 1;
+                let payload = Payload {
+                    id,
+                    seq,
+                    event: &event,
+                };
+                events::emit(sink, INTEGRATED_EVENT, &payload);
             }
             Out::Reply(waiting, reply) => {
                 let _ = waiting.send(reply);
+            }
+            Out::Mark(waiting) => {
+                let _ = waiting.send(seq);
             }
             Out::Last(then) => {
                 then();
@@ -5717,11 +5736,11 @@ pub fn snapshot(sessions: &Sessions, id: &str) -> Result<Snapshot, String> {
     let (snapshot, out) = {
         let machine = live.machine.lock().expect("machine lock");
         let (passed, out) = mpsc::channel();
-        live.put(Out::Reply(passed, Ok(Value::Null)));
+        live.put(Out::Mark(passed));
         (machine.tracker.snapshot(), out)
     };
     match out.recv_timeout(live.deadlines.control) {
-        Ok(_) => Ok(snapshot),
+        Ok(seq) => Ok(Snapshot { seq, ..snapshot }),
         Err(RecvTimeoutError::Timeout) => Err("the session's news did not go out in time".into()),
         Err(RecvTimeoutError::Disconnected) => Err("the agent ended".into()),
     }
@@ -8702,10 +8721,12 @@ pub(crate) mod tests {
         };
         let value = serde_json::to_value(Payload {
             id: "int-1",
+            seq: 3,
             event: &event,
         })
         .unwrap();
         assert_eq!(value["id"], "int-1");
+        assert_eq!(value["seq"], 3);
         assert_eq!(value["type"], "turnEnded");
         assert_eq!(value["outcome"], "interrupted");
         assert_eq!(value["totalCostUsd"], 0.5);
@@ -8713,12 +8734,13 @@ pub(crate) mod tests {
         assert_eq!(value["usage"]["reasoningTokens"], 0);
         let compacting = serde_json::to_value(Payload {
             id: "int-1",
+            seq: 4,
             event: &Event::Compacting,
         })
         .unwrap();
         assert_eq!(
             compacting,
-            serde_json::json!({"id": "int-1", "type": "compacting"})
+            serde_json::json!({"id": "int-1", "seq": 4, "type": "compacting"})
         );
         let change = serde_json::to_value(FileChange {
             path: "/a".into(),

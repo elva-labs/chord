@@ -285,7 +285,7 @@ impl Harness {
             .unwrap()
             .iter()
             .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == self.id)
-            .map(|(_, payload)| payload.clone())
+            .map(|(_, payload)| without_seq(payload))
             .collect()
     }
 
@@ -303,6 +303,25 @@ impl Harness {
 
     fn until_type(&self, kind: &str) -> Vec<Value> {
         self.until(|event| event["type"] == kind)
+    }
+
+    /// Waits for the permission or question the agent sent under `raw`, and
+    /// hands back the id Chord gave it.
+    fn request(&self, raw: &str) -> String {
+        let suffix = format!("-{raw}");
+        let asks = |event: &Value| {
+            matches!(
+                event["type"].as_str(),
+                Some("permissionAsked" | "questionAsked")
+            ) && event["request"]
+                .as_str()
+                .is_some_and(|request| request.ends_with(&suffix))
+        };
+        let events = self.until(asks);
+        events.iter().find(|event| asks(event)).unwrap()["request"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     /// Waits until the agent has been sent an answer to request `id`. The
@@ -349,6 +368,13 @@ impl Harness {
         stop(&self.sessions, &self.id).unwrap();
         self.until_type("ended").pop().unwrap()
     }
+}
+
+/// An event as the session said it, without its place among the session's events.
+fn without_seq(payload: &Value) -> Value {
+    let mut event = payload.clone();
+    event.as_object_mut().unwrap().remove("seq");
+    event
 }
 
 fn kinds(events: &[Value]) -> Vec<String> {
@@ -965,16 +991,18 @@ fn each_answer_to_an_approval_reaches_the_agent_as_its_decision() {
         ("4", Choice::Cancel),
         ("5", Choice::AllowAlways),
     ];
-    for (request, choice) in answers {
-        h.until(|e| e["type"] == "permissionAsked" && e["request"] == request);
+    let mut requests = Vec::new();
+    for (raw, choice) in answers {
+        let request = h.request(raw);
         h.until_state("asking");
-        answer(&h.sessions, &h.id, request, choice, Some("why not")).unwrap();
+        answer(&h.sessions, &h.id, &request, choice, Some("why not")).unwrap();
         h.until_state("working");
+        requests.push(request);
     }
     let events = h.until_type("turnEnded");
     let asked = events
         .iter()
-        .find(|e| e["type"] == "permissionAsked" && e["request"] == "2")
+        .find(|e| e["type"] == "permissionAsked" && e["request"] == requests[2].as_str())
         .unwrap();
     assert_eq!(asked["call"], "c2");
     assert_eq!(
@@ -994,7 +1022,7 @@ fn each_answer_to_an_approval_reaches_the_agent_as_its_decision() {
     // A request the agent says is settled after it was answered is not
     // withdrawn: it was answered.
     assert!(!kinds(&events).contains(&"withdrawn".to_string()));
-    assert!(answer(&h.sessions, &h.id, "0", Choice::Allow, None).is_err());
+    assert!(answer(&h.sessions, &h.id, &requests[0], Choice::Allow, None).is_err());
     h.stop();
 }
 
@@ -1045,7 +1073,8 @@ fn an_escalated_command_from_code_mode_is_put_to_the_user_and_kept_in_the_snapsh
     h.send("check the toolchain");
     let events = h.until(|e| e["type"] == "permissionAsked");
     let asked = events.last().unwrap();
-    assert_eq!(asked["request"], "0");
+    let asked_request = asked["request"].as_str().unwrap().to_string();
+    assert!(asked_request.ends_with("-0"), "{asked_request}");
     assert_eq!(asked["call"], "exec-1");
     assert_eq!(asked["parent"], Value::Null);
     assert_eq!(asked["tool"], "commandExecution");
@@ -1067,14 +1096,39 @@ fn an_escalated_command_from_code_mode_is_put_to_the_user_and_kept_in_the_snapsh
         control(&h.sessions, &h.id, &Control::SendNow).unwrap_err(),
         "the agent waits for an answer first"
     );
+    let out = || -> Vec<Value> {
+        h.recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == h.id)
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    };
+    let before = out().len() as u64;
     let caught = snapshot(&h.sessions, &h.id).unwrap();
     assert_eq!(caught.state, SessionState::Asking);
+    // Each event goes out numbered in order, and the snapshot names the
+    // last that went out before it.
+    let numbered = out();
+    let seqs: Vec<u64> = numbered
+        .iter()
+        .map(|e| e["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, (1..=numbered.len() as u64).collect::<Vec<_>>());
+    assert!(
+        caught.seq >= before && caught.seq <= numbered.len() as u64,
+        "{} of {before}..{}",
+        caught.seq,
+        numbered.len()
+    );
     let held: Vec<&Event> = caught.requests.iter().collect();
     assert!(
-        matches!(held.as_slice(), [Event::PermissionAsked { request, call: Some(call), .. }] if request == "0" && call == "exec-1"),
+        matches!(held.as_slice(), [Event::PermissionAsked { request, call: Some(call), .. }] if *request == asked_request && call == "exec-1"),
         "{held:?}"
     );
-    answer(&h.sessions, &h.id, "0", Choice::Allow, None).unwrap();
+    answer(&h.sessions, &h.id, &asked_request, Choice::Allow, None).unwrap();
     h.until_answered(0);
     assert_eq!(h.answers()[&0]["result"]["decision"], "accept");
     h.until_type("turnEnded");
@@ -1283,9 +1337,11 @@ fn a_turn_as_a_real_model_plays_it() {
     let h = start("real-turn", &scenario);
     h.until_type("ready");
     h.send("work");
-    for request in ["0", "1", "2"] {
-        h.until(|e| e["type"] == "permissionAsked" && e["request"] == request);
-        answer(&h.sessions, &h.id, request, Choice::Allow, None).unwrap();
+    let mut requests = Vec::new();
+    for raw in ["0", "1", "2"] {
+        let request = h.request(raw);
+        answer(&h.sessions, &h.id, &request, Choice::Allow, None).unwrap();
+        requests.push(request);
     }
     let events = h.until_type("turnEnded");
     let event = |kind: &str, call: &str| {
@@ -1328,7 +1384,7 @@ fn a_turn_as_a_real_model_plays_it() {
         ]
     );
 
-    let file = event("permissionAsked", "0");
+    let file = event("permissionAsked", &requests[0]);
     assert_eq!(file["call"], "exec-1");
     assert_eq!(file["input"]["changes"][0]["path"], "/w/t.txt");
     let offered = |asked: &Value| -> Vec<String> {
@@ -1340,7 +1396,7 @@ fn a_turn_as_a_real_model_plays_it() {
             .collect()
     };
     assert_eq!(offered(&file), ["allow", "allowSession", "deny", "cancel"]);
-    let run = event("permissionAsked", "1");
+    let run = event("permissionAsked", &requests[1]);
     assert_eq!(run["call"], "exec-2");
     assert_eq!(
         run["description"],
@@ -1350,7 +1406,7 @@ fn a_turn_as_a_real_model_plays_it() {
         run["choices"][2]["remembers"],
         "commands that start with touch u.txt in Codex's rules, from now on"
     );
-    let tool = event("permissionAsked", "2");
+    let tool = event("permissionAsked", &requests[2]);
     assert_eq!(tool["call"], "exec-4", "the one open call of that tool");
     assert_eq!(tool["input"], json!({"text": "hi"}));
     let answers = h.answers();
@@ -1398,6 +1454,7 @@ fn a_question_with_a_secret_and_options_alone_is_answered_by_reply() {
     h.send("ask me");
     let asked = h.until_type("questionAsked");
     let asked = asked.last().unwrap();
+    let request = asked["request"].as_str().unwrap().to_string();
     assert_eq!(asked["questions"][0]["secret"], true);
     assert_eq!(asked["questions"][0]["other"], true);
     assert_eq!(asked["questions"][1]["other"], false);
@@ -1405,7 +1462,7 @@ fn a_question_with_a_secret_and_options_alone_is_answered_by_reply() {
         reply(
             &h.sessions,
             &h.id,
-            "9",
+            &request,
             Some(&[vec!["x".into()], vec!["Maybe".into()]])
         )
         .is_err(),
@@ -1414,7 +1471,7 @@ fn a_question_with_a_secret_and_options_alone_is_answered_by_reply() {
     reply(
         &h.sessions,
         &h.id,
-        "9",
+        &request,
         Some(&[vec!["hunter2".into()], vec!["Yes".into()]]),
     )
     .unwrap();
@@ -1448,12 +1505,12 @@ fn a_message_sent_while_a_question_is_open_goes_into_the_turn_and_declines_it() 
     let h = start("question-in-chat", &scenario);
     h.until_type("ready");
     h.send("ask me");
-    h.until_type("questionAsked");
+    let request = h.request("9");
     let message = uuid::Uuid::new_v4().to_string();
     reply_in_chat(
         &h.sessions,
         &h.id,
-        &["9".to_string()],
+        std::slice::from_ref(&request),
         &message,
         "Green, and make it bold",
         &[],
@@ -1462,7 +1519,7 @@ fn a_message_sent_while_a_question_is_open_goes_into_the_turn_and_declines_it() 
     let events = h.until_type("turnEnded");
     let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
     assert_eq!(answered.len(), 1);
-    assert_eq!(answered[0]["request"], "9");
+    assert_eq!(answered[0]["request"], request.as_str());
     assert_eq!(answered[0]["inChat"], message.as_str());
     assert!(events.iter().any(|e| e["type"] == "message"
         && e["message"] == message.as_str()
@@ -1495,7 +1552,7 @@ fn a_message_sent_while_a_question_is_open_goes_into_the_turn_and_declines_it() 
         "the message has no turn of its own"
     );
     assert!(
-        reply(&h.sessions, &h.id, "9", None).is_err(),
+        reply(&h.sessions, &h.id, &request, None).is_err(),
         "the question is settled"
     );
     h.stop();
@@ -1522,8 +1579,12 @@ fn a_form_keeps_its_question_open_through_a_wrong_answer_and_a_message_cancels_i
         asked.last().unwrap()["questions"][0]["question"],
         "The tickets MCP server asks: How many? A whole number from 1 to 5"
     );
+    let request = asked.last().unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
     h.until_state("asking");
-    let error = reply(&h.sessions, &h.id, "9", Some(&[vec!["9".into()]])).unwrap_err();
+    let error = reply(&h.sessions, &h.id, &request, Some(&[vec!["9".into()]])).unwrap_err();
     assert!(error.contains("at most 5"), "{error}");
     assert!(
         !kinds(&h.events()).contains(&"answered".to_string()),
@@ -1534,7 +1595,7 @@ fn a_form_keeps_its_question_open_through_a_wrong_answer_and_a_message_cancels_i
     reply_in_chat(
         &h.sessions,
         &h.id,
-        &["9".to_string()],
+        std::slice::from_ref(&request),
         &message,
         "Make it three",
         &[],
@@ -1569,12 +1630,16 @@ fn a_message_sent_while_a_page_waits_to_open_cancels_it() {
     h.send("sign me in");
     let asked = h.until_type("permissionAsked");
     assert_eq!(asked.last().unwrap()["page"], "https://linear.app/oauth");
+    let request = asked.last().unwrap()["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
     h.until_state("asking");
     let message = uuid::Uuid::new_v4().to_string();
     reply_in_chat(
         &h.sessions,
         &h.id,
-        &["9".to_string()],
+        std::slice::from_ref(&request),
         &message,
         "Not now, use the cached tickets",
         &[],
@@ -1610,19 +1675,19 @@ fn a_reply_codex_will_not_steer_in_leaves_the_question_open_and_waits_for_its_tu
     let h = start("question-not-steered", &scenario);
     h.until_type("ready");
     h.send("ask me");
-    h.until_type("questionAsked");
+    let request = h.request("9");
     let message = uuid::Uuid::new_v4().to_string();
     reply_in_chat(
         &h.sessions,
         &h.id,
-        &["9".to_string()],
+        std::slice::from_ref(&request),
         &message,
         "Green, and make it bold",
         &[],
     )
     .unwrap();
     h.until(|e| e["type"] == "notice");
-    reply(&h.sessions, &h.id, "9", Some(&[vec!["Red".into()]])).unwrap();
+    reply(&h.sessions, &h.id, &request, Some(&[vec!["Red".into()]])).unwrap();
     let events = h.until(|e| {
         e["type"] == "turnStarted"
             && e["messages"]
@@ -1669,7 +1734,7 @@ fn an_interrupt_ends_the_turn_and_the_core_closes_what_was_open() {
     let h = start("interrupt", &scenario);
     h.until_type("ready");
     h.send("sleep a while");
-    h.until_type("permissionAsked");
+    let request = h.request("3");
     control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
     let events = h.until_type("turnEnded");
     let interrupt = &h.sent("turn/interrupt")[0]["params"];
@@ -1683,7 +1748,7 @@ fn an_interrupt_ends_the_turn_and_the_core_closes_what_was_open() {
         kinds(&events[n - 3..]),
         ["withdrawn", "toolFinished", "turnEnded"]
     );
-    assert_eq!(events[n - 3]["request"], "3");
+    assert_eq!(events[n - 3]["request"], request.as_str());
     assert_eq!(events[n - 2]["call"], "sleep");
     assert_eq!(events[n - 2]["error"], true);
     assert_eq!(events[n - 1]["outcome"], "interrupted");
@@ -3515,6 +3580,12 @@ fn the_events_a_window_replays_are_the_ones_the_driver_emits() {
         .into_iter()
         .map(|mut event| {
             event.as_object_mut().unwrap().remove("id");
+            // The fixture holds the id Codex gave each request, without the
+            // process's mark that Chord puts before it.
+            if let Some(request) = event["request"].as_str() {
+                let raw = request.split_once('-').unwrap().1.to_string();
+                event["request"] = raw.into();
+            }
             serde_json::from_str(&event.to_string().replace(&project, "/w")).unwrap()
         })
         .collect();
@@ -4670,7 +4741,12 @@ fn codex_s_subagents_run_ask_and_go_with_the_turn() {
     h.until_type("ready");
     h.send("Use subagents to look around first.");
 
-    let events = h.until(|e| e["type"] == "permissionAsked" && e["request"] == "7");
+    let events = h.until(|e| {
+        e["type"] == "permissionAsked"
+            && e["request"]
+                .as_str()
+                .is_some_and(|request| request.ends_with("-7"))
+    });
     let started: Vec<&Value> = events
         .iter()
         .filter(|e| e["type"] == "taskStarted")
@@ -4689,7 +4765,14 @@ fn codex_s_subagents_run_ask_and_go_with_the_turn() {
     );
     assert_eq!(asked["call"], Value::Null);
     h.until_state("asking");
-    answer(&h.sessions, &h.id, "7", Choice::Allow, None).unwrap();
+    answer(
+        &h.sessions,
+        &h.id,
+        asked["request"].as_str().unwrap(),
+        Choice::Allow,
+        None,
+    )
+    .unwrap();
     h.until_answered(7);
     assert_eq!(h.answers()[&7]["result"]["decision"], "accept");
     h.until_answered(8);

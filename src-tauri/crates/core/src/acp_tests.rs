@@ -1589,3 +1589,20 @@ fn an_agent_that_offers_no_mode_goes_on_only_where_its_arguments_hold_it() {
     );
     assert!(opened_without_modes(&MODELESS, "plan").is_err());
 }
+
+#[test]
+fn each_process_keys_the_requests_it_puts_to_the_user_apart() {
+    // Both count their requests from 1; another process of the session
+    // never asks under an id an earlier one used.
+    let (mut earlier, mut later) = (driver(), driver());
+    let (first, second) = (earlier.ask_key(), later.ask_key());
+    assert_ne!(first, second);
+    assert!(
+        first.starts_with("acp-ask-") && first.ends_with("-1"),
+        "{first}"
+    );
+    assert!(
+        second.starts_with("acp-ask-") && second.ends_with("-1"),
+        "{second}"
+    );
+}
