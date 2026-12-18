@@ -18,8 +18,8 @@ use crate::events::Output;
 use crate::Core;
 
 pub use chord_link::protocol::{
-    agreed, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
-    NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST, PTY_OUTPUT,
+    agreed, can, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
+    HISTORY_BY_ACCOUNT, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST, PTY_OUTPUT,
 };
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before
@@ -63,7 +63,12 @@ fn hello(params: Value) -> Result<Value, String> {
     let version = env!("CARGO_PKG_VERSION");
     let ours = [PROTOCOL_OLDEST, PROTOCOL];
     match pick(ours, p.protocol) {
-        Ok(protocol) => Ok(json!({ "protocol": protocol, "version": version, "resumed": false })),
+        Ok(protocol) => Ok(json!({
+            "protocol": protocol,
+            "version": version,
+            "resumed": false,
+            "can": [HISTORY_BY_ACCOUNT],
+        })),
         Err(behind) => Err(refusal(version, ours, p.protocol, behind)),
     }
 }
@@ -2687,6 +2692,7 @@ mod tests {
         assert_eq!(answer["protocol"], PROTOCOL);
         assert_eq!(answer["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(answer["resumed"], false);
+        assert!(can(&answer, HISTORY_BY_ACCOUNT));
 
         let newer = json!({"client": "c", "label": "laptop", "protocol": [PROTOCOL, PROTOCOL + 5]});
         let answer = dispatch(&core(), "hello", newer, no_output).unwrap();
