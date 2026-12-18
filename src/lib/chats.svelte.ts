@@ -89,11 +89,6 @@ export function pastChats(): HistoryEntry[] {
   return [...everyPast(chats.dir)].sort((a, b) => b.modified - a.modified);
 }
 
-/** How many chats there are: those open as rows and every past one. */
-export function chatCount(): number {
-  return chatRows().length + pastChats().length;
-}
-
 /** Test seam. */
 export function resetChats(dir: string | null = null) {
   chats.dir = dir;

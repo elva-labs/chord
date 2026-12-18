@@ -88,13 +88,15 @@ const section = (page: Page, path: string) =>
 const accountCalls = (page: Page) =>
   page.evaluate(() => (window as unknown as { __accountCalls?: unknown[][] }).__accountCalls ?? []);
 
-/** The fold stands below everything in the tree and right above the chats. */
+/** The fold stands below everything in the tree, its last row clear of the
+    quick chats bubble. */
 async function expectAtFoot(page: Page) {
   const fold = (await page.getByTestId("waits-on-you").boundingBox())!;
   const tree = (await page.locator('[data-testid="sessions-nav"] .tree').boundingBox())!;
-  const chats = (await page.getByTestId("chats-foot").boundingBox())!;
+  const last = (await page.getByTestId("waits-on-you").locator("[data-row]").last().boundingBox())!;
+  const chats = (await page.getByTestId("quick-chats-bubble").boundingBox())!;
   expect(fold.y).toBeGreaterThanOrEqual(tree.y + tree.height - 1);
-  expect(fold.y + fold.height).toBeLessThanOrEqual(chats.y + 1);
+  expect(last.y + last.height).toBeLessThanOrEqual(chats.y);
 }
 
 test("with no project open, a broken run sits in Waits on you and is let go from its card", async ({ page }) => {

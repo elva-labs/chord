@@ -686,13 +686,6 @@
     color: var(--ink);
   }
 
-  button.quiet kbd {
-    font-family: var(--chrome);
-    font-size: 10.5px;
-    line-height: 15px;
-    color: var(--ink-3);
-  }
-
   button:disabled {
     opacity: 0.5;
     cursor: default;

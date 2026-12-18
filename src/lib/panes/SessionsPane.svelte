@@ -3545,7 +3545,7 @@
       {/if}
   </div>
   <!-- The runs of continuing that wait on the user with no project in use
-       to be shown under, in a fold of their own pinned above the chats, drawn
+       to be shown under, in a fold of their own at the foot, drawn
        like a project's fold of its other machines' sessions. It is not
        there while none waits. -->
   {#if alone.length > 0}
@@ -3571,7 +3571,6 @@
       {/if}
     </div>
   {/if}
-
   </div>
   <!-- Subagents as they start, said once each, outside the rows, which
        are inert while the pane is folded. -->
@@ -4026,6 +4025,7 @@
   .tree {
     flex: 1;
     overflow-y: auto;
+    /* The last row scrolls clear of the quick chats bubble over the foot. */
     padding: 0 0 50px;
     min-height: 0;
     /* The rows and the pinned headers stack inside the list, so the
@@ -5206,7 +5206,8 @@
     max-height: 30%;
     overflow-y: auto;
     border-top: 1px solid var(--divider);
-    padding: 6px 0 4px;
+    /* Its last row stands clear of the quick chats bubble over the foot. */
+    padding: 6px 0 50px;
     background: var(--pane-bg);
   }
 

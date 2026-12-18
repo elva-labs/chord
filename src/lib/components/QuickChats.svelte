@@ -6,7 +6,7 @@
   import { tick, untrack, onMount } from "svelte";
   import { chats, chatRows, pastChats } from "$lib/chats.svelte";
   import { quickChats, clickChat, toggleQuickChats, windowKey } from "$lib/quickChats.svelte";
-  import { byKey, create, sessions, shownName, markRead, loadHistory, activeShown, since, turnAt, type Session, type HistoryEntry } from "$lib/sessions.svelte";
+  import { byKey, create, historyLabel, sessions, shownName, markRead, loadHistory, activeShown, since, turnAt, type Session, type HistoryEntry } from "$lib/sessions.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { goTo, restoreChatBehind } from "$lib/workspace.svelte";
   import { compact } from "$lib/compact.svelte";
@@ -97,11 +97,16 @@
   let target = $derived(clickChat());
   let asking = $derived(target?.needs === "permission");
   let title = $derived(target === null ? "New chat" : shownName(target));
-  let rows = $derived(chatRows().filter(s => shownName(s).toLowerCase().includes(query.toLowerCase())).sort((a, b) => {
+  /** Whether a name holds every word searched for. */
+  function found(name: string): boolean {
+    const text = name.toLowerCase();
+    return query.toLowerCase().split(/\s+/).every(word => text.includes(word));
+  }
+  let rows = $derived(chatRows().filter(s => found(shownName(s))).sort((a, b) => {
     const rank = (session: Session) => session.needs === "permission" ? 0 : session.unread ? 1 : session.key === current?.key ? 2 : 3;
     return rank(a) - rank(b);
   }));
-  let allPast = $derived(pastChats().filter(s => (s.title ?? "Chat").toLowerCase().includes(query.toLowerCase())));
+  let allPast = $derived(pastChats().filter(s => found(historyLabel(s))));
 
   let past = $derived(query.trim() === "" ? allPast.slice(0, 7) : allPast);
   let older = $derived(allPast.length - past.length);
@@ -325,7 +330,7 @@
           {#if past.length > 0}<p class="group-heading">Earlier</p>{/if}
           {#each past as entry, at}
             <button class="chat-row" class:selected={rows.length + at === selected} data-testid="quick-chat-past" onclick={() => resume(entry)}>
-              <span class="mark-slot"></span><span class="chat-name">{entry.title ?? "Chat"}</span>
+              <span class="mark-slot"></span><span class="chat-name">{historyLabel(entry)}</span>
               {#if chats.dir && (entry.account ?? null) !== accountOf(chats.dir)}<span class="account-tag">{accountLabel(entry.account ?? null)}</span>{/if}
               <span class="when">{since(turnAt(entry), now)}</span>
             </button>

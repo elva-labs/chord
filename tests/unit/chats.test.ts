@@ -35,7 +35,6 @@ vi.mock("$lib/core", () => ({
 }));
 
 import {
-  chatCount,
   chatRows,
   chats,
   isChat,
@@ -55,7 +54,6 @@ import {
   shownName,
   type HistoryEntry,
 } from "$lib/sessions.svelte";
-import { offeredChats, openResume, pickChat, resume } from "$lib/resume.svelte";
 import {
   activate,
   chatClosed,
@@ -125,7 +123,6 @@ describe("chats", () => {
     fake.dir = null;
     expect(await load()).toBeNull();
     expect(isChatsFolder(DIR)).toBe(false);
-    expect(chatCount()).toBe(0);
     expect(chats.error).toBe("/home/ada/.chord/chats is a link, not a folder");
   });
 
@@ -155,14 +152,12 @@ describe("chats", () => {
     sessions.history[DIR] = [past("a", 1), past("b", 400), past("c", 40)];
     sessions.mine[DIR] = ["a"];
     expect(pastChats().map((entry) => entry.id)).toEqual(["a", "c", "b"]);
-    expect(chatCount()).toBe(3);
   });
 
   it("count a chat open as a row once, not again as a past one", () => {
     sessions.history[DIR] = [past("a", 1), past("b", 2)];
     create(DIR, "a", "claude-code", null, null, null, null);
     expect(pastChats().map((entry) => entry.id)).toEqual(["b"]);
-    expect(chatCount()).toBe(2);
   });
 });
 
@@ -249,32 +244,6 @@ describe("a past chat", () => {
     resetChats();
     expect(resumeChat(past("a", 3))).toBeNull();
     expect(forProject(DIR)).toEqual([]);
-  });
-});
-
-describe("the older chats", () => {
-  it("list every chat, open or past, the latest first, narrowed by name", () => {
-    sessions.history[DIR] = [past("a", 1), past("b", 30), { ...past("c", 400), title: "Plans for spring" }];
-    const row = create(DIR, null, "claude-code", null, null, null, null);
-    openResume(DIR);
-    expect(offeredChats().map((entry) => (entry.kind === "row" ? entry.session.key : entry.transcript.id))).toEqual([
-      row.key,
-      "a",
-      "b",
-      "c",
-    ]);
-    resume.query = "SPRING plans";
-    expect(offeredChats().map((entry) => (entry.kind === "past" ? entry.transcript.id : null))).toEqual(["c"]);
-  });
-
-  it("put the one picked in front and close", () => {
-    sessions.history[DIR] = [past("a", 1)];
-    openResume(DIR);
-    const [entry] = offeredChats();
-    pickChat(entry);
-    expect(resume.open).toBe(false);
-    expect(activeSession()?.resumedFrom).toBe("a");
-    expect(workspace.active).toBe(DIR);
   });
 });
 
