@@ -1049,6 +1049,65 @@ fn a_request_of_a_turn_that_is_over_is_refused_and_not_asked() {
 }
 
 #[test]
+fn the_driver_is_at_rest_only_while_no_turn_runs_or_is_on_its_way() {
+    let mut driver = ready();
+    assert!(driver.at_rest(), "idle");
+    let line: Value = serde_json::from_str(&driver.message(M1, "go", &[]).unwrap()).unwrap();
+    assert!(!driver.at_rest(), "the message is not answered yet");
+    // An answer that names no turn leaves the message to the next that
+    // starts.
+    read(&mut driver, json!({"id": line["id"], "result": {}}));
+    assert!(driver.awaited.is_some());
+    assert!(!driver.at_rest(), "answered, and not started yet");
+    read(&mut driver, turn_started("turn-1"));
+    assert!(!driver.at_rest(), "the turn runs");
+    read(&mut driver, completed("interrupted"));
+    assert!(driver.at_rest(), "the turn is over");
+
+    // A message answered while a turn of Codex's own runs waits for its
+    // turn past the end of that one.
+    read(&mut driver, turn_started("turn-2"));
+    let line: Value = serde_json::from_str(&driver.message(M2, "go", &[]).unwrap()).unwrap();
+    read(
+        &mut driver,
+        json!({"id": line["id"], "result": {"turn": {"id": "turn-3"}}}),
+    );
+    read(
+        &mut driver,
+        turn_note("turn/completed", "turn-2", "completed"),
+    );
+    assert!(!driver.at_rest(), "the message's turn is on its way");
+    read(&mut driver, turn_started("turn-3"));
+    read(
+        &mut driver,
+        turn_note("turn/completed", "turn-3", "completed"),
+    );
+    assert!(driver.at_rest(), "both turns are over");
+}
+
+#[test]
+fn a_turn_held_at_its_end_is_not_at_rest_until_it_is_told_over() {
+    let (home, folder) = crate::run::tests::started(
+        "codex-held-rest",
+        crate::team::QUICK_FIX,
+        &[("rev", "Reviewer", true)],
+    );
+    let mut driver = ready();
+    driver.run = Some((home.to_path_buf(), "lead".into()));
+    turn(&mut driver, M1);
+    crate::run::tests::write(&folder, "src/main.rs", "// edited\n");
+    let reading = read(&mut driver, completed("completed"));
+    let going = turn_starts(&reading.writes).remove(0);
+    assert!(driver.held.is_some() && driver.turn.is_none());
+    assert!(!driver.at_rest(), "the turn goes on");
+    read(
+        &mut driver,
+        json!({"id": going["id"], "error": {"code": -32600, "message": "busy"}}),
+    );
+    assert!(driver.at_rest(), "its end is told");
+}
+
+#[test]
 fn a_turn_codex_begins_by_itself_after_a_stop_is_shown_with_its_items() {
     let mut driver = stopped();
     let mut own = item("item/started", late_command("inProgress"));
