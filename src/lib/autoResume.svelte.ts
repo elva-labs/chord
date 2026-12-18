@@ -1,4 +1,3 @@
-import { savedLogin, sessionDir, loginLabel, loginAccounts, resolveChoices } from "$lib/logins.svelte";
 /**
  * A conversation the usage limit cut short goes on by itself once the
  * limit resets, where the user chose so on its composer.
@@ -49,6 +48,7 @@ import { savedLogin, sessionDir, loginLabel, loginAccounts, resolveChoices } fro
  * the line as it is and goes on with the whole of its conversation.
  */
 
+import { savedLogin, sessionDir } from "$lib/logins.svelte";
 import { dirFor } from "$lib/accounts.svelte";
 import { core, type Settings } from "$lib/core";
 import { capsOf } from "$lib/harness.svelte";

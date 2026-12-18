@@ -1,4 +1,3 @@
-import { savedLogin, sessionDir, loginLabel, loginAccounts, resolveChoices } from "$lib/logins.svelte";
 /**
  * A local log of what each session spends, kept by the core in the
  * workbench's directory, a file per session token, and shown to nobody:
@@ -7,7 +6,7 @@ import { savedLogin, sessionDir, loginLabel, loginAccounts, resolveChoices } fro
  * after each can be read off. It is there to tune the thresholds the app
  * saves tokens by. Nothing waits on a write, and one that fails is let go.
  */
-import { dirFor } from "$lib/accounts.svelte";
+import { savedLogin, sessionDir } from "$lib/logins.svelte";
 import { core } from "$lib/core";
 import { capsOf } from "$lib/harness.svelte";
 import { limitsOf } from "$lib/limits.svelte";
@@ -37,7 +36,7 @@ export function logUsage(session: Session, kind: UsageKind, extra: Record<string
     fiveHour: fiveHour(session),
     ...extra,
   };
-  const configDir = dirFor(session.account, session.agent);
+  const configDir = sessionDir(session);
   const read =
     kind === "turn" && session.kind === "terminal" && capsOf(session.agent).turnUsage && session.id !== null
       ? {

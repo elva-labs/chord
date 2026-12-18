@@ -1,4 +1,4 @@
-import { withLoginCore } from "../fakeLogins";
+import { fakeLoginRequestCount, withLoginCore } from "../fakeLogins";
 import { tick } from "svelte";
 import { describeMadeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1006,6 +1006,16 @@ const quick = () => ({
 describe("how a new session runs, with agents and teams off", () => {
   beforeEach(() => {
     switches.agents = false;
+  });
+
+  it("resolves login choices when the step opens and never while drawing it", () => {
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
+    beginNew(A);
+    const asked = fakeLoginRequestCount();
+    expect(asked).toBeGreaterThan(0);
+    stepItems("");
+    stepItems("");
+    expect(fakeLoginRequestCount()).toBe(asked);
   });
 
   it("offers the defaults alone, with nothing to change, and starts on Enter with one agent and no workflow", () => {

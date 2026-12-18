@@ -1141,7 +1141,6 @@ function readyLine(path: string, steps: Step[]): string {
   const as = steps.find((step) => step.kind === "as" && (step.agent !== null || step.team !== null));
   const agent = harnessOfSteps(steps, path);
   const chosen = accountOfSteps(steps, path);
-  void resolveChoices(path, agent);
   return [
     ...(hasAccounts() ? [`${chosen ?? "Default"} account`] : []),
     how === undefined ? harnessLabel(defaultAgent(path)) : chipOf(how),
@@ -1423,6 +1422,10 @@ function onceProfilesHeard(steps: Step[], again: () => Outcome): Outcome | null 
 function answer(steps: Step[]): Outcome {
   const project = projectOfSteps(steps);
   if (project !== null && startable(project)) {
+    if (hasAccounts()) {
+      const choices = steps.length === 1 ? defaultsFor(project) : steps;
+      void resolveChoices(project, harnessOfSteps(choices, project));
+    }
     const account = accountOfSteps(steps, project);
     for (const id of installed().filter((id) => capsOf(id).hasProfiles)) void readProfiles(project, account, id);
   }

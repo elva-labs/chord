@@ -1,4 +1,3 @@
-import { resolveChoices, sharesLogin, loginLabel, savedLogin } from "$lib/logins.svelte";
 /**
  * The tools a session gets for directing other sessions.
  *
@@ -40,6 +39,7 @@ import { resolveChoices, sharesLogin, loginLabel, savedLogin } from "$lib/logins
  * per piece of work, up to the most the review sends the work back.
  */
 
+import { resolveChoices, sharesLogin, loginLabel, savedLogin } from "$lib/logins.svelte";
 import {
   accountLabel,
   accountOf,

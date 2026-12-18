@@ -2,7 +2,7 @@
   import { savedLogin, sessionDir, loginLabel, loginAccounts, loginCount, resolveChoices } from "$lib/logins.svelte";
 
   import { tick, untrack } from "svelte";
-  import { accountLabel, dirFor, hasAccounts, ownDir } from "$lib/accounts.svelte";
+  import { hasAccounts, ownDir } from "$lib/accounts.svelte";
   import { harnessLabel, profileFile, profileNoun } from "$lib/harness.svelte";
   import { profileOf, profilesKnown, readProfiles } from "$lib/codexProfiles.svelte";
   import { core } from "$lib/core";
@@ -547,7 +547,7 @@
           {/each}
         </div>
         {/if}
-        {#if hasAccounts()}
+        {#if hasAccounts() && session !== null}
           <p class="why" data-testid="allowance-login-details">{folder}{#if loginCount(session.project, session.agent) > 1}. Different folders may still share a provider allowance.{/if}</p>
         {/if}
         {#if told?.why}<p class="why" data-testid="allowance-why">{told.why}</p>{/if}
