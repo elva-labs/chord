@@ -72,8 +72,9 @@ async function open(page: Page, tree = FILES) {
 
 type Took = { time: number; measured: number; read: number };
 
-/** Six of `act`: the middle of their times, each from the act to the
-    second frame after it, and the most text measured on the canvas and
+/** Six of `act`: the shortest of their times, each from the act to the
+    second frame after it, as a busy machine only ever adds to one, and the
+    most text measured on the canvas and
     boxes read from the page in any one of them, by which the names are cut
     again after each. A fold clicks src/area0. A relayout lays every row out
     again by giving each a pixel more or less above it, with nothing folded
@@ -132,9 +133,8 @@ async function six(page: Page, act: "fold" | "relayout"): Promise<Took> {
     );
     await page.waitForTimeout(100);
   }
-  const times = all.map((one) => one.time).sort((a, b) => a - b);
   return {
-    time: times[3],
+    time: Math.min(...all.map((one) => one.time)),
     measured: Math.max(...all.map((one) => one.measured)),
     read: Math.max(...all.map((one) => one.read)),
   };

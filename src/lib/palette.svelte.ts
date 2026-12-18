@@ -39,6 +39,7 @@ import {
 } from "$lib/codexProfiles.svelte";
 import { catalogName } from "$lib/modelCatalog.svelte";
 import { chosenFor, defaultModelOf, modelToStart } from "$lib/lastChosen.svelte";
+import { newQuickChat } from "$lib/quickChats.svelte";
 import { core, type HarnessId } from "$lib/core";
 import { openSetup } from "$lib/settings.svelte";
 import { wrapApplies } from "$lib/editor.svelte";
@@ -299,7 +300,6 @@ export type Outcome =
   | { type: "perform"; action: Action };
 
 const JUMP = ACTIONS.find(({ key }) => key === "session.attention")!;
-const CHAT = ACTIONS.find(({ key }) => key === "chat.new")!;
 
 export const ATTENTION_LABEL = JUMP.label;
 
@@ -711,7 +711,7 @@ export function commandItems(query: string): PaletteItem[] {
   const wrapping = wrapCommand();
   const commands: PaletteItem[] = [
     ...(workspace.open.length === 0 ? [] : [command("new", COMMAND_LABELS.new)]),
-    ...(chats.dir === null ? [] : [command("newChat", CHAT.label, describe(chordFor("chat.new")))]),
+    ...(chats.dir === null ? [] : [command("newChat", "New chat")]),
     ...(here === null
       ? []
       : [command("newHere", `${COMMAND_LABELS.new} in ${projectLabel(here)}`)]),
@@ -748,7 +748,8 @@ export function commandItems(query: string): PaletteItem[] {
   ];
   const actions = ACTIONS.filter(
     ({ key }) =>
-      key !== "palette" && key !== "session.attention" && key !== "editor.wrap" && key !== "chat.new",
+      key !== "palette" && key !== "session.attention" && key !== "editor.wrap" &&
+      (key !== "chat.new" || chats.dir !== null),
   ).map(({ key, label }): PaletteItem => ({
     kind: "action",
     id: `action:${key}`,
@@ -1473,9 +1474,9 @@ export function beginChat(): Outcome {
   return beginNew(chats.dir);
 }
 
-/** The palette on a new chat's line, from a button or a key outside it. */
+/** A new chat in the quick chats window, from a button outside it. */
 export function openChat() {
-  beginChat();
+  newQuickChat();
 }
 
 /** Whether the palette is asking for a new chat. */
@@ -1617,7 +1618,7 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
         case "new":
           return beginNew(null);
         case "newChat":
-          return beginChat();
+          return { type: "close", then: newQuickChat };
         case "newHere":
           return beginNew(onScreen());
         case "newOther": {

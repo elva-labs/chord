@@ -4,18 +4,16 @@
   import { harnessTag, installed } from "$lib/harness.svelte";
   import { lastSegment } from "$lib/paths";
   import { returnFocus } from "$lib/layout.svelte";
-  import { chatCount, isChatsFolder } from "$lib/chats.svelte";
-  import { closeResume, offered, offeredChats, pickChat, pickResume, resume } from "$lib/resume.svelte";
+  import { closeResume, offered, pickResume, resume } from "$lib/resume.svelte";
   import { ago } from "$lib/thread";
-  import { hasName, historyLabel, rowName, shownName, turnAt, type HistoryEntry } from "$lib/sessions.svelte";
+  import { hasName, historyLabel, turnAt, type HistoryEntry } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
   import SheetClose from "$lib/components/SheetClose.svelte";
 
   /**
    * The sessions to resume, over the workbench like the settings: a filter
    * with the keyboard in it, the sessions under it, Enter or a click on one
-   * starts it, Escape closes. Over the chats folder it is every chat,
-   * open or past, by name.
+   * starts it, Escape closes.
    */
 
   let dialog: HTMLDivElement;
@@ -30,22 +28,17 @@
     return returnFocus;
   });
 
-  let chatsMode = $derived(isChatsFolder(resume.project));
-  let rows = $derived(chatsMode ? [] : offered());
-  let chatList = $derived(chatsMode ? offeredChats() : []);
-  let shown = $derived(chatsMode ? chatList.length : rows.length);
+  let rows = $derived(offered());
   let project = $derived(workspace.open.find((open) => open.path === resume.project));
   let counted = $derived(
     [rows.length, resume.agent === null ? null : harnessTag(resume.agent), rows.length === 1 ? "session" : "sessions", "to resume"]
       .filter((part) => part !== null)
       .join(" "),
   );
-  let heading = $derived(chatsMode ? `Chats: all ${chatCount()}` : `${project?.name ?? ""}: ${counted}`);
+  let heading = $derived(`${project?.name ?? ""}: ${counted}`);
 
   function pick(index: number) {
-    if (chatsMode) {
-      if (chatList[index] !== undefined) pickChat(chatList[index]);
-    } else if (rows[index] !== undefined) pickResume(rows[index]);
+    if (rows[index] !== undefined) pickResume(rows[index]);
   }
 
   /** Every agent's sessions together say whose each is, when there is more
@@ -54,7 +47,7 @@
 
   // The cursor stays within whatever the filter leaves.
   $effect(() => {
-    if (cursor >= shown) cursor = Math.max(0, shown - 1);
+    if (cursor >= rows.length) cursor = Math.max(0, rows.length - 1);
   });
 
   function onKeydown(e: KeyboardEvent) {
@@ -65,7 +58,7 @@
         closeResume();
         return;
       case "ArrowDown":
-        cursor = Math.min(cursor + 1, Math.max(0, shown - 1));
+        cursor = Math.min(cursor + 1, Math.max(0, rows.length - 1));
         break;
       case "ArrowUp":
         cursor = Math.max(cursor - 1, 0);
@@ -96,16 +89,6 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
-{#snippet mark(open: boolean)}
-  <svg class="s-opt-mark" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
-    >{#if open}<path d="M3 4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11a1 1 0 0 1-1-1z" />{:else}<circle
-        cx="8"
-        cy="8"
-        r="5.5"
-      /><path d="M8 5v3l2 1.5" />{/if}</svg
-  >
-{/snippet}
-
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="s-scrim" onclick={closeResume} use:coversBrowser data-testid="resume-scrim">
@@ -132,64 +115,40 @@
         class="s-field"
         bind:this={field}
         bind:value={resume.query}
-        placeholder={chatsMode ? "filter by name" : "filter by name or worktree"}
+        placeholder="filter by name or worktree"
         autocomplete="off"
         spellcheck="false"
         aria-label="Filter"
         data-testid="resume-filter"
       />
-      <div class="s-card s-opts list" role="listbox" aria-label={chatsMode ? "Chats" : "Sessions to resume"}>
-        {#if chatsMode}
-          {#each chatList as entry, index (entry.kind === "row" ? `row:${entry.session.key}` : `past:${entry.transcript.id}`)}
-            {@const named = entry.kind === "row" ? rowName(entry.session) !== null : hasName(entry.transcript)}
-            {@const name = entry.kind === "row" ? shownName(entry.session) : historyLabel(entry.transcript)}
-            <button
-              class="s-opt"
-              class:lit={index === cursor}
-              role="option"
-              aria-selected={index === cursor}
-              tabindex="-1"
-              onclick={() => pick(index)}
-              title={name}
-              data-testid="resume-chat"
-              data-kind={entry.kind}
+      <div class="s-card s-opts list" role="listbox" aria-label="Sessions to resume">
+        {#each rows as entry, index (entry.id)}
+          {@const parts = said(entry)}
+          <button
+            class="s-opt"
+            class:lit={index === cursor}
+            role="option"
+            aria-selected={index === cursor}
+            tabindex="-1"
+            onclick={() => pickResume(entry)}
+            title={historyLabel(entry)}
+            data-testid="resume-row"
+          >
+            <span class="s-opt-name"
+              ><span class="label" class:unnamed={!hasName(entry)}>{historyLabel(entry)}</span
+              >{#if parts.length > 0}<span class="s-opt-sub"
+                  >{#each parts as part, at (part.testid)}{#if at > 0}<span aria-hidden="true">{" · "}</span>{/if}<span
+                      class="where"
+                      title={part.title}
+                      data-testid={part.testid}>{part.text}</span
+                    >{/each}</span
+                >{/if}</span
             >
-              {@render mark(entry.kind === "row")}
-              <span class="s-opt-name"><span class="label" class:unnamed={!named}>{name}</span></span>
-              <span class="s-opt-aside">{ago(Math.floor(entry.at / 1000))}</span>
-            </button>
-          {:else}
-            <p class="s-say quiet none">Nothing matches.</p>
-          {/each}
+            <span class="s-opt-aside">{ago(turnAt(entry) / 1000)}</span>
+          </button>
         {:else}
-          {#each rows as entry, index (entry.id)}
-            {@const parts = said(entry)}
-            <button
-              class="s-opt"
-              class:lit={index === cursor}
-              role="option"
-              aria-selected={index === cursor}
-              tabindex="-1"
-              onclick={() => pickResume(entry)}
-              title={historyLabel(entry)}
-              data-testid="resume-row"
-            >
-              <span class="s-opt-name"
-                ><span class="label" class:unnamed={!hasName(entry)}>{historyLabel(entry)}</span
-                >{#if parts.length > 0}<span class="s-opt-sub"
-                    >{#each parts as part, at (part.testid)}{#if at > 0}<span aria-hidden="true">{" · "}</span>{/if}<span
-                        class="where"
-                        title={part.title}
-                        data-testid={part.testid}>{part.text}</span
-                      >{/each}</span
-                  >{/if}</span
-              >
-              <span class="s-opt-aside">{ago(turnAt(entry) / 1000)}</span>
-            </button>
-          {:else}
-            <p class="s-say quiet none">Nothing matches.</p>
-          {/each}
-        {/if}
+          <p class="s-say quiet none">Nothing matches.</p>
+        {/each}
       </div>
     </div>
   </div>

@@ -19,6 +19,7 @@
 </script>
 
 <script lang="ts">
+  import { chats } from "$lib/chats.svelte";
   import { onMount, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import {
@@ -1402,6 +1403,20 @@
                       </div>
                     </div>
                   </div>
+                  {#if chats.dir !== null && names().length > 0}
+                    <div class="s-row" data-testid="account-chats">
+                      <span class="s-name">Chats</span>
+                      <div class="s-ctl"><div class="s-seg" role="radiogroup" aria-label="The account for chats">
+                        {#each [undefined, ...names(), null] as account (account === undefined ? "inherit" : account ?? "own")}
+                          <button role="radio" aria-checked={accountOverrideOf(chats.dir) === account}
+                            class:on={accountOverrideOf(chats.dir) === account}
+                            onclick={() => chats.dir && setAccountOverride(chats.dir, account)} data-testid="account-chats-option">
+                            {account === undefined ? "As projects" : account ?? OWN_LABEL}
+                          </button>
+                        {/each}
+                      </div></div>
+                    </div>
+                  {/if}
                   {#if workspace.open.length > 0}
                     <button
                       class="s-row s-fold"
