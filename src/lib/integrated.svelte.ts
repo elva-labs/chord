@@ -409,7 +409,7 @@ export function reviewingOf(key: string): string | null {
 const byHandle = new Map<string, string>();
 /** Events of ids no row has claimed yet, by the core's id, with when the
     first came. */
-const early = new Map<string, { at: number; events: IntegratedEventBody[] }>();
+const early = new Map<string, { at: number; events: IntegratedEventBody[]; dropped: boolean }>();
 /** Ids this window stopped, whose last events are let go. */
 const stopped = new Set<string>();
 
@@ -549,10 +549,17 @@ function keep(id: string, body: IntegratedEventBody) {
     if (now - kept.at > EARLY_FOR) early.delete(other);
   let kept = early.get(id);
   if (kept === undefined) {
-    kept = { at: now, events: [] };
+    kept = { at: now, events: [], dropped: false };
     early.set(id, kept);
   }
   if (kept.events.length < EARLY_MOST) kept.events.push(body);
+  else kept.dropped = true;
+}
+
+/** Where an event came among its session's events, from a core that
+    says. */
+function seqOf(body: IntegratedEventBody): number | undefined {
+  return (body as { seq?: number }).seq;
 }
 
 function claim(id: string): IntegratedEventBody[] {
@@ -1420,8 +1427,8 @@ export function teamLineWords(left: string | null, leads: string | null): string
 }
 
 /** Whether a session something was said in can take up a team, leave the
-    one it leads or switch now: at rest, with its run up and nothing on its
-    way. */
+    one it leads or switch now: at rest, with its run up, nothing on its
+    way and nothing asked of the user. */
 export function teamTakesNow(key: string): boolean {
   const session = byKey(key);
   const link = links.get(key);
@@ -1433,6 +1440,7 @@ export function teamTakesNow(key: string): boolean {
     !link.busy &&
     !link.restarting &&
     !session.working &&
+    link.conversation.open.length === 0 &&
     link.queued.length === 0
   );
 }
@@ -1494,6 +1502,7 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
   else owesTeamLine(session.token, { text, at });
   const handle = link.handle!;
   link.handle = null;
+  link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
   const stopping = core()
@@ -1567,6 +1576,7 @@ async function restart(key: string, session: Session, link: Link) {
   // Stopped at once, so nothing is sent to the run being left, and what it
   // says from here is let go.
   link.handle = null;
+  link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
   const stopping = core()
@@ -1910,6 +1920,7 @@ export async function startAgain(key: string): Promise<void> {
   const handle = link.handle;
   if (handle !== null) {
     link.handle = null;
+    link.conversation.letGo();
     byHandle.delete(handle);
     stopped.add(handle);
     core()
@@ -2065,6 +2076,9 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
     link.busy = true;
     link.takingUp = handle;
     byHandle.set(handle, key);
+    // Where early events were left out, only those heard after them follow
+    // on unbroken.
+    const unbrokenFrom = early.get(handle)?.dropped === true ? (early.get(handle)?.events.length ?? 0) : 0;
     link.held = claim(handle);
     // What the run said while the window was away is not known here.
     link.beganIt = false;
@@ -2094,18 +2108,26 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       )
         throw new Error(ANOTHER_SESSION);
       await earlier;
-      const held = link.held ?? [];
+      const heard = link.held ?? [];
       link.held = null;
+      // A core that marks the snapshot's place in its events has those
+      // before it laid under it and the rest played after it, as they came.
+      // From one that does not, the events heard after any left out count
+      // over the snapshot where they say what the session waits on.
+      const at = snapshot.seq;
+      const marked = at !== undefined && heard.every((body) => seqOf(body) !== undefined);
+      const before = marked ? heard.filter((body) => seqOf(body)! <= at) : heard;
+      const after = marked ? heard.filter((body) => seqOf(body)! > at) : [];
       link.handle = handle;
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
       session.status = "running";
-      for (const body of held) deliver(key, link, body);
-      const before = link.conversation.state;
-      link.conversation.restore(snapshot, held);
-      // The state as the snapshot and the events heard with it leave it.
+      for (const body of before) deliver(key, link, body);
+      const was = link.conversation.state;
+      link.conversation.restore(snapshot, marked ? [] : heard.slice(unbrokenFrom));
+      // The state as the snapshot, and the events heard with it, leave it.
       const state = link.conversation.state ?? snapshot.state;
-      if (snapshot.turn || state !== "idle") link.worked = true;
+      if (link.conversation.current !== null || state !== "idle") link.worked = true;
       if (snapshot.limits !== null) heardLimits(hostOf(session.project), session.account, snapshot.limits);
       // Only a session that was spoken to has earlier messages to point
       // at, where they could not be read.
@@ -2126,12 +2148,13 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       // What the run still has going in its background holds the rest as
       // its turn's end did before the reload.
       if (state === "idle") session.background = leftRunning(link.conversation.tasks);
-      settle(session, state, before, link, true);
+      settle(session, state, was, link, true);
       // A fresh run whose briefing had not gone before the reload is
       // briefed with its next message still.
       if (snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
       void rejoined(key);
       kept.delete(key);
+      for (const body of after) deliver(key, link, body);
       return "up";
     } catch (error) {
       link.held = null;
@@ -2660,6 +2683,7 @@ async function startAnew(key: string, link: Link, figure: { said: string }): Pro
   const carried: Change = { ...asked, ...link.after };
   link.after = Object.keys(carried).length === 0 ? null : carried;
   link.handle = null;
+  link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
   const gone = await endOf(handle);
@@ -2930,6 +2954,7 @@ function restingLarge(key: string, now: number): { session: Session; link: Link 
   // A message on its way, the user's or another session's, goes to the run
   // it was sent to.
   if (link.conversation.working || link.conversation.waiting.length > 0 || link.conversation.commanding) return null;
+  if (link.conversation.open.length > 0) return null;
   // Only a run this window has seen grow large: one whose context is not
   // known yet has just started, or is taken up after a reload.
   const used = link.conversation.context?.used ?? null;
@@ -3013,6 +3038,7 @@ async function startFresh(
   // The fresh run's context is known once it has read something.
   link.conversation.context = null;
   link.handle = null;
+  link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
   core()
@@ -3049,7 +3075,7 @@ function resting(key: string): { session: Session; link: Link } | null {
   if (session.id === null || session.status !== "running") return null;
   if (link.busy || link.handle === null || session.working || link.sendingNow || link.goingBack !== null) return null;
   if (session.needs !== null || link.conversation.working || link.conversation.waiting.length > 0) return null;
-  if (link.conversation.commanding) return null;
+  if (link.conversation.commanding || link.conversation.open.length > 0) return null;
   return { session, link };
 }
 
@@ -3262,7 +3288,9 @@ export async function resumeWhole(key: string): Promise<boolean> {
     return true;
   }
   if (link === undefined) return false;
-  if (link.busy || link.handle === null || session.working) return false;
+  // Not while the agent waits on the user: the request would go with the
+  // run left.
+  if (link.busy || link.handle === null || session.working || link.conversation.open.length > 0) return false;
   askWhole(key);
   session.resumedFrom = went.from;
   link.conversation.wentOn = false;
@@ -3270,6 +3298,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
   link.conversation.beganHere(Date.now());
   const handle = link.handle;
   link.handle = null;
+  link.conversation.letGo();
   byHandle.delete(handle);
   stopped.add(handle);
   core()
@@ -3658,6 +3687,7 @@ export async function goBack(key: string, id: string, way: BackWay, shown: strin
     // The run gone back from has ended; what it said last is let go.
     byHandle.delete(handle);
     link.handle = null;
+    link.conversation.letGo();
     if (went.id === null) {
       missedBack(link);
       settleBack(key, link, held);
@@ -3803,6 +3833,7 @@ export async function undoGoBack(key: string): Promise<string | null> {
   const held = link.held ?? [];
   byHandle.delete(handle);
   link.handle = null;
+  link.conversation.letGo();
   if (went.id === null) {
     settleBack(key, link, held);
     const why = `${agentName(session)} could not start again: ${went.error ?? "no reason was given"}.`;
@@ -3835,12 +3866,17 @@ export function answer(key: string, request: string, choice: PermissionChoice, w
     leaves the request waiting, with why. */
 export function openPage(key: string, request: string, page: string) {
   const link = links.get(key);
-  if (link === undefined || link.handle === null) return;
+  const handle = link?.handle ?? null;
+  if (link === undefined || handle === null) return;
   link.conversation.answering(request, true);
   core()
     .openUrl(page)
     .then(
-      () => answer(key, request, "allow"),
+      // Only the run that asked takes the answer.
+      () => {
+        if (link.handle === handle) answer(key, request, "allow");
+        else link.conversation.answering(request, false);
+      },
       (error) => link.conversation.answering(request, false, `The page did not open: ${message(error)}`),
     );
 }

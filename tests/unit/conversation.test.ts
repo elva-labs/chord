@@ -686,19 +686,78 @@ describe("a conversation a window comes to late", () => {
     expect(late.current).not.toBeNull();
   });
 
-  it("opens again a request asked under an id it had settled, as the core holds it", () => {
+  it("takes the new content of a request asked again under the id of one still open, as the core does", () => {
     const { fake, conversation, id, send } = played({}, "codex");
     send(M1, "go");
     fake.startTurn(id);
     const request = fake.ask(id, "commandExecution", { command: "ls" });
-    fake.emit(id, { type: "withdrawn", request });
+    const asked = fake.events.findLast((event) => event.type === "permissionAsked")!;
+    const { id: _id, seq: _seq, ...body } = asked;
+    fake.emit(id, { ...(body as Extract<typeof body, { type: "permissionAsked" }>), input: { command: "rm -rf build" } });
+    expect(conversation.open.map((open) => [open.request, open.asked.type === "permissionAsked" && open.asked.input])).toEqual([
+      [request, { command: "rm -rf build" }],
+    ]);
+  });
+
+  it("asks a settled id again as a request of its own, and an answer reaches only the request shown", () => {
+    const { fake, conversation, id, send } = played({}, "codex");
+    send(M1, "go");
+    fake.startTurn(id);
+    const old = fake.startTool(id, "commandExecution", { command: "ls" }, { kind: "command" });
+    const request = fake.ask(id, "commandExecution", { command: "ls" }, { call: old });
+    fake.answer(id, request, "allow");
+    const asked = fake.events.findLast((event) => event.type === "permissionAsked")!;
+    const { id: _id, seq: _seq, ...body } = asked;
+    const now = fake.startTool(id, "commandExecution", { command: "rm -rf build" }, { kind: "command" });
+    fake.emit(id, { ...(body as Extract<typeof body, { type: "permissionAsked" }>), call: now, input: { command: "rm -rf build" } });
+    // The window shows the command now asked, never the one answered.
+    expect(conversation.open.map((open) => open.asked.type === "permissionAsked" && open.asked.input)).toEqual([
+      { command: "rm -rf build" },
+    ]);
+    fake.answer(id, request, "deny");
+    const step = (call: string) => {
+      const tools = conversation.entries.flatMap((entry) => (entry.kind === "agent" ? entry.parts : []));
+      const found = tools.find((part) => part.kind === "tool" && part.call === call);
+      return found?.kind === "tool" ? found.answer?.choice : undefined;
+    };
+    expect([step(old), step(now)]).toEqual(["allow", "deny"]);
     expect(conversation.open).toEqual([]);
-    const again = fake.events.find((event) => event.type === "permissionAsked")!;
-    const { id: _id, ...asked } = again;
-    fake.emit(id, { ...(asked as Extract<typeof asked, { type: "permissionAsked" }>), input: { command: "swift --version" } });
-    expect(conversation.open.map((open) => [open.request, open.answer])).toEqual([[request, null]]);
-    const open = conversation.open[0].asked;
-    expect(open.type === "permissionAsked" && open.input).toEqual({ command: "swift --version" });
+  });
+
+  it("leaves a settled question and its answers as they were when its id is asked again", () => {
+    const { fake, conversation, id, send } = played({}, "codex");
+    send(M1, "go");
+    fake.startTurn(id);
+    const request = fake.question(id, [{ header: "Old", question: "Keep it?", options: [], multiple: false }]);
+    fake.reply(id, request, [["yes"]]);
+    const asked = fake.events.findLast((event) => event.type === "questionAsked")!;
+    const { id: _id, seq: _seq, ...body } = asked;
+    const questions = [{ header: "New", question: "Drop it?", options: [], multiple: false, secret: false, other: true }];
+    fake.emit(id, { ...(body as Extract<typeof body, { type: "questionAsked" }>), questions });
+    const drawn = () =>
+      conversation.entries
+        .flatMap((entry) => (entry.kind === "agent" ? entry.parts : []))
+        .flatMap((part) => (part.kind === "question" ? [[part.questions[0].question, part.outcome, part.answers]] : []));
+    expect(drawn()).toEqual([
+      ["Keep it?", "answered", [["yes"]]],
+      ["Drop it?", "open", null],
+    ]);
+    fake.reply(id, request, [["no"]]);
+    expect(drawn()).toEqual([
+      ["Keep it?", "answered", [["yes"]]],
+      ["Drop it?", "answered", [["no"]]],
+    ]);
+  });
+
+  it("withdraws what it waits on when the window lets the run go", () => {
+    const { fake, conversation, id, send } = played({}, "codex");
+    send(M1, "go");
+    fake.startTurn(id);
+    fake.ask(id, "commandExecution", { command: "ls" });
+    fake.question(id, [{ header: "Which", question: "Which one?", options: [], multiple: false }]);
+    conversation.letGo();
+    expect(conversation.open).toEqual([]);
+    expect(conversation.requests.map((request) => request.state)).toEqual(["withdrawn", "withdrawn"]);
   });
 
   it("holds open every request the core holds, however the snapshot falls among the events heard with it", () => {

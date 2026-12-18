@@ -758,6 +758,14 @@ export class Conversation {
     this.order = this.order.filter((known) => known !== id);
   }
 
+  /** The window lets the agent's run go: every request still open is
+      withdrawn, since no answer reaches the process that asked it. */
+  letGo() {
+    this.#changed();
+    const now = this.#clock();
+    for (const request of this.requests) if (request.state === "open") this.#withdraw(request.request, now);
+  }
+
   /** This window is answering a request. */
   answering(request: string, on: boolean, error: string | null = null) {
     const found = this.requests.find((known) => known.request === request);
@@ -1514,13 +1522,13 @@ export class Conversation {
    * turn has taken. It reflects every event before it, so it is laid over
    * whatever was heard before it, and the events after it follow as usual.
    *
-   * `heard` are the events played just before it, heard while it was on
-   * its way. The core sends it once every event before it went out, so
-   * those events hold all that came before it and may hold some that came
-   * after. Where they say what the session waits on, whether a turn runs
-   * or which requests are open, the last of them that says so wins over
-   * the snapshot: one from before it agrees with it, and one from after it
-   * is newer. So every request the core holds open is open here.
+   * `heard` are events played just before it that may have come after it:
+   * from a core that does not mark the snapshot's place among its events,
+   * those heard while it was on its way, with none of the session's events
+   * after the first of them left out. Where they say what the session
+   * waits on, whether a turn runs or which requests are open, the last of
+   * them that says so wins over the snapshot: one from before it agrees
+   * with it, and one from after it is newer.
    */
   restore(snapshot: IntegratedSnapshot, heard: readonly IntegratedEventBody[] = []) {
     this.#changed();
@@ -2031,14 +2039,29 @@ export class Conversation {
     return null;
   }
 
-  /** A request the agent waits on, open as the core holds it: asked again
-      under an id this window already settled, it opens again, since the
-      core holds whatever it was last asked under an id. */
+  /** A request the agent waits on, open as the core holds it. Asked
+      again under the id of one still open, it takes the new content, as
+      the core does; under the id of one settled, it is a new request, and
+      the settled one stays as it was. Ids are the core's, unique to the
+      agent's process. */
   #asked(asked: Asked, now: number | null) {
-    const known = this.requests.find((request) => request.request === asked.request);
-    if (known !== undefined) {
-      if (known.state !== "open") this.#reopen(known, asked);
+    const at = this.requests.findIndex((request) => request.request === asked.request);
+    const known = at < 0 ? undefined : this.requests[at];
+    if (known !== undefined && known.state === "open") {
+      known.asked = asked;
+      const question = asked.type === "questionAsked" ? this.#question(asked.request) : null;
+      if (question !== null && asked.type === "questionAsked") question.questions = asked.questions;
       return;
+    }
+    if (known !== undefined) {
+      this.requests.splice(at, 1);
+      if (asked.type === "permissionAsked" && asked.call !== null) {
+        const call = this.#calls.get(asked.call);
+        if (call !== undefined) {
+          call.answer = null;
+          call.withdrawn = false;
+        }
+      }
     }
     this.requests.push({
       request: asked.request,
@@ -2063,44 +2086,9 @@ export class Conversation {
     }
   }
 
-  /** Opens a settled request again, as `asked` puts it: no answer, and
-      its step or its question waiting again. */
-  #reopen(request: Request, asked: Asked) {
-    request.asked = asked;
-    request.state = "open";
-    request.answer = null;
-    request.answering = false;
-    request.error = null;
-    if (asked.type === "permissionAsked" && asked.call !== null) {
-      const call = this.#calls.get(asked.call);
-      if (call !== undefined) {
-        call.answer = null;
-        call.withdrawn = false;
-      }
-    }
-    const question = this.#question(asked.request);
-    if (question !== null) {
-      if (asked.type === "questionAsked") question.questions = asked.questions;
-      question.outcome = "open";
-      question.answers = null;
-      delete question.by;
-    } else if (asked.type === "questionAsked") {
-      const at = this.#clock();
-      this.#container(asked.parent, at).push({
-        kind: "question",
-        request: asked.request,
-        questions: asked.questions,
-        answers: null,
-        outcome: "open",
-        at,
-        until: at,
-      });
-    }
-  }
-
   #question(request: string): QuestionPart | null {
     const find = (parts: Part[]): QuestionPart | null => {
-      for (const part of parts) {
+      for (const part of [...parts].reverse()) {
         if (part.kind === "question" && part.request === request) return part;
         if (part.kind === "tool") {
           const found = find(part.parts);
