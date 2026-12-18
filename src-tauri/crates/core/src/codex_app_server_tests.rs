@@ -8996,6 +8996,26 @@ fn mcp_app_uses_the_call_registration_and_only_app_visible_tools() {
         sent["params"],
         json!({"threadId":THREAD,"environmentId":"env","server":"local","tool":"next","arguments":{}})
     );
+    let (home, _folder) = crate::run::tests::started(
+        "mcp-app-policy", crate::team::QUICK_FIX, &[("rev", "Reviewer", true)],
+    );
+    for (reads_only, mode, run, reason) in [
+        (true, "auto", false, "reads only"),
+        (false, "read-only", false, "Plan"),
+        (false, "auto", true, "team run"),
+    ] {
+        driver.reads_only = reads_only;
+        driver.mode = Some(mode.into());
+        driver.run = run.then(|| (home.to_path_buf(), "lead".into()));
+        let resource = json!({"contents":[{"uri":"ui://demo/app","mimeType":crate::mcp_apps::MIME,"text":"html"}]});
+        assert_eq!(driver.resource(token, resource).unwrap()["tools"], json!([]));
+        let refused = driver.control(&request(json!({"name":"next","arguments":{}}))).unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    driver.reads_only = false;
+    driver.mode = Some("auto".into());
+    driver.run = None;
+    assert!(driver.control(&request(json!({"name":"next","arguments":{}}))).is_ok());
     driver.thread = Some("other".into());
     assert!(driver.control(&request(json!("read"))).is_err());
 }

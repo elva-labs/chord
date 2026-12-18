@@ -16,6 +16,7 @@
   let timer: ReturnType<typeof setTimeout>;
   let generation = 0;
   let owner = $state("");
+  let refusal = $state("");
 
   function receive(event: MessageEvent) {
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
@@ -54,6 +55,7 @@
     const id = session?.();
     if (!id) return;
     owner = id;
+    refusal = "";
     const run = ++generation;
     status = "loading";
     timer = setTimeout(() => close(true), 15000);
@@ -77,7 +79,7 @@
     if (!allow || session?.() !== owner) return target.finish();
     try {
       target.finish(await core().integratedMcpApp(owner, app.token, { name, arguments: args }));
-    } catch { target.finish(); }
+    } catch (error) { refusal = String(error); target.finish(); }
   }
 </script>
 
@@ -95,6 +97,7 @@
         <iframe bind:this={frame} {src} title="MCP app sandbox" sandbox="allow-scripts"
           referrerpolicy="no-referrer" hidden={status !== "ready"} style:height="{height}px" data-testid="app-frame"></iframe>
       {/if}
+      {#if refusal}<p role="status">{refusal}</p>{/if}
       {#if pending}
         <div data-testid="app-consent">
           Run <bdi>{pending.name}</bdi> on <bdi>{app.server}</bdi>?

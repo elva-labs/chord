@@ -41,6 +41,20 @@ fn visible(desc: &Value) -> bool {
 }
 
 impl AppServer {
+    fn app_refusal(&self) -> Option<&'static str> {
+        if self.reads_only {
+            Some("MCP app calls are unavailable while this session reads only.")
+        } else if self.mode.as_deref() == Some("plan")
+            || self.mode_sandbox().is_some_and(|s| s["type"] == "readOnly")
+        {
+            Some("MCP app calls are unavailable in Plan mode.")
+        } else if self.in_run() {
+            Some("MCP app calls are unavailable in a team run.")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn discover(&mut self, item: &Value, out: &mut Reading) {
         let (Some(thread), Some(call), Some(server), Some(tool)) = (
             self.thread.clone(),
@@ -162,6 +176,9 @@ impl AppServer {
                 json!({"threadId":a.thread,"server":a.server,"environmentId":a.environment,"originCallId":a.call,"uri":a.uri}),
             )
         } else {
+            if let Some(reason) = self.app_refusal() {
+                return Err(reason.into());
+            }
             let name = action["name"].as_str().ok_or(UNAVAILABLE)?;
             if !a.tools.iter().any(|n| n == name)
                 || !action["arguments"].is_object()
@@ -195,6 +212,6 @@ impl AppServer {
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 1024 * 1024)
             .ok_or(UNAVAILABLE)?;
-        Ok(json!({"html":html,"input":a.input,"result":a.result,"tools":a.tools}))
+        Ok(json!({"html":html,"input":a.input,"result":a.result,"tools":if self.app_refusal().is_some() { &[][..] } else { &a.tools[..] }}))
     }
 }
