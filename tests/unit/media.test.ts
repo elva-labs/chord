@@ -12,6 +12,7 @@ import {
   openItem,
   ownerFor,
   presented,
+  presentationTurn,
   resetMedia,
 } from "$lib/media.svelte";
 import {
@@ -45,7 +46,7 @@ import {
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { resetHeld, switched } from "$lib/show.svelte";
 import { resetGoingOn } from "$lib/goingOn.svelte";
-import type { Entry } from "$lib/conversation.svelte";
+import { Conversation, type Entry } from "$lib/conversation.svelte";
 
 /** A README naming images of its project, and what was read for it. */
 const project = vi.hoisted(() => ({
@@ -1906,4 +1907,16 @@ describe("a command the agent offered", () => {
     expect(offeredLast(entries, "npm login")).toBe(true);
     expect(offeredLast([...entries, said("Done.")], "npm login")).toBe(false);
   });
+});
+
+it("anchors a presentation to its original turn after later messages", () => {
+  const conversation = new Conversation(() => 1000);
+  conversation.apply({ type: "turnStarted", messages: [] });
+  conversation.apply({ type: "text", block: "first", parent: null, text: "Here is the page", done: true });
+  const first = conversation.entries.find(entry => entry.kind === "agent")!;
+  const item = { id: "page", owner: "conversation", project: "/one", files: ["/one/page.html"], caption: null, at: 1, after: first.key };
+  conversation.apply({ type: "turnEnded", outcome: "done", error: null, totalCostUsd: 0, durationMs: 1, usage: null });
+  conversation.apply({ type: "turnStarted", messages: [] });
+  conversation.apply({ type: "text", block: "second", parent: null, text: "A later answer", done: true });
+  expect(presentationTurn(item, conversation)).toBe(first.kind === "agent" ? first.turn : null);
 });

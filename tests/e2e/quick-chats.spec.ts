@@ -3,12 +3,8 @@ import { installFakeCore, NO_WORKFLOW, PROJECT, startNew } from "./fake";
 
 for (const look of ["modern", "terminal"]) for (const palette of ["light", "dark", "rose"]) {
   test(`${look} ${palette}: window gap, focus and escape`, async ({ page }) => {
-    await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, look, appearance: palette === "light" ? "light" : "dark" } });
+    await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, look, appearance: palette === "light" ? "light" : "dark", palette: palette === "rose" ? "rose" : "teal" } });
     await page.goto("/");
-    if (palette === "rose") await page.evaluate(() => {
-      document.documentElement.style.setProperty("--accent", "#e98fb5");
-      
-    });
     const bubble = page.getByTestId("quick-chats-bubble");
     await expect(bubble).toBeVisible();
     await bubble.click();
@@ -21,7 +17,6 @@ for (const look of ["modern", "terminal"]) for (const palette of ["light", "dark
       return Math.round(b!.y - a!.y - a!.height);
     }).toBe(8);
     await panel.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished)); });
-    await page.screenshot({ path: `/tmp/chord-quick-chats-build/quick-chats-${look}-${palette}.png` });
     await page.setViewportSize({ width: 800, height: 620 });
     await expect.poll(async () => (await panel.boundingBox())!.y).toBeGreaterThanOrEqual(7);
     await expect.poll(async () => {
@@ -64,7 +59,6 @@ for (const mode of ["folded", "compact", "reduced", "narrow"]) {
       return Math.round(b.y - a.y - a.height);
     }).toBe(8);
     await panel.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished)); });
-    await page.screenshot({ path: `/tmp/chord-quick-chats-build/quick-chats-${mode}.png` });
     await page.locator("section[data-pane=agent] > header").click();
     await expect(panel).toBeVisible();
   });
@@ -151,4 +145,132 @@ test("focus can work beside the chat and Escape stops a turn first", async ({ pa
   await input.press("Escape");
   await expect(panel).toBeHidden();
   await expect(middle).toBeFocused();
+});
+
+test("opening the bubble from the same chat in the middle restores the session behind it", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, integrated: ["claude-code"] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const middle = page.locator("section[data-pane=agent] [data-testid=composer-input]:visible");
+  await middle.fill("The project's draft");
+  await page.getByTestId("quick-chats-bubble").click();
+  const panel = page.getByTestId("quick-chats-window");
+  await panel.getByTestId("composer-input").fill("The chat's draft");
+  await panel.getByRole("button", { name: "Open in the middle" }).click();
+  await expect(middle).toHaveValue("The chat's draft");
+  await page.getByTestId("quick-chats-bubble").click();
+  await expect(panel.getByTestId("composer-input")).toHaveValue("The chat's draft");
+  await expect(middle).toHaveValue("The project's draft");
+  await expect(page.getByTestId("chat-readout")).toBeHidden();
+});
+
+test("drag and resize retain capture over a frame, save at the end and restore after reload", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: NO_WORKFLOW });
+  await page.addInitScript(() => {
+    const write = Storage.prototype.setItem;
+    (window as any).__geometryWrites = [];
+    Storage.prototype.setItem = function(key, value) {
+      if (key === "chord.quickChatGeometry") (window as any).__geometryWrites.push(value);
+      write.call(this, key, value);
+    };
+  });
+  await page.goto("/");
+  await page.getByTestId("quick-chats-bubble").click();
+  const panel = page.getByTestId("quick-chats-window");
+  await expect(panel.getByTestId("composer-input")).toBeFocused();
+  await panel.evaluate(async el => { await Promise.all(el.getAnimations().map(a => a.finished)); });
+  await page.evaluate(() => {
+    const frame = document.createElement("iframe");
+    frame.id = "capture-obstacle";
+    frame.srcdoc = "<input placeholder='A frame'>";
+    frame.style.cssText = "position:fixed;left:480px;top:200px;width:350px;height:500px;z-index:100";
+    document.body.append(frame);
+  });
+  const before = (await panel.boundingBox())!;
+  const title = (await page.getByTestId("quick-chats-title").boundingBox())!;
+  await page.mouse.move(title.x + title.width + 1, title.y + title.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(900, 260, { steps: 12 });
+  expect(await page.evaluate(() => (window as any).__geometryWrites.length)).toBe(0);
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => (window as any).__geometryWrites.length)).toBe(1);
+  const dragged = (await panel.boundingBox())!;
+  expect(dragged.x).toBeGreaterThan(before.x + 200);
+  await page.locator("#capture-obstacle").evaluate(el => el.remove());
+  await page.getByTestId("quick-chats-title").click();
+  await expect(panel.getByRole("textbox", { name: "Search chats" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { const frame = document.createElement("iframe"); frame.srcdoc = "A frame"; frame.style.cssText = "position:fixed;left:430px;top:200px;width:150px;height:500px;z-index:100"; document.body.append(frame); });
+  const handle = (await page.getByTestId("quick-chats-resize-w").boundingBox())!;
+  await page.mouse.move(handle.x + 2, handle.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(430, handle.y + 40, { steps: 12 });
+  expect(await page.evaluate(() => (window as any).__geometryWrites.length)).toBe(1);
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => (window as any).__geometryWrites.length)).toBe(2);
+  const resized = (await panel.boundingBox())!;
+  expect(resized.width).toBeGreaterThan(dragged.width);
+  await page.reload();
+  await page.getByTestId("quick-chats-bubble").click();
+  await expect(panel.getByTestId("composer-input")).toBeFocused();
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(Math.round(resized.width));
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.x)).toBe(Math.round(resized.x));
+  await page.getByTestId("quick-chats-title").dblclick({ position: { x: 40, y: 12 } });
+  await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(400);
+  await expect.poll(async () => {
+    const box = (await panel.boundingBox())!, bubble = (await page.getByTestId("quick-chats-bubble").boundingBox())!;
+    return Math.round(bubble.y - box.y - box.height);
+  }).toBe(8);
+});
+
+test("the account chip uses the composer choice menu with accounts and harnesses", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, accounts: {
+    list: { Personal: { directories: { "claude-code": "/accounts/personal" } }, Work: { directories: { "claude-code": "/accounts/work" } } },
+    everywhere: "Work", overrides: {},
+  } } });
+  await page.goto("/");
+  await page.getByTestId("quick-chats-bubble").click();
+  await page.getByTestId("chat-account-chip").click();
+  const menu = page.getByTestId("chat-account-menu");
+  await expect(menu).toContainText("Start this chat under");
+  await expect(menu).toContainText("With");
+  await expect(menu.locator("select")).toHaveCount(0);
+  await menu.getByRole("menuitemradio", { name: "Personal", exact: true }).click();
+  await expect(page.getByTestId("chat-account-chip")).toContainText("Personal");
+  await expect(menu).toBeHidden();
+  await page.getByTestId("chat-account-chip").click();
+  await expect(menu.getByRole("menuitemradio", { name: "Personal", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("chat-account-chip")).toBeFocused();
+});
+
+test("a presented card stays in the turn that presented it after a later answer", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: NO_WORKFLOW });
+  await page.goto("/");
+  await page.getByTestId("quick-chats-bubble").click();
+  const panel = page.getByTestId("quick-chats-window");
+  await expect(panel.getByTestId("composer-input")).toBeFocused();
+  await expect.poll(() => page.evaluate(() => (window as any).__integrated.calls.filter((c: any) => c.method === "start").length)).toBe(1);
+  await page.evaluate(() => {
+    const f = (window as any).__integrated;
+    const id = f.calls.find((c: any) => c.method === "start").id;
+    const session = f.events.find((e: any) => e.type === "ready" && e.id === id).sessionId;
+    f.turn(id, "Here is the timeline.");
+    (window as any).__presentRequest({ session, cwd: "/home/ada/.chord/chats", files: ["/home/ada/.chord/chats/retry-timeline.html"], caption: null });
+  });
+  const card = panel.getByTestId("presented-card");
+  await expect(card).toContainText("retry-timeline.html");
+  await expect(card).toContainText("Presented · HTML page");
+  await expect(page.getByTestId("media-stack")).toBeHidden();
+  await page.evaluate(() => {
+    const f = (window as any).__integrated;
+    f.turn(f.calls.find((c: any) => c.method === "start").id, "A later answer.");
+  });
+  await expect(panel.getByTestId("agent-run")).toHaveCount(2);
+  await expect(panel.getByTestId("agent-run").first().getByTestId("presented-card")).toBeVisible();
+  await expect(panel.getByTestId("agent-run").last().getByTestId("presented-card")).toHaveCount(0);
+  await card.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(page.getByTestId("media-stack")).toBeVisible();
+  await expect(panel).toBeVisible();
 });

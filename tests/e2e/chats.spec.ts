@@ -1,14 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { CHATS_FOLDER, NO_WORKFLOW, PROJECT, backgroundAtRest, installFakeCore, startNew } from "./fake";
 
-/**
- * Chats: conversations with an agent that belong to no project.
- *
- * The fake core runs every chat in its chats folder and reports the past
- * chats a test gives it there. The sessions pane keeps them on one line at
- * its foot, the line opens a tray of the recent ones, and a chat on screen
- * is the conversation alone.
- */
+/** Chats live outside projects and open in a floating conversation or the middle. */
 
 const AGENT = "section[data-pane='agent']";
 const SESSIONS = "section[data-pane='sessions']";
@@ -106,7 +99,7 @@ test.describe("the chats folder", () => {
 
 
 test.describe("a chat in front", () => {
-  /** A new chat on screen, started from the tray. */
+  /** A new chat opened in the middle from its floating window. */
   async function newChat(page: Page) {
     await begin(page, []);
     await line(page).click();
@@ -219,4 +212,123 @@ test.describe("chat trust", () => {
     await expect(page.getByTestId("trust-foreign")).toHaveCount(0);
   });
 
+});
+
+test("keeps the chats folder out of the projects", async ({ page }) => {
+  await begin(page);
+  await expect(page.getByTestId("project-section")).toHaveCount(1);
+  await expect(page.locator(`${SESSIONS} [data-row='project:${CHATS_FOLDER}']`)).toHaveCount(0);
+});
+
+test("offers New chat beside New session in an empty project", async ({ page }) => {
+  await begin(page, []);
+  await expect(page.getByTestId("start-agent")).toBeVisible();
+  await page.getByTestId("start-chat").click();
+  await expect(page.getByTestId("quick-chats-window").getByTestId("composer-input")).toBeFocused();
+});
+
+test("starts a chat from the palette command", async ({ page }) => {
+  await begin(page, []);
+  await page.keyboard.press("ControlOrMeta+Shift+p");
+  await page.getByTestId("palette-field").fill("New chat");
+  await page.getByTestId("palette-row").filter({ hasText: "New chat" }).first().click();
+  await expect(page.getByTestId("palette")).toBeHidden();
+  await expect(page.getByTestId("quick-chats-window").getByTestId("composer-input")).toBeFocused();
+});
+
+test("finds past chats in their own go-to group", async ({ page }) => {
+  await begin(page);
+  await page.keyboard.press("ControlOrMeta+p");
+  await page.getByTestId("palette-field").fill("invoice");
+  const row = page.getByTestId("palette-row").filter({ hasText: "Invoice export formats" });
+  await expect(row).toHaveAttribute("data-kind", "past");
+  await expect(row.getByTestId("palette-detail")).toHaveText("chat");
+  await row.click();
+  await chatOnScreen(page);
+  await expect(agentTitle(page)).toContainText("Invoice export formats");
+});
+
+test("searches every older chat by name and resumes it", async ({ page }) => {
+  await begin(page, [...PAST, { id: "old-chat", title: "A much older conversation", modified: NOW - 86400 * 90, size: 2048 }, { id: "oldest-chat", title: "Oldest conversation", modified: NOW - 86400 * 100, size: 2048 }], { ...NO_WORKFLOW, integrated: ["claude-code"] });
+  await line(page).click();
+  await page.getByTestId("quick-chats-title").click();
+  await expect(page.getByTestId("quick-chats-older")).toHaveText("1 older. Type to search them all.");
+  await page.getByRole("textbox", { name: "Search chats" }).fill("much older");
+  const row = page.getByTestId("quick-chat-past");
+  await expect(row).toHaveCount(1);
+  await row.click();
+  await expect(page.getByTestId("quick-chats-title")).toContainText("A much older conversation");
+  await expect(page.getByTestId("quick-chats-window").getByTestId("composer-input")).toBeFocused();
+});
+
+test("closing the floating chat returns to the project and keeps its terminal", async ({ page }) => {
+  await begin(page, []);
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await expect(page.locator(`${AGENT} [data-terminal]:visible`)).toBeVisible();
+  await line(page).click();
+  await page.getByRole("button", { name: "Put away" }).click();
+  await expect(page.locator(`${AGENT} [data-terminal]:visible`)).toBeVisible();
+  await expect(page.getByTestId("chat-readout")).toBeHidden();
+});
+
+test.describe("sessions a chat starts", () => {
+  test("are drawn in their own project and reachable from the chat", async ({ page }) => {
+    await begin(page, [], { ...NO_WORKFLOW, integrated: ["claude-code"] });
+    await line(page).click();
+
+    await expect(page.getByTestId("composer-input")).toBeEnabled();
+
+    // The chat's agent calls start, and the window, asked once for a
+    // project of the user's, lets it.
+    await page.evaluate(
+      `(() => { const f = window.__integrated; f.startTurn("int-1");
+         window.__startCall = f.startTool("int-1", "mcp__chord__start", { project: "${PROJECT}", prompt: "Look at the export" }, { kind: "mcp" }); })()`,
+    );
+    await page.evaluate(
+      ({ cwd, project }) =>
+        (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+          id: "c-1",
+          tool: "start",
+          arguments: { project, prompt: "Look at the export" },
+          cwd,
+          session: "integrated-session-1",
+        }),
+      { cwd: CHATS_FOLDER, project: PROJECT },
+    );
+    const allow = page.getByTestId("conduct-allow");
+    await expect
+      .poll(async () => {
+        if (await allow.isVisible()) await allow.click();
+        return (await answerTo(page, "c-1")) !== null;
+      })
+      .toBe(true);
+    const content = (await answerTo(page, "c-1"))!.content!;
+    expect(content).toMatch(/Started session \S+/);
+    await page.evaluate((content) => {
+      const f = (
+        window as unknown as { __integrated: { finishTool(id: string, call: string, output: string): void; endTurn(id: string): void } }
+      ).__integrated;
+      f.finishTool("int-1", (window as unknown as { __startCall: string }).__startCall, content);
+      f.endTurn("int-1");
+    }, content);
+
+    const project = page.getByTestId("project-section");
+    await expect(project.getByTestId("chat-tag")).toBeVisible();
+    await expect(page.getByTestId("started-session")).toHaveCount(1);
+    await expect(page.getByTestId("open-started")).toBeVisible();
+
+    await page.getByTestId("open-started").click();
+    await expect(page.getByTestId("chat-readout")).toHaveCount(0);
+    await project.getByTestId("chat-tag").click();
+    await chatOnScreen(page);
+
+    // The row's menu goes back to the chat as well, which the keyboard reaches.
+    await page.getByTestId("open-started").click();
+    await expect(page.getByTestId("chat-readout")).toHaveCount(0);
+    await project.getByTestId("session-row").click({ button: "right" });
+    await expect(page.getByTestId("session-menu-chat")).toHaveText("Go to chat");
+    await page.getByTestId("session-menu-chat").click();
+    await chatOnScreen(page);
+  });
 });
