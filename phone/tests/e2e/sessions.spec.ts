@@ -212,6 +212,7 @@ test("Try now tries again, and a card put away stays away until the machine is b
 
 test("a machine closed to others says how to open it, and one too old what to update", async ({ page }) => {
   const list: SessionsList = {
+    inAccount: true,
     relay: { state: "connected" },
     machines: [
       machine(STUDIO, "studio", { state: "closed", follows: "synced" }),
@@ -293,4 +294,13 @@ test("a phone that follows no account shows Welcome", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByTestId("welcome")).toBeVisible();
   await expect(page.getByTestId("sessions")).toHaveCount(0);
+});
+
+test("a relay that says a while it is signed out keeps the list, reaching the machines", async ({ page }) => {
+  const list = mockupList();
+  await open(page, list);
+  await setSessions(page, { ...list, relay: { state: "signed_out" } });
+  await expect(page.getByTestId("relay-line")).toHaveText(/Reaching your machines\./);
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await expect(page.getByTestId("welcome")).toHaveCount(0);
 });

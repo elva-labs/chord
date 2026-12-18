@@ -11,7 +11,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
   let view: GateView | Error = { state: "locked", ask: false };
   const answers: (Unlocked | Error)[] = [];
   const sessionListeners = new Set<(list: SessionsList) => void>();
-  let sessions: SessionsList = { relay: { state: "signed_out" }, machines: [], sessions: [] };
+  let sessions: SessionsList = { inAccount: false, relay: { state: "signed_out" }, machines: [], sessions: [] };
   const phone: Phone = {
     gate: vi.fn(async () => {
       if (view instanceof Error) throw view;
@@ -62,6 +62,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
     answer(next: Unlocked | Error) {
       answers.push(next);
     },
+    sessionListeners: () => sessionListeners.size,
     /** Gives the page a new sessions list. */
     setSessions(next: SessionsList) {
       sessions = next;

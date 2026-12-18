@@ -109,7 +109,7 @@ describe("the relay's line", () => {
 
   it("is there only while the relay is not connected", () => {
     expect(at("connected")).toBeNull();
-    expect(at("signed_out")).toBeNull();
+    expect(at("signed_out")?.text).toMatch(/^Reaching/);
     expect(at("connecting")).toEqual({ text: expect.stringMatching(/^Reaching/), tryNow: false });
     expect(at("waiting")).toEqual({ text: expect.stringMatching(/^Can't reach/), tryNow: true });
     expect(at("upgrade")?.tryNow).toBe(false);
@@ -184,6 +184,7 @@ describe("the list as drawn", () => {
 
   it("keeps a project with a turn running out of Inactive however old its rows", () => {
     const list: SessionsList = {
+      inAccount: true,
       relay: { state: "connected" },
       machines: [machine(STUDIO, "studio")],
       sessions: [session("a", "Long run", { running: true, started: NOW - 40 * DAY, lastTurn: NOW - 40 * DAY })],
@@ -261,6 +262,18 @@ describe("followSessions", () => {
     stop();
     fake.setSessions(mockupList());
     expect(tokens(following.list!.sessions)).toEqual(["only"]);
+  });
+
+  it("keeps a list the event brought while the app was asked", async () => {
+    const fake = fakePhone();
+    fake.setSessions(mockupList());
+    vi.mocked(fake.phone.sessions).mockImplementationOnce(async () => {
+      const snapshot = mockupList();
+      fake.setSessions({ ...mockupList(), sessions: [session("newer", "Newer")] });
+      return snapshot;
+    });
+    await followSessions(fake.phone);
+    expect(tokens(following.list!.sessions)).toEqual(["newer"]);
   });
 
   it("waits for the event when the app cannot say yet", async () => {

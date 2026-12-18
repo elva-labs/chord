@@ -50,7 +50,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       gate = view.state;
       for (const listener of gateListeners) listener(view);
     };
-    let sessions: SessionsList = options.sessions ?? { relay: { state: "signed_out" }, machines: [], sessions: [] };
+    let sessions: SessionsList = options.sessions ?? { inAccount: false, relay: { state: "signed_out" }, machines: [], sessions: [] };
     const sessionListeners = new Set<(list: SessionsList) => void>();
     const core: Core = {
       async openUrl(url) {

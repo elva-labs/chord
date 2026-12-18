@@ -57,6 +57,7 @@ export function mockupList(): SessionsList {
       lastTurn: NOW - 30 * DAY,
     });
   return {
+    inAccount: true,
     relay: { state: "connected" },
     machines: [
       machine(STUDIO, "studio"),

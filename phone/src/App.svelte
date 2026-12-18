@@ -41,9 +41,9 @@
     void loadStage(phone());
     let gone = false;
     let stop = () => {};
-    void followSessions(phone()).then((stops) => {
-      if (gone) stops();
-      else stop = stops;
+    void followSessions(phone()).then((unfollow) => {
+      if (gone) unfollow();
+      else stop = unfollow;
     });
     return () => {
       gone = true;
@@ -52,7 +52,7 @@
   });
 
   /** A phone that follows no account yet shows Welcome. */
-  const follows = $derived(following.list !== null && following.list.relay.state !== "signed_out");
+  const follows = $derived(following.list?.inAccount === true);
   const top = $derived(current());
 </script>
 

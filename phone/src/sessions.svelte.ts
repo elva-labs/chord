@@ -112,9 +112,15 @@ export function take(list: SessionsList) {
 /** Follows the list the app gives until the returned function is called. */
 export async function followSessions(phone: Phone): Promise<() => void> {
   loadView();
-  const stop = await phone.onSessions(take);
+  let heard = false;
+  const stop = await phone.onSessions((list) => {
+    heard = true;
+    take(list);
+  });
   try {
-    take(await phone.sessions());
+    const now = await phone.sessions();
+    // A list the event brought meanwhile is newer.
+    if (!heard) take(now);
   } catch {
     // The event brings it.
   }
@@ -239,10 +245,10 @@ export function lastSeenLine(seconds: number, now: number): string | null {
 export function relayLine(list: SessionsList): { text: string; tryNow: boolean } | null {
   switch (list.relay.state) {
     case "connected":
-    case "signed_out":
       return null;
     case "starting":
     case "connecting":
+    case "signed_out":
       return { text: "Reaching your machines. Showing the sessions that sync.", tryNow: false };
     case "waiting":
       return { text: "Can't reach your machines. Showing the sessions that sync.", tryNow: true };

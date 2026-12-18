@@ -95,6 +95,9 @@ export interface ListedSession {
 
 /** The sessions list as the app's Rust makes it. */
 export interface SessionsList {
+  /** The phone follows an account. The relay's own standing may say it is
+      signed out a while, as while its token is renewed. */
+  inAccount: boolean;
   relay: RelayStanding;
   machines: FollowedMachine[];
   sessions: ListedSession[];
@@ -189,7 +192,7 @@ const detachedPhone: Phone = {
     return { issuer: null, production: false };
   },
   async sessions() {
-    return { relay: { state: "signed_out" }, machines: [], sessions: [] };
+    return { inAccount: false, relay: { state: "signed_out" }, machines: [], sessions: [] };
   },
   onSessions: async () => () => {},
   async tryNow() {},

@@ -103,6 +103,9 @@ pub struct SessionView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct List {
+    /// The phone follows an account. The relay's standing may say it is
+    /// signed out a while, as while its token is renewed.
+    pub in_account: bool,
     /// Where the relay stands, `{ state, detail? }`.
     pub relay: Value,
     pub machines: Vec<MachineView>,
@@ -113,6 +116,7 @@ impl List {
     /// The list of a phone that follows nothing yet.
     pub fn signed_out() -> Self {
         List {
+            in_account: false,
             relay: Standing::SignedOut.json(),
             machines: Vec::new(),
             sessions: Vec::new(),
@@ -443,6 +447,7 @@ pub fn list(
         });
     }
     List {
+        in_account: true,
         relay: standing.json(),
         machines,
         sessions,
@@ -562,6 +567,7 @@ mod tests {
         assert!(session.held && session.live && session.unread);
         assert_eq!(session.waits, Some(Waits::Question));
         assert_eq!(list.relay, json!({ "state": "connected" }));
+        assert!(list.in_account && !List::signed_out().in_account);
     }
 
     #[test]
