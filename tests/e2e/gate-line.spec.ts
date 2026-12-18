@@ -881,6 +881,9 @@ test("another round the core refuses says why where it was asked, and the run is
     const now = w.__runs[own];
     now.places = [{ ...now.places[0], tree: { ok: "t2" }, change: { ok: "moved" } }];
   }, own);
+  const reads = () =>
+    page.evaluate((own) => (window as unknown as { __runReads: Record<string, number> }).__runReads[own], own);
+  const before = await reads();
   await page.getByTestId("run-another-round").click();
   const problem = page.getByTestId("gate-round-problem");
   await expect(problem).toHaveText(
@@ -889,6 +892,8 @@ test("another round the core refuses says why where it was asked, and the run is
   const allowed = await page.evaluate(() => (window as unknown as { __allowed?: unknown[] }).__allowed);
   expect(allowed).toBeUndefined();
   // Read again, the window shows what moved, and the next try goes ahead.
+  await expect.poll(reads).toBe(before + 1);
+  await expect(page.getByTestId("run-rereading")).toHaveCount(0);
   await page.getByTestId("run-another-round").click();
   await expect(problem).toHaveCount(0);
   await expect(page.getByTestId("run-another-round")).toHaveCount(0);

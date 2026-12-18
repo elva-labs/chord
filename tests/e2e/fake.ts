@@ -2832,11 +2832,19 @@ export async function installFakeCore(
             __runs?: Record<string, unknown>;
             __runReads?: Record<string, number>;
             __runStateFails?: string;
+            __runStateTakes?: number;
           };
           (w.__runReads ??= {})[token] = (w.__runReads[token] ?? 0) + 1;
           if (w.__runStateFails !== undefined) throw new Error(w.__runStateFails);
           const run = w.__runs?.[token] as { run?: { team?: { name: string; members?: unknown } } } | undefined;
           if (run === undefined) return null;
+          // A read takes `__runStateTakes` milliseconds, and answers what
+          // the run was when it began, as a long read of a large run does.
+          if (w.__runStateTakes !== undefined) {
+            const began = structuredClone(run);
+            await new Promise((done) => setTimeout(done, w.__runStateTakes));
+            return { reasonMost: 500, ...began };
+          }
           // Its agents are those the team has in the settings now.
           const led = run.run?.team;
           const current = teamsInUse().find((team) => team.name === led?.name) as typeof led;
@@ -2863,7 +2871,9 @@ export async function installFakeCore(
           const w = window as unknown as {
             __runs?: Record<string, unknown>;
             __waivers?: { token: string; gate: number; reason: string }[];
+            __waiveTakes?: number;
           };
+          if (w.__waiveTakes !== undefined) await new Promise((done) => setTimeout(done, w.__waiveTakes));
           if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
           if (reason.trim() === "") throw new Error("A waiver says why.");
           if ([...reason.trim()].length > 500) throw new Error("A waiver's reason is 500 characters at most.");

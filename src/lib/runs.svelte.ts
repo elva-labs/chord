@@ -1,6 +1,6 @@
 import { untrack } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
-import { core, type RunSeen, type RunState } from "$lib/core";
+import { core, type RunSeen, type RunState, type RunWaiver } from "$lib/core";
 import { stepOf, type Step, type Working } from "$lib/runSteps";
 import { byKey, byToken, isLive } from "$lib/sessions.svelte";
 import { beganHere } from "$lib/teamSwitch.svelte";
@@ -35,13 +35,61 @@ const followers = new Map<string, number>();
 const watches = new Map<string, () => void>();
 /** The last read asked for each session: an older answer is dropped. */
 const latest = new Map<string, number>();
+/** The reads of a session, by key: the one on its way and the one that
+    follows it, if one was asked for meanwhile. */
+const slots = new Map<string, Slot>();
+/** The newest read started before the run last took an answer of the
+    core in place of a read, by session key: an answer of a read at or
+    before it is from before that answer and is dropped. */
+const stale = new Map<string, number>();
 let reads = 0;
 let moved: Set<string> | null = null;
 
+interface Next {
+  keepGone: boolean;
+  done: Promise<void>;
+}
+
+interface Slot {
+  next: Next | null;
+  done: Promise<void>;
+}
+
+/** The sessions whose run is being read now, by key, for the window to
+    say so while what it shows may be older than the core's. */
+export const rereading = $state({ of: {} as Record<string, boolean> });
+
 /** Reads the run of a session, keeping what was read before where the
     core cannot say, with why it could not, and with `keepGone`, where the
-    session is in no run. */
-export async function readRun(key: string, keepGone = false): Promise<void> {
+    session is in no run. Reads of one run do not pile up: one is on its
+    way at a time, and what is asked meanwhile shares the one read that
+    follows it, which starts after the asking. */
+export function readRun(key: string, keepGone = false): Promise<void> {
+  const slot = slots.get(key);
+  if (slot === undefined) return start(key, keepGone);
+  if (slot.next !== null) {
+    slot.next.keepGone &&= keepGone;
+    return slot.next.done;
+  }
+  const next: Next = { keepGone, done: Promise.resolve() };
+  slot.next = next;
+  next.done = slot.done.then(() => start(key, next.keepGone));
+  return next.done;
+}
+
+function start(key: string, keepGone: boolean): Promise<void> {
+  const slot: Slot = { next: null, done: Promise.resolve() };
+  slots.set(key, slot);
+  rereading.of[key] = true;
+  slot.done = fetchRun(key, keepGone).finally(() => {
+    if (slot.next !== null || slots.get(key) !== slot) return;
+    slots.delete(key);
+    delete rereading.of[key];
+  });
+  return slot.done;
+}
+
+async function fetchRun(key: string, keepGone: boolean): Promise<void> {
   const session = byKey(key);
   if (session === null) return;
   const read = ++reads;
@@ -56,6 +104,7 @@ export async function readRun(key: string, keepGone = false): Promise<void> {
     return;
   }
   if (latest.get(key) !== read || !followers.has(key)) return;
+  if (read <= (stale.get(key) ?? 0)) return;
   delete unread.of[key];
   if (state === null && keepGone) return;
   if (state !== null) hadRun.add(key);
@@ -77,6 +126,9 @@ export function followRun(key: string): () => void {
     watches.get(key)?.();
     watches.delete(key);
     latest.delete(key);
+    slots.delete(key);
+    stale.delete(key);
+    delete rereading.of[key];
     delete runs.of[key];
     delete unread.of[key];
   };
@@ -158,43 +210,69 @@ export function seenOf(state: RunState): RunSeen {
   };
 }
 
+/** Shows a gate of the session's run as the core's waiver has it, at
+    once, so what the window draws of it does not wait for the next read.
+    The read that follows takes its place. */
+function showWaived(key: string, waiver: RunWaiver) {
+  const state = runs.of[key];
+  if (state == null) return;
+  stale.set(key, reads);
+  runs.of[key] = {
+    ...state,
+    gates: state.gates.map((one) =>
+      one.gate.id !== waiver.gate
+        ? one
+        : {
+            ...one,
+            standing: "waived",
+            atLimit: false,
+            waiver,
+            reason: "",
+            folders: one.folders.map((place) => ({ ...place, standing: "waived", atLimit: false })),
+          },
+    ),
+  };
+}
+
 /** Waives a gate of the session's run, for `seen`, what the window showed
     of it when the user was asked why, saying why. Answers why the core
-    refused, or null. A refusal reads the run again before it answers, so
-    what moved on is shown, and keeps the gates in view when the run is
+    refused, or null, as soon as the core has answered: the run is shown
+    with the gate waived, and read again behind the answer. A refusal
+    reads the run again too, and keeps the gates in view when the run is
     gone, so the refusal is read where it was asked. */
 export async function waive(key: string, gate: number, reason: string, seen: RunSeen): Promise<string | null> {
   const session = byKey(key);
   if (session === null) return "That session is gone.";
   try {
-    await core().runWaive(session.project, session.token, gate, reason, seen);
+    showWaived(key, await core().runWaive(session.project, session.token, gate, reason, seen));
   } catch (error) {
-    await readRun(key, true);
+    void readRun(key, true);
     return error instanceof Error ? error.message : String(error);
   }
-  await readRun(key);
+  void readRun(key);
   return null;
 }
 
 /** Allows another round of a gate of the session's run, in every place it
     waits for the user in, for `seen`, what the window showed of it.
-    Answers why the core refused, or null. A refusal reads the run again
-    before it answers, as a waiver's does. */
+    Answers why the core refused, or null, as a waiver's answer does, the
+    run being read again behind it. */
 export async function allowRound(key: string, gate: number, seen: RunSeen): Promise<string | null> {
   const session = byKey(key);
   if (session === null) return "That session is gone.";
   try {
     await core().runAllowRound(session.project, session.token, gate, seen);
   } catch (error) {
-    await readRun(key, true);
+    void readRun(key, true);
     return error instanceof Error ? error.message : String(error);
   }
-  await readRun(key);
+  void readRun(key);
   return null;
 }
 
 /** Ends the run the session is in, by its lead's token. Answers why the
-    core refused, or null once it is ended. */
+    core refused, or null once it is ended, the run being read again
+    behind the answer. */
 export async function endRun(key: string): Promise<string | null> {
   const session = byKey(key);
   const state = runs.of[key];
@@ -204,7 +282,7 @@ export async function endRun(key: string): Promise<string | null> {
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
-  await readRun(key);
+  void readRun(key);
   return null;
 }
 

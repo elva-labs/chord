@@ -348,6 +348,16 @@ counting as the same: the window reads the run again and says the work
 changed, so the user looks again first. A waiver from a window that sends
 none of it is refused, asking for Chord to be updated.
 
+While the waiver is out, the Waive button reads Waiving… and is pressed
+once, and the reason cannot be edited. Cancel and Escape close the popover
+at any time. The popover closes as soon as Chord has recorded the waiver,
+and the window shows the gate waived, the approvals counted and the line
+without the gate's hold at once, from what Chord answered, while the run
+is read again behind it, which can take long for a large run. The window
+says quietly that the run is being read until that read lands, and what it
+reads takes the place of what was shown. A refusal shows its reason in the
+popover at once, and the next try names what the gates show then.
+
 A waiver recorded by a Chord from before waivers named what they cover
 covers nothing, and a Chord from before reads a waiver given since as
 none. Where both kinds are kept for a gate, the later one is read. Each

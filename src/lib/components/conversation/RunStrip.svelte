@@ -4,7 +4,7 @@
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen, type Team } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
-  import { allowRound, endRun, hadRun, leadGone, readRun, runs, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
+  import { allowRound, endRun, hadRun, leadGone, readRun, rereading, runs, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
   import {
     allowedRound,
     approvals,
@@ -121,6 +121,28 @@
   /** The gate another round is being allowed for, while the call is out:
       a second click then asks nothing. */
   let allowing = $state<number | null>(null);
+  /** Whether the core answered the call `allowing` waits on: the gate is
+      held until the run is read again, which shows the allowance. */
+  let allowAnswered = $state(false);
+  /** The gates whose waiver is out to the core, by id: each is waived
+      once, however it is asked and wherever the popover is by then. */
+  let waivePending = $state<number[]>([]);
+  /** Whether the end of the run is out to the core. */
+  let endingNow = $state(false);
+
+  // The gates are held while the answer to an allowance is not yet in the
+  // run the window shows.
+  $effect(() => {
+    if (allowing !== null && allowAnswered && !rereading.of[sessionKey]) allowing = null;
+  });
+
+  // After a refusal the next try names what the gates show then, which the
+  // user has been shown alongside the reason.
+  $effect(() => {
+    if (refused === null || waiving === null || run === null) return;
+    const shown = seenOf(run);
+    untrack(() => (seen = shown));
+  });
   /** The gate whose record is open, by id. */
   let record = $state<number | null>(null);
   /** Whether ending the run is being asked, and why the core refused it. */
@@ -334,8 +356,11 @@
     roundRefused = null;
     const lead = byToken(run.run.lead);
     allowing = gate.gate.id;
-    const said = await allowRound(sessionKey, gate.gate.id, seenOf(run)).finally(() => (allowing = null));
+    allowAnswered = false;
+    const said = await allowRound(sessionKey, gate.gate.id, seenOf(run));
+    allowAnswered = true;
     if (said !== null) {
+      allowing = null;
       roundRefused = { gate: gate.gate.id, line, why: said };
       return;
     }
@@ -350,6 +375,7 @@
 
   function cancelWaive() {
     waiving = null;
+    refused = null;
     back();
   }
 
@@ -367,7 +393,9 @@
   }
 
   async function confirmEnd() {
-    const said = await endRun(sessionKey);
+    if (endingNow) return;
+    endingNow = true;
+    const said = await endRun(sessionKey).finally(() => (endingNow = false));
     if (said !== null) {
       endRefused = said;
       return;
@@ -435,11 +463,16 @@
 
   async function submitWaive(event: SubmitEvent) {
     event.preventDefault();
-    if (waiving === null || seen === null || reason.trim() === "") return;
-    const said = await waive(sessionKey, waiving, reason.trim(), seen);
+    if (waiving === null || seen === null || reason.trim() === "" || waivePending.includes(waiving)) return;
+    const gate = waiving;
+    refused = null;
+    waivePending = [...waivePending, gate];
+    const said = await waive(sessionKey, gate, reason.trim(), seen).finally(() => (waivePending = waivePending.filter((id) => id !== gate)));
+    // The user may have closed the popover meanwhile, or opened it for
+    // another gate: only the popover that asked is answered.
+    if (waiving !== gate) return;
     if (said !== null) {
       refused = said;
-      seen = run === null ? null : seenOf(run);
       return;
     }
     waiving = null;
@@ -556,12 +589,14 @@
 <RunFollow {sessionKey} />
 
 {#snippet waiveForm()}
+  {@const working = waiving !== null && waivePending.includes(waiving)}
   <form class="wpop" onsubmit={submitWaive} data-testid="gate-waive-ask">
     <label for="gate-why-{sessionKey}"><b>Why?</b></label>
     <textarea
       id="gate-why-{sessionKey}"
       bind:this={field}
       bind:value={reason}
+      readonly={working}
       rows="2"
       maxlength={run?.reasonMost}
       onkeydown={waiveKeys}
@@ -569,7 +604,7 @@
     {#if refused !== null}<p class="refused" role="alert" data-testid="gate-waive-problem">{refused}</p>{/if}
     <div class="acts">
       <button type="button" class="quiet" onclick={cancelWaive}>Cancel</button>
-      <button type="submit" class="primary" disabled={reason.trim() === ""} data-testid="gate-waive-confirm">Waive</button>
+      <button type="submit" class="primary" disabled={reason.trim() === "" || working} aria-busy={working ? "true" : undefined} data-testid="gate-waive-confirm">{working ? "Waiving…" : "Waive"}</button>
     </div>
   </form>
 {/snippet}
@@ -592,10 +627,10 @@
     <span class="w"><b>{gate.gate.who}</b>{#if gate.gate.touches?.length}<code title={gate.gate.touches.join(", ")}>{gate.gate.touches.join(", ")}</code>{/if}</span>
     <span class="e">
       {#if holds(gate) && gate.atLimit}
-        <button type="button" class="wv" disabled={allowing !== null} onclick={() => void anotherRound(gate)} data-testid="gate-another-round">Another round</button>
+        <button type="button" class="wv" disabled={allowing !== null} onclick={() => void anotherRound(gate)} data-testid="gate-another-round">{allowing === gate.gate.id ? "Allowing…" : "Another round"}</button>
       {/if}
       {#if holds(gate)}
-        <button type="button" class="wv" onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">Waive</button>
+        <button type="button" class="wv" disabled={waivePending.includes(gate.gate.id)} onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">{waivePending.includes(gate.gate.id) ? "Waiving…" : "Waive"}</button>
       {/if}
       <span class="gv" class:due={reading(gate)} data-testid="gate-standing">{standing(gate)}</span>
       {#if step !== null && standing(gate) === ""}<span class="sr">not yet</span>{/if}
@@ -698,10 +733,11 @@
           {/each}
         </span>
         <span class="now" title={step === "done" && run.handedOver ? `${said.what}: ${run.handedOver.line}` : `${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
+        {#if rereading.of[sessionKey]}<span class="reread" data-testid="run-rereading">Reading the run…</span>{/if}
       </button>
       {#if limit !== null && !open}
-        <button type="button" class="wv shown" disabled={allowing !== null} onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">Another round</button>
-        <button type="button" class="wv shown" onclick={(event) => void askWhy(limit!.gate.id, event, true)} data-testid="run-waive">Waive</button>
+        <button type="button" class="wv shown" disabled={allowing !== null} onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">{allowing === limit!.gate.id ? "Allowing…" : "Another round"}</button>
+        <button type="button" class="wv shown" disabled={waivePending.includes(limit!.gate.id)} onclick={(event) => void askWhy(limit!.gate.id, event, true)} data-testid="run-waive">{waivePending.includes(limit!.gate.id) ? "Waiving…" : "Waive"}</button>
       {/if}
       {#if gone}
         <button
@@ -735,7 +771,7 @@
         {#if endRefused !== null}<p class="refused" role="alert" data-testid="gate-end-problem">{endRefused}</p>{/if}
         <div class="acts">
           <button type="button" class="quiet" onclick={cancelEnd} data-testid="gate-end-cancel">Cancel</button>
-          <button type="button" class="primary" onclick={() => void confirmEnd()} data-testid="gate-end-confirm">End run</button>
+          <button type="button" class="primary" onclick={() => void confirmEnd()} disabled={endingNow} data-testid="gate-end-confirm">{endingNow ? "Ending…" : "End run"}</button>
         </div>
       </div>
     {/if}
@@ -1173,6 +1209,21 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  .reread {
+    flex: none;
+    margin-left: 8px;
+    color: var(--ink-3);
+    font-size: 11px;
+    opacity: 0;
+    animation: reread-in 0.2s ease 0.8s forwards;
+  }
+
+  @keyframes reread-in {
+    to {
+      opacity: 1;
+    }
   }
 
   .now b {
