@@ -440,6 +440,29 @@ test.describe("an integrated session", () => {
     expect(starts.at(-1)).toMatchObject({ options: { session: "integrated-session-1" } });
   });
 
+  test("clears a failed start's error when starting again", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+    await page.goto("/");
+    await page.evaluate(() => {
+      const core = window.__CHORD_CORE__!;
+      const start = core.integratedStart.bind(core);
+      let first = true;
+      core.integratedStart = async (options) => {
+        if (first) {
+          first = false;
+          throw new Error("Previous start refused");
+        }
+        return start(options);
+      };
+    });
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(page.getByTestId("session-ended")).toContainText("Previous start refused");
+    await page.getByTestId("resume-session").click();
+    await expect(page.getByTestId("session-ended")).toHaveCount(0);
+    await expect(page.getByTestId("composer-input")).toBeVisible();
+  });
+
   test("resumes a session nothing was said in with no word of earlier messages", async ({ page }) => {
     await openIntegrated(page);
     await agent(page, `f.end("${H}", false);`);

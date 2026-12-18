@@ -1355,7 +1355,10 @@ function startOn(steps: Step[], picked: (step: Step) => boolean) {
   // once that machine has not refused the start.
   if (live !== null && account !== undefined && picked(account)) {
     if (asksThere(live.project, live.agent, account.account)) pickedForStart(live.key);
-    else pickAccount(path, account.account);
+    else {
+      live.accountNamed = true;
+      pickAccount(path, account.account);
+    }
   }
   if (live === null || as === undefined || live.kind !== "integrated" || !asksAs(steps, path)) return;
   if (as.team !== null) {
