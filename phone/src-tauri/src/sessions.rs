@@ -27,6 +27,7 @@ pub mod machine;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use chord_link::account_records::{Reader, Synced};
 use chord_link::account_signin::Client;
@@ -118,48 +119,161 @@ impl List {
     }
 }
 
-/// The phone's following, once it has an account to follow.
+/// How long the app stays connected in the background before it closes
+/// its connections to the relay and to every machine.
+pub const CLOSE_IN_BACKGROUND: Duration = Duration::from_secs(30);
+
+/// Starts following anew, each time the app comes back after its
+/// connections were closed.
+pub type Start = Arc<dyn Fn() -> follow::Following + Send + Sync>;
+
 #[derive(Default)]
-pub struct Sessions(Mutex<Option<follow::Following>>);
+struct State {
+    /// How to follow the account, once the phone is in one.
+    start: Option<Start>,
+    following: Option<follow::Following>,
+    /// The list as it stood when following closed in the background.
+    kept: Option<List>,
+    /// Counts each move between the foreground and the background, so a
+    /// close that was waiting knows the app came back since.
+    moved: u64,
+}
+
+/// The phone's following, once it has an account to follow.
+///
+/// In the background it goes on for [`CLOSE_IN_BACKGROUND`], then closes
+/// its connections, keeping the list as it stood; it follows anew when the
+/// app comes back. A network change connects to the relay again at once
+/// and tries every machine.
+pub struct Sessions {
+    state: Arc<Mutex<State>>,
+    close_after: Duration,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Sessions::closing_after(CLOSE_IN_BACKGROUND)
+    }
+}
 
 impl Sessions {
+    /// Following that closes `close_after` in the background.
+    pub fn closing_after(close_after: Duration) -> Self {
+        Sessions {
+            state: Arc::default(),
+            close_after,
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Follows the machines of the account `client` is in, keeping what
     /// the relay client keeps in `folder`, and saying hello to each machine
     /// as `label`. `emit` is given the list each time it changes. Following
     /// that was under way stops.
     pub fn follow(&self, client: Client, folder: &Path, label: String, emit: follow::Emit) {
         let reader = Arc::new(Reader::new(client.clone()));
-        let records = Arc::new(account::AccountRecords(Arc::clone(&reader)));
-        let following = follow::Following::start(
-            |changed| {
-                Arc::new(account::AccountRelay::start(
-                    client, reader, folder, changed,
-                ))
-            },
-            records,
-            label,
-            emit,
-        );
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(following);
+        let records: Arc<dyn follow::Records> =
+            Arc::new(account::AccountRecords(Arc::clone(&reader)));
+        let folder = folder.to_path_buf();
+        self.follow_with(Arc::new(move || {
+            let (client, reader, folder) = (client.clone(), Arc::clone(&reader), folder.clone());
+            follow::Following::start(
+                move |changed| {
+                    Arc::new(account::AccountRelay::start(
+                        client, reader, &folder, changed,
+                    ))
+                },
+                Arc::clone(&records),
+                label.clone(),
+                Arc::clone(&emit),
+            )
+        }));
+    }
+
+    /// Follows as `start` does, now and each time the app comes back.
+    pub fn follow_with(&self, start: Start) {
+        let mut state = self.state();
+        state.following = None;
+        state.following = Some(start());
+        state.start = Some(start);
+        state.kept = None;
+        state.moved += 1;
     }
 
     /// Stops following, as when the phone leaves the account.
     pub fn stop(&self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut state = self.state();
+        *state = State {
+            moved: state.moved + 1,
+            ..State::default()
+        };
     }
 
-    /// The list as it stands; an empty one while nothing is followed.
+    /// The list as it stands, or as it stood when following closed in the
+    /// background; an empty one while nothing is followed.
     pub fn list(&self) -> List {
-        match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
-            Some(following) => following.list(),
-            None => List::signed_out(),
+        let state = self.state();
+        match (&state.following, &state.kept) {
+            (Some(following), _) => following.list(),
+            (None, Some(kept)) => kept.clone(),
+            (None, None) => List::signed_out(),
         }
     }
 
     /// Tries every machine again now. Nothing while nothing is followed.
     pub fn try_now(&self) {
-        if let Some(following) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(following) = &self.state().following {
             following.try_now();
+        }
+    }
+
+    /// The phone moved to another network. Nothing while nothing is
+    /// followed, as in the background once the connections closed.
+    pub fn network_changed(&self) {
+        if let Some(following) = &self.state().following {
+            following.network_changed();
+        }
+    }
+
+    /// The app went into the background: its connections close after
+    /// [`Sessions::closing_after`] unless it comes back first.
+    pub fn background(&self) {
+        let moved = {
+            let mut state = self.state();
+            state.moved += 1;
+            if state.following.is_none() {
+                return;
+            }
+            state.moved
+        };
+        let shared = Arc::clone(&self.state);
+        let after = self.close_after;
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.moved != moved {
+                return;
+            }
+            if let Some(following) = state.following.take() {
+                state.kept = Some(following.list());
+            }
+        });
+    }
+
+    /// The app came back: following goes on, or starts anew where it
+    /// closed in the background.
+    pub fn foreground(&self) {
+        let mut state = self.state();
+        state.moved += 1;
+        if state.following.is_some() {
+            return;
+        }
+        if let Some(start) = state.start.clone() {
+            state.following = Some(start());
+            state.kept = None;
         }
     }
 }
@@ -439,5 +553,89 @@ mod tests {
         assert_eq!(folder_name("/Users/me/chord"), "chord");
         assert_eq!(folder_name("C:\\work\\demo\\"), "demo");
         assert_eq!(folder_name("/"), "/");
+    }
+
+    mod background {
+        use super::*;
+        use crate::sessions::follow::tests::{following, machine, serving, FakeRelay};
+        use crate::sessions::machine::tests::until;
+        use std::sync::atomic::Ordering;
+
+        /// Following over a new fake relay each start, with the relays
+        /// started so far.
+        fn sessions(close_after: Duration) -> (Sessions, Arc<Mutex<Vec<Arc<FakeRelay>>>>) {
+            let relays = Arc::new(Mutex::new(Vec::new()));
+            let started = Arc::clone(&relays);
+            let sessions = Sessions::closing_after(close_after);
+            sessions.follow_with(Arc::new(move || {
+                let relay = FakeRelay::new();
+                relay
+                    .far
+                    .lock()
+                    .unwrap()
+                    .insert("studio".into(), serving(&["a"]));
+                relay.set(vec![machine("studio", "online")]);
+                started.lock().unwrap().push(Arc::clone(&relay));
+                following(&relay, Arc::new(|_| {}))
+            }));
+            (sessions, relays)
+        }
+
+        fn held(sessions: &Sessions) -> bool {
+            sessions.list().sessions.iter().any(|session| session.held)
+        }
+
+        #[test]
+        fn the_connections_close_a_while_in_the_background_and_follow_again_on_coming_back() {
+            let (sessions, relays) = sessions(Duration::from_millis(50));
+            until("the machine told its sessions", || held(&sessions));
+            sessions.background();
+            until("the relay is let go", || {
+                relays.lock().unwrap()[0].stopped.load(Ordering::SeqCst)
+            });
+            assert!(held(&sessions), "the list stays as it stood");
+            sessions.network_changed();
+            assert_eq!(*relays.lock().unwrap()[0].reconnected.lock().unwrap(), 0);
+            sessions.foreground();
+            assert_eq!(relays.lock().unwrap().len(), 2, "it follows anew");
+            until("the machine told its sessions again", || held(&sessions));
+        }
+
+        #[test]
+        fn coming_back_in_time_keeps_the_connections() {
+            let (sessions, relays) = sessions(Duration::from_millis(50));
+            sessions.background();
+            sessions.foreground();
+            sessions.background();
+            sessions.foreground();
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!relays.lock().unwrap()[0].stopped.load(Ordering::SeqCst));
+            assert_eq!(relays.lock().unwrap().len(), 1);
+        }
+
+        #[test]
+        fn a_network_change_reaches_the_relay_while_following() {
+            let (sessions, relays) = sessions(CLOSE_IN_BACKGROUND);
+            sessions.network_changed();
+            assert_eq!(*relays.lock().unwrap()[0].reconnected.lock().unwrap(), 1);
+        }
+
+        #[test]
+        fn nothing_followed_stays_so() {
+            let sessions = Sessions::closing_after(Duration::from_millis(1));
+            sessions.background();
+            sessions.foreground();
+            sessions.network_changed();
+            assert_eq!(sessions.list(), List::signed_out());
+        }
+
+        #[test]
+        fn leaving_the_account_forgets_what_to_follow() {
+            let (sessions, relays) = sessions(Duration::from_millis(50));
+            sessions.stop();
+            sessions.foreground();
+            assert_eq!(relays.lock().unwrap().len(), 1);
+            assert_eq!(sessions.list(), List::signed_out());
+        }
     }
 }

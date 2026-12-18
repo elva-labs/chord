@@ -127,6 +127,19 @@ pub fn sessions_emitter(app: tauri::AppHandle) -> sessions::follow::Emit {
     })
 }
 
+/// Closes the connections a while after the app goes into the background,
+/// as the Activity pauses, and follows again as it resumes.
+fn follow_the_foreground(window: &tauri::Window, event: &tauri::WindowEvent) {
+    #[cfg(mobile)]
+    match event {
+        tauri::WindowEvent::Suspended => window.state::<sessions::Sessions>().background(),
+        tauri::WindowEvent::Resumed => window.state::<sessions::Sessions>().foreground(),
+        _ => {}
+    }
+    #[cfg(not(mobile))]
+    let _ = (window, event);
+}
+
 /// Finds the probe key again, or wraps and keeps one.
 #[cfg(debug_assertions)]
 #[tauri::command]
@@ -210,6 +223,7 @@ pub fn run() {
         .plugin(android::plugin());
     builder
         .manage(sessions::Sessions::default())
+        .on_window_event(follow_the_foreground)
         .setup(|app| {
             let platform = platform(app.handle());
             let handle = app.handle().clone();

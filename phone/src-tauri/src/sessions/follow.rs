@@ -43,6 +43,9 @@ pub trait Relay: Send + Sync {
     fn open(&self, device: &str) -> Result<Carried, String>;
     /// Reads the account again and asks who is there.
     fn look(&self);
+    /// Connects to the relay again at once, as on another network, rather
+    /// than waiting for the old connection's keep-alive to fail.
+    fn reconnect(&self);
     fn stop(&self);
 }
 
@@ -144,6 +147,13 @@ impl Following {
         self.inner.relay.look();
         self.inner.read_records();
         self.inner.send(Wake::TryNow);
+    }
+
+    /// The phone moved to another network: connects to the relay again at
+    /// once, and tries every machine as Try now does.
+    pub fn network_changed(&self) {
+        self.inner.relay.reconnect();
+        self.try_now();
     }
 
     pub fn stop(&self) {
@@ -317,38 +327,42 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sessions::machine::tests::{hello_ok, row, until, FarEnd};
     use crate::sessions::Follows;
     use serde_json::json;
 
     /// What an open of one machine answers: a far end, or a failure.
-    type Serve = Box<dyn Fn() -> Result<(Carried, FarEnd), String> + Send>;
+    pub(crate) type Serve = Box<dyn Fn() -> Result<(Carried, FarEnd), String> + Send>;
 
-    struct FakeRelay {
+    pub(crate) struct FakeRelay {
         rows: Mutex<Vec<Row>>,
         /// What each open answers: a far end, or a failure.
-        far: Mutex<HashMap<String, Serve>>,
+        pub(crate) far: Mutex<HashMap<String, Serve>>,
         opened: Mutex<Vec<String>>,
         ends: Mutex<Vec<FarEnd>>,
         looked: Mutex<usize>,
+        pub(crate) reconnected: Mutex<usize>,
+        pub(crate) stopped: AtomicBool,
         changed: Mutex<Option<Changed>>,
     }
 
     impl FakeRelay {
-        fn new() -> Arc<Self> {
+        pub(crate) fn new() -> Arc<Self> {
             Arc::new(FakeRelay {
                 rows: Mutex::default(),
                 far: Mutex::default(),
                 opened: Mutex::default(),
                 ends: Mutex::default(),
                 looked: Mutex::default(),
+                reconnected: Mutex::default(),
+                stopped: AtomicBool::new(false),
                 changed: Mutex::default(),
             })
         }
 
-        fn set(&self, rows: Vec<Row>) {
+        pub(crate) fn set(&self, rows: Vec<Row>) {
             *lock(&self.rows) = rows;
             let changed = lock(&self.changed).clone();
             if let Some(changed) = changed {
@@ -378,10 +392,15 @@ mod tests {
         fn look(&self) {
             *lock(&self.looked) += 1;
         }
-        fn stop(&self) {}
+        fn reconnect(&self) {
+            *lock(&self.reconnected) += 1;
+        }
+        fn stop(&self) {
+            self.stopped.store(true, Ordering::SeqCst);
+        }
     }
 
-    struct NoRecords;
+    pub(crate) struct NoRecords;
 
     impl Records for NoRecords {
         fn refresh(&self) -> bool {
@@ -392,7 +411,7 @@ mod tests {
         }
     }
 
-    fn machine(device: &str, state: &'static str) -> Row {
+    pub(crate) fn machine(device: &str, state: &'static str) -> Row {
         Row {
             device: device.into(),
             machine: None,
@@ -405,7 +424,7 @@ mod tests {
         }
     }
 
-    fn serving(tokens: &'static [&'static str]) -> Serve {
+    pub(crate) fn serving(tokens: &'static [&'static str]) -> Serve {
         Box::new(move || {
             Ok(FarEnd::start(Box::new(move |method, _| match method {
                 "hello" => hello_ok(),
@@ -424,19 +443,24 @@ mod tests {
         }
     }
 
-    fn follow(relay: &Arc<FakeRelay>) -> (Following, Heard) {
-        let lists = Arc::new(Mutex::new(Vec::new()));
-        let kept = Arc::clone(&lists);
+    /// Starts following `relay` with no records, as `Pixel 9`.
+    pub(crate) fn following(relay: &Arc<FakeRelay>, emit: Emit) -> Following {
         let given = Arc::clone(relay);
-        let following = Following::start(
+        Following::start(
             move |changed| {
                 *lock(&given.changed) = Some(changed);
                 given
             },
             Arc::new(NoRecords),
             "Pixel 9".into(),
-            Arc::new(move |list| lock(&kept).push(list.clone())),
-        );
+            emit,
+        )
+    }
+
+    fn follow(relay: &Arc<FakeRelay>) -> (Following, Heard) {
+        let lists = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&lists);
+        let following = following(relay, Arc::new(move |list| lock(&kept).push(list.clone())));
         (following, Heard { lists })
     }
 
@@ -544,6 +568,21 @@ mod tests {
             heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
         });
         assert!(*lock(&relay.looked) >= 1, "Try now asks who is there");
+    }
+
+    #[test]
+    fn a_network_change_connects_again_and_tries_every_machine() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), Box::new(|| Err("no answer".into())));
+        relay.set(vec![machine("studio", "online")]);
+        let (following, heard) = follow(&relay);
+        until("the machine was tried", || relay.opens().len() == 1);
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        following.network_changed();
+        assert_eq!(*lock(&relay.reconnected), 1);
+        until("the machine is opened on the new network", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
     }
 
     #[test]

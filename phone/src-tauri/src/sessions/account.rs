@@ -140,6 +140,10 @@ impl Relay for AccountRelay {
         self.relay.look();
     }
 
+    fn reconnect(&self) {
+        self.relay.woke();
+    }
+
     fn stop(&self) {
         self.relay.stop();
     }
