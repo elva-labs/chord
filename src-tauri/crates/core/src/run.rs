@@ -1539,12 +1539,13 @@ impl Runs {
             .filter(|member| member.base.is_none())
             .filter_map(|member| Some((member.token.clone(), git::head(&member.folder)?)))
             .collect();
-        let kept = apart_of(&members);
-        let mut known = match kept {
-            Some(kept) if kept.followed.is_some() || kept.no_remote => kept,
-            _ => default_branch::recorded_apart(&folder, run.at)
-                .unwrap_or_else(|| unfollowed(repository.to_string(), false)),
-        };
+        // Recorded here only for members an earlier Chord recorded, and once.
+        // That no branch could be followed is kept as well: what could be
+        // since may have been made so by the run's sessions.
+        let mut known = apart_of(&members).unwrap_or_else(|| {
+            default_branch::recorded_apart(&folder, run.at)
+                .unwrap_or_else(|| unfollowed(repository.to_string(), false))
+        });
         let read_as = |known: &Apart| Run {
             folder: folder.clone(),
             base: None,
@@ -1558,12 +1559,12 @@ impl Runs {
         if known.no_remote {
             unknown = Some(format!(
                 "Its repository follows no remote, and the folder shares no commit with what was there when the first member joined. {}",
-                default_branch::cleared(None)
+                default_branch::FOR_GOOD
             ));
         } else if known.followed.is_none() {
             unknown = Some(format!(
-                "Its repository follows no remote whose default branch Chord can read. {}",
-                default_branch::cleared(None)
+                "Its repository followed no remote whose default branch Chord could read when Chord recorded it for the run, and one added or changed since does not count. {}",
+                default_branch::FOR_GOOD
             ));
         } else if !known.sure && !heads.is_empty() {
             match default_branch::confirmed(&read_as(&known), run.at, &members, others, patience) {
@@ -1616,7 +1617,7 @@ impl Runs {
                 }
             }
             let settled = unset && member.base.is_some();
-            let moved = known.followed.is_some() && member.apart.as_ref() != Some(&known);
+            let moved = member.apart.as_ref() != Some(&known);
             if settled || moved {
                 let text = serde_json::to_string(&known).map_err(|e| e.to_string())?;
                 // Where it cannot be kept, it is found out again. What
@@ -1678,9 +1679,8 @@ impl Runs {
             .into_iter()
             .partition(|(there, _)| *there == repository);
         let before: Vec<Member> = before.into_iter().flat_map(|(_, there)| there).collect();
-        let known = match apart_of(&before) {
-            Some(kept) if kept.followed.is_some() || kept.no_remote => kept,
-            _ => default_branch::recorded_apart(folder, run.at).unwrap_or_else(|| {
+        let known = apart_of(&before).unwrap_or_else(|| {
+            default_branch::recorded_apart(folder, run.at).unwrap_or_else(|| {
                 // A copy of a repository the run works in may have had its
                 // remote taken away.
                 let a_copy = || {
@@ -1696,8 +1696,8 @@ impl Runs {
                 };
                 let alone = before.is_empty() && default_branch::no_remote(folder) && !a_copy();
                 unfollowed(repository, alone)
-            }),
-        };
+            })
+        });
         let base = head.and_then(|head| {
             if known.no_remote && before.is_empty() {
                 return Some(head);

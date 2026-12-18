@@ -23,8 +23,10 @@
 //! and its address are recorded as that member joins, and the branch counts
 //! once the remote at that address has the commit it is at here and no push
 //! from a repository of the run since it began is known to have put it
-//! there; see [`recorded_apart`] and [`confirmed`]. The log is read only for
-//! what speaks against the branch: a push, or a gap.
+//! there; see [`recorded_apart`] and [`confirmed`]. Where no branch can be
+//! recorded then, none is later, since one that appears may be the sessions'
+//! own making. The log is read only for what speaks against the branch: a
+//! push, or a gap.
 //!
 //! Which commits come before which is read from the commits' own objects,
 //! which nothing in the repository can change; see [`git::from_start`]. Git
@@ -108,7 +110,9 @@ pub struct Followed {
 pub struct Apart {
     /// The repository, by the git directory its worktrees share.
     pub repository: String,
-    /// The branch, none where the repository followed none.
+    /// The branch, none where the repository followed none then. That
+    /// stands for the rest of the run, whatever the repository follows
+    /// later.
     pub followed: Option<Followed>,
     /// When the branch was recorded.
     pub since: i64,
@@ -392,6 +396,10 @@ pub(crate) fn cleared(first: Option<&str>) -> String {
         None => "To clear the gate, have its agent approve the change.".into(),
     }
 }
+
+/// What clears a gate that holds for what nothing in the repository can
+/// change any more.
+pub(crate) const FOR_GOOD: &str = "Only its agent's approval or the user's waiver clears the gate.";
 
 /// Why the branch as it is here is not taken for the remote's.
 enum Untaken {

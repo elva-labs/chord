@@ -479,11 +479,14 @@ the gate's agent approves the change:
   of the run. One from before the run holds nothing, as where the owner
   pushes to the default branch from the same clone. One whose date cannot
   be read holds;
-- a remote whose address is a path, or one whose default branch was never
-  fetched;
 - a remote that was there when a member joined and has been removed since
-  before it confirmed the branch, or a copy without a remote of a repository
-  the run already works in.
+  before it confirmed the branch;
+- a repository whose default branch Chord could not read when the first
+  member joined there: its remote's address is a path, that branch was never
+  fetched, or it is a copy without a remote of a repository the run already
+  works in. This stands for the rest of the run. A remote added, changed or
+  fetched since may be the sessions' own making, so it is never asked, and
+  only the approval or the user's waiver clears the gate.
 
 For a branch that was confirmed, `gates` names the branch and the remote's
 address beside the commit the change counts from. Check the address: one
@@ -497,7 +500,8 @@ counts from none: every file is new.
 
 A member recorded by a Chord that measured only the lead's repository has no
 commit to count from. It is given one in the same way, with the remote
-recorded when the run is first read. With no remote it is given none.
+recorded when the run is first read. Where there is none to record then, it
+is given none for the rest of the run.
 
 An approval or waiver given on every file as new does not cover the change
 counted from a commit found later.

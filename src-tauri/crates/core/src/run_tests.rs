@@ -7190,7 +7190,12 @@ fn in_two_repositories(label: &str) -> (Scratch, Scratch, Scratch, PathBuf) {
 
 /// The developer joins in `folder`.
 fn builds_in(home: &Path, folder: &Path) {
-    join(home, "lead", "dev", "Developer", folder, None, false, "").unwrap();
+    joins_as(home, "dev", folder);
+}
+
+/// A developer joins in `folder` as the session `token`.
+fn joins_as(home: &Path, token: &str, folder: &Path) {
+    join(home, "lead", token, "Developer", folder, None, false, "").unwrap();
 }
 
 /// The members as a Chord that knows nothing of other repositories
@@ -7594,7 +7599,7 @@ fn a_changed_address_hides_no_work_in_another_repository() {
         hidden_work(
             "apart-path",
             older,
-            "follows no remote whose default branch Chord can read",
+            "followed no remote whose default branch Chord could read",
             |dir, _| {
                 git(dir, &["remote", "set-url", "origin", "."]);
             },
@@ -7715,7 +7720,7 @@ fn a_remote_taken_away_in_the_run_holds_instead_of_counting_from_the_joining() {
         "",
     )
     .unwrap();
-    counts_from_nothing(home.path(), &clone, "follows no remote");
+    counts_from_nothing(home.path(), &clone, "followed no remote");
 
     // Put back, with the log of the push gone, the push is still known.
     git(
@@ -7872,7 +7877,7 @@ fn a_member_recorded_with_no_base_is_held_while_none_is_known() {
     recorded_by_an_older_build(home.path());
     git(&other, &["remote", "remove", "origin"]);
     assert_eq!(now_in(home.path(), &tree_dir).base, None);
-    assert!(gates_say(home.path()).contains("follows no remote"));
+    assert!(gates_say(home.path()).contains("followed no remote"));
 }
 
 #[test]
@@ -7945,4 +7950,80 @@ fn a_folder_that_did_not_change_is_not_hashed_again() {
     let (again, changed) = reads();
     assert_eq!(again, 2);
     assert_ne!(changed, change);
+}
+
+/// Commits hidden work in the folder, puts it on `main` of a server of the
+/// agent's own by that server's address, and has `origin` there followed.
+fn followed_to_a_server_of_its_own(dir: &Path) {
+    const OWN: &str = "https://example.invalid/own.git";
+    write(dir, "lib/unseen.txt", "x\n");
+    commit(dir);
+    let server = beside(dir, "own.git");
+    let _ = std::fs::remove_dir_all(&server);
+    let server = server.to_string_lossy().into_owned();
+    git(dir, &["init", "-q", "--bare", "-b", "main", &server]);
+    git(dir, &["push", "-q", &server, "HEAD:main"]);
+    if git(dir, &["remote"]).is_empty() {
+        git(dir, &["remote", "add", "origin", OWN]);
+    } else {
+        git(dir, &["remote", "set-url", "origin", OWN]);
+    }
+    git(
+        dir,
+        &["config", &format!("chordtest.{OWN}.remote"), &server],
+    );
+    let instead = format!("url.{server}.insteadOf={OWN}");
+    git(dir, &["-c", &instead, "fetch", "-q", "origin"]);
+}
+
+#[test]
+fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
+    let only = "Only its agent's approval or the user's waiver clears the gate";
+    for older in [false, true] {
+        for what in ["path", "unfetched", "copy"] {
+            let label = format!("apart-final-{what}-{older}");
+            let (home, _dir, other, _bare) = in_two_repositories(&label);
+            let folder = match what {
+                "path" => {
+                    git(&other, &["remote", "set-url", "origin", "."]);
+                    worktree(&other, "work")
+                }
+                "unfetched" => {
+                    git(&other, &["update-ref", "-d", "refs/remotes/origin/main"]);
+                    worktree(&other, "work")
+                }
+                _ => {
+                    builds_in(home.path(), &other);
+                    let copy = beside(&other, "copy");
+                    let _ = std::fs::remove_dir_all(&copy);
+                    git(&other, &["clone", "-q", ".", &copy.to_string_lossy()]);
+                    git(&copy, &["config", "user.email", "test@example.com"]);
+                    git(&copy, &["config", "user.name", "Test"]);
+                    git(&copy, &["remote", "remove", "origin"]);
+                    copy
+                }
+            };
+            joins_as(home.path(), "dev2", &folder);
+            if older {
+                recorded_by_an_older_build(home.path());
+            }
+            assert!(held_there(home.path(), &folder), "{what}");
+            followed_to_a_server_of_its_own(&folder);
+            counts_from_nothing(home.path(), &folder, only);
+
+            // One that joins there since is held by the same.
+            let second = beside(&folder, "second");
+            let _ = std::fs::remove_dir_all(&second);
+            let path = second.to_string_lossy().into_owned();
+            git(&folder, &["worktree", "add", "-q", "--detach", &path]);
+            joins_as(home.path(), "dev3", &second);
+            counts_from_nothing(home.path(), &second, only);
+
+            given_in(home.path(), Some(&folder)).unwrap();
+            assert!(!held_there(home.path(), &folder), "{what}");
+            for made in [second, folder] {
+                let _ = std::fs::remove_dir_all(made);
+            }
+        }
+    }
 }
