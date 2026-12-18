@@ -233,6 +233,18 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         itemListeners.add(listener);
         return () => itemListeners.delete(listener);
       },
+      async sessionAction(device, of, method, params) {
+        requireOpen();
+        heard.calls.push({ machine: device, token: of, method: method as never, params });
+        const row = sessions.sessions.find((row) => row.machine === device && row.token === of);
+        if (!row) throw { message: "That session is no longer listed." };
+        if (method === "sessions_held_read" || method === "sessions_held_unread") {
+          row.unread = method === "sessions_held_unread";
+          for (const listener of sessionListeners) listener(sessions);
+          return null;
+        }
+        return answer(device, of, method, params);
+      },
       async conversationCall(device, of, method, params = {}) {
         requireOpen();
         heard.calls.push({ machine: device, token: of, method, params });

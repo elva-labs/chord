@@ -89,6 +89,7 @@ export interface ListedSession {
   running: boolean | null;
   /** A run is up for it. */
   live: boolean;
+  run?: string | null;
   unread: boolean;
   terminal: boolean;
   waits: Waits | null;
@@ -220,6 +221,7 @@ export interface Phone {
       function it resolves to is called. */
   onConversation(heard: (item: ConversationItem) => void): Promise<() => void>;
   /** Asks `machine` `method` of its session `token`. */
+  sessionAction(machine: string, token: string, method: "integrated_interrupt" | "sessions_held_read" | "sessions_held_unread", params: Record<string, unknown>): Promise<unknown>;
   conversationCall<T = unknown>(
     machine: string,
     token: string,
@@ -279,6 +281,7 @@ const tauriPhone: Phone = {
   conversationUnfollow: (machine, token) => invoke("conversation_unfollow", { machine, token }),
   conversationSince: (n) => invoke<ConversationItem[] | null>("conversation_since", { n }),
   onConversation: (heard) => listen<ConversationItem>(CONVERSATION_CHANGED, (event) => heard(event.payload)),
+  sessionAction: (machine, token, method, params) => invoke("session_action", { machine, token, method, params }),
   conversationCall: (machine, token, method, params = {}) => invoke("conversation_call", { machine, token, method, params }),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
@@ -317,6 +320,7 @@ const detachedPhone: Phone = {
     return [];
   },
   onConversation: async () => () => {},
+  async sessionAction() { throw { message: AWAY }; },
   async conversationCall() {
     throw { message: "The machine is not reachable." };
   },

@@ -6,6 +6,8 @@
    * as tags and says what it waits on. A terminal session is dimmed: it is
    * read on the desktop.
    */
+  import { onDestroy } from "svelte";
+  import SessionMenu from "./SessionMenu.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import type { ListedSession } from "../phone";
   import { dotOf, needsWords, timeWords } from "../sessions.svelte";
@@ -23,6 +25,17 @@
 
   let { session, now, pinned = false, machine, dim = false, onOpen }: Props = $props();
 
+  let menu = $state(false);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let suppress = false;
+  let start = { x: 0, y: 0 };
+  function cancel() { if (timer !== null) clearTimeout(timer); timer = null; }
+  function down(event: PointerEvent) {
+    cancel(); suppress = false;
+    start = { x: event.clientX, y: event.clientY };
+    timer = setTimeout(() => { suppress = true; menu = true; }, 500);
+  }
+  onDestroy(cancel);
   const dot = $derived(dotOf(session, now));
   const asks = $derived(needsWords(session));
   const name = $derived(session.title ?? session.harness ?? "Untitled session");
@@ -35,7 +48,15 @@
   class:dim
   data-testid="session-row"
   data-token={session.token}
-  onclick={() => onOpen(session)}
+  aria-haspopup="dialog"
+  aria-label={`${name}. Long press for session menu`}
+  onpointerdown={down}
+  onpointermove={(event) => { if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancel(); }}
+  onpointerup={cancel}
+  onpointercancel={cancel}
+  oncontextmenu={(event) => { event.preventDefault(); cancel(); suppress = true; menu = true; }}
+  onkeydown={(event) => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); menu = true; } }}
+  onclick={() => { if (suppress) { suppress = false; return; } onOpen(session); }}
 >
   <span class="dotcol"><i class="dot {dot}" data-testid="session-dot" data-dot={dot}></i></span>
   <span class="txt">
@@ -56,6 +77,8 @@
     {/if}
   </span>
 </button>
+
+{#if menu}<SessionMenu {session} onClose={() => (menu = false)} onOpen={() => onOpen(session)} />{/if}
 
 <style>
   .row {

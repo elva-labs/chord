@@ -16,7 +16,7 @@ import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
-import { lastActive, markRead, sessions, type Session } from "$lib/sessions.svelte";
+import { lastActive, markRead, markUnread, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
@@ -65,6 +65,10 @@ export async function followReadMarks(): Promise<() => void> {
         readHere(session);
       }),
     );
+    stops.push(await core().onSessionsHeldUnread(({ token, host }) => {
+      const session = sessions.all.find((candidate) => candidate.token === token && hostOf(candidate.project) === (host ?? null));
+      if (session) markUnread(session.key);
+    }));
     stops.push(await core().onSessionsHeld(heardFrom));
     stops.push(
       await core().onRemoteState((news) => {

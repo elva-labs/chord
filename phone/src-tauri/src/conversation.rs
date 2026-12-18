@@ -188,6 +188,49 @@ pub fn call(
     Ok(started)
 }
 
+/// Acts only on a listed session, with the run the row on screen named.
+pub fn listed_call(
+    machine: Option<&Machine>,
+    of: Of<'_>,
+    method: &str,
+    given: &Value,
+) -> Result<Value, Failure> {
+    if ![
+        "integrated_interrupt",
+        "sessions_held_read",
+        "sessions_held_unread",
+    ]
+    .contains(&method)
+    {
+        return Err(Failure::new(
+            "That action is not available in the session menu.",
+        ));
+    }
+    let machine = machine.ok_or_else(|| Failure::new(AWAY))?;
+    let (opening, rows) = machine.told().ok_or_else(|| Failure::new(AWAY))?;
+    let row = rows
+        .iter()
+        .find(|row| row.token == of.token)
+        .ok_or_else(|| Failure::new("That session is no longer listed."))?;
+    let params = if method == "integrated_interrupt" {
+        let run = row
+            .run
+            .as_deref()
+            .ok_or_else(|| Failure::new(NOT_RUNNING))?;
+        if given["run"].as_str() != Some(run) {
+            return Err(Failure::new(ANOTHER_RUN));
+        }
+        json!({ "id": run })
+    } else if method == "sessions_held_read" {
+        json!({ "token": row.token, "turn": given["turn"].as_u64() })
+    } else {
+        json!({ "token": row.token })
+    };
+    machine
+        .call_on(opening, method, params)
+        .map_err(Failure::of_call)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,7 +389,10 @@ mod tests {
                 Ok(json!({ "rows": [row("t-1"), row("t-2")] }))
             }
             "sessions_held_resume" => Ok(json!({ "id": "int-2" })),
-            "integrated_send" => Ok(Value::Null),
+            "integrated_send"
+            | "integrated_interrupt"
+            | "sessions_held_read"
+            | "sessions_held_unread" => Ok(Value::Null),
             "integrated_history" => Ok(json!({ "items": [], "cut": false })),
             _ => Err("no".into()),
         })
@@ -566,5 +612,63 @@ mod tests {
             call(&watch, None, STUDIO, "integrated_snapshot", &json!({})),
             Err(Failure::new(AWAY))
         );
+    }
+    #[test]
+    fn listed_actions_refuse_another_run_and_unlisted_sessions_without_sending() {
+        let (machine, far) = machine(Some("int-2"));
+        assert_eq!(
+            listed_call(
+                Some(&machine),
+                STUDIO,
+                "integrated_interrupt",
+                &json!({"run": "int-1"})
+            )
+            .unwrap_err()
+            .message,
+            ANOTHER_RUN
+        );
+        assert!(listed_call(
+            Some(&machine),
+            Of {
+                device: "studio",
+                token: "missing"
+            },
+            "sessions_held_unread",
+            &json!({})
+        )
+        .is_err());
+        assert!(listed_call(Some(&machine), STUDIO, "integrated_send", &json!({})).is_err());
+        assert!(asked(&far).is_empty());
+        machine.close();
+    }
+    #[test]
+    fn listed_actions_need_no_follow_and_take_only_the_rows_session_and_run() {
+        let (machine, far) = machine(Some("int-2"));
+        let second = Of {
+            device: "studio",
+            token: "t-2",
+        };
+        listed_call(
+            Some(&machine),
+            second,
+            "sessions_held_unread",
+            &json!({"token": "t-1"}),
+        )
+        .unwrap();
+        listed_call(
+            Some(&machine),
+            second,
+            "integrated_interrupt",
+            &json!({"run": "int-2", "id": "int-9"}),
+        )
+        .unwrap();
+        assert_eq!(
+            asked(&far),
+            vec![
+                ("sessions_held_unread".into(), json!({"token": "t-2"})),
+                ("integrated_interrupt".into(), json!({"id": "int-2"}))
+            ]
+        );
+        machine.close();
     }
 }

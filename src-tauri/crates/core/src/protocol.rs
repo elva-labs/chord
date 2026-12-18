@@ -1419,6 +1419,11 @@ fn run(
             let p: TokenParams = parse(params)?;
             value(core.sessions_held_resume(&p.token)?)
         }
+        "sessions_held_unread" => {
+            let p: TokenParams = parse(params)?;
+            core.sessions_held_unread(&p.token)?;
+            Ok(Value::Null)
+        }
         "sessions_held_read" => {
             let p: ReadParams = parse(params)?;
             core.sessions_held_read(&p.token, p.turn)?;
@@ -3686,6 +3691,32 @@ mod tests {
             .filter(|(event, _)| event == crate::sessions_held::SESSIONS_HELD)
             .count();
         assert_eq!(told_again, 4, "the report's unread row, then read again");
+        dispatch(
+            &core,
+            "sessions_held_unread",
+            json!({ "token": "t-1" }),
+            no_output,
+        )
+        .unwrap();
+        assert!(core.sessions_held()[0].unread);
+        assert!(dispatch(
+            &core,
+            "sessions_held_unread",
+            json!({ "token": "t-2" }),
+            no_output
+        )
+        .is_err());
+        assert!(heard
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(
+                |(event, payload)| event == crate::sessions_held::SESSIONS_HELD_UNREAD
+                    && payload["token"] == "t-1"
+            ));
+        core.sessions_held_read("t-1", None).unwrap();
+        assert!(!core.sessions_held()[0].unread);
     }
 
     #[test]

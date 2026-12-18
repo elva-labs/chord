@@ -36,6 +36,9 @@ pub const SESSIONS_HELD: &str = "sessions_held";
 
 /// Sent with `{ token, turn }` when another device marked the session
 /// read as of its turn at `turn`.
+pub const SESSIONS_HELD_UNREAD: &str = "sessions_held_unread";
+
+/// Another device marked a session read.
 pub const SESSIONS_HELD_READ: &str = "sessions_held_read";
 
 /// How often a machine with no window looks whether what it holds
@@ -350,6 +353,7 @@ type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 /// each with the thread that starts it.
 #[derive(Default)]
 pub struct Kept {
+    unread: Mutex<BTreeMap<String, bool>>,
     window: Mutex<Option<Vec<HeldRow>>>,
     told: Mutex<Option<Vec<HeldRow>>>,
     stored: Mutex<Option<(StoredKey, StoredRead)>>,
@@ -422,6 +426,20 @@ impl Kept {
 
     /// Takes the rows the window holds.
     pub fn window(&self, rows: Vec<HeldRow>) {
+        self.unread
+            .lock()
+            .expect("unread lock")
+            .retain(|token, acknowledged| {
+                let Some(row) = rows.iter().find(|row| row.token == *token) else {
+                    return false;
+                };
+                if row.unread {
+                    *acknowledged = true;
+                    true
+                } else {
+                    !*acknowledged
+                }
+            });
         *self.window.lock().expect("held lock") = Some(rows);
     }
 
@@ -435,6 +453,7 @@ impl Kept {
     /// of its turn at `turn`: a row whose last turn came after stays
     /// unread. With no `turn`, whatever its last turn.
     pub fn mark_read(&self, token: &str, turn: Option<u64>) {
+        self.unread.lock().expect("unread lock").remove(token);
         if let Some(rows) = self.window.lock().expect("held lock").as_mut() {
             for row in rows.iter_mut().filter(|row| row.token == token) {
                 if covers(turn, row.last_turn) {
@@ -442,6 +461,24 @@ impl Kept {
                 }
             }
         }
+    }
+
+    /// Keeps unread marks even on a machine without a window.
+    pub fn mark_unread(&self, token: &str) {
+        self.unread
+            .lock()
+            .expect("unread lock")
+            .insert(token.to_string(), false);
+    }
+
+    pub fn with_marks(&self, mut rows: Vec<HeldRow>) -> Vec<HeldRow> {
+        let unread = self.unread.lock().expect("unread lock");
+        for row in &mut rows {
+            if unread.contains_key(&row.token) {
+                row.unread = true;
+            }
+        }
+        rows
     }
 
     /// Builds the rows held with `build`, and has `send` send what changed
@@ -804,5 +841,26 @@ mod tests {
         let changes = told(&kept).unwrap();
         assert!(changes.rows.is_empty());
         assert_eq!(changes.gone, vec!["a".to_string()]);
+    }
+    #[test]
+    fn unread_marks_survive_headless_rebuilds_and_clear_on_read() {
+        let kept = Kept::default();
+        kept.mark_unread("a");
+        assert!(kept.with_marks(vec![row("a", "/p")])[0].unread);
+        assert!(!kept.with_marks(vec![row("b", "/p")])[0].unread);
+        kept.mark_read("a", None);
+        assert!(!kept.with_marks(vec![row("a", "/p")])[0].unread);
+    }
+    #[test]
+    fn a_window_can_read_a_shared_unread_mark_after_showing_it() {
+        let kept = Kept::default();
+        kept.mark_unread("a");
+        kept.window(vec![row("a", "/p")]);
+        assert!(kept.with_marks(kept.told_by_window().unwrap())[0].unread);
+        let mut unread = row("a", "/p");
+        unread.unread = true;
+        kept.window(vec![unread]);
+        kept.window(vec![row("a", "/p")]);
+        assert!(!kept.with_marks(kept.told_by_window().unwrap())[0].unread);
     }
 }

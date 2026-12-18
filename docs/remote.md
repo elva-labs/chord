@@ -297,6 +297,8 @@ too; a machine with no window holds none unread, so it never does.
 A machine that answers `sessions_held` as a method it does not know runs a
 build from before it, and has none of this.
 
+A device can mark a held session unread with `sessions_held_unread`, naming its token. The machine tells its windows and followers the mark. With no window it keeps the mark in memory until a device reads the session or the machine ends. A machine that does not know the method needs an update before it can share unread marks.
+
 ## The pieces
 
 **The core** is everything that does not need a window, as

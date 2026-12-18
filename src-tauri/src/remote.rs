@@ -259,7 +259,8 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
             }
             payload["host"] = Value::String(host.to_string());
         }
-        chord_core::sessions_held::SESSIONS_HELD_READ => {
+        chord_core::sessions_held::SESSIONS_HELD_READ
+        | chord_core::sessions_held::SESSIONS_HELD_UNREAD => {
             payload["host"] = Value::String(host.to_string());
         }
         _ => {}

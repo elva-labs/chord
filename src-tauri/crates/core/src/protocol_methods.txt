@@ -121,6 +121,7 @@ session_title
 sessions_held
 sessions_held_read
 sessions_held_resume
+sessions_held_unread
 sessions_list
 sessions_list_many
 sessions_stop_all

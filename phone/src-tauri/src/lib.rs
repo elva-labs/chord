@@ -194,6 +194,33 @@ async fn conversation_call(
     .await
 }
 
+/// Acts on one session in the list, once the app is unlocked.
+#[tauri::command]
+async fn session_action(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    machine: String,
+    token: String,
+    method: String,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, Failure> {
+    require_open(&phone, "session_action").await?;
+    blocking("session_action", move || {
+        let sessions = app.state::<sessions::Sessions>();
+        let open = sessions.machine(&machine);
+        conversation::listed_call(
+            open.as_deref(),
+            conversation::Of {
+                device: &machine,
+                token: &token,
+            },
+            &method,
+            &params,
+        )
+    })
+    .await
+}
+
 /// Hands the page each item of the followed conversation while the app is
 /// open. One told while it is locked is kept, for the page to ask for once
 /// it opens.
@@ -324,6 +351,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         conversation_unfollow,
         conversation_since,
         conversation_call,
+        session_action,
         probe_key,
         probe_tls
     ];
@@ -338,7 +366,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         conversation_follow,
         conversation_unfollow,
         conversation_since,
-        conversation_call
+        conversation_call,
+        session_action
     ]
 }
 

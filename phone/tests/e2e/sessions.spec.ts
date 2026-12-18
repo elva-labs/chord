@@ -8,7 +8,8 @@ const box = async (locator: Locator) => (await locator.boundingBox())!;
 /** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
 async function shoot(page: Page, name: string) {
   const folder = process.env.CHORD_PHONE_SHOTS;
-  if (folder) await page.screenshot({ path: `${folder}/${name}.png`, fullPage: true });
+  if (folder) await page.evaluate(() => document.fonts.ready);
+  if (folder) await page.screenshot({ scale: "css", path: `${folder}/${name}.png`, fullPage: true });
 }
 
 async function open(page: Page, list: SessionsList, scheme: "light" | "dark" = "light") {
@@ -358,4 +359,38 @@ test("a locked app shows no session, and the list as it is now once it opens", a
   await page.getByTestId("unlock").click();
   await expect(rowNamed(page, "Renamed while locked")).toBeVisible();
   await expect(rowNamed(page, "Bound the relay's frame queue")).toHaveCount(0);
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`row menu is accessible and marks only its row unread, ${scheme}`, async ({ page }) => {
+    await open(page, { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("one", "First", { unread: false, running: true, run: "run-2" }), session("two", "Second", { unread: false })] }, scheme);
+    const row = rowNamed(page, "First");
+    await row.focus();
+    await page.keyboard.press("Shift+F10");
+    await expect(page.getByTestId("session-menu")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Fork On the desktop" })).toBeDisabled();
+    await shoot(page, `row-menu-${scheme}`);
+    await page.getByTestId("mark-unread").click();
+    await expect(page.getByTestId("session-menu")).toHaveCount(0);
+    expect((await heard(page)).calls.filter((call) => call.method === "sessions_held_unread")).toMatchObject([{ token: "one" }]);
+    await expect(page.getByTestId("conversation")).toHaveCount(0);
+  });
+}
+
+test("long press opens only a cover, movement cancels it, and Back dismisses it", async ({ page }) => {
+  await open(page, { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("one", "First")] });
+  const row = rowNamed(page, "First");
+  await row.dispatchEvent("pointerdown", { clientX: 100, clientY: 200 });
+  await row.dispatchEvent("pointermove", { clientX: 100, clientY: 220 });
+  await page.clock.runFor(500);
+  await expect(page.getByTestId("session-menu")).toHaveCount(0);
+  await row.dispatchEvent("pointerdown", { clientX: 100, clientY: 200 });
+  await page.clock.runFor(500);
+  await row.dispatchEvent("pointerup");
+  await row.dispatchEvent("click");
+  await expect(page.getByTestId("session-menu")).toBeVisible();
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByTestId("session-menu")).toHaveCount(0);
+  await expect(row).toBeVisible();
 });

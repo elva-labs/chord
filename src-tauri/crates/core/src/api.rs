@@ -4474,10 +4474,25 @@ impl Core {
     /// the rows of its own projects the window last told, or with no
     /// window, what runs here and the conversations its store keeps.
     pub fn sessions_held(&self) -> Vec<crate::sessions_held::HeldRow> {
-        match self.sessions_held.told_by_window() {
-            Some(rows) => rows,
-            None => self.sessions_held_headless(),
+        self.sessions_held
+            .with_marks(match self.sessions_held.told_by_window() {
+                Some(rows) => rows,
+                None => self.sessions_held_headless(),
+            })
+    }
+
+    /// Marks a held session unread and tells its windows and followers.
+    pub fn sessions_held_unread(&self, token: &str) -> Result<(), String> {
+        if !self.sessions_held().iter().any(|row| row.token == token) {
+            return Err(format!("no session held here has the token {token}"));
         }
+        self.sessions_held.mark_unread(token);
+        self.sink.emit(
+            crate::sessions_held::SESSIONS_HELD_UNREAD,
+            serde_json::json!({ "token": token }),
+        );
+        self.tell_sessions_held();
+        Ok(())
     }
 
     /// Another device read the session `token` as far as its turn at
@@ -4486,6 +4501,13 @@ impl Core {
     pub fn sessions_held_read(&self, token: &str, turn: Option<u64>) -> Result<(), String> {
         if !self.sessions_held().iter().any(|row| row.token == token) {
             return Err(format!("no session held here has the token {token}"));
+        }
+        if turn.is_some_and(|turn| {
+            self.sessions_held()
+                .iter()
+                .any(|row| row.token == token && row.last_turn.is_some_and(|last| last > turn))
+        }) {
+            return Ok(());
         }
         self.sessions_held.mark_read(token, turn);
         self.sink.emit(

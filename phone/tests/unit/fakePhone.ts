@@ -33,6 +33,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
   const callAnswers: Partial<Record<ConversationMethod, Answer>> = {};
   const calls: { machine: string; token: string; method: ConversationMethod; params: Record<string, unknown> }[] = [];
   const phone: Phone = {
+    sessionAction: vi.fn(async () => null),
     gate: vi.fn(async () => {
       if (view instanceof Error) throw view;
       return view;

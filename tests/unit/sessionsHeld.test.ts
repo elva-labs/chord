@@ -14,6 +14,7 @@ const B = "chord://box/srv/api";
 
 let fake: FakeIntegrated;
 let stop = () => {};
+let unreadMark: (event: { token: string; host?: string }) => void = () => {};
 let readMark: (event: { token: string; turn?: number | null; host?: string }) => void = () => {};
 let remoteState: (news: RemoteState) => void = () => {};
 let heldChanged: (event: SessionsHeldChanges) => void = () => {};
@@ -52,6 +53,7 @@ beforeEach(async () => {
     sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
       sent.push({ project, token, turn });
     },
+    onSessionsHeldUnread: async (handler: typeof unreadMark) => { unreadMark = handler; return () => {}; },
     onSessionsHeldRead: async (handler: typeof readMark) => {
       readMark = handler;
       return () => {};
@@ -275,3 +277,14 @@ function theirRow(token: string, said: Partial<SessionHereRow>): SessionHereRow 
     ...said,
   };
 }
+
+it("an unread mark applies only to the session on the named machine", async () => {
+  const session = await integrated();
+  const unfollow = await followReadMarks();
+  try {
+    unreadMark({ token: session.token!, host: "other" });
+    expect(session.unread).toBe(false);
+    unreadMark({ token: session.token! });
+    expect(session.unread).toBe(true);
+  } finally { unfollow(); }
+});
