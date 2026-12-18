@@ -1,0 +1,135 @@
+<script lang="ts">
+  import { core, type AccountDirs, type HarnessId } from "$lib/core";
+  import { accounts, accountHarnesses, ownLoginHarnesses, names, nameProblem, suggest, addAccount, editAccount, removeAccount } from "$lib/accounts.svelte";
+  import { harnessDescriptor, harnessLabel, harnessTag } from "$lib/harness.svelte";
+  import { loginLabel, resolveChoices, captureLogin } from "$lib/logins.svelte";
+  import { sessions, groupByHost, flushSessionStore, loadHistories } from "$lib/sessions.svelte";
+  import { workspace } from "$lib/workspace.svelte";
+  import { flush } from "$lib/persist";
+  let { formOpen = $bindable(false), changed = () => {} }: { formOpen?: boolean; changed?: () => void } = $props();
+  let original = $state<string | null>(null);
+  let name = $state("");
+  let choices = $state<Record<string, string>>({});
+  let own = $state<AccountDirs>({});
+  let untouched = $state<AccountDirs>({});
+  let initial = $state("");
+  let problem = $state<string | null>(null);
+  let removing = $state(false);
+  let discarding = $state(false);
+  let saving = $state(false);
+  const dirs = $derived.by(() => {
+    const result = { ...untouched };
+    for (const harness of accountHarnesses()) {
+      const choice = choices[harness];
+      if (choice === "missing") continue;
+      result[harness] = choice === "separate" ? own[harness] ?? suggest(name)[harness] ?? "" : (choice ?? "use:").slice(4);
+    }
+    return result;
+  });
+  const dirty = $derived(JSON.stringify([name, dirs]) !== initial);
+  $effect(() => { for (const harness of accountHarnesses()) void resolveChoices("", harness); });
+
+  function options(harness: HarnessId) {
+    const groups = new Map<string, string[]>([["", ["Default"]]]);
+    for (const account of names()) {
+      if (account === original || !Object.hasOwn(accounts.list[account], harness)) continue;
+      const directory = accounts.list[account][harness] ?? "";
+      const group = groups.get(directory) ?? [];
+      group.push(account);
+      groups.set(directory, group);
+    }
+    return [...groups].map(([directory, accounts]) => ({ value: `use:${directory}`, label: `Use ${accounts.join(", ")}’s login` }));
+  }
+  function open(account: string | null) {
+    original = account; name = account ?? ""; own = {}; choices = {};
+    untouched = account === null ? {} : { ...accounts.list[account] };
+    for (const harness of accountHarnesses()) {
+      if (account !== null && !Object.hasOwn(untouched, harness)) { choices[harness] = "missing"; continue; }
+      const directory = untouched[harness] ?? "";
+      const shared = options(harness).some(option => option.value === `use:${directory}`);
+      choices[harness] = shared ? `use:${directory}` : "separate";
+      if (!shared) own[harness] = directory;
+    }
+    initial = JSON.stringify([name, account === null ? Object.fromEntries(accountHarnesses().map(h => [h, ""])) : { ...untouched }]);
+    formOpen = true; removing = false; discarding = false; problem = null;
+  }
+  function cancel() { if (dirty) discarding = true; else formOpen = false; }
+  async function capture() {
+    await flushSessionStore();
+    await loadHistories(workspace.open.map(project => project.path));
+    for (const session of sessions.all) await captureLogin(session);
+    const bundles = Object.fromEntries(names().map(name => [name, { ...accounts.list[name] }]));
+    const groups = groupByHost([...workspace.open.map(project => project.path), ...sessions.all.map(session => session.project), ""]);
+    for (const projects of groups.values()) await core().sessionLoginsCapture(projects[0], bundles);
+  }
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    problem = nameProblem(name, original ?? undefined);
+    if (problem) return;
+    saving = true;
+    try {
+      if (original !== null) await capture();
+      problem = original === null ? addAccount(name, dirs) : await editAccount(original, name, dirs);
+      if (problem === null) problem = await flush();
+      if (problem === null) { formOpen = false; changed(); }
+    } catch (error) { problem = String(error); }
+    finally { saving = false; }
+  }
+  async function remove() {
+    if (original === null) return;
+    saving = true;
+    try { await capture(); removeAccount(original); problem = await flush(); if (problem === null) { formOpen = false; changed(); } }
+    catch (error) { problem = String(error); }
+    finally { saving = false; }
+  }
+  export function escape() { if (formOpen) { if (removing) removing = false; else cancel(); return true; } return false; }
+</script>
+
+{#if formOpen}
+  <div class="s-grp">
+    <div class="s-head"><h3 class="s-title">{discarding ? "Discard changes?" : removing ? `Remove ${original}?` : original === null ? "Add account" : `Edit ${original}`}</h3></div>
+    <div class="s-card">
+      {#if discarding}
+        <div class="s-inset"><p>Your changes have not been saved.</p><div class="s-line"><button class="s-btn" onclick={() => { formOpen = false; }}>Discard</button><button class="s-quiet" onclick={() => discarding = false}>Keep editing</button></div></div>
+      {:else if removing}
+        <div class="s-inset" data-testid="account-remove-confirm"><p>Projects using {original} will follow the account for every project.<br />No login or conversation is deleted.</p><div class="s-line"><button class="s-btn" disabled={saving} onclick={remove} data-testid="account-remove-confirm-button">Remove account</button><button class="s-quiet" onclick={() => removing = false}>Cancel</button></div></div>
+      {:else}
+        <form class="s-inset form" onsubmit={save} data-testid="account-form">
+          <div class="s-fgrid">
+            <label for="account-name">Name</label><input id="account-name" class="s-field" bind:value={name} data-testid="account-name" />
+            {#each accountHarnesses() as harness (harness)}
+              {@const tag = harnessTag(harness)}
+              {@const isHome = harnessDescriptor(harness)?.dirVar === "HOME"}
+              <label for="login-{tag}">{harnessLabel(harness)}</label>
+              <select id="login-{tag}" class="s-field" bind:value={choices[harness]} data-testid="account-{tag}-login">
+                {#if choices[harness] === "missing"}<option value="missing" disabled>No login chosen</option>{/if}
+                {#each options(harness) as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+                <option value="separate">Separate login</option>
+              </select>
+              {#if choices[harness] === "separate"}
+                <label for="directory-{tag}">{isHome ? "Home" : "Directory"}</label>
+                <input id="directory-{tag}" class="s-field s-mono" value={own[harness] ?? suggest(name)[harness] ?? ""} oninput={event => own[harness] = event.currentTarget.value} data-testid="account-{tag}-dir" />
+                {#if isHome}<span></span><small>.gemini is inside this home.</small>{/if}
+              {/if}
+            {/each}
+            {#each ownLoginHarnesses() as harness (harness)}<span>{harnessLabel(harness)}</span><span data-testid="account-own-login">Default login only</span>{/each}
+          </div>
+          <p class="s-after">{original === null ? "Run the harness in its directory once to sign in." : "New sessions use this. Running and past sessions keep their login."}</p>
+          <p class="s-after">Sharing includes configuration and history. It does not sign in or copy files.</p>
+          <div class="s-line"><button type="submit" class="s-btn pri" disabled={saving || name.trim() === ""} data-testid="account-add">{original === null ? "Add" : "Save"}</button><button type="button" class="s-quiet" onclick={cancel} data-testid="account-cancel">Cancel</button>{#if original !== null}<button type="button" class="s-quiet remove" onclick={() => removing = true} data-testid="account-remove">Remove account…</button>{/if}</div>
+        </form>
+      {/if}
+      {#if problem !== null}<p class="s-inset bad" role="alert" data-testid="account-problem">{problem}</p>{/if}
+    </div>
+  </div>
+{:else}
+  <p class="s-lede">Choose a login for each harness. Accounts can share one.</p>
+  <div class="s-grp"><div class="s-card">
+    <div class="s-row" data-testid="account-row" data-account=""><span class="s-name">Default<small>The harnesses’ own logins</small></span></div>
+    {#each names() as account (account)}
+      <div class="s-row" data-testid="account-row" data-account={account}><span class="s-name">{account}<small>{accountHarnesses().map(agent => `${harnessLabel(agent)} · ${Object.hasOwn(accounts.list[account], agent) ? loginLabel({ project: "", agent, account }) : "No login chosen"}`).join("　/　")}</small></span><div class="s-ctl"><button class="s-quiet" onclick={() => open(account)} data-testid="account-edit">Edit</button></div></div>
+    {/each}
+    <button class="s-row s-add" onclick={() => open(null)} data-testid="account-add-open"><span class="s-name">+ Add account</span></button>
+  </div></div>
+{/if}
+<style>.remove { margin-left: auto; color: var(--error); }</style>

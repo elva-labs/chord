@@ -19,6 +19,9 @@
 </script>
 
 <script lang="ts">
+  import HarnessAccounts from "$lib/components/HarnessAccounts.svelte";
+  let accountForm = $state<HarnessAccounts>();
+  let accountFormOpen = $state(false);
   import { onMount, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import {
@@ -444,46 +447,6 @@
     if (overrideOf(path) !== value) void setOverride(path, value);
   }
 
-  /** The form for an account of your own: a name, and a directory it
-      suggests for each harness with one, each shown as it will be and
-      opened for editing with the pencil. A directory not opened follows
-      the name as it is typed; one that was keeps what was typed into it. */
-  let addingAccount = $state(false);
-  let accountName = $state("");
-  let ownDirs = $state<AccountDirs>({});
-  let accountProblem = $state<string | null>(null);
-  const suggested = $derived(suggest(accountName));
-  const formDirs = $derived.by(() => {
-    const dirs: AccountDirs = {};
-    for (const harness of accountHarnesses()) dirs[harness] = ownDirs[harness] ?? suggested[harness] ?? "";
-    return dirs;
-  });
-
-  function openAccountForm() {
-    accountName = "";
-    ownDirs = {};
-    accountProblem = null;
-    addingAccount = true;
-  }
-
-  /** The account is added, and every project the hooks answer covers is
-      brought to it again, since the server goes into each account's state. */
-  function submitAccount(e: SubmitEvent) {
-    e.preventDefault();
-    const problem = addAccount(accountName, formDirs);
-    if (problem !== null) {
-      accountProblem = problem;
-      return;
-    }
-    addingAccount = false;
-    void reapply(hookedProjects());
-  }
-
-  function dropAccount(name: string) {
-    removeAccount(name);
-    void reapply(hookedProjects());
-  }
-
   /** How many open projects have an account of their own. */
   let accountOverridden = $derived(
     workspace.open.filter((project) => accountOverrideOf(project.path) !== undefined).length,
@@ -578,22 +541,6 @@
     return `In a terminal it starts with ${list}.${own.speed === undefined ? "" : ` ${harnessLabel(agent)}'s own /fast changes the speed there.`}`;
   }
 
-  function dirsLine(name: string): string {
-    return accountHarnesses()
-      .flatMap((harness) => {
-        const dir = dirFor(name, harness);
-        return dir === undefined ? [] : [`${harnessLabel(harness)} ${dir}`];
-      })
-      .join(" · ");
-  }
-
-  /** The harnesses' own directories, the account without a name. */
-  function ownLine(): string {
-    return accountHarnesses()
-      .map((harness) => `${harnessLabel(harness)} ${ownDir(harness)}`)
-      .join(" · ");
-  }
-
   function record(action: ActionKey) {
     stopFollowing();
     recording = action;
@@ -668,6 +615,7 @@
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      if (tab === "accounts" && accountForm?.escape()) return;
       closeSettings();
     }
   }
@@ -1286,104 +1234,10 @@
             <RemoteMachinesTab />
           {:else if tab === "accounts"}
             <section data-testid="settings-accounts">
-              <p class="s-lede">Each account keeps its own sign-in.</p>
+              <HarnessAccounts bind:this={accountForm} bind:formOpen={accountFormOpen} changed={() => void reapply(hookedProjects())} />
+              {#if !accountFormOpen}
               <div class="s-grp">
-                <UnreadEntries field="accounts" />
-                <div class="s-card">
-                  <div class="s-row" data-testid="account-row" data-account="">
-                    <span class="s-name"
-                      >{OWN_LABEL}<small class="s-mono">{ownLine()}</small></span
-                    >
-                  </div>
-                  {#each names() as name (name)}
-                    <div class="s-row" data-testid="account-row" data-account={name}>
-                      <span class="s-name">{name}<small class="s-mono">{dirsLine(name)}</small></span>
-                      <div class="s-ctl">
-                        <button class="s-quiet" onclick={() => dropAccount(name)} data-testid="account-remove"
-                          >Remove</button
-                        >
-                      </div>
-                    </div>
-                  {/each}
-                  {#if names().length === 0 && !addingAccount}
-                    <div class="s-empty" data-testid="accounts-empty">
-                      <b>No accounts of your own yet</b>
-                      An account is a second sign-in, kept in directories of its own.
-                    </div>
-                  {/if}
-                  {#if addingAccount}
-                    <form class="s-inset form" onsubmit={submitAccount} data-testid="account-form">
-                      <div class="s-fgrid">
-                        <label for="account-name">Name</label>
-                        <input
-                          id="account-name"
-                          class="s-field"
-                          type="text"
-                          bind:value={accountName}
-                          placeholder="Work"
-                          data-testid="account-name"
-                        />
-                        {#each accountHarnesses() as harness (harness)}
-                          {@const what = harnessLabel(harness)}
-                          {@const tag = harnessTag(harness)}
-                          {@const dir = formDirs[harness] ?? ""}
-                          <span>{what}</span>
-                          {#if ownDirs[harness] === undefined}
-                            <span class="s-line">
-                              <span class="s-mono path" data-testid="account-{tag}">{dir}</span>
-                              <button
-                                type="button"
-                                class="s-quiet icon"
-                                aria-label="Change the {what} directory"
-                                title="Change the directory"
-                                onclick={() => (ownDirs[harness] = dir)}
-                                data-testid="account-{tag}-edit"><Icon name="edit" size={13} /></button
-                              >
-                            </span>
-                          {:else}
-                            <input
-                              type="text"
-                              class="s-field s-mono"
-                              aria-label="The {what} directory"
-                              bind:value={ownDirs[harness]}
-                              data-testid="account-{tag}-dir"
-                            />
-                          {/if}
-                        {/each}
-                      </div>
-                      {#if accountProblem !== null}
-                        <p class="bad" data-testid="account-problem">{accountProblem}</p>
-                      {/if}
-                      <div class="s-line">
-                        <button
-                          type="submit"
-                          class="s-btn pri"
-                          disabled={accountName.trim() === ""}
-                          data-testid="account-add">Add</button
-                        >
-                        <button
-                          type="button"
-                          class="s-quiet"
-                          onclick={() => (addingAccount = false)}
-                          data-testid="account-cancel">Cancel</button
-                        >
-                      </div>
-                    </form>
-                  {:else}
-                    <button class="s-row s-add" onclick={openAccountForm} data-testid="account-add-open">
-                      <span class="s-name"><span class="s-plus"><Icon name="plus" size={12} /></span>Add account</span>
-                    </button>
-                  {/if}
-                </div>
-                {#if ownLoginHarnesses().length > 0}
-                  <p class="s-after" data-testid="account-own-login">
-                    {ownLoginHarnesses().map(harnessLabel).join(" and ")} always runs on your own login, whatever the account.
-                  </p>
-                {/if}
-              </div>
-
-              <div class="s-grp">
-                <div class="s-head"><h3 class="s-title">Use</h3></div>
+                <div class="s-head"><h3 class="s-title">Which account</h3></div>
                 <div class="s-card">
                   <div class="s-row" data-testid="account-everywhere">
                     <span class="s-name">Every project</span>
@@ -1455,6 +1309,7 @@
                   {/if}
                 </div>
               </div>
+              {/if}
             </section>
           {:else if tab === "plugins"}
             <p class="s-lede">Plugins run with your privileges. Turn on only ones you trust.</p>
@@ -1951,18 +1806,6 @@
 
   .picker {
     padding-left: 34px;
-  }
-
-  .path {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink);
-  }
-
-  .icon {
-    padding: 0 5px;
   }
 
   .bad {
