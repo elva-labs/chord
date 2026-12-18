@@ -1,0 +1,296 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { SessionsList } from "../../src/phone";
+import { LAB, NOW, NUC, STUDIO, machine, mockupList, session } from "../lists";
+import { heard, installFakePhone, setSessions } from "./fake";
+
+const box = async (locator: Locator) => (await locator.boundingBox())!;
+
+/** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
+async function shoot(page: Page, name: string) {
+  const folder = process.env.CHORD_PHONE_SHOTS;
+  if (folder) await page.screenshot({ path: `${folder}/${name}.png`, fullPage: true });
+}
+
+async function open(page: Page, list: SessionsList, scheme: "light" | "dark" = "light") {
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.clock.install({ time: NOW });
+  await installFakePhone(page, { sessions: list });
+  await page.goto("/");
+  await expect(page.getByTestId("sessions")).toBeVisible();
+}
+
+const rowNamed = (page: Page, name: string) => page.getByTestId("session-row").filter({ hasText: name });
+const project = (page: Page, name: string) =>
+  page.getByTestId("project").filter({ has: page.getByRole("heading", { name, exact: false }) });
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`the list is drawn as the mockup draws it, ${scheme}`, async ({ page }) => {
+    await open(page, mockupList(), scheme);
+    await shoot(page, `sessions-${scheme}`);
+
+    // The page fits the phone's width.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(412);
+
+    // Needs you on top, the asking row first, each with its tags.
+    const needs = page.getByTestId("needs-you");
+    await expect(needs.getByRole("heading")).toHaveText("Needs you2");
+    const pinned = needs.getByTestId("session-row");
+    await expect(pinned).toHaveCount(2);
+    await expect(pinned.nth(0)).toContainText("Bound the relay's frame queue");
+    await expect(pinned.nth(0)).toContainText("Wants your permission");
+    await expect(pinned.nth(1)).toContainText("Finished");
+    await expect(pinned.nth(0).locator(".machine-tag")).toHaveText(["chord", "studio"]);
+    await expect(pinned.nth(0).getByTestId("session-dot")).toHaveAttribute("data-dot", "permission");
+    await expect(pinned.nth(1).getByTestId("session-dot")).toHaveAttribute("data-dot", "unread");
+
+    // Then each project with its machine as a tag, the latest used first,
+    // the asking rows not again in their project.
+    const projects = page.getByTestId("project");
+    await expect(projects.getByRole("heading")).toHaveText(["chordstudio", "demolab", "gardennuc"]);
+    const chord = project(page, "chord");
+    await expect(chord.getByTestId("session-row")).toHaveCount(4);
+    expect((await box(needs)).y).toBeLessThan((await box(projects.first())).y);
+
+    // Dots by what each session is doing.
+    await expect(rowNamed(page, "Draft the phone pairing flow").getByTestId("session-dot")).toHaveAttribute("data-dot", "live working");
+    await expect(rowNamed(page, "Review #668").getByTestId("session-dot")).toHaveAttribute("data-dot", "live");
+    await expect(rowNamed(page, "Release notes").getByTestId("session-dot")).toHaveAttribute("data-dot", "");
+    await expect(rowNamed(page, "Port the fixtures").getByTestId("session-dot")).toHaveAttribute("data-dot", "stale");
+    await expect(rowNamed(page, "Tidy the seed beds").getByTestId("session-dot")).toHaveAttribute("data-dot", "away");
+
+    // The terminal session is dimmed and says where it is read.
+    const terminal = rowNamed(page, "claude");
+    await expect(terminal).toContainText("Read on the desktop");
+    await expect(terminal).toHaveCSS("opacity", "0.62");
+    await expect(rowNamed(page, "Review #668")).toHaveCSS("opacity", "1");
+
+    // The machine asleep says so in its project, with Try now, and its
+    // synced rows are dimmed.
+    const card = project(page, "garden").getByTestId("away-card");
+    await expect(card).toContainText("nuc is asleep. Its sessions wait there and come back when it wakes.");
+    await expect(card).toContainText(/Last seen (22:40|10:40\s?PM)/);
+    await expect(card.getByTestId("away-try")).toBeVisible();
+    await expect(rowNamed(page, "Tidy the seed beds")).toHaveCSS("opacity", "0.62");
+
+    // The chips: all, then each machine, the one asleep with an open dot.
+    const chips = page.getByTestId("machine-chips").getByRole("button");
+    await expect(chips).toHaveText(["All machines", "studio", "lab", "nuc"]);
+    await expect(chips.first()).toHaveAttribute("aria-pressed", "true");
+    const dots = page.getByTestId("machine-chip").locator(".cdot");
+    expect(await dots.evaluateAll((all) => all.map((dot) => getComputedStyle(dot).backgroundColor))).toEqual([
+      expect.not.stringMatching(/rgba\(0, 0, 0, 0\)/),
+      expect.not.stringMatching(/rgba\(0, 0, 0, 0\)/),
+      "rgba(0, 0, 0, 0)",
+    ]);
+
+    // Projects quiet for weeks fold under Inactive.
+    const fold = page.getByTestId("inactive-fold");
+    await expect(fold).toHaveText(/Inactive\s*3/);
+    await expect(project(page, "atlas")).toHaveCount(0);
+
+    // A row's name and its time share the first line, the time at its end.
+    const row = rowNamed(page, "Review #668");
+    const time = row.locator("time");
+    expect((await box(time)).x + (await box(time)).width).toBeGreaterThan(412 - 40);
+    expect(Math.abs((await box(time)).y - (await box(row.locator(".name"))).y)).toBeLessThan(6);
+    expect((await box(row)).height).toBeGreaterThanOrEqual(40);
+
+    // The ground is the window's darkest tone, the desktop's for the
+    // scheme: its page background in the dark, a step under it in the light.
+    const [ground, deep, page_] = await page.getByTestId("sessions").evaluate((el) => {
+      const probe = document.createElement("div");
+      probe.style.background = "var(--deep)";
+      document.body.append(probe);
+      const deep = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return [getComputedStyle(el).backgroundColor, deep, getComputedStyle(document.body).backgroundColor];
+    });
+    expect(ground).toBe(deep);
+    if (scheme === "dark") expect(ground).toBe(page_);
+    else expect(ground).not.toBe(page_);
+  });
+}
+
+test("Inactive opens to the projects folded under it", async ({ page }) => {
+  await open(page, mockupList());
+  await page.getByTestId("inactive-fold").click();
+  await expect(page.getByTestId("inactive-fold")).toHaveAttribute("aria-expanded", "true");
+  await expect(project(page, "atlas")).toBeVisible();
+  await expect(project(page, "atlas").getByTestId("session-row")).toHaveCSS("opacity", "1");
+  await shoot(page, "sessions-inactive-open");
+});
+
+test("the view menu groups by project only and orders by name, and is kept", async ({ page }) => {
+  await open(page, mockupList());
+  const button = page.getByTestId("view-button");
+  await button.click();
+  const menu = page.getByTestId("view-menu");
+  await expect(menu).toBeVisible();
+  await shoot(page, "sessions-view-menu");
+
+  // It opens under the button, inside the screen, its choice in use ticked.
+  const under = await box(menu);
+  expect(under.y).toBeGreaterThan((await box(button)).y + (await box(button)).height - 4);
+  expect(under.x + under.width).toBeLessThanOrEqual(412);
+  await expect(page.getByTestId("view-group-needs")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("view-order-used")).toHaveAttribute("aria-checked", "true");
+
+  await page.getByTestId("view-group-project").click();
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByTestId("needs-you")).toHaveCount(0);
+  // The asking rows stay in their project.
+  await expect(project(page, "chord").getByTestId("session-row")).toHaveCount(6);
+  await expect(rowNamed(page, "Bound the relay's frame queue")).toContainText("Wants your permission");
+
+  await button.click();
+  await page.getByTestId("view-order-name").click();
+  await page.getByTestId("inactive-fold").click();
+  await expect(page.getByTestId("project").getByRole("heading")).toHaveText([
+    "chordstudio",
+    "demolab",
+    "gardennuc",
+    "atlasstudio",
+    "beaconstudio",
+    "cartographystudio",
+  ]);
+
+  await page.reload();
+  await button.click();
+  await expect(page.getByTestId("view-group-project")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("view-order-name")).toHaveAttribute("aria-checked", "true");
+});
+
+test("a press outside the view menu puts it away", async ({ page }) => {
+  await open(page, mockupList());
+  await page.getByTestId("view-button").click();
+  await page.mouse.click(40, 600);
+  await expect(page.getByTestId("view-menu")).toHaveCount(0);
+  await expect(page.getByTestId("view-group-needs")).toHaveCount(0);
+});
+
+test("a machine's chip shows its sessions alone", async ({ page }) => {
+  await open(page, mockupList());
+  await page.getByTestId("machine-chip").filter({ hasText: "lab" }).click();
+  await expect(page.getByTestId("project").getByRole("heading")).toHaveText(["demolab"]);
+  await expect(page.getByTestId("needs-you")).toHaveCount(0);
+  await page.getByRole("button", { name: "All machines" }).click();
+  await expect(page.getByTestId("project")).toHaveCount(3);
+});
+
+test("the search narrows the list to what holds what is typed", async ({ page }) => {
+  await open(page, mockupList());
+  await page.getByTestId("sessions-search").fill("fixtures");
+  await expect(page.getByTestId("session-row")).toHaveText([/Port the fixtures/]);
+  await page.getByTestId("sessions-search").fill("garden");
+  await expect(page.getByTestId("session-row")).toHaveText([/Tidy the seed beds/]);
+  await page.getByTestId("sessions-search").fill("nothing like it");
+  await expect(page.getByTestId("sessions-empty")).toHaveText("No session or project holds that.");
+});
+
+test("Try now tries again, and a card put away stays away until the machine is back", async ({ page }) => {
+  const list = mockupList();
+  await open(page, list);
+  const card = page.getByTestId("away-card");
+  await card.getByTestId("away-try").click();
+  await expect.poll(async () => (await heard(page)).tried).toBe(1);
+
+  await card.getByTestId("away-close").click();
+  await expect(card).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await expect(card).toHaveCount(0);
+
+  // Seen online, its card shows again the next time it is away.
+  const online = structuredClone(list);
+  online.machines[2] = { ...online.machines[2], state: "online", follows: "held" };
+  await setSessions(page, online);
+  const asleep = structuredClone(list);
+  asleep.machines[2] = { ...asleep.machines[2], lastSeen: asleep.machines[2].lastSeen + 60 };
+  await setSessions(page, asleep);
+  await expect(card).toBeVisible();
+});
+
+test("a machine closed to others says how to open it, and one too old what to update", async ({ page }) => {
+  const list: SessionsList = {
+    relay: { state: "connected" },
+    machines: [
+      machine(STUDIO, "studio", { state: "closed", follows: "synced" }),
+      machine(LAB, "lab", { follows: "update" }),
+      machine(NUC, "nuc", { state: "offline", follows: "synced" }),
+    ],
+    sessions: [
+      session("a", "Synced work", { held: false, live: false, project: "#p1" }),
+      session("b", "Lab work", { machine: LAB, held: false, live: false, project: "#p2", projectName: "demo" }),
+    ],
+  };
+  await open(page, list);
+  await shoot(page, "sessions-closed-update-offline");
+  const closed = project(page, "chord").getByTestId("away-card");
+  await expect(closed).toContainText(
+    "studio doesn't let other machines open it. To see all its sessions here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
+  );
+  await expect(closed.getByTestId("away-close")).toHaveCount(0);
+  await expect(project(page, "demo").getByTestId("away-card")).toContainText(
+    "Chord on lab is too old to tell its sessions to this phone.",
+  );
+  // A machine away with no synced session of its own has its card under
+  // its name.
+  const offline = page.getByTestId("away-card").filter({ hasText: "nuc is offline" });
+  await expect(offline).toBeVisible();
+  await expect(rowNamed(page, "Synced work")).toHaveCSS("opacity", "0.62");
+});
+
+test("with the relay out of reach one line says so in place of each machine's", async ({ page }) => {
+  const list = mockupList();
+  list.relay = { state: "waiting", detail: "no network" };
+  await open(page, list);
+  await expect(page.getByTestId("relay-line")).toHaveText(/Can't reach your machines\. Showing the sessions that sync\./);
+  await expect(page.getByTestId("away-card")).toHaveCount(0);
+  await page.getByTestId("relay-line").getByRole("button", { name: "Try now" }).click();
+  await expect.poll(async () => (await heard(page)).tried).toBe(1);
+});
+
+test("the list follows what the machines tell as it changes", async ({ page }) => {
+  const list = mockupList();
+  await open(page, list);
+  const next = structuredClone(list);
+  next.sessions = next.sessions.map((s) => (s.token === "review" ? { ...s, waits: "question" as const } : s));
+  await setSessions(page, next);
+  await expect(page.getByTestId("needs-you").getByTestId("session-row")).toHaveCount(3);
+  await expect(rowNamed(page, "Review #668")).toContainText("Has a question");
+});
+
+test("a row opens its conversation over the list, and back returns to it", async ({ page }) => {
+  await open(page, mockupList());
+  await page.getByTestId("sessions-search").fill("");
+  await rowNamed(page, "Review #668").click();
+  const conversation = page.getByTestId("conversation");
+  await expect(conversation).toHaveAttribute("data-token", "review");
+  await expect(conversation.locator("header")).toContainText("Review #668");
+  await expect(conversation.locator("header")).toContainText("chord · studio");
+  await shoot(page, "conversation-stub");
+
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+
+  // The system's back gesture goes back in the page's history.
+  await rowNamed(page, "Review #668").click();
+  await expect(conversation).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+});
+
+test("the list keeps clear of the system's bars", async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await installFakePhone(page, { sessions: mockupList(), insets: { top: 40, right: 0, bottom: 30, left: 0 } });
+  await page.goto("/");
+  const title = page.getByRole("heading", { name: "Projects & sessions" });
+  expect((await box(title)).y).toBeGreaterThanOrEqual(40);
+});
+
+test("a phone that follows no account shows Welcome", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await expect(page.getByTestId("sessions")).toHaveCount(0);
+});

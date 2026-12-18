@@ -1,0 +1,377 @@
+<script lang="ts">
+  /**
+   * The root of the app: the account's projects and sessions, as the
+   * desktop's sessions pane lies on the window's ground. Its top bar holds
+   * the title and the view menu; under it the search field and a chip for
+   * each machine. A row opens its conversation over the list.
+   *
+   * Starting a session is not on the phone, so there is no + on the list or
+   * on the projects.
+   */
+  import { onMount } from "svelte";
+  import Icon from "$lib/components/conversation/Icon.svelte";
+  import Chevron from "$lib/components/Chevron.svelte";
+  import MachineTag from "$lib/components/MachineTag.svelte";
+  import AwayCard from "../components/AwayCard.svelte";
+  import SessionRow from "../components/SessionRow.svelte";
+  import ViewMenu from "../components/ViewMenu.svelte";
+  import { phone, type ListedSession } from "../phone";
+  import { push } from "../route.svelte";
+  import {
+    drawn,
+    following,
+    machineName,
+    putAway,
+    showMachine,
+    view,
+    type ProjectGroup,
+  } from "../sessions.svelte";
+
+  let now = $state(Date.now());
+  let menuOpen = $state(false);
+
+  onMount(() => {
+    const tick = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(tick);
+  });
+
+  const list = $derived(following.list);
+  const shown = $derived(list === null ? null : drawn(list, view, now));
+  const names = $derived(new Map((list?.machines ?? []).map((machine) => [machine.device, machineName(machine)])));
+
+  function open(session: ListedSession) {
+    push({ screen: "session", machine: session.machine, token: session.token });
+  }
+
+  function tryNow() {
+    void phone().tryNow();
+  }
+
+  /** The chip's dot: filled while the machine is online, open while it is
+      away. */
+  function chipDot(state: string): string {
+    return state === "online" ? "on" : "away";
+  }
+</script>
+
+<main class="sessions" data-testid="sessions">
+  <header class="top">
+    <h1>Projects &amp; sessions</h1>
+    <button
+      class="ib"
+      class:open={menuOpen}
+      aria-label="View"
+      aria-expanded={menuOpen}
+      data-testid="view-button"
+      onclick={() => (menuOpen = !menuOpen)}><Icon name="sort" size={20} /></button
+    >
+  </header>
+  {#if menuOpen}
+    <ViewMenu onClose={() => (menuOpen = false)} />
+  {/if}
+
+  <div class="list">
+    <label class="search">
+      <Icon name="search" size={17} />
+      <input
+        type="search"
+        placeholder="Go to a session or project"
+        autocomplete="off"
+        data-testid="sessions-search"
+        bind:value={view.query}
+      />
+    </label>
+
+    {#if list !== null && list.machines.length > 0}
+      <div class="chips" role="group" aria-label="Machines" data-testid="machine-chips">
+        <button class="chip" class:on={view.machine === null} aria-pressed={view.machine === null} onclick={() => showMachine(null)}
+          >All machines</button
+        >
+        {#each list.machines as machine (machine.device)}
+          <button
+            class="chip"
+            class:on={view.machine === machine.device}
+            aria-pressed={view.machine === machine.device}
+            data-testid="machine-chip"
+            data-state={machine.state}
+            onclick={() => showMachine(view.machine === machine.device ? null : machine.device)}
+            ><i class="cdot {chipDot(machine.state)}"></i>{machineName(machine)}</button
+          >
+        {/each}
+      </div>
+    {/if}
+
+    {#if shown !== null}
+      {#if shown.relay !== null}
+        <div class="relay" data-testid="relay-line">
+          <p>{shown.relay.text}</p>
+          {#if shown.relay.tryNow}<button class="btn" onclick={tryNow}>Try now</button>{/if}
+        </div>
+      {/if}
+
+      {#if shown.needs.length > 0}
+        <section data-testid="needs-you">
+          <h2 class="grp"><b>Needs you</b><span class="n">{shown.needs.length}</span></h2>
+          {#each shown.needs as session (`${session.machine}\n${session.token}`)}
+            <SessionRow {session} {now} pinned machine={names.get(session.machine)} onOpen={open} />
+          {/each}
+        </section>
+        {#if shown.projects.length > 0}<div class="sep"></div>{/if}
+      {/if}
+
+      {#snippet project(group: ProjectGroup)}
+        <section class="project" data-testid="project" data-key={group.key}>
+          <h2 class="grp">
+            <b>{group.name}</b>{#if group.machine}<MachineTag name={machineName(group.machine)} testid="project-machine" />{/if}
+          </h2>
+          {#if group.away !== null}
+            {@const away = group.away}
+            <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
+          {/if}
+          {#each group.sessions as session (`${session.machine}\n${session.token}`)}
+            <SessionRow {session} {now} dim={group.dim} onOpen={open} />
+          {/each}
+        </section>
+      {/snippet}
+
+      {#each shown.projects as group (group.key)}
+        {@render project(group)}
+      {/each}
+
+      {#if shown.inactive.length > 0}
+        <div class="sep"></div>
+        <button
+          class="fold"
+          aria-expanded={view.inactiveOpen}
+          data-testid="inactive-fold"
+          onclick={() => (view.inactiveOpen = !view.inactiveOpen)}
+        >
+          <Chevron open={view.inactiveOpen} size={14} /><span>Inactive</span><span class="n">{shown.inactive.length}</span>
+        </button>
+        {#if view.inactiveOpen}
+          {#each shown.inactive as group (group.key)}
+            {@render project(group)}
+          {/each}
+        {/if}
+      {/if}
+
+      {#if shown.needs.length === 0 && shown.projects.length === 0 && shown.inactive.length === 0}
+        <p class="empty" data-testid="sessions-empty">
+          {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Sessions you start on your machines show here."}
+        </p>
+      {/if}
+    {/if}
+  </div>
+</main>
+
+<style>
+  .sessions {
+    position: relative;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: var(--inset-top) var(--inset-right) calc(var(--inset-bottom) + 16px) var(--inset-left);
+    background: var(--deep);
+    color: var(--ink);
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 52px;
+    padding: 0 8px 0 18px;
+  }
+
+  h1 {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 17px;
+    font-weight: 600;
+  }
+
+  .ib {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--ink-2);
+  }
+
+  .ib.open {
+    background: color-mix(in srgb, var(--ink) 9%, transparent);
+    color: var(--ink);
+  }
+
+  .list {
+    padding: 0 8px;
+  }
+
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    margin: 2px 4px 10px;
+    padding: 0 12px;
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+    color: var(--ink-3);
+  }
+
+  .search input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 15px;
+    outline: none;
+  }
+
+  .search input::placeholder {
+    color: var(--ink-3);
+  }
+
+  .chips {
+    display: flex;
+    gap: 6px;
+    margin: 0 4px 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .chip {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 99px;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+
+  .chip.on {
+    background: var(--accent-soft);
+    box-shadow: none;
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .cdot {
+    width: 7px;
+    height: 7px;
+    border: 1px solid var(--add);
+    border-radius: 50%;
+    background: var(--add);
+  }
+
+  .cdot.away {
+    background: none;
+    border-color: var(--ink-3);
+  }
+
+  .grp {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 12px 10px 4px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .grp b {
+    font-weight: 600;
+  }
+
+  .grp :global(.machine-tag) {
+    padding: 0 6px;
+    font-size: 11.5px;
+    font-weight: 400;
+    line-height: 1.5;
+  }
+
+  .n {
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--ground-quiet);
+  }
+
+  .sep {
+    height: 1px;
+    margin: 8px 10px 0;
+    background: var(--divider, var(--rule));
+  }
+
+  .fold {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 12px 10px;
+    border: 0;
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 14.5px;
+  }
+
+  .fold .n {
+    font-size: 13px;
+  }
+
+  .relay {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 4px 4px 6px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--ink) 5%, transparent);
+    color: var(--ink-2);
+    font-size: 13.5px;
+  }
+
+  .relay p {
+    flex: 1;
+    margin: 0;
+  }
+
+  .btn {
+    flex: none;
+    height: 30px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: var(--radius);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  .empty {
+    margin: 24px 14px;
+    color: var(--ink-3);
+    font-size: 14px;
+  }
+</style>

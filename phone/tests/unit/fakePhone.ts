@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { NO_INSETS, type GateView, type Insets, type Phone, type Stage, type Unlocked } from "../../src/phone";
+import { NO_INSETS, type GateView, type Insets, type Phone, type SessionsList, type Stage, type Unlocked } from "../../src/phone";
 
 /** A phone whose insets and lock the test moves, whose bars it reads, and
     whose unlocks it answers. */
@@ -10,6 +10,8 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
   const gateHeard = new Set<(view: GateView) => void>();
   let view: GateView | Error = { state: "locked", ask: false };
   const answers: (Unlocked | Error)[] = [];
+  const sessionListeners = new Set<(list: SessionsList) => void>();
+  let sessions: SessionsList = { relay: { state: "signed_out" }, machines: [], sessions: [] };
   const phone: Phone = {
     gate: vi.fn(async () => {
       if (view instanceof Error) throw view;
@@ -25,6 +27,12 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
       return answer;
     }),
     openLockSettings: vi.fn(async () => {}),
+    sessions: vi.fn(async () => sessions),
+    onSessions: vi.fn(async (listener: (list: SessionsList) => void) => {
+      sessionListeners.add(listener);
+      return () => void sessionListeners.delete(listener);
+    }),
+    tryNow: vi.fn(async () => {}),
     stage: vi.fn(async () => {
       if (stage instanceof Error) throw stage;
       return stage;
@@ -53,6 +61,11 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
     /** The next unlock's answer. */
     answer(next: Unlocked | Error) {
       answers.push(next);
+    },
+    /** Gives the page a new sessions list. */
+    setSessions(next: SessionsList) {
+      sessions = next;
+      for (const listener of sessionListeners) listener(next);
     },
     move(next: Insets) {
       insets = next;

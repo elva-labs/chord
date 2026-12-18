@@ -12,34 +12,56 @@
   import "./app.css";
 
   import { onMount } from "svelte";
+  import Conversation from "./pages/Conversation.svelte";
   import Locked from "./pages/Locked.svelte";
   import NoScreenLock from "./pages/NoScreenLock.svelte";
   import Page from "./pages/Page.svelte";
+  import Sessions from "./pages/Sessions.svelte";
   import Unavailable from "./pages/Unavailable.svelte";
   import Welcome from "./pages/Welcome.svelte";
   import { followGate, lock } from "./gate.svelte";
   import { phone } from "./phone";
+  import { current, followHistory } from "./route.svelte";
   import { followScreen } from "./screen.svelte";
+  import { followSessions, following } from "./sessions.svelte";
   import { loadStage } from "./stage.svelte";
 
   onMount(() => {
-    const stopScreen = followScreen(phone());
-    const stopGate = followGate(phone());
+    const stops = [followScreen(phone()), followGate(phone()), followHistory()];
+    return () => stops.forEach((stop) => stop());
+  });
+
+  const open = $derived(lock.state === "open");
+
+  // What the app says is asked for only once it is open; until then Rust
+  // refuses it, and tells no sessions list. Each time it opens the list is
+  // asked for anew, since it may have changed while the app was locked.
+  $effect(() => {
+    if (!open) return;
+    void loadStage(phone());
+    let gone = false;
+    let stop = () => {};
+    void followSessions(phone()).then((stops) => {
+      if (gone) stops();
+      else stop = stops;
+    });
     return () => {
-      stopScreen();
-      stopGate();
+      gone = true;
+      stop();
     };
   });
 
-  // What the app says is asked for only once it is open; until then Rust
-  // refuses it.
-  $effect(() => {
-    if (lock.state === "open") void loadStage(phone());
-  });
+  /** A phone that follows no account yet shows Welcome. */
+  const follows = $derived(following.list !== null && following.list.relay.state !== "signed_out");
+  const top = $derived(current());
 </script>
 
-{#if lock.state === "open"}
+{#if open && !follows}
   <Welcome />
+{:else if open && top.screen === "session"}
+  <Conversation machine={top.machine} token={top.token} />
+{:else if open}
+  <Sessions />
 {:else if lock.state === "locked"}
   <Locked />
 {:else if lock.state === "no-screen-lock"}

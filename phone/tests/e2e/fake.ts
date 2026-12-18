@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { Core } from "../../src/core";
-import type { GateState, GateView, Insets, Phone, Stage, Unlocked } from "../../src/phone";
+import type { GateState, GateView, Insets, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
@@ -13,6 +13,8 @@ export interface FakePhone {
   unlocks?: Unlocked[];
   /** The lock's settings refuse to open. */
   settingsFail?: boolean;
+  /** The sessions list; a phone that follows no account without it. */
+  sessions?: SessionsList;
 }
 
 /** What the page did through the fakes, read back by a spec. */
@@ -23,6 +25,8 @@ export interface Heard {
   settings: number;
   /** Calls refused because the lock was not open. */
   refused: number;
+  /** How often Try now was pressed. */
+  tried: number;
 }
 
 /**
@@ -36,7 +40,7 @@ export interface Heard {
  */
 export async function installFakePhone(page: Page, options: FakePhone = {}) {
   await page.addInitScript((options: FakePhone) => {
-    const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0 };
+    const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0 };
     let insets: Insets = options.insets ?? { top: 0, right: 0, bottom: 0, left: 0 };
     const listeners = new Set<(insets: Insets) => void>();
     let gate: GateState = options.gate ?? "open";
@@ -46,6 +50,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       gate = view.state;
       for (const listener of gateListeners) listener(view);
     };
+    let sessions: SessionsList = options.sessions ?? { relay: { state: "signed_out" }, machines: [], sessions: [] };
+    const sessionListeners = new Set<(list: SessionsList) => void>();
     const core: Core = {
       async openUrl(url) {
         heard.opened.push(url);
@@ -77,6 +83,20 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         }
         return options.stage ?? { issuer: "https://chord.elva.land/", production: true };
       },
+      async sessions() {
+        if (gate !== "open") {
+          heard.refused += 1;
+          throw { message: "Chord is locked." };
+        }
+        return sessions;
+      },
+      async onSessions(listener) {
+        sessionListeners.add(listener);
+        return () => sessionListeners.delete(listener);
+      },
+      async tryNow() {
+        heard.tried += 1;
+      },
       insets: () => insets,
       onInsets(listener) {
         listeners.add(listener);
@@ -91,6 +111,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     page.__CHORD_PHONE__ = phone;
     page.__HEARD__ = heard;
     page.__TELL_GATE__ = tell;
+    page.__SET_SESSIONS__ = (next: SessionsList) => {
+      sessions = next;
+      if (gate !== "open") return;
+      for (const listener of sessionListeners) listener(next);
+    };
     page.__MOVE_INSETS__ = (next: Insets) => {
       insets = next;
       for (const listener of listeners) listener(next);
@@ -109,4 +134,13 @@ export async function moveInsets(page: Page, insets: Insets) {
 /** Tells the page the lock moved, as the app's Rust does. */
 export async function tellGate(page: Page, view: GateView) {
   await page.evaluate((view) => (window as unknown as { __TELL_GATE__: (v: GateView) => void }).__TELL_GATE__(view), view);
+}
+
+/** Gives the page a new sessions list, as the app's Rust does when it
+    changes. A locked page is told nothing. */
+export async function setSessions(page: Page, list: SessionsList) {
+  await page.evaluate(
+    (list) => (window as unknown as { __SET_SESSIONS__: (l: SessionsList) => void }).__SET_SESSIONS__(list),
+    list,
+  );
 }
