@@ -193,6 +193,7 @@ pub fn owns(kind: &Kind, field: &str) -> bool {
     match kind.shape {
         Shape::Fields(fields) => fields.contains(&field),
         Shape::Hooks => field == "everywhere",
+        Shape::Accounts => field == "list",
         Shape::Plugins => true,
         Shape::Theme => matches!(field, "name" | "label" | "light" | "dark" | "shape"),
         Shape::Style => matches!(field, "name" | "css"),
@@ -242,6 +243,15 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
                 })
                 .collect();
             items.insert(MAIN.to_string(), item);
+        }
+        Shape::Accounts => {
+            items.insert(
+                MAIN.to_string(),
+                Map::from_iter([(
+                    "list".into(),
+                    serde_json::to_value(&settings.accounts.list).unwrap_or_default(),
+                )]),
+            );
         }
         Shape::Hooks => {
             let mut item = Fields::new();
@@ -590,6 +600,14 @@ pub fn lay_checked(
     };
     match kind.shape {
         Shape::Fields(_) | Shape::Project | Shape::Session | Shape::Note | Shape::Work => Ok(None),
+        Shape::Accounts => {
+            let Some(list) = item.and_then(|item| item.get("list")) else {
+                return Ok(None);
+            };
+            let mut accounts = serde_json::to_value(&settings.accounts).unwrap_or_default();
+            accounts["list"] = list.clone();
+            change("accounts", accounts)
+        }
         Shape::Hooks => {
             let Some(everywhere) = item.and_then(|item| item.get("everywhere")) else {
                 return Ok(None);

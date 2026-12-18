@@ -434,3 +434,77 @@ fn with_four_machines_a_second_pull_sees_an_agent_pushed_just_before() {
         world.named("agent", &scout.id).unwrap().version
     );
 }
+
+#[test]
+fn shared_harness_logins_keep_equal_directories_and_wait_for_approval() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(
+        json!({"accounts":{"list":{
+            "Work":{"directories":{"claude-code":"~/.claude-shared"},"own":["codex"]},
+            "Personal":{"directories":{"claude-code":"~/.claude-shared"},"own":["codex"]}
+        }}}),
+        T0 + 100,
+    );
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert!(b.settings().accounts.list.is_empty());
+    let waiting = b.engine.waiting().unwrap();
+    let item = waiting
+        .iter()
+        .find(|item| item.kind == "harness-accounts")
+        .unwrap();
+    b.engine
+        .approve(&item.kind, &item.id, &item.digest, T0 + 6_001)
+        .unwrap();
+    let accounts = b.settings().accounts;
+    assert_eq!(
+        accounts.list["Work"].directories.of("claude-code"),
+        Some("~/.claude-shared")
+    );
+    assert_eq!(
+        accounts.list["Work"].directories,
+        accounts.list["Personal"].directories
+    );
+    assert_eq!(
+        accounts.list["Work"]
+            .directories
+            .0
+            .get("codex")
+            .map(String::as_str),
+        Some("")
+    );
+    a.send(
+        json!({"accounts":{"list":{
+            "Work":{"directories":{"claude-code":"~/.claude-shared"},"own":["codex"]},
+            "Personal":{"directories":{"claude-code":"~/.claude-other"},"own":["codex"]}
+        }}}),
+        T0 + 7_000,
+    );
+    b.engine.pull(T0 + 13_000).unwrap();
+    assert_eq!(
+        b.settings().accounts.list["Personal"]
+            .directories
+            .of("claude-code"),
+        Some("~/.claude-shared")
+    );
+    let waiting = b.engine.waiting().unwrap();
+    let item = waiting
+        .iter()
+        .find(|item| item.kind == "harness-accounts")
+        .unwrap();
+    b.engine
+        .approve(&item.kind, &item.id, &item.digest, T0 + 13_001)
+        .unwrap();
+    assert_eq!(
+        b.settings().accounts.list["Work"]
+            .directories
+            .of("claude-code"),
+        Some("~/.claude-shared")
+    );
+    assert_eq!(
+        b.settings().accounts.list["Personal"]
+            .directories
+            .of("claude-code"),
+        Some("~/.claude-other")
+    );
+}

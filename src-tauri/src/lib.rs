@@ -4041,7 +4041,7 @@ async fn account_approve(
     digest: String,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
-    blocking(move || value(core.account()?.approve(&kind, &id, &digest)?)).await
+    blocking(move || value(core.approve_account_change(&kind, &id, &digest)?)).await
 }
 
 #[tauri::command]
