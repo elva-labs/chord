@@ -42,6 +42,8 @@ export interface FakePhone {
   pairing?: PairingView;
   /** How a scan ends; it stays open until it is cancelled when unset. */
   scan?: ScanEnd["ended"];
+  /** One camera cleanup attempt fails before the platform recovers. */
+  scanError?: string;
 }
 
 /** What the page did through the fakes, read back by a spec. */
@@ -280,6 +282,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         return joined;
       },
       async pairScan() {
+        if (options.scanError) {
+          const message = options.scanError;
+          delete options.scanError;
+          throw { message };
+        }
         refuseLocked();
         heard.scans += 1;
         const end = options.scan;

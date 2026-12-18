@@ -1834,13 +1834,18 @@ fn a_scan_rejected_before_provider_binding_stays_active_until_dismantled() {
         *premature.lock().unwrap() = end.try_recv().ok();
         premature.lock().unwrap().is_some() || platform.settling()
     });
+    let premature = premature.into_inner().unwrap();
     assert!(
-        premature.into_inner().unwrap().is_none(),
-        "scan ended before the provider listener settled"
+        premature.as_ref().is_none_or(Result::is_err),
+        "scan succeeded before the provider listener settled"
     );
     assert!(app.scans.is_open());
     platform.bind();
-    assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
+    if premature.is_none() {
+        let answer = ending(&end).expect("the scan answers after binding");
+        assert!(answer == Ok(crate::ScanEnd::Cancelled) || answer.is_err());
+    }
+    crate::retry_camera_cleanup(app.platform.clone(), app.scans.clone()).unwrap();
     assert!(!app.scans.is_open());
 }
 
@@ -1860,4 +1865,80 @@ fn backgrounding_ends_a_pending_camera_prompt_and_requires_a_new_scan() {
     platform.scan_answer(Ok(Scanned::Cancelled));
     assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
     assert_eq!(platform.scans_started(), 0);
+}
+
+#[test]
+fn a_failed_camera_settlement_is_retried_by_the_next_scan() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let platform = Arc::new(StandIn::default());
+    let app = app_phone(platform.clone());
+    platform.fail_settlement(true);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert!(crate::scan(&app, &phone.pairing).is_err());
+    assert!(app.scans.is_open());
+    platform.fail_settlement(false);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert_eq!(
+        crate::scan(&app, &phone.pairing),
+        Ok(crate::ScanEnd::Cancelled)
+    );
+    assert!(!app.scans.is_open());
+    assert_eq!(platform.scans_started(), 2);
+}
+
+#[test]
+fn cancel_retries_a_failed_camera_settlement() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let platform = Arc::new(StandIn::default());
+    let app = app_phone(platform.clone());
+    platform.fail_settlement(true);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert!(crate::scan(&app, &phone.pairing).is_err());
+    put_away(&app);
+    until("cancel retries the failing barrier", || {
+        platform.settlements() >= 2
+    });
+    assert!(app.scans.is_open());
+    platform.fail_settlement(false);
+    put_away(&app);
+    until("cancel releases the recovered camera", || {
+        !app.scans.is_open()
+    });
+}
+
+#[test]
+fn an_unanswered_camera_barrier_returns_to_a_recoverable_page() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    platform.reject_before_binding();
+    let app = Arc::new(app_phone(platform.clone()));
+    let end = scanning(&app, &phone);
+    until("scanner starts", || platform.scanning() == 1);
+    put_away(&app);
+    until("native settlement starts", || platform.settling());
+    let answer = ending(&end);
+    let owned = app.scans.is_open();
+    let retry = crate::scan(&app, &phone.pairing);
+    let starts = platform.scans_started();
+    let barriers = platform.settlements();
+    platform.bind();
+    assert!(
+        matches!(answer, Some(Err(_))),
+        "unanswered barrier stranded Scan: {answer:?}"
+    );
+    assert!(owned, "unconfirmed native setup lost its owner");
+    assert!(retry.is_err(), "a new scan bypassed pending cleanup");
+    assert_eq!(starts, 1);
+    assert_eq!(barriers, 1, "retries must retain the unanswered barrier");
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    let next = scanning(&app, &phone);
+    until("the recovered camera starts a new scan", || {
+        platform.scans_started() == 2
+    });
+    platform.bind();
+    assert_eq!(ending(&next), Some(Ok(crate::ScanEnd::Cancelled)));
+    assert!(!app.scans.is_open());
 }

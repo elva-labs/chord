@@ -294,3 +294,19 @@ test("returning from the background requires another Scan tap", async ({ page })
   await expect(page.getByTestId("viewfinder")).toBeVisible();
   await expect.poll(async () => (await heard(page)).scans).toBe(2);
 });
+
+
+test("unfinished camera cleanup leaves Welcome usable for retry and typed entry", async ({ page }) => {
+  await installFakePhone(page, { scanError: "The camera is still closing. Try Scan again or type the code." });
+  await page.goto("/");
+  await page.getByTestId("scan").click();
+  await expect(page.getByText("The camera is still closing. Try Scan again or type the code.")).toBeVisible();
+  await expect(page.getByTestId("scan")).toBeEnabled();
+  await expect(page.getByTestId("type-code")).toBeEnabled();
+  await page.getByTestId("scan").click();
+  await expect(page.getByTestId("viewfinder")).toBeVisible();
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("type-code")).toBeVisible();
+  await page.getByTestId("type-code").click();
+  await expect(page.getByTestId("code-field")).toBeVisible();
+});

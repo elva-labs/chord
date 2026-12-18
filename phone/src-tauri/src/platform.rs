@@ -300,6 +300,8 @@ mod stand_in {
         asking: u32,
         rejects_early: bool,
         settling: bool,
+        settlement_fails: bool,
+        settlements: u32,
         binds_late: bool,
         bound: bool,
     }
@@ -330,6 +332,8 @@ mod stand_in {
                     asking: 0,
                     rejects_early: false,
                     settling: false,
+                    settlement_fails: false,
+                    settlements: 0,
                     binds_late: false,
                     bound: true,
                 }),
@@ -483,6 +487,14 @@ mod stand_in {
             state.rejects_early = true;
         }
 
+        pub fn settlements(&self) -> u32 {
+            self.state().settlements
+        }
+
+        pub fn fail_settlement(&self, fails: bool) {
+            self.state().settlement_fails = fails;
+        }
+
         pub fn settling(&self) -> bool {
             self.state().settling
         }
@@ -610,6 +622,10 @@ mod stand_in {
 
         fn settle_scan(&self) -> Result<(), PlatformError> {
             let mut state = self.state();
+            state.settlements += 1;
+            if state.settlement_fails {
+                return Err(PlatformError::Unavailable);
+            }
             if state.rejects_early {
                 state.settling = true;
                 while !state.bound {

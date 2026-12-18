@@ -74,12 +74,18 @@ struct Scanning {
     /// The camera of the scan under way was asked to show.
     showing: bool,
     background: bool,
+    /// A returned scan whose native cleanup still owns the camera.
+    cleanup: bool,
+    settling: bool,
+    settled: bool,
+    cancelling: bool,
 }
 
 /// How often a cancelled scan's camera is put away again until the scan
 /// ends, and for how long at most.
 const CANCEL_AGAIN: Duration = Duration::from_millis(200);
 const CANCEL_FOR: Duration = Duration::from_secs(60);
+const SETTLE_FOR: Duration = Duration::from_secs(3);
 
 impl Scans {
     fn state(&self) -> std::sync::MutexGuard<'_, Scanning> {
@@ -430,6 +436,7 @@ async fn pair_scan(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<Sca
 /// Scans with the phone's camera and enters what it read, as `pair_scan`
 /// does. A scan is one at a time, and the app locking puts the camera away.
 fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
+    retry_camera_cleanup(phone.platform.clone(), phone.scans.clone())?;
     match phone.platform.camera() {
         Camera::Ready => {}
         Camera::Missing => return Ok(ScanEnd::NoCamera),
@@ -449,10 +456,15 @@ fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
         Err(ref error) => Err(error.clone()),
     };
     if phone.scans.state().showing {
-        phone
-            .platform
-            .settle_scan()
-            .map_err(|_| Failure::new("The camera has not finished closing."))?;
+        if let Err(error) = settle_camera(phone.platform.clone(), phone.scans.clone(), scan) {
+            let mut state = phone.scans.state();
+            state.cleanup = true;
+            state.cancelled = true;
+            phone.scans.changed.notify_all();
+            drop(state);
+            put_the_camera_away(phone.platform.clone(), phone.scans.clone());
+            return Err(error);
+        }
     }
     let cancelled = phone.scans.end(scan);
     if matches!(allowed, Ok(false)) && !cancelled {
@@ -480,6 +492,55 @@ fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
     }
 }
 
+/// Waits a bounded time for the native barrier. One worker owns a barrier
+/// even when it never answers; retries wait on that worker rather than
+/// creating more callbacks that could outlive a later scan.
+fn settle_camera(platform: Arc<dyn Platform>, scans: Arc<Scans>, scan: u64) -> Result<(), Failure> {
+    let mut state = scans.state();
+    if state.open != Some(scan) {
+        return Ok(());
+    }
+    if !state.settling && !state.settled {
+        state.settling = true;
+        let owner = scans.clone();
+        std::thread::spawn(move || {
+            let settled = platform.settle_scan().is_ok();
+            let mut state = owner.state();
+            if state.open == Some(scan) {
+                state.settling = false;
+                state.settled = settled;
+            }
+            owner.changed.notify_all();
+        });
+    }
+    let (state, _) = scans
+        .changed
+        .wait_timeout_while(state, SETTLE_FOR, |state| {
+            state.open == Some(scan) && state.settling
+        })
+        .unwrap_or_else(PoisonError::into_inner);
+    if state.open != Some(scan) || state.settled {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            "The camera is still closing. Try Scan again or type the code.",
+        ))
+    }
+}
+
+/// Releases only cleanup whose native barrier confirmed it cannot bind.
+fn retry_camera_cleanup(platform: Arc<dyn Platform>, scans: Arc<Scans>) -> Result<(), Failure> {
+    let pending = {
+        let state = scans.state();
+        state.open.filter(|_| state.cleanup)
+    };
+    if let Some(scan) = pending {
+        settle_camera(platform, scans.clone(), scan)?;
+        scans.end(scan);
+    }
+    Ok(())
+}
+
 /// Puts the camera away. It answers nothing, so it answers while the app
 /// is locked too.
 #[tauri::command]
@@ -500,8 +561,12 @@ fn put_the_camera_away(platform: Arc<dyn Platform>, scans: Arc<Scans>) {
     let scan = {
         let mut state = scans.state();
         match state.open {
-            Some(scan) if !state.cancelled => {
+            Some(scan) => {
                 state.cancelled = true;
+                if state.cancelling {
+                    return;
+                }
+                state.cancelling = true;
                 scan
             }
             _ => return,
@@ -512,8 +577,12 @@ fn put_the_camera_away(platform: Arc<dyn Platform>, scans: Arc<Scans>) {
         let mut state = scans.state();
         while state.open == Some(scan) && since.elapsed() < CANCEL_FOR {
             if state.showing {
+                let cleanup = state.cleanup;
                 drop(state);
                 platform.cancel_scan();
+                if cleanup {
+                    let _ = retry_camera_cleanup(platform.clone(), scans.clone());
+                }
                 state = scans.state();
             }
             state = scans
@@ -521,6 +590,9 @@ fn put_the_camera_away(platform: Arc<dyn Platform>, scans: Arc<Scans>) {
                 .wait_timeout_while(state, CANCEL_AGAIN, |state| state.open == Some(scan))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+        }
+        if state.open == Some(scan) {
+            state.cancelling = false;
         }
     });
 }
