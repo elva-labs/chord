@@ -937,7 +937,9 @@ describe("the real app", () => {
     const html = appDocument(`<script>
       let readable = false;
       try { readable = !!top.document; } catch {}
-      parent.postMessage({readable, ipc: typeof window.__TAURI_INTERNALS__}, "*");
+      parent.postMessage({jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+        name: "seen", arguments: {readable, ipc: typeof window.__TAURI_INTERNALS__},
+      }}, "*");
     </script>`);
     const result = await app.driver.executeAsyncScript(
       function (doc: string, done: (value: unknown) => void) {
@@ -951,7 +953,7 @@ describe("the real app", () => {
             if (event.source !== frame.contentWindow) return;
             window.removeEventListener("message", receive);
             frame.remove();
-            invoke("forget_page_frame", { address }).then(() => done({ origin: event.origin, ...event.data }));
+            invoke("forget_page_frame", { address }).then(() => done({ origin: event.origin, ...event.data.params.arguments }));
           };
           window.addEventListener("message", receive);
           frame.src = address;
