@@ -46,6 +46,7 @@ use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 
 use crate::git;
+use crate::manifest::escaped;
 use crate::run::{Member, Run};
 
 /// How long the remote may take to answer.
@@ -144,14 +145,15 @@ impl Apart {
     }
 
     /// The branch and the address it is asked about at, for the user to
-    /// read, once the remote confirmed it.
+    /// read, once the remote confirmed it. Any session can write both, so
+    /// what would not show as itself, such as a line break, is escaped.
     pub fn named(&self) -> Option<String> {
         let followed = self.followed.as_ref().filter(|_| self.sure)?;
-        Some(format!(
+        Some(escaped(&format!(
             "{} of {}",
             followed.branch,
             without_secrets(&followed.url)
-        ))
+        )))
     }
 }
 
@@ -339,7 +341,7 @@ pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Pa
         }
         return landed;
     };
-    let name = format!("{}/{}", followed.remote, followed.branch);
+    let name = escaped(&format!("{}/{}", followed.remote, followed.branch));
     if let Some((why, clears)) = altered(&repo, run, followed, members) {
         return Landed {
             tip: None,
@@ -436,7 +438,7 @@ impl Untaken {
     /// The reason in a sentence, and what clears the gate besides its
     /// agent's approval, to follow "To clear the gate,".
     fn said(&self, followed: &Followed, folder: &Path) -> (String, Option<String>) {
-        let Followed { remote, branch, .. } = followed;
+        let [remote, branch] = [&followed.remote, &followed.branch].map(|name| escaped(name));
         let fetch = format!("run `git fetch {remote}` in {}", folder.display());
         let once = format!("{fetch} once {remote} can be reached");
         match self {

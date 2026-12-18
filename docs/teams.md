@@ -489,7 +489,8 @@ the gate's agent approves the change:
   only the approval or the user's waiver clears the gate.
 
 For a branch that was confirmed, `gates` names the branch and the remote's
-address beside the commit the change counts from. Check the address: one
+address beside the commit the change counts from, with line breaks and other
+characters that do not show written as their codes. Check the address: one
 changed before the first member joined there is the one Chord asks.
 
 A repository with no remote at all counts from the commit checked out when

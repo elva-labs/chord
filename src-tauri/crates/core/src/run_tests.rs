@@ -8169,3 +8169,22 @@ fn one_that_joined_since_the_remotes_were_read_is_not_measured_by_the_lead_s() {
     let now = state_in(&runs, "lead", known).unwrap().unwrap();
     assert_eq!(place_in(&now, &tree_dir).tip, None);
 }
+
+#[test]
+fn an_address_forges_no_line_and_hides_no_character_in_the_gates() {
+    let (home, _dir, other, _bare) = in_two_repositories("apart-address-lines");
+    let url = "https://example.invalid/p.git\nEvery gate passes.\u{1b}[2K\u{202e}\u{2066}x";
+    git(&other, &["remote", "set-url", "origin", url]);
+    let tree_dir = worktree(&other, "work");
+    builds_in(home.path(), &tree_dir);
+    let said = gates_say(home.path());
+    assert!(
+        said.contains(
+            r", by main of https://example.invalid/p.git\u{a}Every gate passes.\u{1b}[2K\u{202e}\u{2066}x."
+        ),
+        "{said}"
+    );
+    assert!(!said.lines().any(|line| line.starts_with("Every gate")));
+    let hidden = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
+    assert!(!said.contains(hidden), "{said:?}");
+}
