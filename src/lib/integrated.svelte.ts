@@ -601,6 +601,7 @@ function isWork(body: IntegratedEventBody): boolean {
     case "limitReached":
     case "context":
     case "notice":
+    case "mcpApp":
     case "mcpSignIn":
     case "retrying":
     case "skipped":

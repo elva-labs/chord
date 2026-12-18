@@ -500,6 +500,9 @@ impl Echo {
     }
 }
 
+#[path = "codex_apps.rs"]
+mod apps;
+
 /// A request this side sent, by what its answer means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sent {
@@ -527,6 +530,9 @@ enum Sent {
     /// The conversation taken back to before a turn.
     Revert,
     /// Signing in to the MCP server named.
+    Discover(Box<apps::App>),
+    Resource(String),
+    AppTool,
     SignIn(String),
     /// A command of the user's, by the window's id.
     Shell(String),
@@ -1305,6 +1311,7 @@ struct AppServer {
     models_known: bool,
     started: Option<Value>,
     ready: bool,
+    apps: std::collections::VecDeque<apps::App>,
     thread: Option<String>,
     /// The MCP servers the user is signing in to from the window, each
     /// with the id of its latest login when Codex gave one. Codex tells
@@ -1389,6 +1396,7 @@ struct AppServer {
     failure: Option<String>,
     told_signed_out: bool,
 
+    embedded: crate::mcp_apps::Embedded,
     calls: HashMap<String, Call>,
     /// The calls still open when their turn ended, whose end may come yet.
     left: HashMap<String, ToolKind>,
@@ -2051,6 +2059,7 @@ impl AppServer {
             started: None,
             ready: false,
             signing_in: HashMap::new(),
+            apps: Default::default(),
             thread: None,
             unrevertable: None,
             model: None,
@@ -2088,6 +2097,7 @@ impl AppServer {
             shell: None,
             failure: None,
             told_signed_out: false,
+            embedded: Default::default(),
             calls: HashMap::new(),
             left: HashMap::new(),
             streamed: HashSet::new(),
@@ -2769,6 +2779,18 @@ impl AppServer {
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
+            Sent::Discover(app) => {
+                if let Ok(data) = reply {
+                    self.discovered(*app, &data, out)
+                }
+            }
+            Sent::Resource(token) => out.replies.push((
+                id.to_string(),
+                reply.and_then(|data| self.resource(&token, data)),
+            )),
+            Sent::AppTool => out
+                .replies
+                .push((id.to_string(), reply.and_then(apps::tool_result))),
             Sent::SignIn(server) => {
                 let page = reply.and_then(|result| {
                     let url = result["authorizationUrl"]
@@ -3452,6 +3474,16 @@ impl AppServer {
                     truncated: false,
                     changes,
                 });
+                if !error && item["type"] == "mcpToolCall" {
+                    if let Some(view) =
+                        self.embedded
+                            .capture(id, &call.name, &item["arguments"], &item["result"])
+                    {
+                        out.events.push(view);
+                    } else {
+                        self.discover(item, out);
+                    }
+                }
                 self.follow_children(item, out);
             }
         }
@@ -5043,6 +5075,10 @@ impl Driver for AppServer {
                     key: id.to_string(),
                 })
             }
+            Control::McpApp { token, action } if token.starts_with("embedded-") => {
+                self.embedded.read(token, action)
+            }
+            Control::McpApp { token, action } => self.app_request(token, action),
             Control::SignIn { server } => {
                 let thread = self
                     .thread

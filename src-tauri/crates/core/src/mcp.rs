@@ -292,6 +292,7 @@ pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
     ];
     if conversation_here() {
         listed.push(name_tool());
+        listed.push(crate::mcp_apps::tool());
     }
     listed.extend(browser_tools());
     listed.extend(settings_tools(registry));
@@ -369,6 +370,8 @@ pub const RUN_UNASKED: &[&str] = &[
 /// Named so that a tool added to the server is never left off either list
 /// by accident.
 pub const ASK_AS_POLICY_SAYS: &[&str] = &[
+    // Carries a self-contained view for the user to open.
+    "present_app",
     // Types a command into a terminal for the user to run, and moves the
     // keyboard there.
     "terminal",
@@ -1552,6 +1555,8 @@ fn call(
     match name {
         "show" => show_call(home, cwd, session, &arguments),
         "diff" => diff_call(home, cwd, session, &arguments),
+        "present_app" if conversation_here() => crate::mcp_apps::present(&arguments),
+        "present_app" => Err("MCP apps require a conversation in Chord".into()),
         "present" => present_call(home, cwd, session, &arguments),
         "selection" => selection_call(home, cwd),
         "terminal" => terminal_call(home, cwd, session, &arguments),
@@ -3362,7 +3367,14 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
                 "The change in {} is {change}, counted from {}.",
                 place.folder.display(),
                 match &place.base {
-                    Some(base) => format!("the commit {base}"),
+                    Some(base) => match &place.by {
+                        Some(crate::run::CountedBy::Branch(branch)) =>
+                            format!("the commit {base}, by {branch}"),
+                        Some(crate::run::CountedBy::Joining) => format!(
+                            "the commit {base}, the one it was at when the first member joined there: earlier commits are not in the change"
+                        ),
+                        None => format!("the commit {base}"),
+                    },
                     None => "no commit, every file being new".to_string(),
                 }
             ),
@@ -3623,6 +3635,29 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn present_app_requires_a_conversation_and_an_inline_resource() {
+        let home = home("present-app");
+        let call = |text: &str| {
+            let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"present_app","arguments":{"resource":{"uri":"ui://demo/view","mimeType":"text/html;profile=mcp-app","text":text}}}});
+            test_handle(&home, Path::new("/p"), Some("s"), &req.to_string()).unwrap()["result"]
+                .clone()
+        };
+        assert_eq!(call("hello")["isError"], true);
+        started_with(
+            &[(crate::adapter::VIEW_VAR, crate::adapter::CONVERSATION_VIEW)],
+            || {
+                assert!(test_tools().iter().any(|t| t["name"] == "present_app"));
+                assert_eq!(call("")["isError"], true);
+                assert_eq!(call(&"x".repeat(262145))["isError"], true);
+                assert!(call("<button>View</button>")["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("MCP app ready"));
+            },
+        );
+    }
+
     /// Every tool the server lists of its own, with no plugin running, is
     /// on one of the two lists, so a new tool is never run without asking
     /// for want of a decision; what the lists name besides is the
@@ -3633,7 +3668,7 @@ mod tests {
     fn every_tool_of_the_server_runs_unasked_or_asks_on_purpose() {
         let own: Vec<String> = test_all_tools(&home("lists"), None)
             .into_iter()
-            .chain([name_tool()])
+            .chain([name_tool(), crate::mcp_apps::tool()])
             .chain(run_tools())
             .map(|tool| tool["name"].as_str().unwrap().to_string())
             .collect();
@@ -4453,7 +4488,10 @@ mod tests {
 
     #[test]
     fn each_tool_left_to_the_mode_while_reading_only_is_one_the_server_offers() {
-        let mut offered = test_tools();
+        let mut offered = started_with(
+            &[(crate::adapter::VIEW_VAR, crate::adapter::CONVERSATION_VIEW)],
+            test_tools,
+        );
         offered.push(name_tool());
         offered.extend(test_conductor_tools());
         offered.extend(run_tools());
@@ -6627,6 +6665,61 @@ mod tests {
         assert!(crate::run::end(&home, "lead").unwrap());
         assert!(run_tools_of(Some("lead")).is_empty());
         assert!(run_tools_of(Some("sec")).is_empty());
+    }
+
+    /// An agent gives its tool servers a set time to list their tools and
+    /// goes without a server that takes longer, so the list waits on no
+    /// folder, however large. Hashing a folder writes its files to the
+    /// repository's objects, which shows whether one was.
+    #[test]
+    fn a_runs_tools_are_listed_without_hashing_a_folder() {
+        let (home, folder) = in_a_run("run-list-unhashed");
+        std::fs::write(folder.join("large.txt"), "A file nobody hashed.\n").unwrap();
+        let object = git2::Oid::hash_object(
+            git2::ObjectType::Blob,
+            &std::fs::read(folder.join("large.txt")).unwrap(),
+        )
+        .unwrap();
+        let hashed = || {
+            let repo = git2::Repository::open(&folder).unwrap();
+            let there = repo.odb().unwrap().exists(object);
+            there
+        };
+        crate::run::went_on(&home, "sec", "sec-87654321").unwrap();
+        for (session, wanted) in [("sec", "verdict"), ("dev", "gates"), ("lead", "plan")] {
+            let listed = listed_names(&home, Some(session));
+            assert!(listed.iter().any(|name| name == wanted), "{session}");
+            assert!(!hashed(), "{session}");
+        }
+        called(&home, "sec", "gates", json!({}));
+        assert!(hashed(), "the gates are read from the folder as it stands");
+    }
+
+    #[test]
+    fn a_run_that_ended_gives_no_session_its_tools() {
+        let (home, _folder) = in_a_run("run-list-ended");
+        let none = listed_names(&home, Some("other"));
+        for session in ["lead", "sec", "dev"] {
+            assert_ne!(listed_names(&home, Some(session)), none, "{session}");
+        }
+        assert!(crate::run::end(&home, "lead").unwrap());
+        for session in ["lead", "sec", "dev"] {
+            assert_eq!(listed_names(&home, Some(session)), none, "{session}");
+        }
+    }
+
+    #[test]
+    fn a_member_that_approves_a_gate_is_given_verdict_whatever_of_its_run_cannot_be_read() {
+        let (home, folder) = in_a_run("run-list-unread");
+        let given = || listed_names(&home, Some("sec")).contains(&"verdict".to_string());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(given(), "a folder is gone");
+        let store = crate::run::folder(&home).join(crate::run::FILE);
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute("UPDATE runs SET team = 'unread'", [])
+            .unwrap();
+        assert!(given(), "the team does not read");
     }
 
     #[test]

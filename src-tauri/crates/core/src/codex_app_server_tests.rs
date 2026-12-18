@@ -8969,3 +8969,132 @@ fn a_web_search_changed_mid_session_waits_for_the_next_start() {
     let params = message_params(&mut driver);
     assert!(params.get("config").is_none() && params.get("webSearch").is_none());
 }
+
+#[test]
+fn mcp_app_uses_the_call_registration_and_only_app_visible_tools() {
+    let mut driver = ready();
+    driver.version = Some("0.178.0".into());
+    turn(&mut driver, "ask");
+    let completed = item(
+        "item/completed",
+        json!({
+            "type":"mcpToolCall","id":"origin","status":"completed","server":"local",
+            "tool":"show","environmentId":"env","arguments":{"x":1},"result":{"content":[]}
+        }),
+    );
+    let discovery = written(&read(&mut driver, completed).writes);
+    assert_eq!(discovery[0]["method"], "mcpServerStatus/list");
+    assert_eq!(
+        discovery[0]["params"],
+        json!({"serverName":"local","threadId":THREAD,"environmentId":"env"})
+    );
+    let answer = read(
+        &mut driver,
+        json!({"id":discovery[0]["id"],"result":{"data":[
+            {"name":"local","environmentId":"other","tools":{}},
+            {"name":"local","environmentId":"env","tools":{
+                "show":{"name":"show","_meta":{"ui":{"resourceUri":"ui://demo/app"}}},
+                "hidden":{"name":"hidden","_meta":{"ui":{"visibility":["model"]}}},
+                "next":{"name":"next","_meta":{"ui":{"visibility":["app"]}}}
+            }}
+        ]}}),
+    );
+    let Event::McpApp { token, .. } = &answer.events[0] else {
+        panic!()
+    };
+    let request = |action| Control::McpApp {
+        token: token.clone(),
+        action,
+    };
+    for name in ["hidden", "unknown"] {
+        assert!(driver
+            .control(&request(json!({"name":name,"arguments":{}})))
+            .is_err());
+    }
+    let Sending::Request { line, .. } = driver.control(&request(json!("read"))).unwrap() else {
+        panic!()
+    };
+    let read_call: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        read_call["params"],
+        json!({"threadId":THREAD,"environmentId":"env","server":"local","originCallId":"origin","uri":"ui://demo/app"})
+    );
+    let bad = read(
+        &mut driver,
+        json!({"id":read_call["id"],"result":{"contents":[{"uri":"ui://wrong/app","mimeType":"text/html;profile=mcp-app","text":"html"}]}}),
+    );
+    assert!(bad.replies[0].1.is_err());
+    let Sending::Request { line, .. } = driver
+        .control(&request(
+            json!({"name":"next","arguments":{},"server":"other","_meta":{"x":1}}),
+        ))
+        .unwrap()
+    else {
+        panic!()
+    };
+    let sent: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        sent["params"],
+        json!({"threadId":THREAD,"environmentId":"env","server":"local","tool":"next","arguments":{}})
+    );
+    let (home, _folder) = crate::run::tests::started(
+        "mcp-app-policy",
+        crate::team::QUICK_FIX,
+        &[("rev", "Reviewer", true)],
+    );
+    for (reads_only, mode, run, reason) in [
+        (true, "auto", false, "reads only"),
+        (false, "read-only", false, "Plan"),
+        (false, "auto", true, "team run"),
+    ] {
+        driver.reads_only = reads_only;
+        driver.mode = Some(mode.into());
+        driver.run = run.then(|| (home.to_path_buf(), "lead".into()));
+        let resource = json!({"contents":[{"uri":"ui://demo/app","mimeType":crate::mcp_apps::MIME,"text":"html"}]});
+        assert_eq!(
+            driver.resource(token, resource).unwrap()["tools"],
+            json!([])
+        );
+        let refused = driver
+            .control(&request(json!({"name":"next","arguments":{}})))
+            .unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+    }
+    driver.reads_only = false;
+    driver.mode = Some("auto".into());
+    driver.run = None;
+    assert!(driver
+        .control(&request(json!({"name":"next","arguments":{}})))
+        .is_ok());
+    driver.thread = Some("other".into());
+    assert!(driver.control(&request(json!("read"))).is_err());
+}
+
+#[test]
+fn codex_present_app_is_local_even_without_discovery() {
+    let mut driver = ready();
+    turn(&mut driver, "show");
+    let input = json!({"resource":{"uri":"ui://demo/view","mimeType":"text/html;profile=mcp-app","text":"<button>Open</button>"}});
+    let result = crate::mcp_apps::present(&input).unwrap();
+    let out = read(
+        &mut driver,
+        item(
+            "item/completed",
+            json!({"type":"mcpToolCall","id":"c","server":"chord","tool":"present_app","arguments":input,"status":"completed","result":result}),
+        ),
+    );
+    assert!(out.writes.is_empty());
+    let Some(Event::McpApp { token, .. }) = out.events.last() else {
+        panic!("{out:?}")
+    };
+    let Sending::Local { reply, .. } = driver
+        .control(&Control::McpApp {
+            token: token.clone(),
+            action: json!("read"),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(reply["html"], "<button>Open</button>");
+}

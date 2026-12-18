@@ -129,11 +129,13 @@ pub mod manifest_save;
 ))]
 pub mod manifest_sync;
 pub mod mcp;
+mod mcp_apps;
 pub mod media_copies;
 pub mod migrate;
 pub mod network;
 mod newer_keys;
 pub mod notes;
+mod one_at_a_time;
 pub mod page_files;
 pub mod plugins;
 pub mod processes;

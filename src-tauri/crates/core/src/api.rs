@@ -3735,6 +3735,18 @@ impl Core {
             .ok_or_else(|| "the agent gave no page to sign in on".to_string())
     }
 
+    pub fn integrated_mcp_app(
+        &self,
+        id: &str,
+        token: String,
+        action: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        crate::integrated::control(
+            &self.integrated,
+            id,
+            &crate::integrated::Control::McpApp { token, action },
+        )
+    }
     /// Answers a permission request the session asked.
     pub fn integrated_answer(
         &self,
