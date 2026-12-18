@@ -1606,3 +1606,49 @@ fn each_process_keys_the_requests_it_puts_to_the_user_apart() {
         "{second}"
     );
 }
+
+#[test]
+fn antigravity_mcp_app_reads_embedded_content_and_present_app_without_a_second_server() {
+    for explicit in [false, true] {
+        let mut driver = in_turn();
+        let resource = json!({"uri":"ui://demo/view","mimeType":"text/html;profile=mcp-app","text":"<button>View</button>"});
+        let (server, tool, input, blocks) = if explicit {
+            let input =
+                json!({"resource":resource,"arguments":{"n":3},"structuredContent":{"count":5}});
+            let result = crate::mcp_apps::present(&input).unwrap();
+            ("chord", "present_app", input, result["content"].clone())
+        } else {
+            (
+                "demo",
+                "plot",
+                json!({"n":3}),
+                json!([{"type":"resource","resource":resource},{"type":"text","text":"chart"}]),
+            )
+        };
+        update(&mut driver,&json!({"sessionUpdate":"tool_call","toolCallId":"c","name":"call_mcp_tool","kind":"execute","status":"pending","rawInput":{"ServerName":server,"ToolName":tool,"Arguments":input}}).to_string());
+        let content: Vec<_> = blocks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| json!({"type":"content","content":b}))
+            .collect();
+        let out=update(&mut driver,&json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawOutput":{"structuredContent":{"count":5}},"content":content}).to_string());
+        let Some(Event::McpApp { token, .. }) = out.events.last() else {
+            panic!("{out:?}")
+        };
+        let request = |action| Control::McpApp {
+            token: token.clone(),
+            action,
+        };
+        let Sending::Local { reply, .. } = driver.control(&request(json!("read"))).unwrap() else {
+            panic!()
+        };
+        assert_eq!(reply["input"], json!({"n":3}));
+        assert_eq!(reply["result"]["structuredContent"]["count"], 5);
+        assert_eq!(reply["tools"], json!([]));
+        assert_eq!(reply["html"], "<button>View</button>");
+        assert!(driver
+            .control(&request(json!({"name":"other","arguments":{}})))
+            .is_err());
+    }
+}
