@@ -144,8 +144,8 @@ machine, it names that machine after a small laptop, in full ink, since the
 branch, the account and the allowance after it are that machine's; its hover
 says `Runs on` the machine and whether through the relay or ssh. A session
 on this machine has no such word. Then it names the branch checked out in
-the session's folder, after a small icon, then `account:` and the account
-it runs under, shown only once there is more than one account, then
+the session's folder, after a small icon, then `login:` and the login
+it runs under, Default included, then
 `profile:` and the [Codex profile](sessions.md#codex-profiles) where the
 session runs under one, with that account's allowance. A rule stands
 between the groups. At the right end stands a word in passing, such as a
@@ -195,7 +195,7 @@ moves only some of the windows.
 
 A click on the allowance opens a popover with every window: a meter, the
 share used and when it resets in words, such as `resets in 2 h 10 min` or
-`resets Thursday 9:00`, with the account and its plan above and how old
+`resets Thursday 9:00`, with the login, its sharing accounts and its plan above and how old
 the figures are below. Where some figures moved after the last full read,
 it says how old each part is: `Some figures are from just now, the rest
 from 20 min ago`.
@@ -216,7 +216,7 @@ the keyboard and give it back is in the
 [focus model](../focus-model.md#the-status-bar).
 
 Short of room, the bar lets its parts go in this order: the words
-`account:` and `profile:`, then every figure but the one nearest its end,
+`login:` and `profile:`, then every figure but the one nearest its end,
 then the branch, then that figure's reset time. It measures what fits rather than going by
 the window's width, and only after all four is the account's name cut
 short. The machine's name is cut only once the account's has no room

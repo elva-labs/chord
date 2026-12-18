@@ -1541,7 +1541,7 @@ a fresh conversation.
 
 ## Account limits
 
-An account's usage is metered over spans of time, called limit windows
+A harness login’s usage is metered over spans of time, called limit windows
 here: a session window of five hours, the week over every model, and for
 some plans the week for one model alone. The harness knows how much of each
 the account has used. An in-Chord session asks it as it goes, and for
@@ -1549,6 +1549,8 @@ an account with no in-Chord session running, or one between turns, Chord starts 
 session](#reading-the-limits-with-no-session) describes. Only the harness's
 own binary asks its provider: Chord passes no token or key and
 calls no provider itself.
+
+Accounts with the same resolved folder for a harness on one machine share one cache, poll, refresh state and allowance. Labels prefer Default, then the alphabetically first account using the folder, then the folder itself when no account names it. Different folders may still share a provider allowance, which Chord cannot detect reliably.
 
 The limits event carries every limit window the session knows of, each
 time, one of each kind and model and at most eight, with a model's name
@@ -1781,11 +1783,9 @@ is idle, and would go twice if the core then took it after all.
 
 ### Reading the limits with no session
 
-The window asks for the figures of every account in use: each account a
-session runs under, and the account of the session on screen. It asks the
+The window asks for the figures of every distinct login in use: those of running sessions and the session on screen. Sessions retain their resolved folders when an account changes or is removed. It asks the
 core of the machine the session's project is on, so a remote project's
-account is read on that machine, under the directories the account names
-there. The first time the window asks for an account it takes the figures
+login is read on that machine, under its saved folder. The first time the window asks for an account it takes the figures
 the machine kept, so they show at once with their age, and then asks for
 a read. After that it asks every minute while the window is in use, and
 at once when a session comes on screen. The window is in use while it is
