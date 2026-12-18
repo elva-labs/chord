@@ -698,6 +698,30 @@ async fn integrated_review(
 }
 
 #[tauri::command]
+async fn integrated_mcp_app(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    token: String,
+    action: Value,
+) -> Result<Value, String> {
+    let params = json!({"token":token,"action":action});
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&id),
+        "integrated_mcp_app",
+        move |rest| {
+            let mut p = params;
+            p["id"] = json!(rest);
+            p
+        },
+        move |core, id| core.integrated_mcp_app(id, token, action),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn integrated_sign_in(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -5081,6 +5105,7 @@ pub fn run() {
             integrated_stop_command,
             integrated_compact,
             integrated_review,
+            integrated_mcp_app,
             integrated_sign_in,
             integrated_answer,
             integrated_reply,

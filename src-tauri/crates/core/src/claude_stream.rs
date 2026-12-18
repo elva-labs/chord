@@ -3530,6 +3530,7 @@ impl Driver for Stream {
             Control::Review { .. } => {
                 return Err("Claude Code reviews through its own commands".into());
             }
+            Control::McpApp { .. } => return Err("MCP Apps are unavailable".into()),
             Control::SignIn { .. } => {
                 return Err("Claude Code signs in to its MCP servers from /mcp".into());
             }

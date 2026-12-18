@@ -163,6 +163,11 @@ const OUTBOX_FULL: usize = 64;
     rename_all_fields = "camelCase"
 )]
 pub enum Event {
+    McpApp {
+        call: String,
+        token: String,
+        server: String,
+    },
     /// The agent is up. Sent once, before anything else the agent says.
     /// `sessionId` is the agent's id for the conversation, the one resuming
     /// takes, whatever the start said. `model`, `mode` and `effort` are
@@ -1347,6 +1352,10 @@ pub const UNTRUSTED: &str = "untrusted";
 /// A request the window makes of a running session, beside its messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
+    McpApp {
+        token: String,
+        action: Value,
+    },
     Interrupt,
     /// Sends the messages waiting for a turn now, in the order sent: an
     /// agent that takes messages into a running turn has the turn
@@ -7144,6 +7153,7 @@ pub(crate) mod tests {
                 | Control::Revert { .. }
                 | Control::Review { .. }
                 | Control::Goal { .. }
+                | Control::McpApp { .. }
                 | Control::SignIn { .. }
                 | Control::SetAgentSetting { .. } => return Err("not here".into()),
                 Control::SetReadsOnly(on) => {

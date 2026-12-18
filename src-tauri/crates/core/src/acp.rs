@@ -3040,6 +3040,7 @@ impl Driver for AcpDriver {
             }
             Control::Goal { .. } => Err(format!("{label} runs no goal of its own here")),
             Control::Review { .. } => Err(format!("Chord does not ask {label} to review")),
+            Control::McpApp { .. } => Err("MCP Apps are unavailable".into()),
             Control::SignIn { .. } => Err(format!("{label} signs in to no MCP server here")),
             Control::SetAgentSetting { key, .. } => Err(format!("{label} has no setting {key:?}")),
         }
