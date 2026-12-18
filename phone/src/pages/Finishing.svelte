@@ -1,0 +1,65 @@
+<script lang="ts">
+  /**
+   * The phone was added on the desktop and keeps what it was handed; the
+   * account is being told the pairing is finished. It goes on to the
+   * sessions list by itself once that is done, after a wait that grows
+   * while the account cannot tell, and at once when the network returns.
+   */
+  import Icon from "$lib/components/conversation/Icon.svelte";
+  import Page from "./Page.svelte";
+  import "../pairing/pairing.css";
+
+  let { trouble }: { trouble: boolean } = $props();
+</script>
+
+<Page testid="finishing">
+  <div class="hero">
+    <span class="ic" aria-hidden="true"><Icon name="wait" size={24} /></span>
+    <h1>Finishing the pairing</h1>
+    <p>This phone was added to your account. Chord is finishing the pairing, and opens your sessions once it has.</p>
+  </div>
+  <p class="pair-fine" data-testid="finishing-fine">
+    {trouble
+      ? "Chord cannot reach your account just now. It tries again by itself, and as soon as the network is back."
+      : "Finishing"}
+  </p>
+</Page>
+
+<style>
+  .hero {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    margin-top: 40px;
+  }
+
+  .ic {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 27px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+  }
+
+  .hero p {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 15.5px;
+  }
+
+  .pair-fine {
+    margin-top: 28px;
+  }
+</style>

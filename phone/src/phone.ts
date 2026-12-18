@@ -162,6 +162,46 @@ export function words(error: unknown): string {
   }
   return "Something went wrong. Try again.";
 }
+/** Why a pairing ended, or why the phone left its account. */
+export type PairingEnded =
+  | "removed"
+  | "cancelled"
+  | "expired"
+  | "refused"
+  | "device-limit"
+  | "too-old"
+  | "broken"
+  | "unfinished"
+  | "failed";
+
+/** Where the pairing with a desktop stands. No code, key or token is in
+    it: only what the page draws. */
+export type PairingView =
+  | { state: "starting" }
+  /** This build talks to no account service. */
+  | { state: "no-service" }
+  /** In no account; `ended` says why the last pairing ended. */
+  | { state: "unpaired"; ended: PairingEnded | null }
+  /** Joined: the six digits and the desktop's name once the desktop has
+      shown them, the name the phone joined with, and whether the account
+      could not be reached at the last try. */
+  | { state: "joined"; digits: string | null; desktop: string | null; phone: string; trouble: boolean }
+  /** Added on the desktop; the account is being told. */
+  | { state: "finishing"; trouble: boolean }
+  | { state: "paired"; login: string | null };
+
+/** The event each change of the pairing comes in. */
+export const PAIRING_CHANGED = "chord-pairing";
+
+/** How a scan ended. What the camera read never reaches the page. */
+export type ScanEnd =
+  | { ended: "joined"; view: PairingView }
+  | { ended: "cancelled" }
+  /** The camera was not allowed. */
+  | { ended: "refused" }
+  | { ended: "no-camera" }
+  /** The phone has no Google services, which the scanner needs. */
+  | { ended: "no-services" };
 
 export interface Phone {
   gate(): Promise<GateView>;
@@ -201,6 +241,21 @@ export interface Phone {
     method: ConversationMethod,
     params?: Record<string, unknown>,
   ): Promise<T>;
+  /** Where the pairing stands. */
+  pairing(): Promise<PairingView>;
+  /** Calls `heard` with each change of the pairing, until the returned
+      function is called. */
+  onPairing(heard: (view: PairingView) => void): Promise<() => void>;
+  /** Looks up and joins a typed code. A code that does not go through
+      rejects with the words saying why. */
+  pairCode(code: string): Promise<PairingView>;
+  /** Opens the camera behind the page, and looks up and joins the code it
+      reads. */
+  pairScan(): Promise<ScanEnd>;
+  /** Puts the camera away; the scan then ends as cancelled. */
+  pairScanCancel(): Promise<void>;
+  /** Ends a pairing before Add on the desktop. */
+  pairCancel(): Promise<PairingView>;
   /** The insets as the system reports them now. */
   insets(): Insets;
   /** Calls `heard` each time the insets change, until the returned
@@ -255,6 +310,12 @@ const tauriPhone: Phone = {
   conversationSince: (n) => invoke<ConversationItem[] | null>("conversation_since", { n }),
   onConversation: (heard) => listen<ConversationItem>(CONVERSATION_CHANGED, (event) => heard(event.payload)),
   conversationCall: (machine, token, method, params = {}) => invoke("conversation_call", { machine, token, method, params }),
+  pairing: () => invoke<PairingView>("pairing"),
+  onPairing: (heard) => listen<PairingView>(PAIRING_CHANGED, (event) => heard(event.payload)),
+  pairCode: (code) => invoke<PairingView>("pair_code", { code }),
+  pairScan: () => invoke<ScanEnd>("pair_scan"),
+  pairScanCancel: () => invoke<void>("pair_scan_cancel"),
+  pairCancel: () => invoke<PairingView>("pair_cancel"),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
     const listener = () => heard(tauriPhone.insets());
@@ -294,6 +355,20 @@ const detachedPhone: Phone = {
   onConversation: async () => () => {},
   async conversationCall() {
     throw { message: "The machine is not reachable." };
+  },
+  async pairing() {
+    return { state: "no-service" };
+  },
+  onPairing: async () => () => {},
+  async pairCode() {
+    throw { message: "This build of Chord talks to no account." };
+  },
+  async pairScan() {
+    return { ended: "no-camera" };
+  },
+  async pairScanCancel() {},
+  async pairCancel() {
+    return { state: "no-service" };
   },
   insets: () => NO_INSETS,
   onInsets: () => () => {},

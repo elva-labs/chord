@@ -6,6 +6,8 @@ import {
   type GateView,
   type Insets,
   type Phone,
+  type PairingView,
+  type ScanEnd,
   type SessionsList,
   type Stage,
   type Unlocked,
@@ -32,6 +34,13 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
   const itemListeners = new Set<(item: ConversationItem) => void>();
   const callAnswers: Partial<Record<ConversationMethod, Answer>> = {};
   const calls: { machine: string; token: string; method: ConversationMethod; params: Record<string, unknown> }[] = [];
+  let pairingView: PairingView = { state: "unpaired", ended: null };
+  const pairingListeners = new Set<(view: PairingView) => void>();
+  /** How the next scan ends; one the test ends itself while unset. */
+  let scanEnd: ScanEnd | Error | null = null;
+  let endScan: ((end: ScanEnd) => void) | null = null;
+  /** What the next typed code is answered with. */
+  let codeAnswer: PairingView | Error = { state: "joined", digits: null, desktop: null, phone: "Pixel 9", trouble: false };
   const phone: Phone = {
     gate: vi.fn(async () => {
       if (view instanceof Error) throw view;
@@ -76,6 +85,29 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
         return answer(params, { machine, token });
       },
     ) as Phone["conversationCall"],
+    pairing: vi.fn(async () => pairingView),
+    onPairing: vi.fn(async (listener: (view: PairingView) => void) => {
+      pairingListeners.add(listener);
+      return () => void pairingListeners.delete(listener);
+    }),
+    pairCode: vi.fn(async () => {
+      if (codeAnswer instanceof Error) throw { message: codeAnswer.message };
+      pairingView = codeAnswer;
+      return codeAnswer;
+    }),
+    pairScan: vi.fn(async () => {
+      if (scanEnd instanceof Error) throw { message: scanEnd.message };
+      if (scanEnd !== null) return scanEnd;
+      return new Promise<ScanEnd>((resolve) => (endScan = resolve));
+    }),
+    pairScanCancel: vi.fn(async () => {
+      endScan?.({ ended: "cancelled" });
+      endScan = null;
+    }),
+    pairCancel: vi.fn(async () => {
+      pairingView = { state: "unpaired", ended: null };
+      return pairingView;
+    }),
     stage: vi.fn(async () => {
       if (stage instanceof Error) throw stage;
       return stage;
@@ -131,6 +163,26 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
         is full. */
     forgetItems() {
       kept = items.length;
+    },
+    pairingListeners: () => pairingListeners.size,
+    /** Tells the page the pairing moved. */
+    setPairing(next: PairingView) {
+      pairingView = next;
+      for (const listener of pairingListeners) listener(next);
+    },
+    /** How each scan ends from now on; null leaves it open until the test
+        or a cancel ends it. */
+    scanEnds(next: ScanEnd | Error | null) {
+      scanEnd = next;
+    },
+    /** Ends the open scan. */
+    endScan(end: ScanEnd) {
+      endScan?.(end);
+      endScan = null;
+    },
+    /** What the next typed code is answered with. */
+    answerCode(next: PairingView | Error) {
+      codeAnswer = next;
     },
     move(next: Insets) {
       insets = next;

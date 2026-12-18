@@ -1,0 +1,212 @@
+import { expect, test, type Locator } from "@playwright/test";
+import { GOOD_CODE, heard, installFakePhone, setPairing, setSessions, tellGate } from "./fake";
+
+const box = async (locator: Locator) => (await locator.boundingBox())!;
+
+const inAccount = { inAccount: true, relay: { state: "signed_out" as const }, machines: [], sessions: [] };
+
+test("a typed code is read as the account reads it, joined, and the digits compared", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("type-code").click();
+
+  const field = page.getByTestId("code-field");
+  await expect(page.getByTestId("typed-code")).toBeVisible();
+  await expect(field).toBeFocused();
+  const go = page.getByTestId("continue");
+  await expect(go).toBeDisabled();
+
+  await page.keyboard.type("hx4f-9kq");
+  const cells = page.getByTestId("pcode").locator(".cell");
+  await expect(cells).toHaveText(["H", "X", "4", "F", "9", "K", "Q", ""]);
+  await expect(go).toBeDisabled();
+  await page.keyboard.type("2");
+  await expect(go).toBeEnabled();
+
+  // The eight boxes sit in a row across the page, four and four.
+  const first = await box(cells.first());
+  const last = await box(cells.last());
+  expect(Math.abs(first.y - last.y)).toBeLessThan(1);
+  expect(first.x).toBeCloseTo(24, 0);
+  expect(last.x + last.width).toBeCloseTo(page.viewportSize()!.width - 24, 0);
+
+  await page.keyboard.press("Enter");
+  await expect(go).toHaveText("Looking up the code");
+  await expect(page.getByTestId("check-digits")).toBeVisible();
+  expect((await heard(page)).codes).toEqual([GOOD_CODE]);
+  await expect(page.getByRole("heading")).toHaveText("Sent to your desktop");
+
+  await setPairing(page, { state: "joined", digits: "482 117", desktop: "studio", phone: "Pixel 9", trouble: false });
+  await expect(page.getByRole("heading")).toHaveText("Check the digits on studio");
+  const digits = page.getByTestId("digits");
+  await expect(digits).toHaveText("482 117");
+  const digitsBox = await box(digits);
+  expect(digitsBox.x).toBeCloseTo(24, 0);
+  await expect(page.getByTestId("phone-name")).toContainText("Pixel 9");
+  const cancel = await box(page.getByTestId("cancel"));
+  expect(cancel.y + cancel.height).toBeCloseTo(page.viewportSize()!.height - 24, 0);
+
+  // Nothing stays pushed under Check the digits, so the system's back
+  // leaves the app from here, as from any root.
+  await expect.poll(() => page.evaluate(() => history.state?.depth ?? 0)).toBe(0);
+});
+
+test("a code that does not go through says why and stays to be typed again", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("type-code").click();
+  await page.keyboard.type("ABCD EFGH");
+  await page.getByTestId("continue").click();
+  const said = page.getByTestId("typed-said");
+  await expect(said).toHaveText(/not known or has run out/);
+  const saidBox = await box(said);
+  expect(saidBox.y).toBeGreaterThan((await box(page.getByTestId("pcode"))).y);
+  await expect(page.getByTestId("typed-code")).toBeVisible();
+
+  const field = page.getByTestId("code-field");
+  await field.press("Backspace");
+  await expect(field).toHaveValue("ABCDEFG");
+  await expect(said).toHaveCount(0);
+});
+
+test("cancelling on the phone goes back to Welcome with nothing said", async ({ page }) => {
+  await installFakePhone(page, {
+    pairing: { state: "joined", digits: "482 117", desktop: "studio", phone: "Pixel 9", trouble: false },
+  });
+  await page.goto("/");
+  await page.getByTestId("cancel").click();
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await expect(page.getByTestId("welcome-said")).toHaveCount(0);
+  expect((await heard(page)).pairCancels).toBe(1);
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`Scan shows the camera through the page, its frame and the way out, ${scheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await installFakePhone(page);
+    await page.goto("/");
+    await page.getByTestId("scan").click();
+
+    await expect(page.getByTestId("scan")).toBeVisible();
+    await expect.poll(async () => (await heard(page)).scans).toBe(1);
+    const clear = await page.evaluate(() => [
+      getComputedStyle(document.documentElement).backgroundColor,
+      getComputedStyle(document.body).backgroundColor,
+    ]);
+    expect(clear).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+
+    const viewport = page.viewportSize()!;
+    const finder = await box(page.getByTestId("viewfinder"));
+    const frame = await box(page.getByTestId("viewfinder").locator(".frame"));
+    expect(Math.abs(frame.x + frame.width / 2 - viewport.width / 2)).toBeLessThan(1);
+    expect(frame.y).toBeGreaterThan(finder.y);
+    const way = await box(page.getByTestId("type-instead"));
+    expect(way.y + way.height).toBeCloseTo(viewport.height - 16, 0);
+    expect(way.y).toBeGreaterThan(finder.y + finder.height);
+  });
+}
+
+test("leaving Scan by its arrow or the system's back puts the camera away", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("scan").click();
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).scanCancels).toBe(1);
+  const ground = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  expect(ground).not.toBe("rgba(0, 0, 0, 0)");
+
+  await page.getByTestId("scan").click();
+  await expect(page.getByTestId("viewfinder")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).scanCancels).toBe(2);
+  await expect(page.getByTestId("welcome-said")).toHaveCount(0);
+});
+
+test("the typed code takes the camera's place", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("scan").click();
+  await page.getByTestId("type-instead").click();
+  await expect(page.getByTestId("typed-code")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).scanCancels).toBe(1);
+  await expect(page.getByTestId("typed-why")).toHaveCount(0);
+
+  // Back goes to Welcome, not to the camera.
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("welcome")).toBeVisible();
+});
+
+const unusable = [
+  ["refused", "not allowed to use the camera"],
+  ["no-camera", "has no camera"],
+  ["no-services", "needs Google's services"],
+] as const;
+
+for (const [scan, why] of unusable) {
+  test(`a camera that cannot be used opens the typed code saying why: ${scan}`, async ({ page }) => {
+    await installFakePhone(page, { scan });
+    await page.goto("/");
+    await page.getByTestId("scan").click();
+    await expect(page.getByTestId("typed-code")).toBeVisible();
+    await expect(page.getByTestId("typed-why")).toContainText(why);
+    await page.getByTestId("back").click();
+    await expect(page.getByTestId("welcome")).toBeVisible();
+  });
+}
+
+test("a scanned code goes straight on to the digits", async ({ page }) => {
+  await installFakePhone(page, { scan: "joined" });
+  await page.goto("/");
+  await page.getByTestId("scan").click();
+  await expect(page.getByTestId("check-digits")).toBeVisible();
+  const ground = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  expect(ground).not.toBe("rgba(0, 0, 0, 0)");
+});
+
+test("the app locking while the camera is up puts it away", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("scan").click();
+  await expect.poll(async () => (await heard(page)).scans).toBe(1);
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("locked")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).scanCancels).toBe(1);
+});
+
+test("a pairing to finish shows Finishing, says when the account cannot be reached, and opens the sessions", async ({
+  page,
+}) => {
+  await installFakePhone(page, { pairing: { state: "finishing", trouble: false } });
+  await page.goto("/");
+  await expect(page.getByTestId("finishing")).toBeVisible();
+  await expect(page.getByTestId("finishing-fine")).toHaveText("Finishing");
+
+  await setPairing(page, { state: "finishing", trouble: true });
+  await expect(page.getByTestId("finishing-fine")).toContainText("cannot reach your account");
+
+  await setSessions(page, inAccount);
+  await setPairing(page, { state: "paired", login: "maja" });
+  await expect(page.getByTestId("sessions")).toBeVisible();
+});
+
+test("a phone removed from its account says it can be added again", async ({ page }) => {
+  await installFakePhone(page, { sessions: inAccount });
+  await page.goto("/");
+  await expect(page.getByTestId("sessions")).toBeVisible();
+
+  await setPairing(page, { state: "unpaired", ended: "removed" });
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  const said = page.getByTestId("welcome-said");
+  await expect(said).toContainText("You can add it again from a desktop.");
+  expect((await box(said)).y + (await box(said)).height).toBeLessThan((await box(page.getByTestId("scan"))).y);
+});
+
+test("a build with no account service cannot pair", async ({ page }) => {
+  await installFakePhone(page, { stage: { issuer: null, production: false }, pairing: { state: "no-service" } });
+  await page.goto("/");
+  await expect(page.getByTestId("scan")).toBeDisabled();
+  await expect(page.getByTestId("type-code")).toBeDisabled();
+  await expect(page.getByTestId("welcome-stage")).toHaveText("Development build, no account service");
+});
