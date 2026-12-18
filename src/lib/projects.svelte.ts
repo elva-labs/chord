@@ -2,7 +2,7 @@ import type { InactiveAfter, Settings } from "$lib/core";
 import type { ProjectSort } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
 import { persist } from "$lib/persist";
-import { isLive, knownActive, restIsTold, sessions, transcriptAt, turnAt, type Session } from "$lib/sessions.svelte";
+import { isLive, knownActive, sessions, transcriptAt, turnAt, type Session } from "$lib/sessions.svelte";
 import { isChatsFolder } from "$lib/chats.svelte";
 
 /**
@@ -227,14 +227,17 @@ export function lastUsed(path: string): number | null {
     when nothing says: the user using it, a row drawn under it changing,
     or a transcript of its own being written. A row left from the last quit
     says it through when it was last active, since the row itself was only
-    drawn again at the start. */
-export function lastActive(path: string): number | null {
+    drawn again at the start. With `byWork` set, a row counts only by what
+    happened in its session, never by the row changing what it says: a row
+    drawn again, a terminal taken up again or a run coming up is no
+    activity. */
+export function lastActive(path: string, byWork = false): number | null {
   let latest = projects.used[path] ?? null;
   const later = (at: number | null) => {
     if (at !== null && (latest === null || at > latest)) latest = at;
   };
   for (const session of drawnUnder(path)) {
-    later(session.status === "dormant" ? knownActive(session) : session.changedAt);
+    later(session.status === "dormant" || byWork ? knownActive(session) : session.changedAt);
   }
   later(written(path));
   return latest;
@@ -248,10 +251,11 @@ export function holdsActive(path: string): boolean {
 
 /** What keeps a session from being at rest: it works (a turn, a message
     waiting for one, something in its background, or sessions it started),
-    it waits for an answer, it is unread, or it runs in a terminal whose
-    turns are only guessed from the screen, where a still one may be thinking.
-    Null for a session at rest, and for one not running that is read. */
-export type Holding = "working" | "asking" | "unread" | "unsure";
+    it waits for an answer, or it is unread. A terminal session that is
+    still holds nothing: filing stops nothing, and what it does next brings
+    the project back. Null for a session at rest, and for one not running
+    that is read. */
+export type Holding = "working" | "asking" | "unread";
 
 export function holding(session: Session): Holding | null {
   if (isLive(session)) {
@@ -265,15 +269,14 @@ export function holding(session: Session): Holding | null {
       doing === "working"
     )
       return "working";
-    if (session.unread) return "unread";
-    return restIsTold(session) ? null : "unsure";
+    return session.unread ? "unread" : null;
   }
   return session.unread ? "unread" : null;
 }
 
 /** How many sessions drawn under the project hold it, by what holds them. */
 export function holdings(path: string): Record<Holding, number> {
-  const count: Record<Holding, number> = { working: 0, asking: 0, unread: 0, unsure: 0 };
+  const count: Record<Holding, number> = { working: 0, asking: 0, unread: 0 };
   for (const session of drawnUnder(path)) {
     const held = holding(session);
     if (held !== null) count[held] += 1;
@@ -299,11 +302,14 @@ export function isActive(
   now = Date.now(),
 ): boolean {
   if (path === current) return true;
-  const at = lastActive(path);
   const filed = projects.filed[path];
   // Filed by hand and untouched since, only a session not at rest brings it
   // back: one at rest goes on running under Inactive.
-  if (filed !== undefined && (at === null || at <= filed)) return holdsFiled(path);
+  if (filed !== undefined) {
+    const worked = lastActive(path, true);
+    if (worked === null || worked <= filed) return holdsFiled(path);
+  }
+  const at = lastActive(path);
   if (holdsActive(path)) return true;
   const span = INACTIVE_AFTER.find(
     (choice) => choice.choice === projects.inactiveAfter,

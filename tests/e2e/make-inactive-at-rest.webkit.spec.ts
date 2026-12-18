@@ -79,7 +79,8 @@ test("a session at work, waiting for an answer or unread holds the project and t
   await openMenu(page);
   await expect(item).toBeDisabled();
   await expect(reason).toHaveText("A session is working");
-  await expect(item).toHaveAccessibleName("Make inactive A session is working");
+  await expect(item).toHaveAccessibleName("Make inactive");
+  await expect(item).toHaveAccessibleDescription("A session is working");
   await closeMenu(page);
 
   await agent(page, `f.ask("${H}", "Bash", { command: "ls" });`);
@@ -130,6 +131,31 @@ test("a session that asks under an inactive project brings it out", async ({ pag
   await agent(page, `f.startTurn("${H}"); f.ask("${H}", "Bash", { command: "ls" });`);
   await expect(head(page, "demo")).toBeVisible();
   await expect(page.getByTestId("inactive-fold")).toHaveCount(0);
+});
+
+test("a filed project stays under Inactive after a reload takes its terminal session up again", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT, OTHER], settings: { ...NO_WORKFLOW } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await expect(page.locator("section[data-pane='agent'] .xterm")).toBeVisible();
+  await openMenu(page);
+  await expect(page.getByTestId("project-menu-inactive")).toBeEnabled();
+  await page.getByTestId("project-menu-inactive").click();
+  await expect(page.getByTestId("inactive-fold")).toBeVisible();
+  await head(page, "other").click();
+
+  // The window starts again with the other project in front.
+  await page.addInitScript((front) => {
+    const kept = JSON.parse(localStorage.getItem("chord.workspace") ?? "null");
+    if (kept !== null) localStorage.setItem("chord.workspace", JSON.stringify({ ...kept, active: front }));
+  }, OTHER);
+  await page.reload();
+  await expect(head(page, "other")).toBeVisible();
+  // The rows come up again a moment after the window does.
+  await page.waitForTimeout(1500);
+  await expect(head(page, "demo")).toHaveCount(0);
+  await expect(page.getByTestId("inactive-fold")).toBeVisible();
 });
 
 for (const appearance of ["light", "dark"] as const) {

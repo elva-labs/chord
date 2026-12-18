@@ -636,14 +636,13 @@
 
   /** What keeps the project from being filed, in a line, or null when every
       session under it is at rest: the first of working, waiting for an
-      answer, unread, or a terminal session whose turns are only guessed. */
+      answer, or unread. */
   function holdingWords(path: string): string | null {
     const held = holdings(path);
     const many = (count: number, one: string, more: string) => (count === 1 ? `A ${one}` : `${count} ${more}`);
     if (held.working > 0) return `${many(held.working, "session is", "sessions are")} working`;
     if (held.asking > 0) return `${many(held.asking, "session waits", "sessions wait")} for your answer`;
     if (held.unread > 0) return `${many(held.unread, "session is", "sessions are")} unread`;
-    if (held.unsure > 0) return `${many(held.unsure, "terminal session may be", "terminal sessions may be")} working`;
     return null;
   }
 
@@ -2577,13 +2576,15 @@
           disabled={item.disabled}
           class:told={item.detail !== undefined}
           title={item.title}
+          aria-label={item.detail === undefined ? undefined : item.label}
+          aria-describedby={item.detail === undefined ? undefined : `${item.id}-detail`}
           aria-haspopup={item.children === undefined ? undefined : "menu"}
           aria-expanded={item.children === undefined ? undefined : opened}
           data-testid={item.id}
         >
           <span>{item.label}</span>
           {#if item.children !== undefined}<span class="sub-chev" aria-hidden="true"><Icon name="chev" size={11} /></span>{/if}
-          {#if item.detail !== undefined}<small class="detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
+          {#if item.detail !== undefined}<small class="detail" id="{item.id}-detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
         </button>
         {#if opened && item.children !== undefined}
           <!-- Beside the item, the items it opens. -->
@@ -3011,10 +3012,12 @@
             class:told={item.detail !== undefined}
             onclick={() => fromProjectMenu(item)}
             disabled={item.disabled}
+            aria-label={item.detail === undefined ? undefined : item.label}
+            aria-describedby={item.detail === undefined ? undefined : `${item.id}-detail`}
             data-testid={item.id}
           >
             <span>{item.label}</span>
-            {#if item.detail !== undefined}<small class="detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
+            {#if item.detail !== undefined}<small class="detail" id="{item.id}-detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
           </button>
         {/if}
       {/each}
@@ -3979,9 +3982,13 @@
     color: var(--del);
   }
 
+  /* The label is dimmed, not the reason under it, which stays readable. */
   .menu > button:disabled {
-    opacity: 0.45;
     cursor: default;
+  }
+
+  .menu > button:disabled > :not(.detail) {
+    opacity: 0.45;
   }
 
   .project-sync-row {

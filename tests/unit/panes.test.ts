@@ -897,6 +897,7 @@ describe("SessionsPane", () => {
 
     const live = create("/other");
     started(live.key, "pty-1", "s-1");
+    live.working = true;
     await waitFor(() => expect(item).toBeDisabled());
     expect(items()).toEqual(before);
     expect(item).toHaveClass("at");
@@ -904,9 +905,7 @@ describe("SessionsPane", () => {
     expect(workspace.open).toHaveLength(2);
     expect(projects.filed).toEqual({});
     expect(more).toHaveAttribute("title", "New session, make inactive, close");
-    expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent(
-      "A terminal session may be working",
-    );
+    expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent("A session is working");
   });
 
   it("offers Make inactive for a listed project, disabled with the reason while something holds it", async () => {
@@ -932,7 +931,8 @@ describe("SessionsPane", () => {
       const held = within(head).getByTestId("project-menu-inactive");
       expect(held).toBeDisabled();
       expect(within(head).getByTestId("project-menu-inactive-detail")).toHaveTextContent(words);
-      expect(held).toHaveAccessibleName(`Make inactive ${words}`);
+      expect(held).toHaveAccessibleName("Make inactive");
+      expect(held).toHaveAccessibleDescription(words);
       row.status = "exited";
       row.working = false;
       row.needs = null;

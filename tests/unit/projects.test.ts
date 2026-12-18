@@ -287,8 +287,10 @@ describe("a project filed by hand", () => {
     started(row.key, "pty-1", "s-1");
     row.changedAt = NOW - DAY;
     row.activeAt = row.changedAt;
+    row.working = true;
     expect(holdsActive("/repo")).toBe(true);
     expect(isActive("/repo", null, NOW)).toBe(true);
+    row.working = false;
     row.status = "exited";
     row.unread = true;
     expect(isActive("/repo", null, NOW)).toBe(true);
@@ -307,13 +309,13 @@ describe("a project filed by hand", () => {
       return row;
     };
 
-    it("stays filed while a conversation, or a hooked terminal session, is at rest", () => {
+    it("stays filed while a conversation, or a terminal session that is still, is at rest", () => {
       const talk = resting();
       const term = create("/repo");
       started(term.key, "pty-t", "s-t");
-      term.exact = true;
       term.changedAt = NOW - DAY;
-      expect(holdings("/repo")).toEqual({ working: 0, asking: 0, unread: 0, unsure: 0 });
+      term.activeAt = term.changedAt;
+      expect(holdings("/repo")).toEqual({ working: 0, asking: 0, unread: 0 });
       expect(holdsActive("/repo")).toBe(true);
       expect(holdsFiled("/repo")).toBe(false);
       file("/repo", NOW);
@@ -352,12 +354,21 @@ describe("a project filed by hand", () => {
       expect(holdsFiled("/repo")).toBe(false);
     });
 
-    it("holds the project for a terminal session whose turns are guessed", () => {
+    it("holds the project for a terminal session seen working, not one that is still", () => {
       const term = create("/repo");
       started(term.key, "pty-t", "s-t");
-      expect(holdings("/repo").unsure).toBe(1);
-      term.exact = true;
-      expect(holdings("/repo").unsure).toBe(0);
+      expect(holdsFiled("/repo")).toBe(false);
+      term.working = true;
+      expect(holdings("/repo").working).toBe(1);
+    });
+
+    it("is not brought back by a row drawn again, or a run coming up, after a reload", () => {
+      const row = resting();
+      file("/repo", NOW);
+      row.changedAt = NOW + 1000;
+      expect(isActive("/repo", null, NOW + 2000)).toBe(false);
+      row.activeAt = NOW + 1500;
+      expect(isActive("/repo", null, NOW + 2000)).toBe(true);
     });
 
     it("does not count a session that is not running", () => {
@@ -378,6 +389,7 @@ describe("a project filed by hand", () => {
       expect(isActive("/repo", null, NOW + 2)).toBe(true);
       row.needs = null;
       row.changedAt = NOW + 3;
+      row.activeAt = NOW + 3;
       // What happened after the filing counts through the span.
       expect(isActive("/repo", null, NOW + 4)).toBe(true);
       // Active again, a live session keeps it so as it does any project.
@@ -397,8 +409,13 @@ describe("a project filed by hand", () => {
       const kid = create("/other");
       kid.kind = "integrated";
       started(kid.key, "pty-k", "s-k");
+      conductor.startedBy[kid.key] = lead.token;
+      expect(holdsFiled("/repo")).toBe(false);
       kid.working = true;
-      expect(holdsFiled("/other")).toBe(true);
+      expect(holdsFiled("/repo")).toBe(true);
+      expect(holdsFiled("/other")).toBe(false);
+      expect(holdings("/repo").working).toBe(1);
+      kid.working = false;
       expect(holdsFiled("/repo")).toBe(false);
       expect(lead.status).toBe("running");
     });
