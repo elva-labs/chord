@@ -980,14 +980,10 @@ describe("a new chat", () => {
     expect(sessions.all[0]).toMatchObject({ project: CHATS, workflow: null });
   });
 
-  it("goes back to the commands it came from, never to a project question", () => {
+  it("hands New chat to the quick chats window", () => {
     resetChats(CHATS);
     openCommands();
-    expect(choose("New chat").type).toBe("stay");
-    expect(askingChat()).toBe(true);
-    stepBack();
-    expect(palette.mode).toBe("commands");
-    expect(palette.steps).toEqual([]);
+    expect(choose("New chat").type).toBe("close");
   });
 
   it("does nothing while the chats folder is not known", () => {
