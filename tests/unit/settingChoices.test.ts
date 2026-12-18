@@ -50,7 +50,16 @@ describe("the switch to reading only beside the mode", () => {
   it("says what a read-only sandbox does to each Codex mode", () => {
     expect(at("codex", "auto").about).toContain("Approvals come to you, and");
     expect(at("codex", "auto-review").about).toContain("Approvals come to you, not Codex's reviewer");
-    expect(at("codex", "full-access")).toMatchObject({ about: expect.stringContaining("fails"), warns: true });
+    expect(at("codex", "full-access")).toMatchObject({ about: expect.stringContaining("Approvals come to you"), warns: false });
+  });
+
+  it("describes Full access under a reading role in the menu", () => {
+    const c = ready(null, null, []);
+    c.readsOnly = true;
+    c.ready = { ...c.ready!, modes: [{ value: "full-access", name: "Full access", description: "Changes anything and runs anything without asking" }] };
+    expect(modeChoices(c, "codex")[0]).toMatchObject({ icon: "lock", about: expect.stringContaining("Approvals come to you") });
+    c.readsOnly = false;
+    expect(modeChoices(c, "codex")[0]).toMatchObject({ icon: "warn", about: "Changes anything and runs anything without asking" });
   });
 
   it("names the mode Antigravity works in meanwhile, whichever is chosen", () => {

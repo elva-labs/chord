@@ -179,30 +179,33 @@ test("names Plan on Antigravity, which works in it meanwhile, and keeps the mode
   await expect(chip(page, "mode")).toHaveText("Auto");
 });
 
-for (const [harness, id, word, says] of [
-  ["claude-code", "bypassPermissions", "Bypass", /Bypass runs every command unasked/],
-  ["codex", "full-access", "Full access", /Full access asks for nothing/],
+for (const [harness, id, word, says, warns] of [
+  ["claude-code", "bypassPermissions", "Bypass", /Bypass runs every command unasked/, true],
+  ["codex", "full-access", "Full access", /Approvals come to you, and a command that needs the network asks/, false],
 ] as const)
-  test(`warns beside ${word}, which is allowed`, async ({ page }) => {
+  test(`describes reading only beside ${word}, which is allowed`, async ({ page }) => {
     await inMode(page, harness, id);
     await chip(page, "mode").click();
     await expect(turn(page).locator(".ic.warns")).toHaveCount(0);
     await turn(page).click();
     await expect(chip(page, "mode")).toHaveText(`Reads only · ${word}`);
     await expect(about(page)).toHaveText(says);
-    await expect(turn(page).locator(".ic.warns")).toBeVisible();
+    if (warns) await expect(turn(page).locator(".ic.warns")).toBeVisible();
+    else await expect(turn(page).locator(".ic.warns")).toHaveCount(0);
   });
 
-test("says with the message that Codex's approvals come to the user, in Auto review too", async ({ page }) => {
-  await inMode(page, "codex", "auto-review");
-  await chip(page, "mode").click();
-  await turn(page).click();
-  await expect(about(page)).toHaveText(/Approvals come to you, not Codex's reviewer/);
-  await page.keyboard.press("Escape");
-  await page.getByTestId("composer-input").fill("Check the open PRs");
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("workbench-reads-only")).toHaveText("Reads only from here · Approvals come to you");
-});
+for (const id of ["auto-review", "full-access"])
+  test(`says with the message that Codex's approvals come to the user in ${id}`, async ({ page }) => {
+    await inMode(page, "codex", id);
+    await chip(page, "mode").click();
+    await turn(page).click();
+    await expect(about(page)).toHaveText(/Approvals come to you/);
+    if (id === "auto-review") await expect(about(page)).toHaveText(/not Codex's reviewer/);
+    await page.keyboard.press("Escape");
+    await page.getByTestId("composer-input").fill("Check the open PRs");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("workbench-reads-only")).toHaveText("Reads only from here · Approvals come to you");
+  });
 
 test("keeps its lock in the row as the room runs out, its first words going first", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
