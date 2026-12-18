@@ -8,6 +8,8 @@
    * too, while the phone signs out and wipes what it kept.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
+  import { phone } from "../phone";
+  import { pairing, cancelPairing } from "../pairing.svelte";
   import Page from "./Page.svelte";
   import "../pairing/pairing.css";
 
@@ -32,9 +34,15 @@
         ? "Cancelling"
         : "Finishing"}
   </p>
+  {#if trouble && !cancelling}
+    <span class="grow"></span>
+    {#if pairing.said}<p class="pair-said" role="status">{pairing.said}</p>{/if}
+    <button class="pair-btn quiet" data-testid="cancel" onclick={() => cancelPairing(phone())}>Cancel</button>
+  {/if}
 </Page>
 
 <style>
+  .grow { flex: 1; min-height: 24px; }
   .hero {
     display: flex;
     flex-direction: column;

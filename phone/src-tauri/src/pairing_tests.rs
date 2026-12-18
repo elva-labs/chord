@@ -1737,3 +1737,25 @@ fn damaged_index_never_loses_the_unwiped_state_on_retry_or_restart() {
         }
     );
 }
+
+#[test]
+fn review842_resumed_finish_can_be_cancelled() {
+    let (desk, phone) = added(|desk, pairing, _| {
+        desk.server
+            .state()
+            .unreachable
+            .insert(format!("phone-pairings/{}/finish", pairing.pairing()));
+    });
+    phone.until("finishing", |v| matches!(v, View::Finishing { .. }));
+    let restarted = Phone::over(
+        &desk,
+        Scratch::new("review842-resume"),
+        phone.chain.copy(),
+        phone.canned.clone(),
+        QUICK,
+    );
+    assert!(
+        restarted.pairing.cancel().is_ok(),
+        "a resumed finish refuses Cancel"
+    );
+}

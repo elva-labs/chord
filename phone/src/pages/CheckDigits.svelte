@@ -14,7 +14,7 @@
   import Page from "./Page.svelte";
   import "../pairing/pairing.css";
   import { phone } from "../phone";
-  import { cancelPairing } from "../pairing.svelte";
+  import { pairing, cancelPairing } from "../pairing.svelte";
 
   let {
     digits,
@@ -65,6 +65,7 @@
     <span class="name"><span>This phone's name</span><small>How your machines list it</small></span>
     <span class="value">{name}</span>
   </div>
+  {#if pairing.said}<p class="pair-said" role="status">{pairing.said}</p>{/if}
   <button class="pair-btn quiet" data-testid="cancel" onclick={() => cancelPairing(phone())}>Cancel</button>
 </Page>
 

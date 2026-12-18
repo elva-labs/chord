@@ -574,6 +574,7 @@ impl Shared {
                 self.wipe_then(run, account, left);
             }
             Ok(Some(record)) if record.phone_finish().is_some() => {
+                lock(&self.state).may_keep = true;
                 self.set_view(Some(run), View::Finishing { trouble: false });
                 let (shared, account) = (Arc::clone(self), Arc::clone(account));
                 std::thread::spawn(move || shared.finish(run, &account, Finish::Resume, None, 0));

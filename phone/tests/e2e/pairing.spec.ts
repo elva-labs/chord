@@ -255,3 +255,22 @@ for (const scheme of ["light", "dark"] as const) {
     });
   }
 }
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`a troubled finish offers Cancel at the foot, ${scheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await installFakePhone(page, { pairing: { state: "finishing", trouble: true } });
+    await page.goto("/");
+    const cancel = page.getByTestId("cancel");
+    await expect(cancel).toBeVisible();
+    const bounds = await box(cancel);
+    expect(bounds.x).toBe(24);
+    expect(bounds.width).toBe(364);
+    expect(bounds.y + bounds.height).toBe(891);
+    await page.evaluate(() => document.fonts.ready);
+    if (process.env.CHORD_PAIRING_SHOTS)
+      await page.screenshot({ path: `${process.env.CHORD_PAIRING_SHOTS}/finishing-cancel-${scheme}.png`, scale: "css" });
+    await cancel.click();
+    await expect(page.getByTestId("welcome")).toBeVisible();
+  });
+}

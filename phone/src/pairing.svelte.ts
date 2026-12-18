@@ -245,8 +245,8 @@ export async function enterCode(phone: Phone, code: string): Promise<void> {
 export async function cancelPairing(phone: Phone): Promise<void> {
   try {
     told(await phone.pairCancel());
-  } catch {
-    // No pairing was under way any more: it had ended or finished.
+  } catch (error) {
+    pairing.said = words(error, "The cancellation could not be saved. Try again.");
   }
 }
 
