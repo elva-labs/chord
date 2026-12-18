@@ -8188,3 +8188,35 @@ fn an_address_forges_no_line_and_hides_no_character_in_the_gates() {
     let hidden = |c: char| c != '\n' && (c.is_control() || ('\u{2028}'..='\u{2069}').contains(&c));
     assert!(!said.contains(hidden), "{said:?}");
 }
+
+#[test]
+fn fetching_from_a_remote_runs_nothing_and_makes_nothing_the_repository_s_settings_ask_for() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-asked-for");
+    let tree_dir = worktree(&other, "work");
+    main_gains(&other, &bare, "lib/theirs.txt");
+    let bundle = beside(&other, "bundle");
+    git(
+        &bare,
+        &["bundle", "create", "-q", &bundle.to_string_lossy(), "main"],
+    );
+    git(
+        &other,
+        &["config", "fetch.bundleURI", &bundle.to_string_lossy()],
+    );
+    let ran = beside(&other, "ran");
+    let runs = format!("touch '{}'; true", ran.display());
+    git(&other, &["config", "core.alternateRefsCommand", &runs]);
+    let lends = repo("apart-asked-for-lends");
+    std::fs::write(
+        other.join(".git/objects/info/alternates"),
+        format!("{}\n", lends.join(".git/objects").display()),
+    )
+    .unwrap();
+    builds_in(home.path(), &tree_dir);
+    let before = as_it_stands(&other);
+    let place = now_in(home.path(), &tree_dir);
+    assert_eq!(place.changed, Ok(vec![]), "{:?}", place.unsure);
+    assert_eq!(as_it_stands(&other), before);
+    assert!(!ran.exists());
+    let _ = std::fs::remove_file(&bundle);
+}

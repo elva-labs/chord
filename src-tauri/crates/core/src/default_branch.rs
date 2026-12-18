@@ -817,15 +817,18 @@ fn ask(dir: &Path, followed: &Followed) -> Answer {
 }
 
 /// Fetches the objects of the branch `name` from the address recorded, and
-/// nothing else: no reference is moved, no tag taken or pruned, `FETCH_HEAD`
-/// and where a shallow clone is cut off stay as they are, and no hook or
-/// clearing up of the repository is run.
+/// nothing else: no reference is moved or made, no tag taken or pruned,
+/// `FETCH_HEAD` and where a shallow clone is cut off stay as they are, and
+/// no hook, clearing up of the repository or command its settings name is
+/// run.
 fn fetch(dir: &Path, followed: &Followed, name: &str) -> Result<(), Silent> {
     let mut command = reaching(dir, followed)?;
     command
         .args(["-c", "core.hooksPath=/dev/null"])
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(["-c", "fetch.writeCommitGraph=false"])
+        .args(["-c", "fetch.bundleURI="])
+        .args(["-c", "core.alternateRefsCommand=true"])
         .args(["fetch", "--quiet", "--no-write-fetch-head", "--refmap="])
         .args(["--no-tags", "--no-prune", "--no-recurse-submodules"])
         .args(["--", &followed.url, name]);
