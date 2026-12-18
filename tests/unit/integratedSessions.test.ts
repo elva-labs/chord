@@ -6508,7 +6508,7 @@ describe("reading only turned by hand", () => {
   it.each([
     ["auto-review", "What a command needs beyond the sandbox is put to the user."],
     ["auto", "What a command needs beyond the sandbox is put to the user."],
-    ["full-access", 'Commands go by the mode "Full access".'],
+    ["full-access", "What a command needs beyond the sandbox is put to the user."],
   ])("tells Codex in %s what decides on its commands", async (mode, says) => {
     const session = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
     await launch(session.key);

@@ -8684,6 +8684,23 @@ describe("a start that names an agent to work as", () => {
     expect(last().content).toContain('It works as the agent "Reviewer", reading only.');
   });
 
+  it("names Full access with reading only and says commands can ask the user", async () => {
+    const caller = create(A, null, "codex", null);
+    caller.modeNamed = "full-access";
+    started(caller.key, "pty-caller", "caller-full");
+    const before = agents.own;
+    try {
+      agents.own = [{ title: "Reader", description: "Read the change", model: { harness: "codex", model: "default" }, effort: null, readsOnly: true }];
+      const row = await startAllowed(
+        call("start", { project: A, prompt: "Check it", agent: "Reader" }, { session: "caller-full" }),
+        "pty-reader", "sid-reader",
+      );
+      expect(row.modeGiven).toBe("full-access");
+      expect(last().content).toContain("It begins in Full access mode. File edits are refused; commands that need more permission ask the user.");
+      expect(last().content).toContain('It works as the agent "Reader", reading only.');
+    } finally { agents.own = before; }
+  });
+
   it("starts an agent the user adds or changes as it is at the start, and leaves the sessions already started", async () => {
     const beforeOwn = agents.own;
     const designer = (description: string, effort: string) => ({

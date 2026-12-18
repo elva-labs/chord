@@ -86,6 +86,8 @@ export function modeChoices(conversation: Conversation, harness: HarnessId): Cho
   }
   return listed
     .map((choice) => {
+      if (conversation.readsOnly && harnessDescriptor(harness)?.readsOnly?.by === "sandbox" && choice.value === "full-access")
+        return { ...choice, about: readsOnlySwitch(conversation, harness, choice.value, true).about, icon: "lock" as const };
       const icon = modeIcon(harness, choice.value);
       return { ...choice, icon, ...(icon === "warn" ? { warns: true } : {}) };
     })

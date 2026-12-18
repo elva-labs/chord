@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::claude_history::{
     last_exchanges, lines, millis, Quoted, Span, Standing, HEAD_KEEP, TAIL_KEEP,
 };
-use crate::codex_app_server::OFFERED_INPUT;
+use crate::codex_app_server::is_own_input;
 
 /// How much of a line's start is searched for its kind, which Codex writes
 /// ahead of the rest.
@@ -221,10 +221,7 @@ fn said_in(entry: &Value, events: bool) -> Option<Quoted> {
             };
             // The workbench's own input, kept as a message of the user's
             // under an id that says so, is not something the user said.
-            if item["client_id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with(OFFERED_INPUT))
-            {
+            if item["client_id"].as_str().is_some_and(is_own_input) {
                 return None;
             }
             let text = item["content"]
