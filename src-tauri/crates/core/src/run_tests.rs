@@ -7498,3 +7498,75 @@ fn a_member_recorded_with_no_base_is_held_while_none_is_known() {
     assert_eq!(now_in(home.path(), &tree_dir).base, None);
     assert!(gates_say(home.path()).contains("follows no remote"));
 }
+
+#[test]
+fn those_who_read_a_run_at_once_share_one_reading_begun_after_they_asked() {
+    let (home, dir) = started("shared-reading", QUICK_FIX, &[]);
+    let of = (home.path().to_path_buf(), "lead".to_string());
+    let known = Runs::open(home.path())
+        .unwrap()
+        .landed("lead", Patience::Answer)
+        .unwrap();
+    let (began, begins) = std::sync::mpsc::channel();
+    let (end, ends) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let (of, home) = (&of, home.path());
+        let early = scope.spawn(move || {
+            READINGS.read(of.clone(), known, || {
+                let found = state(&Scratch::new("run-home-nobody"), "lead");
+                began.send(()).unwrap();
+                ends.recv().unwrap();
+                found
+            })
+        });
+        begins.recv().unwrap();
+        // Written after the reading under way read the folder.
+        write(&dir, "src/late.rs", "fn late() {}\n");
+        let asking: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(move || {
+                    let before = git::tests::READ.with(|read| read.get());
+                    let now = state(home, "lead").unwrap().unwrap();
+                    let read = git::tests::READ.with(|read| read.get()) - before;
+                    (now.places[0].changed.clone().unwrap(), read > 0)
+                })
+            })
+            .collect();
+        while READINGS.waiting(of) < 8 {
+            std::thread::yield_now();
+        }
+        end.send(()).unwrap();
+        assert_eq!(early.join().unwrap(), Ok(None));
+        let answers: Vec<_> = asking.into_iter().map(|one| one.join().unwrap()).collect();
+        for (changed, _) in &answers {
+            assert_eq!(
+                *changed,
+                ["src/late.rs"],
+                "none is from before it was asked"
+            );
+        }
+        let readers = answers.iter().filter(|(_, read)| *read).count();
+        assert_eq!(readers, 1, "one read the folder for all eight");
+    });
+}
+
+#[test]
+fn a_folder_that_did_not_change_is_not_hashed_again() {
+    let home = Scratch::new("run-home-unhashed");
+    let dir = repo("unhashed");
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    write(&dir, "src/new.rs", "fn unhashed_new() {}\n");
+    let reads = || {
+        let before = git::tests::READ.with(|read| read.get());
+        let now = state(home.path(), "lead").unwrap().unwrap();
+        let read = git::tests::READ.with(|read| read.get()) - before;
+        (read, now.places[0].change.clone().unwrap())
+    };
+    let (first, change) = reads();
+    assert_eq!(first, 2, "its change and its paths, counted from no commit");
+    assert_eq!(reads(), (0, change.clone()));
+    write(&dir, "src/new.rs", "fn unhashed_newer() {}\n");
+    let (again, changed) = reads();
+    assert_eq!(again, 2);
+    assert_ne!(changed, change);
+}

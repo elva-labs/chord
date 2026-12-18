@@ -159,6 +159,7 @@ use crate::agents::Agent;
 use crate::default_branch::{self, Apart, Followed, Landed, Patience};
 use crate::git;
 use crate::notes::now;
+use crate::one_at_a_time::OneAtATime;
 use crate::stores::{make_own, RUNS};
 use crate::team::{self, Gate, Team, When, MOST_GATES};
 
@@ -2063,7 +2064,7 @@ impl Runs {
 }
 
 /// What is known of the default branches a run's work is measured against.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Known {
     /// The one the run follows.
     lead: Landed,
@@ -3581,10 +3582,23 @@ pub fn state_at_once(home: &Path, lead: &str) -> Result<Option<State>, String> {
 
 fn state_by(home: &Path, lead: &str, patience: Patience) -> Result<Option<State>, String> {
     match Runs::existing(home)? {
-        Some(runs) => state_in(&runs, lead, runs.landed(lead, patience)?),
+        Some(runs) => {
+            let known = runs.landed(lead, patience)?;
+            let of = (home.to_path_buf(), lead.to_string());
+            READINGS.read(of, known.clone(), || state_in(&runs, lead, known))
+        }
         None => Ok(None),
     }
 }
+
+/// The readings of runs under way, by their home and lead. Reading one
+/// hashes every folder it has, so it is read once at a time, and those who
+/// ask meanwhile share the reading after, which began once they had asked:
+/// nobody is answered with the work as it was before. Each waits on the
+/// remotes by its own patience first, and shares only a reading that went
+/// by the same answers.
+type Readings = OneAtATime<(PathBuf, String), Known, Result<Option<State>, String>>;
+static READINGS: Readings = OneAtATime::new();
 
 /// [`state`] read through `runs`, within a write the caller may hold, with
 /// what is known of its default branches, read before that write.
