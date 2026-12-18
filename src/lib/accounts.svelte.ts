@@ -1,5 +1,5 @@
 import type { AccountDirs, HarnessId, Settings } from "$lib/core";
-import { HARNESSES, harnessDescriptor } from "$lib/harness.svelte";
+import { HARNESSES, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 import { persist } from "$lib/persist";
 
 /**
@@ -313,4 +313,13 @@ export function reset() {
   accounts.everywhere = null;
   accounts.overrides = {};
   accounts.picked = {};
+}
+
+/** Why an explicit account cannot offer a harness. A blank directory
+    deliberately uses the harness's own login. */
+export function missingHarness(account: string | null, agent: HarnessId): string | null {
+  if (account === null || harnessDescriptor(agent)?.dirVar === "" ||
+      Object.hasOwn(accounts.list[account] ?? {}, agent)) return null;
+  const available = names().filter((name) => dirFor(name, agent) !== undefined);
+  return `The account ${account} has no ${harnessLabel(agent)} directory. Choose ${[...available, OWN_LABEL].join(", or ")} for ${harnessLabel(agent)}.`;
 }
