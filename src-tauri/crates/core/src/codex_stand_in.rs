@@ -1612,6 +1612,64 @@ fn an_interrupt_ends_the_turn_and_the_core_closes_what_was_open() {
 }
 
 #[test]
+fn a_command_that_ends_after_its_turn_was_stopped_opens_no_turn_and_the_next_message_goes_at_once()
+{
+    let command = |status: &str, rest: &str| {
+        format!(
+            r#"{{"type":"commandExecution","id":"exec-1","command":"swift test","cwd":"/p","commandActions":[],"source":"agent","status":"{status}"{rest}}}"#
+        )
+    };
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        item("item/started", "turn-1", &command("inProgress", "")),
+        r#"expect "method":"turn/interrupt""#.into(),
+        r#"reply {"id":@ID@,"result":{}}"#.into(),
+        done("turn-1", "interrupted"),
+        item(
+            "item/completed",
+            "turn-1",
+            &command(
+                "failed",
+                r#","aggregatedOutput":"1 test failed\n","exitCode":1"#,
+            ),
+        ),
+        notify("warning", r#"{"message":"read"}"#),
+        take("turn-2"),
+        done("turn-2", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("late-command", &scenario);
+    h.until_type("ready");
+    h.send("run the tests");
+    h.until_type("toolStarted");
+    control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
+    // The notice comes after the late item.
+    let events = h.until_type("notice");
+    assert_eq!(told_turns(&events).len(), 2, "{events:#?}");
+    assert_eq!(states(&events).last().unwrap(), "idle");
+    // The stopped step gets the output the command ended with.
+    let finished: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "toolFinished")
+        .collect();
+    assert_eq!(finished.len(), 2, "{events:#?}");
+    assert_eq!(finished[1]["call"], "exec-1");
+    assert_eq!(finished[1]["output"], "1 test failed\n");
+
+    let message = h.send("go on");
+    let events = h.until_type("turnEnded");
+    let sent = events
+        .iter()
+        .find(|e| e["type"] == "message" && e["message"] == message.as_str())
+        .unwrap();
+    assert_eq!(sent["state"], "sent");
+    assert_eq!(h.until_state("idle").last().unwrap(), "idle");
+    h.stop();
+}
+
+#[test]
 fn model_and_effort_change_between_turns_and_go_with_the_next() {
     let scenario = [
         ready_scenario(),

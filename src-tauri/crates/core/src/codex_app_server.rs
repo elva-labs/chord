@@ -1355,8 +1355,9 @@ struct AppServer {
     /// A message whose turn Codex named in its answer, until that turn
     /// starts: the turn's id, where the answer gave one, and the message.
     awaited: Option<(Option<String>, String)>,
-    /// The turn that ended last, which an answer that comes late may name.
-    ended: Option<String>,
+    /// The turns that ended, which an answer, an item or a request that
+    /// comes late may name.
+    ended: HashSet<String>,
     interrupt_wanted: bool,
     compact_asked: bool,
     /// The window was told the turn of a review the user asked for began,
@@ -1389,6 +1390,8 @@ struct AppServer {
     told_signed_out: bool,
 
     calls: HashMap<String, Call>,
+    /// The calls still open when their turn ended, whose end may come yet.
+    left: HashMap<String, ToolKind>,
     /// Blocks of thinking that streamed, so their whole is told too.
     streamed: HashSet<String>,
     /// Compaction items started and not yet completed.
@@ -2069,7 +2072,7 @@ impl AppServer {
             starting: None,
             offering: None,
             awaited: None,
-            ended: None,
+            ended: HashSet::new(),
             interrupt_wanted: false,
             compact_asked: false,
             review_told: false,
@@ -2083,6 +2086,7 @@ impl AppServer {
             failure: None,
             told_signed_out: false,
             calls: HashMap::new(),
+            left: HashMap::new(),
             streamed: HashSet::new(),
             compacting: HashSet::new(),
             asked: HashMap::new(),
@@ -2937,7 +2941,7 @@ impl AppServer {
             }
             // Its turn has begun and ended already: the message was taken
             // into it.
-            (Some(turn), None) if self.ended.as_deref() == Some(turn.as_str()) => {
+            (Some(turn), None) if self.ended.contains(&turn) => {
                 out.events
                     .push(Event::message(&message, MessageState::Taken, None));
             }
@@ -2962,7 +2966,7 @@ impl AppServer {
                 self.answers = true;
             }
             // It has begun and ended already.
-            Some(turn) if self.ended.as_deref() == Some(turn.as_str()) => {
+            Some(turn) if self.ended.contains(&turn) => {
                 let open = offering.shown && self.turn.is_none();
                 self.offering = None;
                 self.interrupt_wanted = false;
@@ -2994,6 +2998,7 @@ impl AppServer {
         if self.turn.as_deref() == Some(turn) {
             return;
         }
+        self.ended.remove(turn);
         // The first turn after a command of the user's is handed over,
         // while no other runs or is on its way, is the one it runs in.
         let quiet = self.starting.is_none() && self.awaited.is_none() && self.offering.is_none();
@@ -3040,6 +3045,7 @@ impl AppServer {
             .shell
             .take_if(|shell| id.is_some() && shell.turn.as_deref() == id)
         {
+            self.ended.extend(shell.turn.take());
             // Codex records a command it ran as an item; one stopped before
             // that leaves no record to go on from.
             let recorded = shell.ended.is_some();
@@ -3138,11 +3144,13 @@ impl AppServer {
             child.queued = None;
         }
         self.roles.clear();
-        self.ended = self.turn.take().or(text(&turn["id"]));
+        let running = self.turn.take();
+        self.ended.extend(text(&turn["id"]).or(running));
         self.failure = None;
         self.told_signed_out = false;
         self.interrupt_wanted = false;
-        self.calls.clear();
+        self.left
+            .extend(self.calls.drain().map(|(id, call)| (id, call.kind)));
         self.streamed.clear();
         self.compacting.clear();
         let allowed = match std::mem::take(&mut self.reviews_allowed) {
@@ -3862,7 +3870,45 @@ impl AppServer {
         })
     }
 
+    /// Whether a message names a turn that is over.
+    fn of_ended_turn(&self, params: &Value) -> bool {
+        params["turnId"]
+            .as_str()
+            .or_else(|| params["turn"]["id"].as_str())
+            .is_some_and(|turn| self.ended.contains(turn))
+    }
+
+    /// Takes the end of a call its turn left open when it ended, as a
+    /// command that outlives the turn it was stopped with comes to one.
+    fn late_item(&mut self, item: &Value, out: &mut Reading) {
+        let Some((call, kind)) = item["id"]
+            .as_str()
+            .and_then(|id| self.left.remove_entry(id))
+        else {
+            return;
+        };
+        let (output, error, changes) = finished(item, kind, &self.project);
+        out.events.push(Event::ToolFinished {
+            call,
+            parent: None,
+            output,
+            error,
+            truncated: false,
+            changes,
+        });
+    }
+
     fn notified(&mut self, method: &str, params: &Value, out: &mut Reading) {
+        // What a turn that is over still does or says begins no turn and
+        // is no part of the one that runs.
+        if self.of_ended_turn(params) {
+            match method {
+                "item/completed" => return self.late_item(&params["item"], out),
+                "turn/completed" | "turn/plan/updated" | "turn/diff/updated" => return,
+                _ if method.starts_with("item/") => return,
+                _ => {}
+            }
+        }
         match method {
             "turn/started" => self.turn_started(params, out),
             "thread/started" => self.thread_started(&params["thread"], out),
@@ -4517,6 +4563,15 @@ impl AppServer {
         }
     }
 
+    /// Whether a turn was asked for that Codex has not started yet.
+    fn turn_coming(&self) -> bool {
+        self.starting.is_some()
+            || self.review_told
+            || self.awaited.is_some()
+            || self.held.is_some()
+            || self.offering.is_some()
+    }
+
     /// The thread this session holds, once Codex has said which.
     fn own_thread(&self) -> Option<&str> {
         self.thread
@@ -4574,6 +4629,10 @@ impl Driver for AppServer {
                 }
                 None => out.writes.push(turned_down(id, method)),
             },
+            // Nothing waits on the answer once the turn that asks is over.
+            (Some(id), Some(method)) if self.of_ended_turn(&value["params"]) => {
+                out.writes.push(turned_down(id, method))
+            }
             (Some(id), Some(method)) => {
                 self.asked_of(id, method, &value["params"], None, line, &mut out)
             }
@@ -4811,6 +4870,10 @@ impl Driver for AppServer {
         true
     }
 
+    fn at_rest(&self) -> bool {
+        self.turn.is_none() && !self.turn_coming()
+    }
+
     fn control(&mut self, control: &Control) -> Result<Sending, String> {
         let local = |reply: Value, events: Vec<Event>| Ok(Sending::Local { reply, events });
         match control {
@@ -4825,11 +4888,7 @@ impl Driver for AppServer {
                 }
                 _ => {
                     // A turn on its way is stopped once it has an id.
-                    self.interrupt_wanted = self.starting.is_some()
-                        || self.review_told
-                        || self.awaited.is_some()
-                        || self.held.is_some()
-                        || self.offering.is_some();
+                    self.interrupt_wanted = self.turn_coming();
                     local(Value::Null, vec![])
                 }
             },

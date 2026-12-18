@@ -909,6 +909,171 @@ fn a_command_streams_its_output_and_finishes_with_its_result() {
     assert_eq!(out.len(), 7);
 }
 
+/// A turn stopped while a command ran.
+fn stopped() -> AppServer {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[
+            item("item/started", late_command("inProgress")),
+            completed("interrupted"),
+        ],
+    );
+    driver
+}
+
+fn late_command(status: &str) -> Value {
+    json!({"type": "commandExecution", "id": "exec-1", "command": "swift test",
+        "cwd": "/work/demo", "commandActions": [], "source": "agent", "status": status,
+        "aggregatedOutput": "ok\n", "exitCode": 0})
+}
+
+#[test]
+fn what_comes_late_of_a_turn_that_is_over_opens_none() {
+    let late = |method: &str, params: Value| {
+        let mut params = params;
+        params["threadId"] = json!(THREAD);
+        params["turnId"] = json!("turn-1");
+        notification(method, params)
+    };
+    let mut unknown = late_command("completed");
+    unknown["id"] = json!("exec-2");
+    let lines = [
+        item("item/started", unknown.clone()),
+        item("item/completed", unknown),
+        item(
+            "item/completed",
+            json!({"type": "agentMessage", "id": "msg", "text": "Hi"}),
+        ),
+        item(
+            "item/completed",
+            json!({"type": "reasoning", "id": "rs", "summary": ["Hm"], "content": []}),
+        ),
+        item(
+            "item/completed",
+            json!({"type": "plan", "id": "plan", "text": "1."}),
+        ),
+        item(
+            "item/started",
+            json!({"type": "contextCompaction", "id": "compact"}),
+        ),
+        item(
+            "item/completed",
+            json!({"type": "contextCompaction", "id": "compact"}),
+        ),
+        spawn(
+            "item/completed",
+            "spawn-1",
+            json!({"child-1": {"status": "running"}}),
+        ),
+        late(
+            "item/agentMessage/delta",
+            json!({"itemId": "msg", "delta": "Hi"}),
+        ),
+        late(
+            "item/reasoning/summaryTextDelta",
+            json!({"itemId": "rs", "delta": "Hm", "summaryIndex": 0}),
+        ),
+        late(
+            "item/reasoning/textDelta",
+            json!({"itemId": "rs", "delta": "Hm", "contentIndex": 0}),
+        ),
+        late(
+            "item/commandExecution/outputDelta",
+            json!({"itemId": "exec-1", "delta": "ok"}),
+        ),
+        late(
+            "turn/plan/updated",
+            json!({"plan": [{"step": "a", "status": "pending"}]}),
+        ),
+        late("turn/diff/updated", json!({"diff": "--- a"})),
+        completed("interrupted"),
+    ];
+    for line in &lines {
+        let mut driver = stopped();
+        let out = read(&mut driver, line.clone());
+        assert_eq!(out.events, [], "{line}");
+        assert!(out.writes.is_empty(), "{line}");
+        // Nor do they touch a turn that runs by then.
+        events(&mut driver, &[turn_started("turn-2")]);
+        assert_eq!(read(&mut driver, line.clone()).events, [], "{line}");
+        assert!(driver.steer(M2, "more", &[]).is_ok(), "{line}");
+    }
+}
+
+#[test]
+fn a_late_result_finishes_the_step_its_turn_left_open_once() {
+    let mut driver = stopped();
+    let late = item("item/completed", late_command("completed"));
+    assert_eq!(
+        events(&mut driver, &[late.clone(), late]),
+        [Event::ToolFinished {
+            call: "exec-1".into(),
+            parent: None,
+            output: "ok\n".into(),
+            error: false,
+            truncated: false,
+            changes: vec![],
+        }]
+    );
+}
+
+#[test]
+fn a_request_of_a_turn_that_is_over_is_refused_and_not_asked() {
+    for (method, result) in [
+        (
+            "item/commandExecution/requestApproval",
+            json!({"decision": "decline"}),
+        ),
+        (
+            "item/fileChange/requestApproval",
+            json!({"decision": "decline"}),
+        ),
+        ("item/tool/requestUserInput", json!({"answers": {}})),
+        (
+            "mcpServer/elicitation/request",
+            json!({"action": "decline", "content": null}),
+        ),
+    ] {
+        let mut driver = stopped();
+        let params = json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "exec-1"});
+        let out = read(&mut driver, server_request(7, method, params));
+        assert_eq!(out.events, [], "{method}");
+        assert_eq!(
+            written(&out.writes),
+            [json!({"id": 7, "result": result})],
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn a_turn_codex_begins_by_itself_after_a_stop_is_shown_with_its_items() {
+    let mut driver = stopped();
+    let mut own = item("item/started", late_command("inProgress"));
+    own["params"]["turnId"] = json!("turn-2");
+    own["params"]["item"]["id"] = json!("exec-2");
+    let out = events(&mut driver, &[turn_started("turn-2"), own]);
+    assert_eq!(out[0], Event::TurnStarted { messages: vec![] });
+    assert!(matches!(&out[1], Event::ToolStarted { call, .. } if call == "exec-2"));
+}
+
+#[test]
+fn a_command_of_the_user_s_that_ends_after_its_turn_opens_no_turn() {
+    let mut driver = ready();
+    shell(&mut driver);
+    events(
+        &mut driver,
+        &[
+            shell_item("item/started", user_shell("inProgress")),
+            shell_done("interrupted"),
+        ],
+    );
+    let late = shell_item("item/completed", user_shell("completed"));
+    assert_eq!(events(&mut driver, &[late]), []);
+}
+
 #[test]
 fn a_file_change_finishes_with_each_file_created_updated_deleted_or_moved() {
     let mut driver = ready();
@@ -4446,7 +4611,7 @@ fn reading_only_holds_each_turn_to_a_read_only_sandbox_and_lets_it_go() {
         server_request(
             20,
             "item/fileChange/requestApproval",
-            json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "f1"}),
+            json!({"threadId": THREAD, "turnId": "turn-2", "itemId": "f1"}),
         ),
     );
     assert!(reading.events.is_empty());
@@ -4460,7 +4625,7 @@ fn reading_only_holds_each_turn_to_a_read_only_sandbox_and_lets_it_go() {
         (
             22,
             "item/commandExecution/requestApproval",
-            json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "c1",
+            json!({"threadId": THREAD, "turnId": "turn-2", "itemId": "c1",
                    "command": "touch x", "reason": "needs to write"}),
             false,
         ),
@@ -4475,7 +4640,7 @@ fn reading_only_holds_each_turn_to_a_read_only_sandbox_and_lets_it_go() {
         (
             24,
             "item/permissions/requestApproval",
-            json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "c2", "cwd": "/work/demo",
+            json!({"threadId": THREAD, "turnId": "turn-2", "itemId": "c2", "cwd": "/work/demo",
                    "permissions": {"fileSystem": {"write": ["/tmp/out"]}}}),
             true,
         ),
@@ -4504,7 +4669,7 @@ fn reading_only_holds_each_turn_to_a_read_only_sandbox_and_lets_it_go() {
         server_request(
             21,
             "item/fileChange/requestApproval",
-            json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "f2"}),
+            json!({"threadId": THREAD, "turnId": "turn-2", "itemId": "f2"}),
         ),
     );
     assert!(reading.writes.is_empty());
@@ -7340,20 +7505,25 @@ fn a_subagent_of_a_turn_that_ended_is_refused_and_unheard_in_the_next() {
     assert!(out.is_empty(), "{out:?}");
 }
 
-/// A session whose subagent `child-1` finished in turn 1, in turn 2.
+/// A session whose subagent `child-1` finished in the turn before the one
+/// that runs, which is turn 1.
 fn child_of_an_earlier_turn() -> AppServer {
     let mut driver = ready();
-    turn(&mut driver, M1);
+    let mut spawned = spawn(
+        "item/completed",
+        "sp",
+        json!({"child-1": {"status": "completed"}}),
+    );
+    spawned["params"]["turnId"] = json!("turn-0");
     events(
         &mut driver,
-        &[spawn(
-            "item/completed",
-            "sp",
-            json!({"child-1": {"status": "completed"}}),
-        )],
+        &[
+            turn_started("turn-0"),
+            spawned,
+            turn_note("turn/completed", "turn-0", "completed"),
+            turn_started("turn-1"),
+        ],
     );
-    events(&mut driver, &[completed("completed")]);
-    read(&mut driver, turn_started("turn-2"));
     driver
 }
 
@@ -7524,14 +7694,9 @@ fn a_subagent_of_an_earlier_turn_runs_again_under_the_later_turn_s_call() {
     // turn's having set it working takes its run.
     events(&mut driver, &[completed("completed")]);
     read(&mut driver, turn_started("turn-3"));
-    let out = events(
-        &mut driver,
-        &[collab(
-            "wa3",
-            "wait",
-            json!({"child-1": {"status": "running"}}),
-        )],
-    );
+    let mut waited = collab("wa3", "wait", json!({"child-1": {"status": "running"}}));
+    waited["params"]["turnId"] = json!("turn-3");
+    let out = events(&mut driver, &[waited]);
     assert_eq!(runs(&out), ["start child-1#wa3 wa3 child-1"]);
 }
 
