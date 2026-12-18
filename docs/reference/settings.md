@@ -532,6 +532,27 @@ named under the list with the rule, not used, and kept as written. The
 agents are the user's to change, and an agent's settings tools refuse
 them.
 
+Under the model and effort, **When at its limit** holds an optional ordered
+list of other choices, kept in the agent's `fallbacks` array. Each entry
+names `harness` and `model`, optional `effort` or that harness's setting,
+and optional `account` or the session's account rules.
+Use the grip to drag a choice, its Up and Down keys, or the arrow buttons to
+move it. Remove takes it off the list. An empty list stays folded and leaves
+the reviewer waiting for its model. A repeated harness, model and account
+blocks Save, even at another effort. Another account makes another choice.
+Unavailable choices stay saved and are skipped.
+
+Saving the list allows its choices to start for that role in the lead's
+project, including the accounts named there. Ask before every start still
+asks. A list received through account sync waits for approval on this
+machine before it can be used, as other agent changes do. Older Chord
+preserves the list when saving the agent.
+
+Automatic takeover applies to a team's gate reviewers that read only.
+Agents that edit do not use the list automatically. The attempt keeps the
+list it began with. The [team run](../teams.md#reviewer-usage-limits) describes
+the handoff, the reset wait and the gate's record.
+
 Under them, the agents the user installed for the harnesses in the active
 project are listed under where each was found. From Claude Code reads the
 Markdown files in the `agents` folder of the configuration directory of

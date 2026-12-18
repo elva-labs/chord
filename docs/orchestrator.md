@@ -1267,3 +1267,11 @@ A session under a workflow directs; it does not edit. The sessions it
 starts run in their own projects, on their own branches when they asked
 for a worktree, each with its own terminal and scrollback, and they are
 sessions you can open, type in and take over at any point.
+
+## Reviewer takeover
+
+Team gate reviewers can continue on a saved fallback after a harness reports
+an exhausted usage limit. This uses the same review round and scope. The
+lead hears the replacement identity and the usage-limit reason through its
+tool news. The full rules and pending reset behavior are in
+[reviewer usage limits](teams.md#reviewer-usage-limits).

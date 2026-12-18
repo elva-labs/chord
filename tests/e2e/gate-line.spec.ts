@@ -193,7 +193,7 @@ test("a lead read to be in no run says nothing is held, and that its run ended o
   await expect(page.getByTestId("gate-line")).toHaveCount(0);
   // A narrow pane shows the words whole, beside the name on its line.
   await page.setViewportSize({ width: 760, height: 900 });
-  expect(await why.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect.poll(() => why.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   const name = (await ended.locator("b").boundingBox())!;
   const words = (await why.boundingBox())!;
   expect(words.height).toBeGreaterThan(name.height * 1.5);

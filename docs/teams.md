@@ -657,6 +657,37 @@ hand-over again, in place of the one before. The `gates` tool says whether
 the run stands handed over. A Chord from before hand-overs reads the run
 as not handed over.
 
+## Reviewer usage limits
+
+A gate reviewer that reads only may have ordered fallback choices in its
+[agent settings](reference/settings.md#agents). Only an exhausted-usage
+refusal reported by the harness advances the list. Model text, crashes,
+network errors, lost sign-ins and refusals do not.
+
+Chord stops the limited attempt and its outstanding tools before another
+starts. The replacement keeps the role, read-only hold, permission bound,
+gate, round, scope, worktree and plan or change. It receives the brief and
+recorded findings and evidence, with no conversation transcript from the
+other harness. Reviewers can save partial evidence with `review_notes`.
+Without saved notes, the replacement reads the whole scope again.
+
+A takeover uses no round. A completed verdict ends that review, and a
+replaced attempt cannot give a late verdict. Verdict ownership and takeover
+are decided atomically. The record signs the verdict with the harness,
+model, effort, account and directory source that actually ran.
+
+Attempts survive a restart. When no choice can run, the gate stays pending
+and lists known reset times. Chord wakes once at the earliest known reset
+and tries eligible choices in order, without polling. Unknown resets wait
+for an explicit retry. A declined start also waits for Retry review in the
+gate's detail. Accounts follow the ordinary inheritance rules unless the
+list explicitly names another account; exhaustion never rotates accounts.
+
+The gate's line and detail say which model took over and why. The lead
+receives that reason through its tool news and can read the attempt record
+with `gates`. The session row receives no takeover label, toast or unread
+mark.
+
 ## In the window
 
 A session is started as a team's lead by picking the team in the
