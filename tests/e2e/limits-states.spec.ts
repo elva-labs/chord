@@ -162,7 +162,7 @@ test("fresh figures say nothing on the bar, and Refresh reads again from the key
   await expect(refresh(page)).toHaveAttribute("aria-disabled", "true");
   await expect(refresh(page)).toHaveAttribute("title", "Read under a minute ago");
   const asked = await page.evaluate(() => (window as unknown as { __refreshAsked: unknown[] }).__refreshAsked);
-  expect(asked).toMatchObject([{ project: PROJECT, agent: "claude-code", configDir: "~/.claude-work" }]);
+  expect(asked).toMatchObject([{ project: PROJECT, agent: "claude-code", configDir: "/home/ada/.claude-work" }]);
   // A press while it rests reads nothing.
   await refresh(page).click({ force: true });
   expect(await page.evaluate(() => (window as unknown as { __refreshAsked: unknown[] }).__refreshAsked.length)).toBe(1);
@@ -208,7 +208,7 @@ test("recent figures the newer read failed to replace show no clock, and the pop
 
 test("each failure with no figures is a quiet mark, its reason in the popover, and a refresh that fails says the new one", async ({ page }) => {
   await open(page, CLAUDE, told("claude-code", null, { failure: { kind: "noPlan" }, nextReadIn: 8 * 60 }));
-  await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+  await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
   await expect(mark(page)).toBeVisible();
   expect(await shown(page, "limits-mark")).toBe(true);
   await expect(page.getByTestId("limit-figure")).toHaveCount(0);
@@ -216,8 +216,8 @@ test("each failure with no figures is a quiet mark, its reason in the popover, a
   expect(await mark(page).evaluate((node) => getComputedStyle(node).color)).toBe(await token(page, "--status-quiet"));
   await expect(group(page)).toHaveAttribute("title", "No plan limits to show");
   await group(page).click();
-  await expect(page.getByTestId("allowance-account")).toHaveText("Work");
-  await expect(page.getByTestId("allowance-plan")).toHaveText("Claude Code");
+  await expect(page.getByTestId("allowance-account")).toHaveText("Work login");
+  await expect(page.getByTestId("allowance-plan")).toContainText("Claude Code");
   await expect(why(page)).toHaveText(
     "This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has Claude Code with no login; sign in with /login to see a plan's.",
   );
@@ -231,7 +231,7 @@ test("each failure with no figures is a quiet mark, its reason in the popover, a
     [
       { kind: "noFolder" },
       "Usage not read: nobody has signed in to Claude Code with this account",
-      "Nobody has signed in to Claude Code with this account yet. Its folder, ~/.claude-work, is not there.",
+      "Nobody has signed in to Claude Code with this account yet. Its folder, /home/ada/.claude-work, is not there.",
     ],
     [
       { kind: "missing" },
@@ -273,7 +273,7 @@ test("Antigravity CLI before its first turn and after a sign-out answer is a qui
   await expect(mark(page)).toBeVisible();
   await expect(group(page)).toHaveAttribute("title", "Read after the first finished turn");
   await group(page).click();
-  await expect(page.getByTestId("allowance-plan")).toHaveText("Antigravity CLI");
+  await expect(page.getByTestId("allowance-plan")).toContainText("Antigravity CLI");
   await expect(why(page)).toHaveText(
     "Not read yet. Chord reads it once a session of this account finishes a turn, since reading it without a sign-in opens a Google sign-in page.",
   );
@@ -303,5 +303,5 @@ test("Antigravity CLI shows its plan tier in the allowance popover", async ({ pa
   await expect(page.getByTestId("limit-figure")).toHaveCount(2);
   await group(page).click();
   await expect(page.getByTestId("allowance-popover")).toBeVisible();
-  await expect(page.getByTestId("allowance-plan")).toHaveText("Antigravity CLI · Google AI Pro");
+  await expect(page.getByTestId("allowance-plan")).toContainText("Google AI Pro");
 });

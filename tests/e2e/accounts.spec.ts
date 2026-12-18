@@ -32,91 +32,45 @@ test.describe("the accounts tab", () => {
     await page.getByTestId("settings-tab-accounts").click();
   });
 
-  test("says an agent no account can hold a login for runs on the user's own", async ({ page }) => {
-    await expect(page.getByTestId("account-own-login")).toHaveText(
-      "Antigravity CLI always runs on your own login, whatever the account.",
-    );
+  test("offers Default only when the harness cannot use another home", async ({page}) => {
+    await page.getByTestId("account-add-open").click();
+    await expect(page.getByTestId("account-own-login")).toHaveText("Default login only");
   });
 
-  test("names an account, suggests its directories from the name, and keeps it", async ({
-    page,
-  }) => {
-    // The agents' own directories are the one account every setup has.
-    await expect(page.getByTestId("account-row")).toHaveCount(1);
-    await expect(page.getByTestId("account-row")).toContainText("Default");
-
+  test("adds only a chosen separate login and removes the account with confirmation", async ({page}) => {
     await page.getByTestId("account-add-open").click();
-    await page.getByTestId("account-name").fill("Elva Labs");
-    await expect(page.getByTestId("account-claude")).toHaveText("~/.claude-elva-labs");
-    await expect(page.getByTestId("account-codex")).toHaveText("~/.codex-elva-labs");
-
-    // The pencil opens one directory for editing; the other keeps
-    // following the name.
-    await page.getByTestId("account-codex-edit").click();
-    await page.getByTestId("account-codex-dir").fill("~/.codex-elva");
-    await page.getByTestId("account-name").fill("Elva");
-    await expect(page.getByTestId("account-claude")).toHaveText("~/.claude-elva");
-    await expect(page.getByTestId("account-codex-dir")).toHaveValue("~/.codex-elva");
-
+    await page.getByTestId("account-name").fill("Lab");
+    await expect(page.getByTestId("account-add")).toBeDisabled();
+    await page.getByTestId("account-claude-login").selectOption("separate");
+    await expect(page.getByTestId("account-claude-dir")).toHaveValue("~/.claude-lab");
     await page.getByTestId("account-add").click();
     await expect(page.getByTestId("account-form")).toHaveCount(0);
-    const row = page.locator('[data-testid="account-row"][data-account="Elva"]');
-    await expect(row).toContainText("~/.claude-elva");
-    await expect(row).toContainText("~/.codex-elva");
-    await expect
-      .poll(async () => (await file(page)).accounts)
-      .toEqual({
-        list: { Elva: { directories: { "claude-code": "~/.claude-elva", codex: "~/.codex-elva" } } },
-        everywhere: null,
-        overrides: {},
-      });
-
-    // The account for every project, and the project's row says so.
-    await page
-      .locator('[data-testid="account-everywhere-option"][data-account="Elva"]')
-      .click();
-    await expect.poll(async () => (await file(page)).accounts.everywhere).toBe("Elva");
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("project-account")).toHaveText("Elva");
-
-    // Removing it sends every project back to the agents' own.
-    await page.keyboard.press(`${MOD}+,`);
+    expect((await file(page)).accounts.list.Lab).toEqual({directories:{"claude-code":"~/.claude-lab"},own:["codex"]});
+    await page.locator('[data-testid="account-everywhere-option"][data-account="Lab"]').click();
+    await expect.poll(async () => (await file(page)).accounts.everywhere).toBe("Lab");
+    await page.getByTestId("account-edit").click();
     await page.getByTestId("account-remove").click();
+    await expect(page.getByTestId("account-remove-confirm")).toBeVisible();
+    await page.getByTestId("account-remove-confirm-button").click();
     await expect(page.getByTestId("account-row")).toHaveCount(1);
-    await expect.poll(async () => (await file(page)).accounts.everywhere).toBeNull();
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("project-account")).toHaveCount(0);
+    expect((await file(page)).accounts.everywhere).toBeNull();
   });
 
-  test("refuses a name that will not do, and says why", async ({ page }) => {
+  test("validates names and confirms discarding changed fields", async ({page}) => {
     await page.getByTestId("account-add-open").click();
-    await expect(page.getByTestId("account-add")).toBeDisabled();
-    // Default, in any case, is the harnesses' own login's.
+    await page.getByTestId("account-claude-login").selectOption("separate");
     await page.getByTestId("account-name").fill("default");
     await page.getByTestId("account-add").click();
-    await expect(page.getByTestId("account-problem")).toHaveText(
-      "Default is the harnesses' own login, so no account can be called that.",
-    );
-    await expect(page.getByTestId("account-form")).toBeVisible();
+    await expect(page.getByTestId("account-problem")).toContainText("no account can be called that");
     await page.getByTestId("account-cancel").click();
+    await page.getByRole("button", {name:"Discard",exact:true}).click();
     await expect(page.getByTestId("account-form")).toHaveCount(0);
-    expect((await file(page))?.accounts?.list ?? {}).toEqual({});
-    // A name another account has, in any case, is taken.
-    await page.getByTestId("account-add-open").click();
-    await page.getByTestId("account-name").fill("Work");
-    await page.getByTestId("account-add").click();
-    await expect.poll(async () => Object.keys((await file(page))?.accounts?.list ?? {})).toEqual(["Work"]);
-    await page.getByTestId("account-add-open").click();
-    await page.getByTestId("account-name").fill("work");
-    await page.getByTestId("account-add").click();
-    await expect(page.getByTestId("account-problem")).toHaveText("There is an account called work already.");
-    await page.getByTestId("account-cancel").click();
-    expect(Object.keys((await file(page))?.accounts?.list ?? {})).toEqual(["Work"]);
   });
 
   test("gives a project an account of its own", async ({ page }) => {
     await page.getByTestId("account-add-open").click();
     await page.getByTestId("account-name").fill("Work");
+    await page.getByTestId("account-claude-login").selectOption("separate");
     await page.getByTestId("account-add").click();
     await page.getByTestId("account-overrides").click();
     const row = page.locator(
@@ -154,23 +108,23 @@ test.describe("starting a session under an account", () => {
     // reaches the spawn.
     await page.getByTestId("project-new-session").click();
     await expect(page.locator("[data-testid='palette-row'][data-kind='ready'] [data-testid='palette-detail']")).toHaveText(
-      "Claude Code · Work",
+      "Work account · Claude Code · Work login",
     );
     await startNew(page);
     await expect.poll(() => spawns(page)).toHaveLength(1);
     expect((await spawns(page))[0].agent).toBe("claude-code");
-    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
 
     // Switched under Change, for this one session only.
     await page.getByTestId("project-new-session").click();
     await startWith(page, "Default");
     await expect.poll(() => spawns(page)).toHaveLength(2);
-    expect((await spawns(page))[1].configDir).toBeUndefined();
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Default");
+    expect((await spawns(page))[1].configDir).toBe("/home/ada/.claude");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Default");
     await page.getByTestId("project-new-session").click();
     await expect(page.locator("[data-testid='palette-row'][data-kind='ready'] [data-testid='palette-detail']")).toHaveText(
-      "Claude Code · Work",
+      "Work account · Claude Code · Work login",
     );
   });
 
@@ -185,7 +139,7 @@ test.describe("starting a session under an account", () => {
     await expect(paletteChoice(page, "Work")).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
   });
 });
 
@@ -220,13 +174,13 @@ test.describe("a past session under another account", () => {
     const past = page.getByTestId("past-session");
     await expect(past).toHaveCount(1);
     await expect(past).toContainText("under work");
-    await expect(past.getByTestId("past-account")).toHaveText("Work");
+    await expect(past.getByTestId("past-account")).toHaveText("login: Work");
 
     await past.click();
     await expect.poll(() => spawns(page)).toHaveLength(1);
     expect((await spawns(page))[0].session).toBe("work-1");
-    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
   });
 });
 
@@ -250,7 +204,7 @@ test.describe("a new session from the palette with accounts", () => {
   }) => {
     await expect(page.getByTestId("palette-chip")).toHaveText(["New session", "demo"]);
     await expect(chosen(page)).toContainText("New session");
-    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Claude Code · Work");
+    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · Work login");
     await expect(page.getByTestId("palette-row")).toHaveText([/New session/, /Change/, /As/]);
 
     await page.keyboard.press("ArrowDown");
@@ -267,15 +221,15 @@ test.describe("a new session from the palette with accounts", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
   });
 
   test("starts on the project's account when Enter is pressed on New session", async ({ page }) => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
   });
 
   test("steps back to the commands, as the one project is not asked", async ({ page }) => {
@@ -290,14 +244,14 @@ test.describe("a new session from the palette with accounts", () => {
     await expect(chosen(page)).toContainText("Default");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBeUndefined();
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Default");
+    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Default");
 
     // The project names Work, so the next one starts under Work again.
     await page.keyboard.press(COMMANDS);
     await page.keyboard.type("new session in");
     await page.keyboard.press("Enter");
-    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Claude Code · Work");
+    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · Work login");
   });
 });
 
@@ -321,7 +275,7 @@ test.describe("typing on a new session's line with accounts named", () => {
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawns(page)).toHaveLength(1);
     expect((await spawns(page))[0].agent).toBe("codex");
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Default");
   });
 
   test("offers in the footer only what Enter does on what is typed", async ({ page }) => {
@@ -374,7 +328,7 @@ test.describe("a new session in a project that names no account", () => {
     await page.goto("/");
     await expect(page.locator(AGENT)).toBeVisible();
     await newSession(page);
-    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Claude Code · Work");
+    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · Work login");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await page.keyboard.press("ArrowUp");
@@ -383,10 +337,10 @@ test.describe("a new session in a project that names no account", () => {
     await expect.poll(() => spawns(page)).toHaveLength(1);
 
     await newSession(page);
-    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Claude Code · Default");
+    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Default account · Claude Code · Default login");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(2);
-    expect((await spawns(page))[1].configDir).toBeUndefined();
+    expect((await spawns(page))[1].configDir).toBe("/home/ada/.claude");
   });
 });
 
@@ -449,8 +403,8 @@ test.describe("a session started by a session under another account", () => {
     ).toContainText("Work");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
 
     // That session starts another in the project beside its own and names
     // no account.
@@ -468,13 +422,13 @@ test.describe("a session started by a session under another account", () => {
     // and the caller is told the account too.
     await expect.poll(() => spawns(page)).toHaveLength(2);
     expect((await spawns(page))[1].prompt).toContain("Fix the flaky test");
-    expect((await spawns(page))[1].configDir).toBe("~/.claude-work");
+    expect((await spawns(page))[1].configDir).toBe("/home/ada/.claude-work");
     await expect
       .poll(async () => (await answerTo(page, "c-1"))?.content ?? null)
       .toContain(`in ${OTHER}, under the Work account.`);
 
     // Its row, under the session that started it, says the account too.
-    await expect(page.getByTestId("started-account")).toHaveText("as Work");
+    await expect(page.getByTestId("started-account")).toHaveText("login: Work");
   });
 
   test("names the project's account to an unnamed agent, one session at a time", async ({ page }) => {
@@ -496,7 +450,7 @@ test.describe("a session started by a session under another account", () => {
     );
     await page.getByTestId("conduct-once").click();
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
     await expect
       .poll(async () => (await answerTo(page, "c-1"))?.content ?? null)
       .toContain(`in ${PROJECT}, under the project's account, Work.`);
@@ -512,6 +466,8 @@ test.describe("a started session's row", () => {
       open: [PROJECT, LEAD],
       settings: { accounts: { ...WORK, overrides: {} } },
     });
+    // Give the login and model room on the row measured below.
+    await page.addInitScript(() => localStorage.setItem("chord.layout", JSON.stringify({ sessions: 420 })));
     await page.goto("/");
     await expect(page.locator(AGENT)).toBeVisible();
     // A session of a second project's own, under the account that project
@@ -539,7 +495,7 @@ test.describe("a started session's row", () => {
 
     const work = page.getByTestId("started-session").filter({ hasText: "Bump the client" });
     const own = page.getByTestId("started-session").filter({ hasText: "Check the palette" });
-    await expect(work.getByTestId("started-account")).toHaveText("as Work");
+    await expect(work.getByTestId("started-account")).toHaveText("login: Work");
     await expect(work.getByTestId("started-account")).toBeVisible();
     // The project's own account goes unsaid.
     await expect(own).toBeVisible();

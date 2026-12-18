@@ -367,6 +367,7 @@ export async function installFakeCore(
     styles?: string;
     /** The agents the machine has, Claude Code alone unless said. */
     agents?: string[];
+    accountHomes?: boolean;
     /** The agents the core can drive in messages, Claude Code alone unless
         said. */
     integrable?: string[];
@@ -465,7 +466,7 @@ export async function installFakeCore(
 
   await installNoopCore(page);
   await page.addInitScript(
-    ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
+    ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities, accountHomes }) => {
       const state = { fixture, changed: null as unknown, opened };
       (window as unknown as Record<string, unknown>).__fixture = state;
       const hostFromProject = (project: string): string | null => /^chord:\/\/[^/#]*/.exec(project)?.[0] ?? null;
@@ -1183,6 +1184,11 @@ export async function installFakeCore(
         };
         w.__sessionStoreChanged?.(host === null ? { data } : { host, data });
       };
+      const normalizedDirectory = (agent: string, dir?: string) => dir?.replace(/^~(?=\/|$)/, "/home/ada") || `/home/ada/${integrated().harnesses().find(harness => harness.id === agent)?.defaultDir ?? ""}`;
+      const limitsKey = (agent: string, dir: string | undefined, table: Record<string, unknown> | undefined) => Object.keys(table ?? {}).find(key => {
+        const space = key.indexOf(" ");
+        return key.slice(0, space) === agent && normalizedDirectory(agent, key.slice(space + 1)) === normalizedDirectory(agent, dir);
+      }) ?? `${agent} ${dir ?? ""}`;
       const settingsDefaults = {
         appearance: "system",
         look: "modern",
@@ -1476,7 +1482,7 @@ export async function installFakeCore(
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
         ...window.__NOOP_CORE__,
-        harnesses: async () => integrated().harnesses(),
+        harnesses: async () => integrated().harnesses().map(harness => accountHomes && harness.id === "antigravity" ? { ...harness, dirVar: "HOME" } : harness),
         detect: async (agent: string) => ({
           id: agent,
           path: agents.includes(agent) ? `/usr/local/bin/${agent}` : null,
@@ -1913,7 +1919,7 @@ export async function installFakeCore(
             __limitsAsked?: unknown[];
           };
           (w.__limitsAsked ??= []).push(asked);
-          const key = `${asked.agent} ${asked.configDir ?? ""}`;
+          const key = limitsKey(asked.agent, asked.configDir, { ...w.__accountLimits, ...w.__limitsStates });
           const held = (w.__accountLimits?.[key] ?? null) as { limits?: unknown; state?: unknown } | null;
           const told = held !== null && "state" in held ? held : null;
           const limits = told === null ? held : (told.limits ?? null);
@@ -1938,7 +1944,7 @@ export async function installFakeCore(
           };
           (w.__refreshAsked ??= []).push(asked);
           if (w.__holdRefresh) await new Promise<void>((done) => (w.__releaseRefresh = done));
-          const key = `${asked.agent} ${asked.configDir ?? ""}`;
+          const key = limitsKey(asked.agent, asked.configDir, { ...w.__accountLimits, ...w.__limitsStates, ...w.__limitsRefreshed });
           const answer = w.__limitsRefreshed?.[key];
           if (answer === undefined) return null;
           (w.__accountLimits ??= {})[key] = answer.limits;
@@ -3562,7 +3568,7 @@ export async function installFakeCore(
 
         transcripts: async (project: string, agent: string, configDir?: string) =>
           pastIn(project).filter(
-            (transcript) => transcript.configDir === configDir && (transcript.agent ?? "claude-code") === agent,
+            (transcript) => normalizedDirectory(agent, transcript.configDir) === normalizedDirectory(agent, configDir) && (transcript.agent ?? "claude-code") === agent,
           ),
         transcriptsMany: async (
           projects: string[],
@@ -3576,7 +3582,7 @@ export async function installFakeCore(
           await w.__historyHeld;
           return projects.map((project) =>
             pastIn(project).filter(
-              (transcript) => transcript.configDir === configDir && (transcript.agent ?? "claude-code") === agent,
+              (transcript) => normalizedDirectory(agent, transcript.configDir) === normalizedDirectory(agent, configDir) && (transcript.agent ?? "claude-code") === agent,
             ),
           );
         },
@@ -5128,6 +5134,7 @@ export async function installFakeCore(
       chatsError: options.chatsError ?? null,
       chatTranscripts: options.chatTranscripts ?? [],
       projectIdentities: options.projectIdentities ?? {},
+      accountHomes: options.accountHomes ?? false,
     },
   );
   // The scripted integrated session, as `window.__integrated`, for a test
