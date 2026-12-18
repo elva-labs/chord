@@ -130,7 +130,9 @@ test("the typed code takes the camera's place", async ({ page }) => {
   await page.getByTestId("scan").click();
   await page.getByTestId("type-instead").click();
   await expect(page.getByTestId("typed-code")).toBeVisible();
-  await expect.poll(async () => (await heard(page)).scanCancels).toBe(1);
+  // The button and Scan's teardown can both put the camera away before
+  // the scanner answers. Repeated cancellation is safe.
+  await expect.poll(async () => (await heard(page)).scanCancels).toBeGreaterThanOrEqual(1);
   await expect(page.getByTestId("typed-why")).toHaveCount(0);
 
   // Back goes to Welcome, not to the camera.
@@ -210,3 +212,46 @@ test("a build with no account service cannot pair", async ({ page }) => {
   await expect(page.getByTestId("type-code")).toBeDisabled();
   await expect(page.getByTestId("welcome-stage")).toHaveText("Development build, no account service");
 });
+
+for (const scheme of ["light", "dark"] as const) {
+  for (const screen of ["cancelling", "stuck"] as const) {
+    test(`${screen} keeps the pairing layout and recovery actions, ${scheme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await installFakePhone(page, {
+        pairing: screen === "cancelling" ? { state: "cancelling" } : { state: "stuck", trouble: "damaged" },
+      });
+      await page.goto("/");
+      const main = page.getByTestId(screen);
+      await expect(main).toBeVisible();
+      await expect(page.getByRole("heading")).toHaveText(
+        screen === "cancelling" ? "Cancelling the pairing" : "This phone's pairing is damaged",
+      );
+      const hero = await box(main.locator(".hero"));
+      expect(hero.x).toBe(24);
+      expect(hero.y).toBe(64);
+      expect(hero.width).toBe(364);
+      if (screen === "stuck") {
+        const retry = page.getByTestId("retry");
+        const reset = page.getByTestId("reset");
+        await expect(retry).toBeEnabled();
+        await expect(reset).toBeEnabled();
+        expect((await box(retry)).width).toBe(364);
+        const last = await box(reset);
+        expect(last.y + last.height).toBe(891);
+      } else {
+        await expect(main.getByRole("button")).toHaveCount(0);
+      }
+      await page.evaluate(() => document.fonts.ready);
+      if (process.env.CHORD_PAIRING_SHOTS) {
+        await page.screenshot({ path: `${process.env.CHORD_PAIRING_SHOTS}/${screen}-${scheme}.png`, scale: "css" });
+      }
+      if (screen === "stuck") {
+        await page.getByTestId("reset").click();
+        await expect(page.getByTestId("reset-words")).toBeVisible();
+        await expect(page.getByTestId("reset-confirm")).toBeEnabled();
+        await page.getByTestId("reset-keep").click();
+        await expect(page.getByTestId("retry")).toBeVisible();
+      }
+    });
+  }
+}

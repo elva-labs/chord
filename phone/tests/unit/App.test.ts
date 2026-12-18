@@ -143,6 +143,7 @@ describe("App", () => {
       sessions: [],
     });
     fake.setSessions(list(true));
+    fake.setPairing({ state: "paired", login: "maja" });
     window.__CHORD_PHONE__ = fake.phone;
     const app = render(App);
     await vi.waitFor(() => expect(lock.state).toBe("locked"));

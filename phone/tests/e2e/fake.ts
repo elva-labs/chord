@@ -152,7 +152,6 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           return null;
       }
     };
-    };
     let insets: Insets = options.insets ?? { top: 0, right: 0, bottom: 0, left: 0 };
     const listeners = new Set<(insets: Insets) => void>();
     let gate: GateState = options.gate ?? "open";

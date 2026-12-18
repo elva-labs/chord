@@ -68,6 +68,7 @@
   const asking = $derived(
     paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
   );
+  const follows = $derived(following.list?.inAccount === true);
   const top = $derived(current());
 
   // The conversation followed is let go once no screen shows it; while the
