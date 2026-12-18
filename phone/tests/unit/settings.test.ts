@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { settingsStore } from '../../src/settings.svelte';
+import { addedDate, settingsStore } from '../../src/settings.svelte';
 import { fakePhone } from './fakePhone';
 
 describe('settings', () => {
@@ -24,5 +24,16 @@ describe('settings', () => {
     await store.signOut();
     expect(phone.signOut).toHaveBeenCalledTimes(2);
     expect(store.state.error).toBeNull();
+  });
+});
+
+describe('registration dates', () => {
+  const seconds = (year: number) => new Date(year, 11, 15, 12).getTime() / 1000;
+  const now = new Date(2026, 11, 18, 12).getTime();
+  it('uses the short date within this year', () => {
+    expect(addedDate(seconds(2026), now)).toBe('15 Dec');
+  });
+  it('includes the year for an older registration', () => {
+    expect(addedDate(seconds(2025), now)).toBe('15 Dec 2025');
   });
 });

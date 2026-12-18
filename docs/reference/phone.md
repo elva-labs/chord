@@ -26,4 +26,4 @@ Supported account look and theme records determine modern or terminal, light or 
 
 The account reader refreshes its feed every minute. The page reads its sealed cache every two seconds while the app is unlocked and paired. Locking stops those reads and clears the displayed account appearance. Unlocking reads it again.
 
-Image backgrounds and a separate account text-size setting are not part of the supported appearance format.
+Text size follows Android's font size setting.

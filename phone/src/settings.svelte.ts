@@ -19,3 +19,12 @@ export function settingsStore(source: Phone) {
   }
   return { state, load, rename: (name: string) => act(async () => { await phone.rename(name); await load(); }), signOut: () => act(() => phone.signOut()), stop() { stopped = true; state.data = null; } };
 }
+
+/** The registration date, with the year only outside the current year. */
+export function addedDate(seconds: number, now = Date.now()): string {
+  const date = new Date(seconds * 1000);
+  return date.toLocaleDateString('en-GB', {
+    day: 'numeric', month: 'short',
+    ...(date.getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' }),
+  });
+}

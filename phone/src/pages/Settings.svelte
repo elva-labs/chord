@@ -5,7 +5,7 @@
   import manifest from "../../../package.json";
   import { following } from "../sessions.svelte";
   import { theme } from '../../../src/lib/themePaint.svelte';
-  import { settingsStore } from '../settings.svelte';
+  import { addedDate, settingsStore } from '../settings.svelte';
   import { covered } from '../route.svelte';
   const store = settingsStore(phone());
   const status = store.state;
@@ -49,10 +49,10 @@
     <h3>This phone</h3>
     <section data-card>
       <button class="row" data-testid="rename-phone" disabled={!self} onclick={() => { name = self?.name ?? ''; renaming = true; }}><span>Name<small>How your machines list it</small></span><span><bdi>{self?.name ?? 'This phone'}</bdi> ›</span></button>
-      <div class="row"><span>Added<small>{self ? new Date(self.added * 1000).toLocaleDateString() : '…'}{self?.addedBy ? `, from ${status.data?.devices.find(d => d.id === self.addedBy)?.name ?? 'a desktop'}` : ''}. Its key is kept in the Android Keystore.</small></span></div>
+      <div class="row"><span>Added<small>{self ? addedDate(self.added) : '…'}{self?.addedBy ? `, from ${status.data?.devices.find(d => d.id === self.addedBy)?.name ?? 'a desktop'}` : ''}. Its key is kept in the Android Keystore.</small></span></div>
     </section>
     <h3>Appearance <small>From your account</small></h3>
-    <section data-card><div class="row"><span>Look<small>{theme.look === "modern" ? "Modern" : "Terminal"}, {theme.palette}, {theme.choice === "system" ? "light and dark with the system" : theme.choice}</small></span></div><div class="row"><span>Follow the desktop<small>Changes made on a machine show here</small></span><span aria-label="Following the desktop">On</span></div></section>
+    <section data-card><div class="row"><span>Look<small>{theme.look === "modern" ? "Modern" : "Terminal"}, {theme.palette}, {theme.choice === "system" ? "light and dark with the system" : theme.choice}</small></span></div><div class="row" data-testid="follow-desktop"><span>Follow the desktop<small>Changes made on a machine show here</small></span></div></section>
     <h3>Sign out</h3>
     <section data-card><div class="row"><span>Sign out on this phone<small>Removes this phone and its key from your account. Your sessions go on on your machines.</small></span><button class="danger" data-testid="sign-out" disabled={status.busy} onclick={() => confirm = true}>Sign out</button></div></section>
     <p class="about">Chord {manifest.version} for Android.</p>
@@ -89,7 +89,7 @@ button { cursor: pointer; font: inherit; }
 button:not(.row) { border: 0; border-radius: var(--radius, 7px); background: transparent; padding: 8px 12px; color: inherit; }
 button.danger { box-shadow: inset 0 0 0 1px var(--rule-strong); color: var(--del); }
 .danger { color: var(--del); white-space: nowrap; }
-.about { text-align: center; font-size: 12px; color: var(--ink-2); margin: 20px; }
+.about { text-align: left; font-size: 12px; color: var(--ink-2); margin: 20px 2px; }
 .scrim { position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / .32); }
 .dialog { border-radius: var(--card-radius, 12px); background: var(--surface); box-shadow: var(--card-cast); position: fixed; z-index: 21; top: 33%; left: 24px; right: 24px; padding: 20px 18px 14px; }
 .dialog b { font-size: 17px; }
