@@ -4265,7 +4265,8 @@ mod tests {
             landed: None,
             pushed: None,
         };
-        let known = crate::default_branch::read(&run, &[], crate::default_branch::Patience::Answer);
+        let known =
+            crate::default_branch::read(&run, &[], &[], crate::default_branch::Patience::Answer);
         super::merged(dir, tree, start, known.tip.as_deref())
     }
 

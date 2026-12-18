@@ -162,10 +162,11 @@ or put in at, another place in the file are another change. Its path, its
 mode, a rename, a deletion and the contents of a binary file count as
 well. The lead's checkout counts from the commit the run began at, and a
 member's own folder or worktree from the newest commit it shares with
-that one. A folder nothing changed in is left out, and so are the folders
+that one. A folder in [another repository](#work-in-another-repository)
+counts from a commit of its own. A folder nothing changed in is left out, and so are the folders
 of members that only read, and a member's folder that no longer exists,
 which `gates` names. So is a folder whose work is all merged into the
-default branch of the remote the run follows, as far as Chord knows that
+default branch of the remote its repository follows, as far as Chord knows that
 branch (see [the remote a run follows](#the-remote-a-run-follows)): with
 nothing uncommitted, its commit is on that branch, comes before it, or has
 that branch's files. That branch counts only where it comes after the
@@ -419,7 +420,7 @@ What is new on the branch counts as the run's, and is held by the gate, where:
 - the run follows no branch: none was known when it began, or a Chord that
   records none began it.
 
-Nothing at all counts as merged, old or new, while a repository of the run has
+Nothing in a repository counts as merged, old or new, while it has
 an `info/grafts` file, or its `shallow` file is not as it was when its folder
 joined the run. Both can have git give a commit other parents than its own, and
 so show a reviewer another history than the real one. `git fetch --depth` and
@@ -435,6 +436,40 @@ gate's agent approving the change clears the gate in each case.
 These checks do not prove that work on the default branch was reviewed. The
 end of [what a run holds](#what-a-run-holds) lists the ways past them, and
 branch protection on the remote is the real check for those.
+
+### Work in another repository
+
+A member may work in a repository other than the lead's, in a checkout or
+worktree of it. One that shares history with the commit the run began at,
+such as a clone of the lead's, is measured as the lead's own. Any other is
+measured by its own remote and never by the lead's:
+
+- the change counts from the newest commit the folder shares with the
+  default branch of the remote that repository follows. Commits made there
+  before the member joined count unless they are on that branch;
+- a rebase on that branch moves the base, and work that reached it is
+  merged;
+- a clean worktree on that branch has no change and holds nothing.
+
+Chord knows that branch as [it knows the lead's](#the-remote-a-run-follows),
+for each repository on its own. The remote, its address and its settings are
+recorded when the first member joins there, and hold for every member that
+joins there later. The commit the branch was at is the one it had when the
+run began, by git's log of it, so a push or a fetch between the run's start
+and the joining is asked about too. What Chord does not take of that branch
+is named by `gates` while a gate is open on a folder there.
+
+A repository that follows no such branch, having no remote or one whose
+address is a path, counts from the commit checked out when the first member
+joined there. One with no commit yet counts from none: every file is new.
+
+A member recorded with no commit to count from, as a Chord that measured only
+the lead's repository recorded one, is given one once the branch is known for
+sure: by git's log from before the run began, or by the remote having the
+commit while no repository of the run pushed it there. Until then every file
+in its folder counts as new, and `gates` says why and what clears it. An
+approval or waiver given on every file as new does not cover the change
+counted from that commit.
 
 ### Another round
 

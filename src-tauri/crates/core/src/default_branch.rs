@@ -15,6 +15,16 @@
 //! it moved to; see [`answered`]. Where it is not taken,
 //! [`Landed::unsure`] says why, and what is on it counts as the run's.
 //!
+//! A member may work in another repository, one whose history has nothing
+//! of the run's. That repository has a default branch of its own, known the
+//! same way and kept with its members as [`Apart`]: recorded as the first
+//! of them joins, at the commit git's log says the branch was at when the
+//! run began, so what moved it since is asked about as for the lead's. A
+//! member recorded without one has it recorded later, and then counts by it
+//! only once that commit is known to have been there before the run began,
+//! by that log, or the remote has it and no push from here put it there;
+//! see [`recorded_from`] and [`confirmed`].
+//!
 //! Which commits come before which is read from the commits' own objects,
 //! which nothing in the repository can change; see [`git::from_start`]. Git
 //! itself also goes by two files, `info/grafts` and `shallow`, and so does
@@ -83,6 +93,38 @@ pub struct Followed {
     pub shallow: String,
 }
 
+/// What a run knows of the default branch of a repository other than the
+/// lead's that its members work in, kept with each of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Apart {
+    /// The repository, by the git directory its worktrees share.
+    pub repository: String,
+    /// The branch, none where the repository followed none.
+    pub followed: Option<Followed>,
+    /// When the branch was at the commit recorded: as the run began, or as
+    /// it was recorded for a branch fetched first since.
+    pub since: i64,
+    /// Whether that commit is known to be the remote's, by git's log from
+    /// before the run began or by the remote's own word.
+    pub sure: bool,
+    /// The newest commit known to be on the branch at the remote, once one
+    /// after the recorded is.
+    pub landed: Option<String>,
+    /// A commit known to have been pushed to it from a repository of the
+    /// run.
+    pub pushed: Option<String>,
+}
+
+impl Apart {
+    /// The newest commit known to be on the branch.
+    pub fn tip(&self) -> Option<&String> {
+        self.landed
+            .as_ref()
+            .or(self.followed.as_ref().map(|followed| &followed.tip))
+    }
+}
+
 /// What is known of a run's default branch now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Landed {
@@ -117,10 +159,81 @@ pub(crate) fn recorded(dir: &Path) -> Option<Followed> {
     })
 }
 
-/// What a run knows of its default branch, read in the folder it began in.
-/// `members` are its other sessions, each with the commit the change in its
-/// folder began at.
-pub(crate) fn read(run: &Run, members: &[Member], patience: Patience) -> Landed {
+/// The default branch the folder, in a repository other than the lead's,
+/// followed when the run began at `began`, as far as git's log of the
+/// branch tells: at the commit it was at then. A branch whose log begins
+/// since is taken at the commit the log begins from, one first fetched
+/// since at the one it is at now, and neither is sure.
+pub(crate) fn recorded_from(dir: &Path, began: i64) -> Option<Apart> {
+    let repo = git::open(dir).ok()?;
+    let mut followed = recorded(dir)?;
+    let here = format!("refs/remotes/{}/{}", followed.remote, followed.branch);
+    let now = Oid::from_str(&followed.tip).ok()?;
+    let (mut at, mut since, mut sure) = (now, began, false);
+    for entry in repo.reflog(&here).iter().flat_map(|log| log.iter()) {
+        if entry.id_new() != at {
+            at = now;
+            break;
+        }
+        if entry.committer().when().seconds() < began {
+            sure = true;
+            break;
+        }
+        if entry.id_old().is_zero() {
+            (at, since) = (now, crate::notes::now());
+            break;
+        }
+        at = entry.id_old();
+    }
+    followed.tip = at.to_string();
+    Some(Apart {
+        repository: git::common_dir(dir)?.to_string_lossy().into_owned(),
+        followed: Some(followed),
+        since,
+        sure,
+        landed: None,
+        pushed: None,
+    })
+}
+
+/// Whether the remote has the commit recorded of the branch `run` follows,
+/// and no push from a repository of the run put it there; or else why that
+/// cannot be told and what clears the gate, for a record that is not sure.
+pub(crate) fn confirmed(
+    run: &Run,
+    members: &[Member],
+    others: &[&Path],
+    patience: Patience,
+) -> Result<(), String> {
+    let Some(followed) = &run.followed else {
+        return Err(cleared(None));
+    };
+    let told = || -> Result<(), Untaken> {
+        let repo = git::open(&run.folder).map_err(|_| Untaken::Unrecorded)?;
+        let tip = Oid::from_str(&followed.tip).map_err(|_| Untaken::Unrecorded)?;
+        let holds = |commit: Oid| git::from_start(&repo, tip, commit);
+        if let Some(commit) = pushed_from(&repo, followed, members, others, &holds) {
+            return Err(Untaken::Pushed(commit));
+        }
+        let here = format!("refs/remotes/{}/{}", followed.remote, followed.branch);
+        let now = repo
+            .find_reference(&here)
+            .ok()
+            .and_then(|reference| reference.target())
+            .unwrap_or(tip);
+        at_remote(&repo, tip, asked(run, followed, now, members, patience)?)
+    };
+    told().map_err(|untaken| {
+        let (why, clears) = untaken.said(followed, &run.folder);
+        format!("{why} {}", cleared(clears.as_deref()))
+    })
+}
+
+/// What a run knows of the default branch of a repository, read in
+/// `run.folder`, a folder in it. `members` are the sessions in that
+/// repository, each with the commit the change in its folder began at, and
+/// `others` the folders the run has elsewhere, which may have pushed to it.
+pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Patience) -> Landed {
     let bases = members.iter().map(|member| &member.base);
     let starts: Vec<Oid> = [&run.base]
         .into_iter()
@@ -178,7 +291,7 @@ pub(crate) fn read(run: &Run, members: &[Member], patience: Patience) -> Landed 
     if known.is_some_and(|known| git::from_start(&repo, known, tip)) || !says_more(tip) {
         return landed;
     }
-    match taken(&repo, run, followed, &here, tip, members, patience) {
+    match taken(&repo, run, &here, tip, members, others, patience) {
         Ok(()) => landed.tip = Some(tip.to_string()),
         Err(untaken) => {
             let (why, clears) = untaken.said(followed, &run.folder);
@@ -202,7 +315,7 @@ fn held(name: &str, why: &str, clears: Option<&str>) -> String {
 
 /// What clears a gate that holds for that: `first`, where something does,
 /// or its agent's approval.
-fn cleared(first: Option<&str>) -> String {
+pub(crate) fn cleared(first: Option<&str>) -> String {
     match first {
         Some(first) => {
             format!("To clear the gate, {first}, or have its agent approve the change.")
@@ -361,12 +474,13 @@ pub(crate) fn cut_off(repo: &Repository) -> String {
 fn taken(
     repo: &Repository,
     run: &Run,
-    followed: &Followed,
     here: &str,
     tip: Oid,
     members: &[Member],
+    others: &[&Path],
     patience: Patience,
 ) -> Result<(), Untaken> {
+    let followed = run.followed.as_ref().ok_or(Untaken::Unrecorded)?;
     let Ok(began) = Oid::from_str(&followed.tip) else {
         return Err(Untaken::Unrecorded);
     };
@@ -378,21 +492,18 @@ fn taken(
         .and_then(|commit| Oid::from_str(commit).ok());
     let commit = before
         .filter(|commit| holds(*commit))
-        .or_else(|| pushed_in(repo, followed, &holds))
-        .or_else(|| {
-            members
-                .iter()
-                .filter_map(|member| git::open(&member.folder).ok())
-                .filter(|other| other.commondir() != repo.commondir())
-                .find_map(|other| pushed_in(&other, followed, &holds))
-        });
+        .or_else(|| pushed_from(repo, followed, members, others, &holds));
     if let Some(commit) = commit {
         return Err(Untaken::Pushed(commit));
     }
     if !recorded_since(repo, here, tip, began, run.at) {
         return Err(Untaken::Unrecorded);
     }
-    let there = asked(run, followed, tip, members, patience)?;
+    at_remote(repo, tip, asked(run, followed, tip, members, patience)?)
+}
+
+/// Whether the remote's branch, at `there`, holds `tip`.
+fn at_remote(repo: &Repository, tip: Oid, there: Oid) -> Result<(), Untaken> {
     if there == tip || git::from_start(repo, there, tip) {
         return Ok(());
     }
@@ -400,6 +511,26 @@ fn taken(
         Untaken::Elsewhere
     } else {
         Untaken::Behind
+    })
+}
+
+/// A commit for which `holds` pushed to the branch followed from the
+/// repository or from that of another folder of the run.
+fn pushed_from(
+    repo: &Repository,
+    followed: &Followed,
+    members: &[Member],
+    others: &[&Path],
+    holds: &dyn Fn(Oid) -> bool,
+) -> Option<Oid> {
+    pushed_in(repo, followed, holds).or_else(|| {
+        members
+            .iter()
+            .map(|member| member.folder.as_path())
+            .chain(others.iter().copied())
+            .filter_map(|folder| git::open(folder).ok())
+            .filter(|other| other.commondir() != repo.commondir())
+            .find_map(|other| pushed_in(&other, followed, holds))
     })
 }
 
