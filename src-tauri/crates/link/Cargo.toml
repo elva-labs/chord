@@ -1,6 +1,6 @@
 [package]
 name = "chord-link"
-version = "1.0.0-beta.27"
+version = "1.0.0-beta.28"
 license = "MIT"
 description = "Chord link: the account, its keys and devices, and the relay between its machines, with nothing of the desktop"
 edition = "2021"
