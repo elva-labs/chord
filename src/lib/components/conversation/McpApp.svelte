@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { getContext, onDestroy } from "svelte";
+  import { getContext, onDestroy, tick } from "svelte";
+  import AskCard from "$lib/components/AskCard.svelte";
+  import AskChoices from "$lib/components/AskChoices.svelte";
   import { core } from "$lib/core";
   import { appDocument, appSession, bridge, type Pending, type View } from "$lib/mcpApp";
   import { serveFrame } from "$lib/pageFrame";
 
   let { app }: { app: { token: string; server: string } } = $props();
+  const questionId = $props.id();
   const session = getContext<(() => string | null) | undefined>(appSession);
   let frame: HTMLIFrameElement | undefined = $state();
   let src = $state("");
@@ -17,6 +20,17 @@
   let generation = 0;
   let owner = $state("");
   let refusal = $state("");
+
+  function focusQuestion(node: HTMLDivElement) {
+    const previous = document.activeElement as HTMLElement | null;
+    node.querySelector<HTMLButtonElement>('[data-choice="deny"]')?.focus();
+    return { destroy() {
+      void tick().then(() => {
+        if (previous?.isConnected && status === "ready") previous.focus();
+        else document.querySelector<HTMLElement>(`[data-app-owner="${questionId}"] button`)?.focus();
+      });
+    } };
+  }
 
   function receive(event: MessageEvent) {
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
@@ -35,6 +49,7 @@
   }
 
   function close(failed = false) {
+    const restore = document.querySelector(`[data-app-owner="${questionId}"]`)?.contains(document.activeElement);
     generation++;
     clearTimeout(timer);
     host?.close();
@@ -44,6 +59,7 @@
     release = undefined;
     src = "";
     status = failed ? "failed" : "closed";
+    if (restore) void tick().then(() => document.querySelector<HTMLElement>(`[data-app-owner="${questionId}"] [data-testid="app-open"]`)?.focus());
   }
 
   onDestroy(() => close());
@@ -85,7 +101,7 @@
 
 <svelte:window onmessage={receive} />
 {#if session?.()}
-  <section data-testid="mcp-app">
+  <section data-testid="mcp-app" data-app-owner={questionId}>
     <strong>MCP app · <bdi>{app.server}</bdi></strong>
     {#if status === "closed" || status === "failed"}
       <button onclick={open} data-testid="app-open">Open app</button>
@@ -99,11 +115,19 @@
       {/if}
       {#if refusal}<p role="status">{refusal}</p>{/if}
       {#if pending}
-        <div data-testid="app-consent">
-          Run <bdi>{pending.name}</bdi> on <bdi>{app.server}</bdi>?
-          <pre>{JSON.stringify(pending.arguments, null, 2)}</pre>
-          <button onclick={() => answer(false)}>Deny</button>
-          <button onclick={() => answer(true)}>Allow once</button>
+        {@const question = pending}
+        <div use:focusQuestion data-testid="app-consent">
+          <AskCard whatId={questionId} role="alertdialog" aria-modal="false" aria-labelledby={questionId}
+            onkeydown={(event) => { if (event.key === "Escape") { event.preventDefault(); answer(false); } }}>
+            {#snippet what()}Run <bdi>{question.name}</bdi> on <bdi>{app.server}</bdi>?{/snippet}
+            {#snippet thing()}<pre>{JSON.stringify(question.arguments, null, 2)}</pre>{/snippet}
+            {#snippet actions()}
+              <AskChoices label="App call permission" choices={[
+                { id: "deny", label: "Deny", testid: "app-deny", run: () => answer(false) },
+                { id: "allow", label: "Allow once", testid: "app-allow", primary: true, run: () => answer(true) },
+              ]} />
+            {/snippet}
+          </AskCard>
         </div>
       {/if}
     {/if}
