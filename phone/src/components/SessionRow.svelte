@@ -25,6 +25,7 @@
 
   let { session, now, pinned = false, machine, dim = false, onOpen }: Props = $props();
 
+  const id = $props.id();
   let menu = $state(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let suppress = false;
@@ -42,6 +43,7 @@
   const strong = $derived(session.unread || session.waits !== null);
 </script>
 
+<div class="session-item">
 <button
   class="row"
   class:muted={session.terminal}
@@ -49,7 +51,8 @@
   data-testid="session-row"
   data-token={session.token}
   aria-haspopup="dialog"
-  aria-label={`${name}. Long press for session menu`}
+  aria-label={name}
+  aria-describedby={`${id}-status`}
   onpointerdown={down}
   onpointermove={(event) => { if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancel(); }}
   onpointerup={cancel}
@@ -60,6 +63,7 @@
 >
   <span class="dotcol"><i class="dot {dot}" data-testid="session-dot" data-dot={dot}></i></span>
   <span class="txt">
+    <span id={`${id}-status`} class="sr-only">{[session.projectName, machine, asks, session.terminal ? "Read on the desktop" : null].filter(Boolean).join(". ")}</span>
     <span class="first">
       <span class="name" class:strong class:quiet={!session.live && !strong}>{name}</span>
       <time>{timeWords(session, now)}</time>
@@ -78,15 +82,21 @@
   </span>
 </button>
 
+<button class="menu-action" aria-label={`Session menu for ${name}`} onclick={() => (menu = true)}>⋯</button>
+</div>
+
 {#if menu}<SessionMenu {session} onClose={() => (menu = false)} onOpen={() => onOpen(session)} />{/if}
 
 <style>
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .session-item { position: relative; }
+  .menu-action { position: absolute; right: 4px; top: 0; width: 40px; height: 40px; border: 0; background: var(--surface); color: var(--ink-2); font: inherit; }
   .row {
     display: flex;
     align-items: flex-start;
     gap: 12px;
     width: 100%;
-    padding: 9px 10px;
+    padding: 9px 50px 9px 10px;
     border: 0;
     border-radius: var(--radius);
     background: none;

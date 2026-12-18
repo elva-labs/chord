@@ -119,7 +119,9 @@ for (const scheme of ["light", "dark"] as const) {
     // A row's name and its time share the first line, the time at its end.
     const row = rowNamed(page, "Review #668");
     const time = row.locator("time");
-    expect((await box(time)).x + (await box(time)).width).toBeGreaterThan(412 - 40);
+    expect((await box(time)).x + (await box(time)).width).toBeGreaterThan(412 - 80);
+    const menuAction = page.getByRole("button", { name: "Session menu for Review #668", exact: true });
+    expect((await box(time)).x + (await box(time)).width).toBeLessThanOrEqual((await box(menuAction)).x);
     expect(Math.abs((await box(time)).y - (await box(row.locator(".name"))).y)).toBeLessThan(6);
     expect((await box(row)).height).toBeGreaterThanOrEqual(40);
 
@@ -419,3 +421,11 @@ for (const method of ["sessions_held_read", "sessions_held_unread", "integrated_
     if (method !== "integrated_interrupt") await expect(page.getByTestId("mark-unread")).toHaveText(unread ? "Mark as unread" : "Mark as read");
   });
 }
+
+test("row status is described and its menu has a named touch action", async ({ page }) => {
+  await open(page, { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("one", "First", { waits: "question", waitsFor: "Choose a destination", projectName: "Project" })] });
+  const row = rowNamed(page, "First");
+  await expect(row).toHaveAccessibleDescription(/Project.*Choose a destination/);
+  await page.getByRole("button", { name: "Session menu for First", exact: true }).click();
+  await expect(page.getByTestId("session-menu")).toBeVisible();
+});

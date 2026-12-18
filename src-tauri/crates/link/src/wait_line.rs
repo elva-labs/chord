@@ -27,7 +27,7 @@ impl WaitLine {
         let mut line = String::new();
         let mut held = 0;
         let mut gap = false;
-        for c in text.chars() {
+        for c in text.chars().take(8192) {
             if c.is_whitespace() || c.is_control() {
                 gap = held > 0;
                 continue;

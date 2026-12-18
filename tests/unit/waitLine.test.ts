@@ -44,6 +44,6 @@ describe("what a session waits for, in one line", () => {
   it("keeps the start of a long one, never half a character", () => {
     const line = waitLine(askedOf({ question: `a${"🦀".repeat(5000)}`, line: null }), null, "/work/chord")!;
     expect(line.length).toBeLessThanOrEqual(500);
-    expect(line.endsWith("🦀")).toBe(true);
+    expect(line.endsWith("🦀…")).toBe(true);
   });
 });

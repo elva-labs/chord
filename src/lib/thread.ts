@@ -967,19 +967,26 @@ export function asks(asked: Permission, call: ToolCall | null = null): Phrase & 
 
 /** What a request waits for, as one line another device shows: what a
     permission asks, as its card words it with a path in `root` named from
-    there, or the first question. Only the start of a long one is kept,
-    which the core cuts to its bound. The core words it the same on a
+    there, or the first question. Normalization scans at most 8192 characters and bounds the result
+    to 160 characters, as the core does. The core words it the same on a
     machine with no window; `tests/fixtures/wait-lines.json` holds the two
     equal. */
 export function waitLine(asked: Asked, call: ToolCall | null, root: string): string | null {
-  const said = wholeWaitLine(asked, call, root).trimStart().slice(0, WAIT_LINE_KEEP);
-  // Half of a character cut in two is no text the core can read.
-  const line = said.replace(/[\ud800-\udbff]$/, "").replace(/\s+/g, " ").trim();
-  return line === "" ? null : line;
+  const chars: string[] = [];
+  let gap = false;
+  let scanned = 0;
+  for (const c of wholeWaitLine(asked, call, root)) {
+    if (++scanned > 8192) break;
+    if (/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/u.test(c)) { gap = chars.length > 0; continue; }
+    if (/[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/u.test(c)) continue;
+    for (const next of gap ? [" ", c] : [c]) {
+      if (chars.length === 160) { chars.pop(); return chars.join("").trimEnd() + "…"; }
+      chars.push(next);
+    }
+    gap = false;
+  }
+  return chars.length === 0 ? null : chars.join("");
 }
-
-/** More than the core keeps of a line, in characters. */
-const WAIT_LINE_KEEP = 500;
 
 function wholeWaitLine(asked: Asked, call: ToolCall | null, root: string): string {
   if (asked.type === "questionAsked") return asked.questions[0]?.question ?? "";
