@@ -194,6 +194,16 @@ async fn probe_tls(
     .await
 }
 
+/// Hands each network to `moved` in turn on a thread of its own, so a slow
+/// `moved` holds back no report of the phone locking.
+fn on_its_own_thread(moved: impl Fn(platform::Network) + Send + 'static) -> gate::Moved {
+    let (send, networks) = std::sync::mpsc::channel();
+    std::thread::spawn(move || networks.into_iter().for_each(moved));
+    Arc::new(move |network| {
+        let _ = send.send(network);
+    })
+}
+
 /// What the phone's system provides this build.
 fn platform(_app: &tauri::AppHandle) -> Arc<dyn Platform> {
     #[cfg(target_os = "android")]
@@ -248,7 +258,7 @@ pub fn run() {
                 }),
             );
             let handle = app.handle().clone();
-            gate.on_network(Arc::new(move |network| {
+            gate.on_network(on_its_own_thread(move |network| {
                 handle.state::<sessions::Sessions>().network(network);
             }));
             app.manage(Phone {
@@ -299,6 +309,34 @@ mod tests {
             tauri::async_runtime::block_on(guarded(&phone, "stage", || Ok(7))),
             Ok(7)
         );
+    }
+
+    #[test]
+    fn a_slow_network_handler_holds_back_no_lock() {
+        use platform::{Lock, Network};
+        use std::sync::mpsc;
+
+        let platform = Arc::new(StandIn::default());
+        let phone = phone(platform.clone());
+        let (release, released) = mpsc::channel::<()>();
+        let (handled, networks) = mpsc::channel();
+        phone.gate.on_network(on_its_own_thread(move |network| {
+            let _ = released.recv();
+            let _ = handled.send(network);
+        }));
+        platform.answer(Ok(Prompted::Passed));
+        phone.gate.unlock();
+
+        let cell = Network::Online { metered: true };
+        platform.set_network(Network::Offline);
+        platform.set_network(cell);
+        platform.set_lock(Lock::Locked);
+        assert!(!phone.gate.is_open());
+        assert!(networks.try_recv().is_err(), "the handler still waits");
+
+        drop(release);
+        assert_eq!(networks.recv(), Ok(Network::Offline));
+        assert_eq!(networks.recv(), Ok(cell));
     }
 
     #[test]
