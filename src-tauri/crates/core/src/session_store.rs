@@ -994,6 +994,44 @@ impl SessionStore {
         &self.path
     }
 
+    /// Reads or keeps a session's first resolved login under the cross-process lock.
+    pub fn keep_login(
+        &self,
+        key: &str,
+        login: &crate::account_logins::Login,
+    ) -> Result<crate::account_logins::Login, String> {
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let _lock = lock_resolved(&target)?;
+        let mut data = match read_file(&target) {
+            Found::Whole(data) => *data,
+            Found::Missing => SessionData::default(),
+            Found::Unreadable(reason) => return Err(reason),
+        };
+        let logins = data
+            .extra
+            .entry("sessionLogins".into())
+            .or_insert_with(|| serde_json::json!({}));
+        let logins = logins
+            .as_object_mut()
+            .ok_or("the saved session logins cannot be read")?;
+        if let Some(kept) = logins.get(key) {
+            return serde_json::from_value(kept.clone())
+                .map_err(|e| format!("the saved login cannot be read: {e}"));
+        }
+        logins.insert(
+            key.into(),
+            serde_json::to_value(login).map_err(|e| e.to_string())?,
+        );
+        data.revision = data.revision.saturating_add(1);
+        write_atomic_resolved(&target, &render(&data)?)?;
+        self.announce(&data);
+        Ok(login.clone())
+    }
+
     /// Reads the store fresh without creating any file.
     pub fn get(&self) -> Result<Stored, String> {
         let _guard = self

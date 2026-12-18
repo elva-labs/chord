@@ -2253,6 +2253,44 @@ async fn notes_forget(
     .await
 }
 
+#[tauri::command]
+async fn session_login(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    request: chord_core::account_logins::Request,
+) -> Result<Value, String> {
+    let sent = request.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "session_login",
+        move |_| serde_json::to_value(sent).unwrap(),
+        move |core, _| request.run(core),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn session_logins_capture(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    accounts: std::collections::BTreeMap<String, chord_core::account::Dirs>,
+) -> Result<Value, String> {
+    let sent = accounts.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "session_logins_capture",
+        move |_| serde_json::to_value(sent).unwrap(),
+        move |core, _| core.capture_session_logins(&accounts),
+    )
+    .await
+}
+
 /// Reads the session store of the core that owns `project` (empty string or
 /// local path for this machine, `chord://<machine id>/...` for a remote machine).
 #[tauri::command]
@@ -5017,6 +5055,8 @@ pub fn run() {
             run_waive,
             run_allow_round,
             notes_forget,
+            session_login,
+            session_logins_capture,
             session_store_get,
             session_store_hand_over,
             session_store_update,

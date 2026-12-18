@@ -4740,6 +4740,22 @@ export async function installFakeCore(
             handler;
           return () => {};
         },
+        sessionLogin: async (project: string, request: import("../../src/lib/coreTypes").SessionLoginRequest) => {
+          const res = readSessionStore(project);
+          const data = res.data as ReturnType<typeof emptySessions> & { sessionLogins?: Record<string, import("../../src/lib/coreTypes").SessionLogin> };
+          const defaultFolder = `/home/ada/${request.harness === "codex" ? ".codex" : request.harness === "antigravity" ? ".gemini" : ".claude"}`;
+          const directory = request.directory?.replace(/^~(?=\/|$)/, "/home/ada") || defaultFolder;
+          const proposed = { harness: request.harness, directory, folder: directory, defaultFolder, account: request.account ?? null };
+          const key = request.id ? `${request.harness}:${request.id}` : request.token ? `token:${request.token}` : null;
+          if (key === null) return proposed;
+          const table = data.sessionLogins ??= {};
+          const login = table[key] ?? (request.token ? table[`token:${request.token}`] : undefined) ?? proposed;
+          table[key] = login;
+          if (request.token) table[`token:${request.token}`] = login;
+          localStorage.setItem(sessionKeyFor(project), JSON.stringify(data));
+          return login;
+        },
+        sessionLoginsCapture: async () => {},
         sessionStoreGet: async (project: string) => {
           const res = readSessionStore(project);
           return res.unreadable

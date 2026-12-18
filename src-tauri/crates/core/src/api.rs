@@ -1659,6 +1659,29 @@ impl Core {
         &self,
         change: &serde_json::Value,
     ) -> Result<crate::settings::Settings, String> {
+        if let Some(list) = change
+            .get("accounts")
+            .and_then(|accounts| accounts.get("list"))
+        {
+            let home = self.home().ok_or("no home directory")?;
+            let before = crate::settings::read_from(&self.registry, home).accounts;
+            let changed = before.list.iter().any(|(name, account)| {
+                list.get(name)
+                    .and_then(|value| {
+                        serde_json::from_value::<crate::settings::Account>(value.clone()).ok()
+                    })
+                    .as_ref()
+                    != Some(account)
+            });
+            if changed {
+                let accounts = before
+                    .list
+                    .into_iter()
+                    .map(|(name, account)| (name, account.directories))
+                    .collect();
+                self.capture_session_logins(&accounts)?;
+            }
+        }
         self.settings()?.set(change)
     }
 
@@ -1990,6 +2013,22 @@ impl Core {
         rows: u16,
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
+        let login = if token.is_some() || session.is_some() {
+            Some(self.session_login(
+                agent,
+                session.as_deref(),
+                token,
+                config_dir,
+                None,
+                session.is_some(),
+            )?)
+        } else {
+            None
+        };
+        let config_dir = login
+            .as_ref()
+            .map(|login| login.directory.as_str())
+            .or(config_dir);
         let Prepared {
             command,
             files,
@@ -2362,6 +2401,22 @@ impl Core {
         agent_settings: crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Started, String> {
         crate::integrated::agent_values_ok(&agent_settings)?;
+        let login = if token.is_some() || session.is_some() {
+            Some(self.session_login(
+                agent,
+                session.as_deref(),
+                token,
+                config_dir,
+                None,
+                session.is_some(),
+            )?)
+        } else {
+            None
+        };
+        let config_dir = login
+            .as_ref()
+            .map(|login| login.directory.as_str())
+            .or(config_dir);
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
             agent: agent.to_string(),

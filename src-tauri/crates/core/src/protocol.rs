@@ -1662,6 +1662,15 @@ fn run(
             core.notes_forget(&p.tokens)?;
             Ok(Value::Null)
         }
+        "session_login" => {
+            let request: crate::account_logins::Request = parse(params)?;
+            value(request.run(core)?)
+        }
+        "session_logins_capture" => {
+            let accounts: std::collections::BTreeMap<String, crate::account::Dirs> = parse(params)?;
+            core.capture_session_logins(&accounts)?;
+            Ok(Value::Null)
+        }
         "session_store_get" => value(core.session_store_get()?),
         "session_store_hand_over" => {
             let p: SessionStoreHandOverParams = parse(params)?;

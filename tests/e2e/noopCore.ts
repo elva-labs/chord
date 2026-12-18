@@ -164,6 +164,8 @@ export const noopCore = (): Core => {
     settingsHandOver: nothing,
     onSettingsChanged: listening,
     onSettingsMissing: listening,
+    sessionLogin: nothing,
+    sessionLoginsCapture: nothing,
     sessionStoreGet: nothing,
     sessionStoreHandOver: nothing,
     sessionStoreUpdate: nothing,
