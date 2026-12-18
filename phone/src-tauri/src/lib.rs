@@ -23,6 +23,7 @@ pub mod platform;
 pub mod probe;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod reports;
+pub mod sessions;
 pub mod stage;
 
 use std::sync::Arc;
@@ -96,6 +97,36 @@ async fn stage(phone: State<'_, Phone>) -> Result<stage::Stage, Failure> {
     guarded(&phone, "stage", || Ok(stage::configured())).await
 }
 
+/// The sessions list as it stands. The list comes again in
+/// [`sessions::SESSIONS_CHANGED`] each time it changes.
+#[tauri::command]
+async fn sessions(
+    phone: State<'_, Phone>,
+    sessions: State<'_, sessions::Sessions>,
+) -> Result<sessions::List, Failure> {
+    guarded(&phone, "sessions", || Ok(sessions.list())).await
+}
+
+/// Tries every machine of the account again now, on a thread that may
+/// wait.
+#[tauri::command]
+async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<(), Failure> {
+    require_open(&phone, "sessions_try_now").await?;
+    blocking("sessions_try_now", move || {
+        app.state::<sessions::Sessions>().try_now();
+        Ok(())
+    })
+    .await
+}
+
+/// What hands the page each new sessions list, for
+/// [`sessions::Sessions::follow`] once the phone is in an account.
+pub fn sessions_emitter(app: tauri::AppHandle) -> sessions::follow::Emit {
+    Arc::new(move |list| {
+        let _ = app.emit(sessions::SESSIONS_CHANGED, list);
+    })
+}
+
 /// Finds the probe key again, or wraps and keeps one.
 #[cfg(debug_assertions)]
 #[tauri::command]
@@ -153,11 +184,20 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         unlock,
         open_lock_settings,
         stage,
+        sessions,
+        sessions_try_now,
         probe_key,
         probe_tls
     ];
     #[cfg(not(debug_assertions))]
-    tauri::generate_handler![gate, unlock, open_lock_settings, stage]
+    tauri::generate_handler![
+        gate,
+        unlock,
+        open_lock_settings,
+        stage,
+        sessions,
+        sessions_try_now
+    ]
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -169,6 +209,7 @@ pub fn run() {
         .plugin(tauri_plugin_biometric::init())
         .plugin(android::plugin());
     builder
+        .manage(sessions::Sessions::default())
         .setup(|app| {
             let platform = platform(app.handle());
             let handle = app.handle().clone();

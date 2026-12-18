@@ -1,0 +1,555 @@
+//! Following the account's machines: one connection to each machine the
+//! relay says is online, kept up while it is, and the list made again each
+//! time anything changes.
+//!
+//! One thread decides. It wakes when the relay says what it heard changed,
+//! when a machine's rows change or its connection closes, when the synced
+//! records were read again, when asked to try now, and when a wait for a
+//! machine to be tried again runs out. Connections are opened on threads
+//! of their own, since opening one waits on the network. A machine that
+//! failed is tried again after a wait that doubles, up to
+//! [`LONGEST_WAIT`]; Try now tries it at once. A machine that is no longer
+//! online has its connection closed.
+//!
+//! The synced records are read again on a thread of their own when
+//! following starts and every [`RECORDS_EVERY`] after.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chord_link::account_records::Synced;
+use chord_link::connection::Carried;
+use chord_link::relay_client::{Row, Standing};
+
+use super::machine::{Heard, Machine};
+use super::{list, Link, List};
+
+/// How often the synced records are read again.
+pub const RECORDS_EVERY: Duration = Duration::from_secs(60);
+
+/// The longest wait before a machine that failed is tried again.
+pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+/// The relay, as following needs it.
+pub trait Relay: Send + Sync {
+    fn standing(&self) -> Standing;
+    /// The account's machines that hold sessions, this phone and other
+    /// phones left out.
+    fn rows(&self) -> Vec<Row>;
+    /// Opens a session to the machine `device`, ready for a hello.
+    fn open(&self, device: &str) -> Result<Carried, String>;
+    /// Reads the account again and asks who is there.
+    fn look(&self);
+    fn stop(&self);
+}
+
+/// The account's synced records, as following needs them.
+pub trait Records: Send + Sync {
+    /// Asks the account what changed. Answers whether its machines may
+    /// have changed.
+    fn refresh(&self) -> bool;
+    fn read(&self) -> Synced;
+}
+
+/// Called with the list each time it changes.
+pub type Emit = Arc<dyn Fn(&List) + Send + Sync>;
+
+/// Called when what the relay heard changes.
+pub type Changed = Arc<dyn Fn() + Send + Sync>;
+
+enum Wake {
+    Changed,
+    TryNow,
+    Stop,
+}
+
+enum Slot {
+    Opening,
+    Open(Arc<Machine>),
+    Waiting { until: Instant, tries: u32 },
+}
+
+struct Inner {
+    relay: Arc<dyn Relay>,
+    records: Arc<dyn Records>,
+    label: String,
+    emit: Emit,
+    slots: Mutex<HashMap<String, Slot>>,
+    /// The machines as the relay last listed them, which may have taken
+    /// the network to list.
+    rows: Mutex<Vec<Row>>,
+    last: Mutex<Option<List>>,
+    reading: AtomicBool,
+    wake: Mutex<mpsc::Sender<Wake>>,
+}
+
+/// The phone following its machines. Stopped when dropped.
+pub struct Following {
+    inner: Arc<Inner>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The wait before a machine that failed `tries` times is tried again.
+pub fn wait_after(tries: u32) -> Duration {
+    Duration::from_secs(1u64 << tries.min(6)).min(LONGEST_WAIT)
+}
+
+impl Following {
+    /// Starts following. `relay` is made with what to call when what it
+    /// heard changes; the phone says hello to each machine as `label`.
+    pub fn start(
+        relay: impl FnOnce(Changed) -> Arc<dyn Relay>,
+        records: Arc<dyn Records>,
+        label: String,
+        emit: Emit,
+    ) -> Self {
+        let (wake, woken) = mpsc::channel();
+        let changed = {
+            let wake = Mutex::new(wake.clone());
+            Arc::new(move || {
+                let _ = lock(&wake).send(Wake::Changed);
+            })
+        };
+        let inner = Arc::new(Inner {
+            relay: relay(changed),
+            records,
+            label,
+            emit,
+            slots: Mutex::default(),
+            rows: Mutex::default(),
+            last: Mutex::default(),
+            reading: AtomicBool::new(false),
+            wake: Mutex::new(wake),
+        });
+        let deciding = Arc::clone(&inner);
+        thread::spawn(move || deciding.decide(woken));
+        inner.read_records();
+        Following { inner }
+    }
+
+    /// The list as it stands.
+    pub fn list(&self) -> List {
+        self.inner.made()
+    }
+
+    /// Asks the account who is there, reads the records again, and tries
+    /// every machine that is waiting to be tried again.
+    pub fn try_now(&self) {
+        self.inner.relay.look();
+        self.inner.read_records();
+        self.inner.send(Wake::TryNow);
+    }
+
+    pub fn stop(&self) {
+        self.inner.send(Wake::Stop);
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Inner {
+    fn send(&self, wake: Wake) {
+        let _ = lock(&self.wake).send(wake);
+    }
+
+    fn decide(self: Arc<Self>, woken: mpsc::Receiver<Wake>) {
+        let mut records_at = Instant::now() + RECORDS_EVERY;
+        loop {
+            self.reconcile();
+            self.publish();
+            let now = Instant::now();
+            let next = self.next_try().map_or(records_at, |at| at.min(records_at));
+            match woken.recv_timeout(next.saturating_duration_since(now)) {
+                Ok(Wake::Changed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(Wake::TryNow) => {
+                    for slot in lock(&self.slots).values_mut() {
+                        if let Slot::Waiting { until, .. } = slot {
+                            *until = Instant::now();
+                        }
+                    }
+                }
+                Ok(Wake::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if Instant::now() >= records_at {
+                self.read_records();
+                records_at = Instant::now() + RECORDS_EVERY;
+            }
+        }
+        for (_, slot) in lock(&self.slots).drain() {
+            if let Slot::Open(machine) = slot {
+                machine.close();
+            }
+        }
+        self.relay.stop();
+    }
+
+    fn next_try(&self) -> Option<Instant> {
+        lock(&self.slots)
+            .values()
+            .filter_map(|slot| match slot {
+                Slot::Waiting { until, .. } => Some(*until),
+                _ => None,
+            })
+            .min()
+    }
+
+    /// Opens a connection to each machine online that has none, and closes
+    /// those of machines no longer online.
+    fn reconcile(self: &Arc<Self>) {
+        let rows = self.relay.rows();
+        let online: Vec<String> = rows
+            .iter()
+            .filter(|row| row.state == "online")
+            .map(|row| row.device.clone())
+            .collect();
+        *lock(&self.rows) = rows;
+        let mut slots = lock(&self.slots);
+        slots.retain(|device, slot| {
+            let keep = online.contains(device);
+            if let (false, Slot::Open(machine)) = (keep, &*slot) {
+                machine.close();
+            }
+            keep
+        });
+        let now = Instant::now();
+        for device in online {
+            let tries = match slots.get(&device) {
+                None => 0,
+                Some(Slot::Open(machine)) if !machine.standing() => {
+                    slots.insert(
+                        device.clone(),
+                        Slot::Waiting {
+                            until: now + wait_after(0),
+                            tries: 1,
+                        },
+                    );
+                    continue;
+                }
+                Some(Slot::Waiting { until, tries }) if *until <= now => *tries,
+                Some(_) => continue,
+            };
+            slots.insert(device.clone(), Slot::Opening);
+            let inner = Arc::clone(self);
+            thread::spawn(move || inner.open(device, tries));
+        }
+    }
+
+    fn open(self: Arc<Self>, device: String, tries: u32) {
+        let wake = Mutex::new(lock(&self.wake).clone());
+        let heard = Arc::new(move |_: Heard| {
+            let _ = lock(&wake).send(Wake::Changed);
+        });
+        let opened = self
+            .relay
+            .open(&device)
+            .and_then(|carried| Machine::open(carried, &self.label, heard));
+        let mut slots = lock(&self.slots);
+        match opened {
+            // A machine that went while it was opened is let go.
+            Ok(machine) if !matches!(slots.get(&device), Some(Slot::Opening)) => machine.close(),
+            Ok(machine) => {
+                slots.insert(device, Slot::Open(machine));
+            }
+            Err(_) if !matches!(slots.get(&device), Some(Slot::Opening)) => {}
+            Err(_) => {
+                slots.insert(
+                    device,
+                    Slot::Waiting {
+                        until: Instant::now() + wait_after(tries),
+                        tries: tries + 1,
+                    },
+                );
+            }
+        }
+        drop(slots);
+        self.send(Wake::Changed);
+    }
+
+    fn read_records(self: &Arc<Self>) {
+        if self.reading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner = Arc::clone(self);
+        thread::spawn(move || {
+            let devices = inner.records.refresh();
+            inner.reading.store(false, Ordering::SeqCst);
+            if devices {
+                inner.relay.look();
+            }
+            inner.send(Wake::Changed);
+        });
+    }
+
+    fn made(&self) -> List {
+        let links: HashMap<String, Link> = lock(&self.slots)
+            .iter()
+            .filter_map(|(device, slot)| match slot {
+                Slot::Open(machine) => Some((device.clone(), machine.link())),
+                _ => None,
+            })
+            .collect();
+        list(
+            &self.relay.standing(),
+            &lock(&self.rows),
+            &links,
+            &self.records.read(),
+        )
+    }
+
+    fn publish(&self) {
+        let made = self.made();
+        let mut last = lock(&self.last);
+        if last.as_ref() != Some(&made) {
+            (self.emit)(&made);
+            *last = Some(made);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::machine::tests::{hello_ok, row, until, FarEnd};
+    use crate::sessions::Follows;
+    use serde_json::json;
+
+    /// What an open of one machine answers: a far end, or a failure.
+    type Serve = Box<dyn Fn() -> Result<(Carried, FarEnd), String> + Send>;
+
+    struct FakeRelay {
+        rows: Mutex<Vec<Row>>,
+        /// What each open answers: a far end, or a failure.
+        far: Mutex<HashMap<String, Serve>>,
+        opened: Mutex<Vec<String>>,
+        ends: Mutex<Vec<FarEnd>>,
+        looked: Mutex<usize>,
+        changed: Mutex<Option<Changed>>,
+    }
+
+    impl FakeRelay {
+        fn new() -> Arc<Self> {
+            Arc::new(FakeRelay {
+                rows: Mutex::default(),
+                far: Mutex::default(),
+                opened: Mutex::default(),
+                ends: Mutex::default(),
+                looked: Mutex::default(),
+                changed: Mutex::default(),
+            })
+        }
+
+        fn set(&self, rows: Vec<Row>) {
+            *lock(&self.rows) = rows;
+            let changed = lock(&self.changed).clone();
+            if let Some(changed) = changed {
+                changed();
+            }
+        }
+
+        fn opens(&self) -> Vec<String> {
+            lock(&self.opened).clone()
+        }
+    }
+
+    impl Relay for FakeRelay {
+        fn standing(&self) -> Standing {
+            Standing::Connected
+        }
+        fn rows(&self) -> Vec<Row> {
+            lock(&self.rows).clone()
+        }
+        fn open(&self, device: &str) -> Result<Carried, String> {
+            lock(&self.opened).push(device.to_string());
+            let far = lock(&self.far);
+            let (carried, end) = far.get(device).ok_or("unknown")?()?;
+            lock(&self.ends).push(end);
+            Ok(carried)
+        }
+        fn look(&self) {
+            *lock(&self.looked) += 1;
+        }
+        fn stop(&self) {}
+    }
+
+    struct NoRecords;
+
+    impl Records for NoRecords {
+        fn refresh(&self) -> bool {
+            false
+        }
+        fn read(&self) -> Synced {
+            Synced::default()
+        }
+    }
+
+    fn machine(device: &str, state: &'static str) -> Row {
+        Row {
+            device: device.into(),
+            machine: None,
+            name: Some(device.into()),
+            platform: "linux".into(),
+            state,
+            choosable: state == "online",
+            chord_version: "1.0.0".into(),
+            last_seen: 0,
+        }
+    }
+
+    fn serving(tokens: &'static [&'static str]) -> Serve {
+        Box::new(move || {
+            Ok(FarEnd::start(Box::new(move |method, _| match method {
+                "hello" => hello_ok(),
+                _ => Ok(json!({ "rows": tokens.iter().map(|t| row(t)).collect::<Vec<_>>() })),
+            })))
+        })
+    }
+
+    struct Heard {
+        lists: Arc<Mutex<Vec<List>>>,
+    }
+
+    impl Heard {
+        fn last(&self) -> Option<List> {
+            lock(&self.lists).last().cloned()
+        }
+    }
+
+    fn follow(relay: &Arc<FakeRelay>) -> (Following, Heard) {
+        let lists = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&lists);
+        let given = Arc::clone(relay);
+        let following = Following::start(
+            move |changed| {
+                *lock(&given.changed) = Some(changed);
+                given
+            },
+            Arc::new(NoRecords),
+            "Pixel 9".into(),
+            Arc::new(move |list| lock(&kept).push(list.clone())),
+        );
+        (following, Heard { lists })
+    }
+
+    fn held_tokens(list: &List) -> Vec<String> {
+        list.sessions
+            .iter()
+            .filter(|s| s.held)
+            .map(|s| s.token.clone())
+            .collect()
+    }
+
+    #[test]
+    fn each_machine_online_is_opened_once_and_its_sessions_listed() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        lock(&relay.far).insert("lab".into(), serving(&["b"]));
+        relay.set(vec![
+            machine("studio", "online"),
+            machine("lab", "online"),
+            machine("nuc", "asleep"),
+        ]);
+        let (_following, heard) = follow(&relay);
+        until("both machines told their sessions", || {
+            heard
+                .last()
+                .is_some_and(|list| held_tokens(&list).len() == 2)
+        });
+        let list = heard.last().unwrap();
+        let follows: Vec<_> = list.machines.iter().map(|m| m.follows).collect();
+        assert_eq!(follows, [Follows::Held, Follows::Held, Follows::Synced]);
+        let mut opens = relay.opens();
+        opens.sort();
+        assert_eq!(opens, ["lab", "studio"]);
+    }
+
+    #[test]
+    fn a_machine_s_changes_reach_the_list() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        relay.set(vec![machine("studio", "online")]);
+        let (_following, heard) = follow(&relay);
+        until("the machine told its sessions", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        lock(&relay.ends)[0].event(json!({ "rows": [row("b")], "gone": ["a"] }));
+        until("the change is listed", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["b"])
+        });
+    }
+
+    #[test]
+    fn a_machine_that_goes_away_is_let_go_and_one_that_comes_back_opened_again() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        relay.set(vec![machine("studio", "online")]);
+        let (_following, heard) = follow(&relay);
+        until("the machine is followed", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        relay.set(vec![machine("studio", "asleep")]);
+        until("the machine is let go", || {
+            lock(&relay.ends)[0].ended.load(Ordering::SeqCst)
+        });
+        until("the list says it is away", || {
+            heard
+                .last()
+                .is_some_and(|list| list.machines[0].follows == Follows::Synced)
+        });
+        relay.set(vec![machine("studio", "online")]);
+        until("the machine is followed again", || relay.opens().len() == 2);
+        until("its sessions are listed again", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+    }
+
+    #[test]
+    fn a_dropped_connection_is_opened_again() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        relay.set(vec![machine("studio", "online")]);
+        let (_following, heard) = follow(&relay);
+        until("the machine is followed", || relay.opens().len() == 1);
+        until("it told its sessions", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        lock(&relay.ends)[0].hang_up();
+        until("it is opened again", || relay.opens().len() == 2);
+    }
+
+    #[test]
+    fn a_machine_that_fails_is_tried_again_and_try_now_asks_who_is_there() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), Box::new(|| Err("no answer".into())));
+        relay.set(vec![machine("studio", "online")]);
+        let (following, heard) = follow(&relay);
+        until("the machine was tried", || relay.opens().len() == 1);
+        until("the list says it is being reached", || {
+            heard
+                .last()
+                .is_some_and(|list| list.machines[0].follows == Follows::Connecting)
+        });
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        following.try_now();
+        until("Try now opened it", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        assert!(*lock(&relay.looked) >= 1, "Try now asks who is there");
+    }
+
+    #[test]
+    fn waits_double_up_to_a_minute() {
+        assert_eq!(wait_after(0), Duration::from_secs(1));
+        assert_eq!(wait_after(3), Duration::from_secs(8));
+        assert_eq!(wait_after(20), LONGEST_WAIT);
+    }
+}

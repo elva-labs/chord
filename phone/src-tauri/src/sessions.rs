@@ -1,0 +1,443 @@
+//! The sessions list: every session of the account's machines the phone can
+//! show, and where each machine stands.
+//!
+//! Two sources make it. The account's synced records, read by
+//! [`chord_link::account_records::Reader`], name the sessions of projects
+//! that sync and the machine each lives on, and work with no network. The
+//! relay reaches each machine that is online and lets others open it: the
+//! phone opens one connection to each, asks `sessions_held`, and hears the
+//! `sessions_held` event as they change. Those rows say more: the sessions
+//! of projects that do not sync, whether a turn runs, what a session waits
+//! on, and whether it is unread there.
+//!
+//! A machine whose rows the phone holds is listed by them alone. Any other
+//! machine, asleep, offline, closed to others, too old to tell, or not
+//! reached yet, is listed by its synced sessions, so only projects that
+//! sync show while it is away.
+//!
+//! The page is given the [`List`] whole each time it changes. It holds no
+//! key and no token: the relay's standing, the machines' names and states,
+//! and the sessions' rows.
+
+pub mod account;
+pub mod follow;
+pub mod held;
+pub mod machine;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use chord_link::account_records::{Reader, Synced};
+use chord_link::account_signin::Client;
+use chord_link::relay_client::{Row, Standing};
+use serde::Serialize;
+use serde_json::Value;
+
+use held::{HeldRow, Waits};
+
+/// The event the page hears the list in, each time it changes.
+pub const SESSIONS_CHANGED: &str = "chord-sessions";
+
+/// How the phone follows a machine's sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Follows {
+    /// It told its sessions over its connection.
+    Held,
+    /// It is online, and the phone is opening a connection to it.
+    Connecting,
+    /// Its Chord is from before `sessions_held`, or speaks no protocol the
+    /// phone does: its synced sessions are shown.
+    Update,
+    /// It is away or closed to others: its synced sessions are shown.
+    Synced,
+}
+
+/// One of the account's machines, as the list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineView {
+    pub device: String,
+    /// Its name in the account, none when its label does not open.
+    pub name: Option<String>,
+    pub platform: String,
+    /// As the relay says: `online`, `update`, `app_update`, `asleep`,
+    /// `offline` or `closed`.
+    pub state: &'static str,
+    /// When the account last saw it, in seconds.
+    pub last_seen: u64,
+    pub follows: Follows,
+}
+
+/// One session, as a row of the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionView {
+    pub token: String,
+    /// The device of the machine it lives on.
+    pub machine: String,
+    /// What the list groups it under: its folder there for a session the
+    /// machine told, its project's record for a synced one.
+    pub project: String,
+    pub project_name: String,
+    pub title: Option<String>,
+    pub harness: Option<String>,
+    /// In milliseconds, by its machine's clock.
+    pub started: Option<u64>,
+    pub last_turn: Option<u64>,
+    /// A turn runs; none where that is not known.
+    pub running: Option<bool>,
+    /// A run is up for it.
+    pub live: bool,
+    pub unread: bool,
+    pub terminal: bool,
+    pub waits: Option<Waits>,
+    /// The machine told it; a synced one is from the account's records.
+    pub held: bool,
+}
+
+/// What the page is given.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct List {
+    /// Where the relay stands, `{ state, detail? }`.
+    pub relay: Value,
+    pub machines: Vec<MachineView>,
+    pub sessions: Vec<SessionView>,
+}
+
+impl List {
+    /// The list of a phone that follows nothing yet.
+    pub fn signed_out() -> Self {
+        List {
+            relay: Standing::SignedOut.json(),
+            machines: Vec::new(),
+            sessions: Vec::new(),
+        }
+    }
+}
+
+/// The phone's following, once it has an account to follow.
+#[derive(Default)]
+pub struct Sessions(Mutex<Option<follow::Following>>);
+
+impl Sessions {
+    /// Follows the machines of the account `client` is in, keeping what
+    /// the relay client keeps in `folder`, and saying hello to each machine
+    /// as `label`. `emit` is given the list each time it changes. Following
+    /// that was under way stops.
+    pub fn follow(&self, client: Client, folder: &Path, label: String, emit: follow::Emit) {
+        let reader = Arc::new(Reader::new(client.clone()));
+        let records = Arc::new(account::AccountRecords(Arc::clone(&reader)));
+        let following = follow::Following::start(
+            |changed| {
+                Arc::new(account::AccountRelay::start(
+                    client, reader, folder, changed,
+                ))
+            },
+            records,
+            label,
+            emit,
+        );
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(following);
+    }
+
+    /// Stops following, as when the phone leaves the account.
+    pub fn stop(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+
+    /// The list as it stands; an empty one while nothing is followed.
+    pub fn list(&self) -> List {
+        match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(following) => following.list(),
+            None => List::signed_out(),
+        }
+    }
+
+    /// Tries every machine again now. Nothing while nothing is followed.
+    pub fn try_now(&self) {
+        if let Some(following) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            following.try_now();
+        }
+    }
+}
+
+/// What the phone knows of one machine's sessions over its connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Connecting,
+    Held(Vec<HeldRow>),
+    Update,
+}
+
+/// The list from where the relay stands, the machines it lists, what each
+/// machine's connection told, and the synced records.
+pub fn list(
+    standing: &Standing,
+    rows: &[Row],
+    links: &HashMap<String, Link>,
+    synced: &Synced,
+) -> List {
+    let projects: BTreeMap<&str, &str> = synced
+        .projects
+        .iter()
+        .flat_map(|project| {
+            project
+                .ids
+                .iter()
+                .map(move |id| (id.as_str(), project.name.as_str()))
+        })
+        .collect();
+    let mut machines = Vec::new();
+    let mut sessions = Vec::new();
+    for row in rows {
+        let follows = match (row.state, links.get(&row.device)) {
+            ("update" | "app_update", _) | ("online", Some(Link::Update)) => Follows::Update,
+            ("online", Some(Link::Held(_))) => Follows::Held,
+            ("online", _) => Follows::Connecting,
+            _ => Follows::Synced,
+        };
+        match (follows, links.get(&row.device)) {
+            (Follows::Held, Some(Link::Held(held))) => {
+                sessions.extend(held.iter().map(|session| told(&row.device, session)));
+            }
+            _ => sessions.extend(
+                synced
+                    .sessions
+                    .iter()
+                    .filter(|session| session.home.to_string() == row.device)
+                    .filter_map(|session| {
+                        let name = projects.get(session.project.as_str())?;
+                        Some(SessionView {
+                            token: session.token.clone(),
+                            machine: row.device.clone(),
+                            project: format!("#{}", session.project),
+                            project_name: name.to_string(),
+                            title: session.title.clone(),
+                            harness: session.harness.clone(),
+                            started: session.started,
+                            last_turn: session.last_turn,
+                            running: Some(session.running),
+                            live: false,
+                            unread: false,
+                            terminal: false,
+                            waits: None,
+                            held: false,
+                        })
+                    }),
+            ),
+        }
+        machines.push(MachineView {
+            device: row.device.clone(),
+            name: row.name.clone(),
+            platform: row.platform.clone(),
+            state: row.state,
+            last_seen: row.last_seen,
+            follows,
+        });
+    }
+    List {
+        relay: standing.json(),
+        machines,
+        sessions,
+    }
+}
+
+/// A session as its machine told it.
+fn told(device: &str, session: &HeldRow) -> SessionView {
+    SessionView {
+        token: session.token.clone(),
+        machine: device.to_string(),
+        project: session.project.clone(),
+        project_name: folder_name(&session.project),
+        title: session.title.clone(),
+        harness: (!session.harness.is_empty()).then(|| session.harness.clone()),
+        started: session.started,
+        last_turn: session.last_turn,
+        running: session.running,
+        live: session.run.is_some(),
+        unread: session.unread,
+        terminal: session.terminal,
+        waits: session.waits,
+        held: true,
+    }
+}
+
+/// A project's name from its folder: the folder's last part, on any
+/// machine's paths.
+pub fn folder_name(folder: &str) -> String {
+    folder
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(folder)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chord_link::account_crypto::wire::Id;
+    use chord_link::account_records::Project;
+    use chord_link::account_sync::session::Session;
+    use serde_json::json;
+
+    fn device(n: u8) -> Id {
+        Id::from([n; 16])
+    }
+
+    fn machine(n: u8, name: &str, state: &'static str) -> Row {
+        Row {
+            device: device(n).to_string(),
+            machine: None,
+            name: Some(name.into()),
+            platform: "macos".into(),
+            state,
+            choosable: state == "online",
+            chord_version: "1.0.0".into(),
+            last_seen: 100,
+        }
+    }
+
+    fn synced() -> Synced {
+        let session = |token: &str, project: &str, home: u8| Session {
+            token: token.into(),
+            project: project.into(),
+            title: Some(format!("{token} title")),
+            harness: Some("claude".into()),
+            harness_account: None,
+            conversation: None,
+            started: Some(1),
+            last_turn: Some(5),
+            home: device(home),
+            running: false,
+            state_at: None,
+            work: None,
+            starter: None,
+        };
+        Synced {
+            projects: vec![Project {
+                id: "p-new".into(),
+                ids: vec!["p-new".into(), "p-old".into()],
+                name: "garden".into(),
+                remote: "github.com/x/garden".into(),
+                subpath: None,
+                sync: true,
+            }],
+            sessions: vec![
+                session("s-1", "p-old", 1),
+                session("s-2", "p-new", 2),
+                session("s-3", "unknown", 2),
+            ],
+            ..Synced::default()
+        }
+    }
+
+    fn held(token: &str) -> HeldRow {
+        serde_json::from_value(json!({
+            "token": token, "project": "/Users/me/work/chord/", "harness": "claude",
+            "run": "r", "running": true, "unread": true, "waits": "question"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_machine_that_told_its_sessions_is_listed_by_them_alone() {
+        let rows = [machine(1, "studio", "online")];
+        let links = HashMap::from([(device(1).to_string(), Link::Held(vec![held("h-1")]))]);
+        let list = list(&Standing::Connected, &rows, &links, &synced());
+        assert_eq!(list.machines[0].follows, Follows::Held);
+        assert_eq!(list.sessions.len(), 1);
+        let session = &list.sessions[0];
+        assert_eq!(session.token, "h-1");
+        assert_eq!(session.project, "/Users/me/work/chord/");
+        assert_eq!(session.project_name, "chord");
+        assert!(session.held && session.live && session.unread);
+        assert_eq!(session.waits, Some(Waits::Question));
+        assert_eq!(list.relay, json!({ "state": "connected" }));
+    }
+
+    #[test]
+    fn a_machine_away_is_listed_by_its_synced_sessions_of_known_projects() {
+        let rows = [machine(1, "studio", "asleep"), machine(2, "nuc", "closed")];
+        let list = list(&Standing::Connected, &rows, &HashMap::new(), &synced());
+        let follows: Vec<_> = list.machines.iter().map(|m| m.follows).collect();
+        assert_eq!(follows, [Follows::Synced, Follows::Synced]);
+        let tokens: Vec<_> = list.sessions.iter().map(|s| s.token.as_str()).collect();
+        assert_eq!(tokens, ["s-1", "s-2"]);
+        assert_eq!(list.sessions[0].project, "#p-old");
+        assert_eq!(list.sessions[0].project_name, "garden");
+        assert!(!list.sessions[0].held && !list.sessions[0].live);
+    }
+
+    #[test]
+    fn a_machine_online_shows_its_synced_sessions_until_it_tells_its_own() {
+        let rows = [machine(1, "studio", "online"), machine(2, "nuc", "online")];
+        let links = HashMap::from([
+            (device(1).to_string(), Link::Connecting),
+            (device(2).to_string(), Link::Update),
+        ]);
+        let list = list(&Standing::Connected, &rows, &links, &synced());
+        let follows: Vec<_> = list.machines.iter().map(|m| m.follows).collect();
+        assert_eq!(follows, [Follows::Connecting, Follows::Update]);
+        assert_eq!(list.sessions.len(), 2);
+    }
+
+    #[test]
+    fn a_machine_too_old_for_the_relay_needs_an_update() {
+        let rows = [machine(1, "studio", "update")];
+        let list = list(&Standing::Connected, &rows, &HashMap::new(), &synced());
+        assert_eq!(list.machines[0].follows, Follows::Update);
+    }
+
+    #[test]
+    fn the_page_is_told_no_key_or_token() {
+        let rows = [machine(1, "studio", "online")];
+        let links = HashMap::from([(device(1).to_string(), Link::Held(vec![held("h-1")]))]);
+        let told =
+            serde_json::to_value(list(&Standing::Connected, &rows, &links, &synced())).unwrap();
+        assert_eq!(
+            told["machines"][0],
+            json!({
+                "device": device(1).to_string(), "name": "studio", "platform": "macos",
+                "state": "online", "lastSeen": 100, "follows": "held"
+            })
+        );
+        let mut keys: Vec<_> = told["sessions"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "harness",
+                "held",
+                "lastTurn",
+                "live",
+                "machine",
+                "project",
+                "projectName",
+                "running",
+                "started",
+                "terminal",
+                "title",
+                "token",
+                "unread",
+                "waits"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_is_named_by_its_last_part() {
+        assert_eq!(folder_name("/Users/me/chord"), "chord");
+        assert_eq!(folder_name("C:\\work\\demo\\"), "demo");
+        assert_eq!(folder_name("/"), "/");
+    }
+}
