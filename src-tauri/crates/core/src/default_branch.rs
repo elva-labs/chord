@@ -62,6 +62,7 @@ const FETCHED_WITHIN: Duration = Duration::from_secs(120);
 const RESTS: Duration = Duration::from_secs(600);
 
 /// How long git may take to end once asked to, before it is killed.
+#[cfg(unix)]
 const ENDS_WITHIN: Duration = Duration::from_secs(2);
 
 /// How long a reading waits for the answer.
