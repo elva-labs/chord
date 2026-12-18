@@ -2859,8 +2859,8 @@
       data-testid="attach"><Icon name="clip" /></button
     >
     {#each inTheRow.filter((chip) => chip.key === "agent") as chip (chip.key)}{@render picker(chip)}{/each}
-    {@render chatControls?.()}
     {@render picker(modelChip)}
+    {@render chatControls?.()}
     {#if afterWords !== null && fitted.after}
       <span class="after" data-testid="model-after-turn"><Plain text={afterWords} /></span>
     {/if}
@@ -3489,7 +3489,8 @@
     grid-area: 1 / 1;
   }
 
-  .chip {
+  :global(.chat-start) { position: relative; flex: none; }
+  .chip, :global(.chat-start .chip) {
     display: flex;
     flex: none;
     align-items: center;
@@ -3507,7 +3508,7 @@
     cursor: pointer;
   }
 
-  .chip:hover:not(:disabled, [aria-disabled="true"]) {
+  .chip:hover:not(:disabled, [aria-disabled="true"]), :global(.chat-start .chip:hover) {
     color: var(--ink);
     background: var(--paint-surface);
   }

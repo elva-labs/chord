@@ -1,23 +1,26 @@
 <script lang="ts">
-  import { accountOf, accountLabel, names } from "$lib/accounts.svelte";
+  import { accountOf, accountLabel } from "$lib/accounts.svelte";
   import { chordFor, describe, keys as keySettings } from "$lib/keys.svelte";
-  import { installed, harnessLabel } from "$lib/harness.svelte";
+  import { installed } from "$lib/harness.svelte";
   import { fade } from "svelte/transition";
   import { tick, untrack, onMount } from "svelte";
   import { chats, chatRows, pastChats } from "$lib/chats.svelte";
   import { quickChats, clickChat, toggleQuickChats, windowKey } from "$lib/quickChats.svelte";
-  import { byKey, create, sessions, shownName, markRead, type Session, type HistoryEntry } from "$lib/sessions.svelte";
+  import { byKey, create, sessions, shownName, markRead, loadHistory, activeShown, since, turnAt, type Session, type HistoryEntry } from "$lib/sessions.svelte";
   import { focusPane } from "$lib/layout.svelte";
-  import { goTo, activate, workspace } from "$lib/workspace.svelte";
+  import { goTo, restoreChatBehind } from "$lib/workspace.svelte";
   import { compact } from "$lib/compact.svelte";
-  import { handleOf, launch, linkFor, settleChatStart, unspoken, interrupt } from "$lib/integrated.svelte";
-  import { itemsFor } from "$lib/media.svelte";
-  import { showMedia } from "$lib/files.svelte";
+  import { handleOf, launch, linkFor, unspoken, interrupt } from "$lib/integrated.svelte";
+  import { itemsFor, presentationTurn } from "$lib/media.svelte";
   import ConversationView from "./conversation/ConversationView.svelte";
+  import ChatStartChip from "./ChatStartChip.svelte";
+  import SessionDot from "./SessionDot.svelte";
+  import PresentedCard from "./PresentedCard.svelte";
   import Icon from "./conversation/Icon.svelte";
 
   let panel = $state<HTMLElement>();
   let draggedTitle = false;
+  let opening = 0;
   let bubble = $state<HTMLButtonElement>();
   let previous: HTMLElement | null = null;
   let list = $state(false);
@@ -32,38 +35,94 @@
   let width = $state(400);
   let height = $state(520);
   let askingHeight = $state(0);
+  function saveGeometry() {
+    try { localStorage.setItem("chord.quickChatGeometry", JSON.stringify({ left, bottom: movedBottom, width, height, moved })); }
+    catch { /* Geometry remains for this window. */ }
+  }
+  function capturePointer(e: PointerEvent, move: (event: PointerEvent) => boolean, target = e.currentTarget as HTMLElement) {
+    const id = e.pointerId;
+    let changed = false;
+    const moving = (event: PointerEvent) => {
+      if (event.pointerId === id) changed = move(event) || changed;
+    };
+    const end = (event: PointerEvent) => {
+      if (event.pointerId !== id) return;
+      target.removeEventListener("pointermove", moving);
+      target.removeEventListener("pointerup", end);
+      target.removeEventListener("pointercancel", end);
+      target.removeEventListener("lostpointercapture", end);
+      if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
+      if (changed) saveGeometry();
+    };
+    target.addEventListener("pointermove", moving);
+    target.addEventListener("pointerup", end);
+    target.addEventListener("pointercancel", end);
+    target.addEventListener("lostpointercapture", end);
+    target.setPointerCapture(id);
+  }
   function resize(e: PointerEvent, edge: string) {
+    if (e.button !== 0) return;
     e.preventDefault();
     const x = e.clientX, y = e.clientY, w = width, h = height, l = left, b = moved ? movedBottom : bottom;
-    const move = (event: PointerEvent) => {
+    capturePointer(e, event => {
       const dx = event.clientX - x, dy = event.clientY - y;
       if (edge.includes("e")) width = Math.max(340, Math.min(innerWidth - left - 8, w + dx));
       if (edge.includes("w")) { width = Math.max(340, Math.min(l + w - 8, w - dx)); left = l + w - width; }
       if (edge.includes("n")) height = Math.max(360, Math.min(innerHeight - b - 8, h - dy));
       if (edge.includes("s")) { height = Math.max(360, Math.min(h + b - 8, h + dy)); moved = true; movedBottom = b + h - height; }
-    };
-    const end = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); };
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", end);
+      return true;
+    });
   }
   function drag(e: PointerEvent) {
-    if ((e.target as Element).closest("button:not(.title)")) return;
+    draggedTitle = false;
+    if (e.button !== 0 || (e.target as Element).closest("button:not(.title)")) return;
     const x = e.clientX, y = e.clientY, wasLeft = left, wasBottom = moved ? movedBottom : bottom;
-    const move = (event: PointerEvent) => {
-      if (Math.abs(event.clientX - x) + Math.abs(event.clientY - y) < 3) return;
+    const target = (e.target as Element).closest<HTMLElement>(".title") ?? e.currentTarget as HTMLElement;
+    capturePointer(e, event => {
+      if (Math.abs(event.clientX - x) + Math.abs(event.clientY - y) < 3) return false;
       draggedTitle = true;
       moved = true;
       left = Math.max(8, Math.min(innerWidth - width - 8, wasLeft + event.clientX - x));
       movedBottom = Math.max(8, Math.min(innerHeight - 80, wasBottom - event.clientY + y));
-    };
-    const end = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); };
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", end);
+      return true;
+    }, target);
   }
+  function resetGeometry() {
+    left = 8; moved = false; width = 400; height = 520;
+    saveGeometry();
+  }
+  let now = $state(Date.now());
+  onMount(() => { const timer = setInterval(() => now = Date.now(), 30_000); return () => clearInterval(timer); });
   let current = $derived(quickChats.key === null ? null : byKey(quickChats.key));
   let target = $derived(clickChat());
   let asking = $derived(target?.needs === "permission");
   let title = $derived(target === null ? "New chat" : shownName(target));
-  let rows = $derived(chatRows().filter(s => shownName(s).toLowerCase().includes(query.toLowerCase())));
-  let past = $derived(pastChats().filter(s => (s.title ?? "Chat").toLowerCase().includes(query.toLowerCase())));
+  let rows = $derived(chatRows().filter(s => shownName(s).toLowerCase().includes(query.toLowerCase())).sort((a, b) => {
+    const rank = (session: Session) => session.needs === "permission" ? 0 : session.unread ? 1 : session.key === current?.key ? 2 : 3;
+    return rank(a) - rank(b);
+  }));
+  let allPast = $derived(pastChats().filter(s => (s.title ?? "Chat").toLowerCase().includes(query.toLowerCase())));
+
+  let past = $derived(query.trim() === "" ? allPast.slice(0, 7) : allPast);
+  let older = $derived(allPast.length - past.length);
+  let count = $derived(chatRows().length + pastChats().length);
+  $effect(() => {
+    if (list && chats.dir !== null) {
+      const dir = chats.dir;
+      untrack(() => void loadHistory(dir));
+    }
+  });
+  function showList() {
+    if (draggedTitle) { draggedTitle = false; return; }
+    list = !list;
+    if (list) selected = Math.max(0, rows.findIndex(row => row.key !== current?.key));
+    void focus();
+  }
+  function middle() {
+    if (!current) return;
+    quickChats.open = false; quickChats.focused = false;
+    goTo(current.key); focusPane("agent");
+  }
 
   function measure() {
     if (moved) movedBottom = Math.min(movedBottom, innerHeight - 80);
@@ -93,10 +152,6 @@
     return () => observer.disconnect();
   });
   $effect(() => {
-    const geometry = { left, bottom: movedBottom, width, height, moved };
-    try { localStorage.setItem("chord.quickChatGeometry", JSON.stringify(geometry)); } catch { /* Geometry remains for this window. */ }
-  });
-  $effect(() => {
     const needsRoom = quickChats.open && current?.needs === "permission";
     if (!needsRoom) { askingHeight = 0; return; }
     let alive = true;
@@ -119,6 +174,7 @@
   }
   $effect(() => { if (quickChats.focused && current?.unread) markRead(current.key); });
   function close() {
+    opening += 1;
     quickChats.open = false;
     quickChats.focused = false;
     list = false;
@@ -126,6 +182,7 @@
   }
   async function choose(session: Session) {
     if (session.kind === "terminal") { close(); goTo(session.key); focusPane("agent"); return; }
+    restoreChatBehind(session.key);
     quickChats.key = session.key;
     quickChats.open = true;
     list = false;
@@ -148,12 +205,15 @@
     void choose(session);
     return session;
   }
-  function toggle() {
+  async function toggle() {
     if (quickChats.open && panel?.contains(document.activeElement) && clickChat()?.key === quickChats.key) { close(); return; }
     previous = document.activeElement as HTMLElement;
     const chosen = clickChat();
-    if (chosen) void choose(chosen);
-    else if (pastChats()[0]) resume(pastChats()[0]);
+    if (chosen) { void choose(chosen); return; }
+    const attempt = ++opening;
+    if (chats.dir !== null) await loadHistory(chats.dir);
+    if (attempt !== opening) return;
+    if (pastChats()[0]) resume(pastChats()[0]);
     else fresh();
   }
   let request = quickChats.request;
@@ -167,8 +227,7 @@
         if (key !== null) {
           previous = document.activeElement as HTMLElement;
           const session = byKey(key);
-          if (quickChats.returnTo !== null) goTo(quickChats.returnTo);
-          else if (quickChats.returnProject !== null) { activate(quickChats.returnProject); sessions.active = null; }
+          restoreChatBehind(key);
           if (session) void choose(session);
         } else toggle();
       });
@@ -187,7 +246,6 @@
         if (entry && "key" in entry) { session = entry; void choose(entry); }
         else if (entry) session = resume(entry);
         if (session && (e.metaKey || e.ctrlKey)) {
-          quickChats.returnTo = sessions.active; quickChats.returnProject = workspace.active;
           quickChats.open = false; quickChats.focused = false; goTo(session.key); focusPane("agent");
         }
       }
@@ -199,43 +257,31 @@
       if (action === "new") fresh();
       else { list = true; selected = rows.findIndex(s => s.key !== quickChats.key); selected = Math.max(0, selected); void focus(); }
     } else if (e.key === "Escape" && !e.defaultPrevented) {
-      const menu = panel?.querySelector<HTMLDetailsElement>("details[open]");
-      if (menu) { e.preventDefault(); e.stopPropagation(); menu.open = false; menu.querySelector("summary")?.focus(); return; }
       e.preventDefault(); e.stopPropagation();
       if (list) { list = false; void focus(); } else if (current?.working) interrupt(current.key); else close();
     }
   }
 </script>
 
-{#snippet chatCards()}
-{#if current}
-      {#each itemsFor(current.id ?? current.key, current.token) as item}
-        <div class="presented">{item.caption ?? item.files.join(", ")} <button onclick={() => showMedia(item)}>Open</button></div>
-      {/each}
-{/if}
+{#snippet chatCards(turn: number)}
+  {#if current}
+    {#each itemsFor(current.id ?? current.key, current.token).filter(item => presentationTurn(item, linkFor(current!.key).conversation) === turn) as item (item.id)}
+      <PresentedCard {item}/>
+    {/each}
+  {/if}
 {/snippet}
 
 {#snippet chatControls()}
-      {#if current && unspoken(current)}
-        <details class="choices"><summary>{accountLabel(current.account)}</summary><div class="account-menu">
-          <select aria-label="Chat account" value={current.account ?? ""} onchange={(e) => { if (current) { current.account = e.currentTarget.value || null; current.accountNamed = true; settleChatStart(current.key); } }}>
-            <option value="">{accountLabel(null)}</option>
-            {#each names() as name}<option value={name}>{name}</option>{/each}
-          </select>
-          <select aria-label="Chat harness" value={current.agent} onchange={(e) => { if (current) { const agent = installed().find(a => a === e.currentTarget.value); if (agent) { current.agent = agent; current.model = null; settleChatStart(current.key); } } }}>
-            {#each installed() as agent}<option value={agent}>{harnessLabel(agent)}</option>{/each}
-          </select>
-        </div></details>
-      {/if}
+  {#if current && unspoken(current)}<ChatStartChip session={current}/>{/if}
 {/snippet}
 
 {#if chats.dir !== null}
-  <div class="launcher" class:compact={compact.on} style:bottom={`${bubbleBottom}px`} style:max-width={`${compact.on ? 400 : Math.max(34, paneWidth - 24)}px`}>
+  <div class="launcher" class:window-open={quickChats.open} class:compact={compact.on} style:bottom={`${bubbleBottom}px`} style:max-width={`${compact.on ? 400 : Math.max(34, paneWidth - 24)}px`}>
     <button bind:this={bubble} class="bubble" class:asking class:pressed={quickChats.open}
       aria-label={`${title}${asking ? ", asking" : target?.unread ? ", unread" : ""}`} aria-expanded={quickChats.open}
       aria-describedby="quick-chats-tip" data-testid="quick-chats-bubble"
       onclick={() => quickChats.open && !asking ? close() : toggleQuickChats()}>
-      <Icon name="chat" size={16}/>{#if target === null}<span class="new-plus">+</span>{/if}
+      <Icon name="chat" size={16}/>{#if target === null}<span class="new-plus"><Icon name="plus" size={8}/></span>{/if}
       {#if target?.unread && !asking}<span class="dot" data-testid="quick-chats-unread"></span>{:else if target?.working && !linkFor(target.key).conversation.compacting && !asking}<span class="dot working"></span>{/if}
     </button>
     <span class="tip" id="quick-chats-tip" role="tooltip">{title}<small>{asking ? "Asking · " : target?.unread ? "Unread answer · " : ""}{describe(chordFor("chat.new"))}</small></span>
@@ -248,19 +294,40 @@
     style:max-height={`calc(100dvh - ${(moved ? movedBottom : bottom) + 8}px)`} role="dialog" aria-label="Quick chats"
     data-testid="quick-chats-window" onfocusin={() => quickChats.focused = true} onfocusout={(e) => { if (!panel?.contains(e.relatedTarget as Node)) quickChats.focused = false; }} onkeydown={keys}>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <header onpointerdown={drag} ondblclick={() => { left = 8; moved = false; width = 400; height = 520; }}>
-      <button class="title" title={`Chats · ${describe({ key: "k", shift: listShift, alt: false })}`} onclick={() => { if (draggedTitle) { draggedTitle = false; return; } list = !list; void focus(); }}>{list ? "‹ Chats" : current ? shownName(current) : "New chat"}</button>
-      <button data-testid="quick-chat-new" aria-label="New chat" onclick={fresh}><Icon name="plus" size={14}/></button>
-      <button aria-label="Open in the middle" onclick={() => { if (current) { quickChats.returnTo = sessions.active; quickChats.returnProject = workspace.active; quickChats.open = false; quickChats.focused = false; goTo(current.key); focusPane("agent"); } }}>↗</button>
-      <button aria-label="Put away" onclick={close}>×</button>
+    <header data-testid="quick-chats-header" onpointerdown={drag} ondblclick={resetGeometry}>
+      <button class="title" class:list title={`Chats · ${describe({ key: "k", shift: listShift, alt: false })}`} onclick={showList} data-testid="quick-chats-title">
+        <span class="title-icon"><Icon name={list ? "back" : "chat"} size={14}/></span>
+        <span class="title-text">{list ? "Chats" : current ? shownName(current) : "New chat"}</span>
+        {#if !list}<span class="title-chevron"><Icon name="down" size={12}/></span>{/if}
+      </button>
+      <button class="head-action" data-testid="quick-chat-new" aria-label="New chat" title="New chat" onclick={fresh}><Icon name="plus" size={14}/></button>
+      {#if !list}<button class="head-action" aria-label="Open in the middle" title="Open in the middle" onclick={middle}><Icon name="expand" size={14}/></button>{/if}
+      <button class="head-action" aria-label="Put away" title="Put away" onclick={close}><Icon name="x" size={14}/></button>
     </header>
     {#if list}
       <div class="history">
-        <input oninput={() => selected = 0} aria-label="Search chats" placeholder={`Search ${rows.length + past.length} chats`} bind:value={query}/>
-        {#if rows.length > 0}<small>Open</small>{/if}
-        {#each rows as row, at}<button class:selected={at === selected} onclick={() => choose(row)}>{row.needs === "permission" ? "◌ " : row.unread ? "• " : ""}{shownName(row)}{#if chats.dir && row.account !== accountOf(chats.dir)}<small>{accountLabel(row.account)}</small>{/if}</button>{/each}
-        {#if past.length > 0}<small>Recent</small>{/if}
-        {#each past as entry, at}<button class:selected={rows.length + at === selected} onclick={() => resume(entry)}>{entry.title ?? "Chat"}{#if chats.dir && entry.account !== accountOf(chats.dir)}<small>{accountLabel(entry.account ?? null)}</small>{/if}</button>{/each}
+        <label class="search"><Icon name="search" size={14}/><input oninput={() => selected = 0} aria-label="Search chats" placeholder={`Search ${count} chats`} bind:value={query}/></label>
+        <div class="history-scroll">
+          {#if rows.length > 0}<p class="group-heading">Open</p>{/if}
+          {#each rows as row, at}
+            <button class="chat-row" class:selected={at === selected} data-testid="quick-chat-row" onclick={() => choose(row)}>
+              <span class="mark-slot"><SessionDot session={row} {now} current={row.key === current?.key}/></span><span class="chat-name" class:strong={row.needs === "permission" || row.unread}>{shownName(row)}</span>
+              {#if chats.dir && row.account !== accountOf(chats.dir)}<span class="account-tag">{accountLabel(row.account)}</span>{/if}
+              {#if row.needs === "permission"}<span class="asking-word">asks</span>{/if}
+              <span class="when">{row.key === current?.key ? "on screen" : since(activeShown(row, now), now)}</span>
+            </button>
+          {/each}
+          {#if past.length > 0}<p class="group-heading">Earlier</p>{/if}
+          {#each past as entry, at}
+            <button class="chat-row" class:selected={rows.length + at === selected} data-testid="quick-chat-past" onclick={() => resume(entry)}>
+              <span class="mark-slot"></span><span class="chat-name">{entry.title ?? "Chat"}</span>
+              {#if chats.dir && (entry.account ?? null) !== accountOf(chats.dir)}<span class="account-tag">{accountLabel(entry.account ?? null)}</span>{/if}
+              <span class="when">{since(turnAt(entry), now)}</span>
+            </button>
+          {/each}
+          {#if older > 0}<p class="older" data-testid="quick-chats-older">{older} older. Type to search them all.</p>{/if}
+        </div>
+        <footer><span><kbd>↵</kbd> Open</span><span><kbd>{describe({ key: "Enter", shift: false, alt: false })}</kbd> Open in the middle</span><span><kbd>esc</kbd> Back</span></footer>
       </div>
     {:else if current}
       {#key current.key}
@@ -270,7 +337,7 @@
     {/if}
     {#each ["n", "s", "e", "w", "ne", "nw", "se", "sw"] as edge}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="resize {edge}" onpointerdown={(e) => resize(e, edge)}></div>
+      <div data-testid={`quick-chats-resize-${edge}`} class="resize {edge}" onpointerdown={(e) => resize(e, edge)}></div>
     {/each}
   </div>
 {/if}
@@ -287,8 +354,7 @@
   .ne, .sw { cursor: nesw-resize; } .nw, .se { cursor: nwse-resize; }
   .tip { display: none; position: absolute; bottom: calc(100% + 8px); left: 0; min-width: 180px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--ground); color: var(--ink); font-size: 12px; box-shadow: 0 4px 12px #0003; }
   .tip small { display: block; color: var(--ink-3); padding-top: 4px; }
-  .launcher:has(.bubble:hover) .tip, .launcher:has(.bubble:focus-visible) .tip { display: block; }
-  .history button small { float: right; color: var(--ink-3); margin-left: 6px; }
+  .launcher:not(.window-open):has(.bubble:hover) .tip, .launcher:not(.window-open):has(.bubble:focus-visible) .tip { display: block; }
   .launcher { position: fixed; left: 12px; z-index: 25; display: flex; align-items: center; gap: 8px; max-width: 260px; }
   .bubble { position: relative; flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--rule); background: var(--surface-1, var(--ground)); color: var(--ink-3); cursor: pointer; }
   .bubble:hover, .pressed { background: var(--surface-2); color: var(--ink); }
@@ -300,22 +366,38 @@
   .working { background: var(--add); }
   .compact { left: 8px; }
   .compact .bubble { width: 24px; height: 24px; border: 0; background: transparent; }
-  .window { position: fixed; z-index: 26; width: min(400px, calc(100dvw - 16px)); height: 520px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--rule); border-radius: 12px; background: var(--ground); color: var(--ink); box-shadow: 0 8px 26px #0004; animation: appear 160ms ease-out; transform-origin: bottom left; }
-  .window:focus-within { border-top-color: var(--accent); }
-  header { user-select: none; display: flex; flex: none; align-items: center; padding: 6px; border-bottom: 1px solid var(--rule); }
+  .window { position: fixed; z-index: 26; width: min(400px, calc(100dvw - 16px)); height: 520px; font: 13px/1.5 var(--chrome); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--rule-strong); border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 26px #0004; animation: appear 160ms ease-out; transform-origin: bottom left; }
+  .window:focus-within { border-top-color: var(--accent); box-shadow: inset 0 1px 0 var(--accent), 0 8px 26px #0004; }
+  .window:not(:focus-within) { box-shadow: 0 3px 12px #0002; }
+  .title.list { font-weight: 600; }
+  header { user-select: none; touch-action: none; display: flex; flex: none; align-items: center; gap: 2px; height: 38px; padding: 5px 6px; border-bottom: 1px solid var(--rule); }
   button, input { font: inherit; color: inherit; }
-  header button { border: 0; background: transparent; padding: 6px; cursor: pointer; }
-  .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  header button { display: flex; align-items: center; gap: 8px; border: 0; border-radius: var(--radius); background: transparent; padding: 0 6px; height: 26px; cursor: pointer; color: var(--ink-3); }
+  header button:hover { color: var(--ink); background: var(--surface-2); }
+  .head-action { width: 26px; flex: none; justify-content: center; }
+  .title { flex: 1; min-width: 0; font-size: 13px; text-align: left; color: var(--ink-2); }
+  .title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title-chevron { display: flex; color: var(--ink-3); }
+  .title-icon { display: flex; flex: none; color: var(--ink-3); }
   .window:focus-within .title { color: var(--accent); }
-  .choices { position: relative; font-size: 11px; }
-  .choices summary { cursor: pointer; border: 1px solid var(--rule); border-radius: 20px; padding: 4px 8px; color: var(--ink-2); }
-  .account-menu { position: absolute; bottom: 32px; left: 0; display: flex; flex-direction: column; padding: 8px; gap: 8px; background: var(--ground); border: 1px solid var(--rule); z-index: 20; }
-
-  .choices select { background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--rule); border-radius: var(--radius); max-width: 220px; }
-  .presented { padding: 8px; border-top: 1px solid var(--rule); }
-  .history { display: flex; flex-direction: column; overflow: auto; padding: 8px; gap: 4px; }
-  .history .selected { border-color: var(--accent); }
-  .history input, .history button { padding: 8px; background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--radius); text-align: left; }
+  .history { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+  .search { margin: 10px 10px 6px; padding: 0 9px; display: flex; align-items: center; gap: 8px; height: 30px; flex: none; border: 1px solid var(--rule); border-radius: 7px; color: var(--ink-3); background: var(--surface-2); }
+  .search:focus-within { border-color: var(--accent); }
+  .search input { width: 100%; min-width: 0; outline: 0; border: 0; padding: 0; background: none; font-size: 13px; color: var(--ink); }
+  .history-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px; }
+  .group-heading { margin: 0; padding: 8px 8px 3px; font-size: 11.5px; color: var(--ink-3); }
+  .chat-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: var(--radius); background: none; color: var(--ink-2); cursor: pointer; text-align: left; font-size: 13px; }
+  .chat-row:hover, .chat-row.selected { background: var(--surface-2); }
+  .mark-slot { display: flex; align-items: center; justify-content: flex-start; width: 8px; flex: none; }
+  .chat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .strong { font-weight: 600; color: var(--ink); }
+  .when { color: var(--ink-3); font-size: 11.5px; min-width: 26px; text-align: right; flex: none; }
+  .asking-word { color: var(--accent); font-size: 12px; }
+  .account-tag { color: var(--ink-3); font-size: 10.5px; line-height: 15px; border: 1px solid var(--rule-strong); border-radius: var(--radius-tag); padding: 0 5px; }
+  .older { margin: 0; padding: 7px 8px 0 24px; color: var(--ink-3); font-size: 11.5px; }
+  footer { display: flex; align-items: center; gap: 14px; flex: none; border-top: 1px solid var(--divider); padding: 7px 14px 8px; font-size: 11.5px; color: var(--ink-3); }
+  footer kbd { font: inherit; color: var(--ink-2); }
+  .resize { touch-action: none; }
   .window :global(.conv) { position: relative; inset: auto; flex: 1; min-height: 0; width: 100%; }
   @keyframes appear { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
   @media (prefers-reduced-motion: reduce) { .window { animation: fade 60ms linear; } }

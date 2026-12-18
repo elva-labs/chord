@@ -275,7 +275,7 @@
 {/snippet}
 
 {#snippet head()}
-  {#if chat && current?.kind === "integrated"}<button onclick={() => current && floatChat(current.key)} data-testid="float-chat">Float</button>{/if}
+  {#if chat && current?.kind === "integrated"}<button class="float-chat" onclick={() => current && floatChat(current.key)} data-testid="float-chat"><Icon name="float" size={13}/>Float</button>{/if}
   {#if run !== null && tag !== null}
     <RunChip {run} rules={tag.rules} />
   {:else if tag !== null && current?.workflow === null}
@@ -481,6 +481,8 @@
 </Pane>
 
 <style>
+  .float-chat { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: none; color: var(--ink-2); font: inherit; font-size: var(--btn-size); cursor: pointer; }
+  .float-chat:hover { color: var(--ink); background: var(--surface-2); }
   /* A subagent's conversation names its session first, as the way back. */
   .crumb-back {
     display: inline-flex;

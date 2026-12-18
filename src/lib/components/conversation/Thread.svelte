@@ -46,7 +46,7 @@
    * whole.
    */
   interface Props {
-    chatCards?: import("svelte").Snippet;
+    chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
     /** The session's machine is out of reach: the thread stops where its
         stream stopped, with nothing said as live. */
@@ -1398,6 +1398,7 @@
             {/if}
           </header>
           <Parts parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
+          {#if lastOfTurn.has(entry.key)}{@render chatCards?.(entry.turn)}{/if}
           {#if Started !== null}<Started ids={startedIds(entry.parts)} />{/if}
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}
           {#if live && doing !== null}
@@ -1515,7 +1516,6 @@
         {@render commandEntry(item.command)}
       {/if}
     {/each}
-    {@render chatCards?.()}
   </div>
 </div>
 

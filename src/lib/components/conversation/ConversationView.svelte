@@ -100,7 +100,7 @@
   interface Props {
     chatControls?: Snippet;
     floating?: boolean;
-    chatCards?: Snippet;
+    chatCards?: Snippet<[number]>;
     session: Session;
     /** The session on screen in the pane. */
     active: boolean;

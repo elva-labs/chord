@@ -379,6 +379,10 @@ export function hookedProjects(): string[] {
 export function goTo(key: string): boolean {
   const session = byKey(key);
   if (session === null) return false;
+  if (isChatsFolder(session.project) && !isChatsFolder(workspace.active)) {
+    quickChats.returnTo = sessions.active;
+    quickChats.returnProject = workspace.active;
+  }
   if (session.project !== workspace.active) activate(session.project);
   select(key);
   if (isChatsFolder(session.project)) quickChats.key = key;
@@ -386,11 +390,21 @@ export function goTo(key: string): boolean {
   return true;
 }
 
+/** Restores what was behind a chat before it opened in the middle. */
+export function restoreChatBehind(key: string) {
+  if (sessions.active !== key) return;
+  const previous = quickChats.returnTo === null ? null : byKey(quickChats.returnTo);
+  if (previous !== null && !isChatsFolder(previous.project)) goTo(previous.key);
+  else if (quickChats.returnProject !== null && !isChatsFolder(quickChats.returnProject)) activate(quickChats.returnProject);
+  else leaveFront(chats.dir);
+}
+
 /** A past chat resumes in front, under the account it ran under. Null
     while the chats folder is unknown. */
 export function resumeChat(transcript: HistoryEntry): Session | null {
   const dir = chats.dir;
   if (dir === null) return null;
+  if (!isChatsFolder(workspace.active)) { quickChats.returnTo = sessions.active; quickChats.returnProject = workspace.active; }
   if (workspace.active !== dir) activate(dir);
   const session = create(dir, transcript.id, transcript.agent, null, null, null, transcript.account);
   quickChats.key = session.key;

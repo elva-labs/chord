@@ -9,6 +9,9 @@
   let { name, size = 14 }: Props = $props();
 
   const PATHS: Record<string, string> = {
+    expand: "M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9",
+    float: "M10 10h3.5v3.5M13.5 13.5 9 9M6 6H2.5V2.5M2.5 2.5 7 7",
+    back: "m10 4-4 4 4 4",
     chev: "m6 4 4 4-4 4",
     down: "m4 6 4 4 4-4",
     upc: "m4 10 4-4 4 4",

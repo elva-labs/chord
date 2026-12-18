@@ -17,6 +17,8 @@
  * presented.
  */
 
+import { linkOf } from "$lib/integrated.svelte";
+import type { Conversation } from "$lib/conversation.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import { core, type Media, type PresentRequest } from "$lib/core";
 import { wholeLineageOf } from "$lib/goingOn.svelte";
@@ -28,6 +30,8 @@ import { drawDocument, IMAGE_BYTES, type ProjectImage } from "$lib/markdown";
 
 export interface MediaItem {
   id: string;
+  /** The conversation entry that held this presentation. */
+  after?: string;
   /** The agent's session id, which is the same after a restart, or
       `project:<path>` when no session with an id was found. */
   owner: string;
@@ -147,6 +151,14 @@ export function itemsFor(owner: string, token: string | null = null): MediaItem[
   return listed;
 }
 
+/** The turn that presented an item, including media kept before entry anchors. */
+export function presentationTurn(item: MediaItem, conversation: Conversation): number | null {
+  const anchored = conversation.entries.find(entry => entry.key === item.after);
+  if (anchored?.kind === "agent") return anchored.turn;
+  const turns = Object.values(conversation.turns).filter(turn => turn.startedAt !== null && turn.startedAt <= item.at * 1000 + 999);
+  return turns.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]?.id ?? null;
+}
+
 /** What the changes pane lists: the active session's, or with none the
     project's own. */
 export function listed(): MediaItem[] {
@@ -182,12 +194,16 @@ export function presented(request: PresentRequest, now = Date.now()) {
         sameFiles(calledWith(candidate), request.files)),
   );
   const carried = again?.copies;
+  const caller = sessionFor(request);
+  const conversation = caller === null ? null : linkOf(caller.key)?.conversation;
+  const anchor = conversation?.entries.findLast(entry => entry.kind === "agent" && (conversation.current === null || entry.turn === conversation.current));
   const item: MediaItem = {
     ...(carried === undefined ? {} : { copies: { ...carried } }),
     id:
       again?.id ??
       `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     owner,
+    ...(anchor === undefined ? {} : { after: anchor.key }),
     project,
     ...(token === undefined ? {} : { token }),
     files: request.files,

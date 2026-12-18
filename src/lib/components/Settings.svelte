@@ -1406,11 +1406,15 @@
                   {#if chats.dir !== null && names().length > 0}
                     <div class="s-row" data-testid="account-chats">
                       <span class="s-name">Chats</span>
-                      <select aria-label="The account for chats" value={accountOverrideOf(chats.dir) ?? ""}
-                        onchange={(e) => { if (chats.dir) setAccountOverride(chats.dir, e.currentTarget.value || undefined); }}>
-                        <option value="">As projects</option>
-                        {#each names() as name}<option value={name}>{name}</option>{/each}
-                      </select>
+                      <div class="s-ctl"><div class="s-seg" role="radiogroup" aria-label="The account for chats">
+                        {#each [undefined, ...names(), null] as account (account === undefined ? "inherit" : account ?? "own")}
+                          <button role="radio" aria-checked={accountOverrideOf(chats.dir) === account}
+                            class:on={accountOverrideOf(chats.dir) === account}
+                            onclick={() => chats.dir && setAccountOverride(chats.dir, account)} data-testid="account-chats-option">
+                            {account === undefined ? "As projects" : account ?? OWN_LABEL}
+                          </button>
+                        {/each}
+                      </div></div>
                     </div>
                   {/if}
                   {#if workspace.open.length > 0}

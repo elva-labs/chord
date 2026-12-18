@@ -1564,7 +1564,11 @@ function settleRun(key: string) {
 }
 
 /** Applies a new conversation's account and harness before it has spoken. */
-export function settleChatStart(key: string) {
+export function settleChatStart(key: string, choice: { account?: string | null; agent?: HarnessId } = {}) {
+  const session = byKey(key);
+  if (session === null || !unspoken(session)) return;
+  if (choice.account !== undefined) { session.account = choice.account; session.accountNamed = true; }
+  if (choice.agent !== undefined && session.agent !== choice.agent) { session.agent = choice.agent; session.model = null; }
   settleRun(key);
 }
 
