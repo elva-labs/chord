@@ -143,6 +143,8 @@ struct State {
     /// Counts each move between the foreground and the background, so a
     /// close that was waiting knows the app came back since.
     moved: u64,
+    /// The app is in the background.
+    background: bool,
 }
 
 /// The phone's following, once it has an account to follow.
@@ -243,8 +245,10 @@ impl Sessions {
         }));
     }
 
-    /// Follows as `start` does, now and each time the app comes back. No
-    /// conversation of the account before is followed on.
+    /// Follows as `start` does, now and each time the app comes back.
+    /// Following started in the background closes after a while, as any
+    /// following does there.
+    /// No conversation of the account before is followed on.
     pub fn follow_with(&self, start: Start) {
         self.watch.forget();
         let moved = {
@@ -255,9 +259,13 @@ impl Sessions {
             state.start = Some(Arc::clone(&start));
             state.kept = None;
             state.moved += 1;
-            state.moved
+            (state.moved, state.background)
         };
+        let (moved, background) = moved;
         Self::start(&self.state, moved, &start);
+        if background {
+            self.close_later(moved);
+        }
     }
 
     /// Starts following with `start`, outside the lock, and keeps it while
@@ -288,6 +296,7 @@ impl Sessions {
         }
         *state = State {
             moved: state.moved + 1,
+            background: state.background,
             ..State::default()
         };
     }
@@ -352,11 +361,18 @@ impl Sessions {
         let moved = {
             let mut state = self.state();
             state.moved += 1;
+            state.background = true;
             if state.following.is_none() {
                 return;
             }
             state.moved
         };
+        self.close_later(moved);
+    }
+
+    /// Closes the connections after [`Sessions::closing_after`], unless
+    /// anything moved since `moved`.
+    fn close_later(&self, moved: u64) {
         let shared = Arc::clone(&self.state);
         let after = self.close_after;
         std::thread::spawn(move || {
@@ -381,6 +397,7 @@ impl Sessions {
         let (moved, start) = {
             let mut state = self.state();
             state.moved += 1;
+            state.background = false;
             match (&state.following, &state.start) {
                 (None, Some(start)) => (state.moved, Arc::clone(start)),
                 _ => return,
@@ -808,6 +825,36 @@ mod tests {
             sessions.foreground();
             until("it follows anew", || relays.lock().unwrap().len() == 2);
             until("the machine told its sessions again", || held(&sessions));
+        }
+
+        #[test]
+        fn following_started_in_the_background_closes_a_while_after() {
+            let relays = Arc::new(Mutex::new(Vec::new()));
+            let started = Arc::clone(&relays);
+            let sessions = Sessions::closing_after(Duration::from_millis(20));
+            sessions.background();
+            sessions.follow_with(Arc::new(move || {
+                let relay = FakeRelay::new();
+                started.lock().unwrap().push(Arc::clone(&relay));
+                following(&relay, Arc::new(|_| {}))
+            }));
+            until("the relay is let go", || {
+                relays.lock().unwrap()[0].stopped.load(Ordering::SeqCst)
+            });
+            sessions.stop();
+            sessions.follow_with(Arc::new({
+                let started = Arc::clone(&relays);
+                move || {
+                    let relay = FakeRelay::new();
+                    started.lock().unwrap().push(Arc::clone(&relay));
+                    following(&relay, Arc::new(|_| {}))
+                }
+            }));
+            until("a stop keeps the background", || {
+                relays.lock().unwrap()[1].stopped.load(Ordering::SeqCst)
+            });
+            sessions.foreground();
+            until("it follows anew", || relays.lock().unwrap().len() == 3);
         }
 
         #[test]
