@@ -47,7 +47,11 @@
       const group = groups.get(folder) ?? { directory, accounts: [] };
       group.accounts.push(account); groups.set(folder, group);
     }
-    return [...groups.values()].map(({directory, accounts}) => ({ value: `use:${directory}`, label: `Use ${accounts.join(", ")}’s login` }));
+    return [...groups.values()].map(({ directory, accounts: [first, ...others] }) => {
+      const owner = first.endsWith("s") ? `${first}’` : `${first}’s`;
+      const sharing = others.length === 0 ? "" : `, as ${new Intl.ListFormat("en").format(others)} ${others.length === 1 ? "does" : "do"}`;
+      return { value: `use:${directory}`, label: `Use ${owner} login${sharing}` };
+    });
   }
   function open(account: string | null) {
     original = account; name = account ?? ""; own = {}; choices = {};

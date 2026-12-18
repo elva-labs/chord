@@ -1,6 +1,6 @@
 import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import Settings from "$lib/components/Settings.svelte";
 import { openSettings } from "$lib/settings.svelte";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
@@ -86,6 +86,17 @@ describe("account login controls", () => {
     expect(screen.getAllByTestId("account-edit")).toHaveLength(3);
     expect(rows[1]).toHaveTextContent("Claude Code");
     expect(rows[2]).toHaveTextContent("No login chosen");
+  });
+
+  it("names a shared login's owner and the other accounts in plain English", async () => {
+    adoptAccounts({ list: {
+      Personal: { directories: { "claude-code": "~/shared" }, own: ["codex"] },
+      "Side projects": { directories: { "claude-code": "~/shared" }, own: ["codex"] },
+    }, everywhere: null, overrides: {} });
+    await openAccounts();
+    await fireEvent.click(screen.getByTestId("account-add-open"));
+    await waitFor(() => expect(screen.getByTestId("account-codex-login")).toHaveTextContent("Use Default’s login, as Personal and Side projects do"));
+    expect(screen.getByTestId("account-claude-login")).toHaveTextContent("Use Personal’s login, as Side projects does");
   });
 
   it("starts on Default and requires one separate login before Add", async () => {
