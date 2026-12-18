@@ -83,6 +83,21 @@ describe("following the pairing", () => {
     fake.setPairing(joined);
     await vi.waitFor(() => expect(route.stack).toHaveLength(1));
   });
+
+  it("keeps the person where they are when told the state it was in", async () => {
+    const fake = fakePhone();
+    fake.setPairing({ state: "paired", login: "maja" });
+    const unfollow = followPairing(fake.phone);
+    await vi.waitFor(() => expect(pairing.view.state).toBe("paired"));
+    push({ screen: "session", machine: "studio", token: "t1" });
+    // As each unlock asks again.
+    unfollow();
+    followPairing(fake.phone);
+    await vi.waitFor(() => expect(fake.phone.pairing).toHaveBeenCalledTimes(2));
+    fake.setPairing({ state: "paired", login: "maja" });
+    expect(route.stack).toHaveLength(2);
+    expect(current()).toEqual({ screen: "session", machine: "studio", token: "t1" });
+  });
 });
 
 describe("scanning", () => {
