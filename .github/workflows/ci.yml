@@ -32,6 +32,17 @@ on:
   merge_group:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      NOTARY_KEY:
+        required: false
+      NOTARY_KEY_ID:
+        required: false
+      NOTARY_ISSUER_ID:
+        required: false
     inputs:
       other:
         description: Run the real app on Windows too
@@ -190,6 +201,8 @@ jobs:
         run: npm run check
       - if: needs.gate.outputs.warm != 'true'
         run: npm run test:unit
+      - if: needs.gate.outputs.warm != 'true'
+        run: node --test scripts/*.test.mjs
 
   # Every line that still names the app by its earlier name has a reason
   # the script knows, so new text in the old name fails here. It reads text

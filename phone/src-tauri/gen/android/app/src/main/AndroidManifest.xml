@@ -11,6 +11,10 @@
         android:required="false"
         tools:replace="android:required" />
 
+    <!-- CAMERA otherwise implies a required rear camera. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
     <!-- Whether Google's services are installed, which the scanner reads
          codes with. -->
     <queries>

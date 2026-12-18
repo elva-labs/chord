@@ -25,7 +25,12 @@ jobs:
   checks:
     name: Checks
     uses: ./.github/workflows/ci.yml
-    secrets: inherit
+    secrets:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
     permissions:
       contents: read
       pull-requests: read
@@ -83,6 +88,93 @@ jobs:
           else
             gh release create "${GITHUB_REF_NAME}" --draft $prerelease --title "Chord ${GITHUB_REF_NAME}" --notes ""
           fi
+
+  # Pushed beta tags and manual builds can reach the Android signing step.
+  android:
+    name: Android preview (arm64)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-beta.'))
+    needs: draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: phone-release
+      - name: Android signing must be configured
+        env:
+          SIGNING_READY: ${{ secrets.ANDROID_KEYSTORE != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
+        run: |
+          if [ "$SIGNING_READY" != true ]; then
+            echo "::error::ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS are required."
+            exit 1
+          fi
+      - name: Android SDK and NDK 30
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --licenses > /dev/null
+          yes | "$sdkmanager" --install "ndk;30.0.16248370" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+          set -o pipefail
+          echo "NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS=$ANDROID_HOME/build-tools/37.0.0" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Android version
+        id: android-version
+        run: |
+          version=$(node -p "require('./phone/src-tauri/tauri.conf.json').version")
+          node scripts/android-version.mjs "$version" > "$RUNNER_TEMP/phone-version.json"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build production APK
+        run: npm run phone:tauri -- android build --apk --target aarch64 --ci --config "$RUNNER_TEMP/phone-version.json"
+      - name: Sign and verify APK
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          mkdir -p attach
+          scripts/sign-android.sh \
+            phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk \
+            "attach/Chord.Android.preview.${{ steps.android-version.outputs.version }}.arm64.apk"
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP"/android-sign.*
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: android-preview
+          path: attach/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Attach Android preview and checksum
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd attach
+          sha256sum ./*.apk > "Chord.Android.preview.${GITHUB_REF_NAME#v}.arm64.apk.sha256"
+          for attempt in 1 2 3 4 5; do
+            if gh release upload "$GITHUB_REF_NAME" ./* --clobber; then
+              exit 0
+            fi
+            sleep $((attempt * 20))
+          done
+          echo "Android preview could not be attached"
+          exit 1
 
   # The daemon for each kind of machine, attached to the release for the
   # formula and the install script, and built first so the macOS and Linux
