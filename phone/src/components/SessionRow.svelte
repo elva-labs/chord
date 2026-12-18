@@ -90,13 +90,16 @@
 <style>
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .session-item { position: relative; }
-  .menu-action { position: absolute; right: 4px; top: 0; width: 40px; height: 40px; border: 0; background: var(--surface); color: var(--ink-2); font: inherit; }
+  /* Beside the long press, for a reader of the screen and a keyboard: out
+     of sight until a key reaches it. */
+  .menu-action { position: absolute; right: 4px; top: 4px; width: 40px; height: 40px; border: 0; border-radius: var(--radius); background: var(--surface); color: var(--ink-2); font: inherit; }
+  .menu-action:not(:focus-visible) { width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
   .row {
     display: flex;
     align-items: flex-start;
     gap: 12px;
     width: 100%;
-    padding: 9px 50px 9px 10px;
+    padding: 9px 10px;
     border: 0;
     border-radius: var(--radius);
     background: none;

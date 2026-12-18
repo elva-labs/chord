@@ -11,6 +11,8 @@
    * ask the whole window waits on, centred over it.
    */
   interface Props extends Omit<HTMLAttributes<HTMLDivElement>, "children"> {
+    /** The thing, the body and what the answers mean scroll as one, between
+        who asks and the answers. */
     scroll?: boolean;
     variant?: "ask" | "offer" | "sheet";
     /** Who wants what. */

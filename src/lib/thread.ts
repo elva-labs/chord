@@ -967,10 +967,10 @@ export function asks(asked: Permission, call: ToolCall | null = null): Phrase & 
 
 /** What a request waits for, as one line another device shows: what a
     permission asks, as its card words it with a path in `root` named from
-    there, or the first question. Normalization scans at most 8192 characters and bounds the result
-    to 160 characters, as the core does. The core words it the same on a
-    machine with no window; `tests/fixtures/wait-lines.json` holds the two
-    equal. */
+    there, or the first question. It reads at most 8192 characters, keeps 160
+    and leaves out what does not show, as the core's `WaitLine` does. The core
+    words it the same on a machine with no window;
+    `tests/fixtures/wait-lines.json` holds the two equal. */
 export function waitLine(asked: Asked, call: ToolCall | null, root: string): string | null {
   const chars: string[] = [];
   let gap = false;

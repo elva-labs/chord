@@ -113,6 +113,8 @@ export interface Shown {
   readAgain(): void;
 }
 
+/** An answer on its way or taken: never its words, only a digest of them to
+    tell by whether an answer seen at the machine is this one. */
 export interface AskDelivery { run: string; state: "flight" | "taken" | "unsure"; error: string | null; evidence: string | null; reply: boolean; secrets: number[] }
 
 export class Outbox {

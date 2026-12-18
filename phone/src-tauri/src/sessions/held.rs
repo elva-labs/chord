@@ -24,6 +24,7 @@ pub enum Waits {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    /// The life of the daemon that told the row; see `Machine::instance`.
     #[serde(default)]
     pub instance: Option<String>,
     pub token: String,

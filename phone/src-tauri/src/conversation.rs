@@ -134,6 +134,8 @@ pub struct Of<'a> {
     pub token: &'a str,
 }
 
+/// Refuses what was given of another life of the daemon, whose run ids
+/// begin anew. One too old to say which life it is in refuses nothing.
 fn check_instance(instance: Option<&str>, given: &Value) -> Result<(), Failure> {
     if instance.is_some() && given["instance"].as_str() != instance {
         return Err(Failure::new(ANOTHER_RUN));
@@ -626,6 +628,7 @@ mod tests {
             Err(Failure::new(AWAY))
         );
     }
+
     #[test]
     fn a_reconnect_to_the_same_daemon_keeps_the_rows_capability() {
         let mut hello = hello_ok().unwrap();

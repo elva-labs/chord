@@ -369,7 +369,6 @@
   .dock :global(.box) { width: 20px; height: 20px; }
   .dock :global(.choice) { min-height: 40px; height: auto; position: relative; }
   .dock :global(.choice::after) { content: ""; position: absolute; inset: -4px 0; }
-
   .ask {
     display: flex;
     gap: 10px;
