@@ -51,12 +51,16 @@
     };
   });
 
+  /** The app has not said yet whether the phone follows an account. */
+  const asking = $derived(following.list === null && !following.failed);
   /** A phone that follows no account yet shows Welcome. */
   const follows = $derived(following.list?.inAccount === true);
   const top = $derived(current());
 </script>
 
-{#if open && !follows}
+{#if open && asking}
+  <Page testid="starting">{""}</Page>
+{:else if open && !follows}
   <Welcome />
 {:else if open && top.screen === "session"}
   <Conversation machine={top.machine} token={top.token} />

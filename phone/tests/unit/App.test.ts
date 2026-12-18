@@ -31,6 +31,33 @@ describe("App", () => {
     expect(fake.sessionListeners()).toBe(0);
   });
 
+  it("shows the starting page, not Welcome, until the app first gives the list", async () => {
+    const fake = fakePhone();
+    fake.setGate({ state: "open", ask: false });
+    let answer: ((list: SessionsList) => void) | undefined;
+    fake.phone.sessions = () => new Promise((resolve) => (answer = resolve));
+    window.__CHORD_PHONE__ = fake.phone;
+    const app = render(App);
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    expect(app.queryByTestId("starting")).not.toBeNull();
+    expect(app.queryByTestId("welcome")).toBeNull();
+
+    answer?.({ inAccount: false, relay: { state: "signed_out" }, machines: [], sessions: [] });
+    await vi.waitFor(() => expect(app.queryByTestId("welcome")).not.toBeNull());
+    expect(app.queryByTestId("starting")).toBeNull();
+  });
+
+  it("shows Welcome when the app cannot give the list", async () => {
+    const fake = fakePhone();
+    fake.setGate({ state: "open", ask: false });
+    fake.phone.sessions = async () => {
+      throw new Error("no list");
+    };
+    window.__CHORD_PHONE__ = fake.phone;
+    const app = render(App);
+    await vi.waitFor(() => expect(app.queryByTestId("welcome")).not.toBeNull());
+  });
+
   it("follows the sessions only while the app is open, and asks anew each time it opens", async () => {
     const fake = fakePhone();
     window.__CHORD_PHONE__ = fake.phone;

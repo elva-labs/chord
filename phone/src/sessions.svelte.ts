@@ -28,8 +28,9 @@ import type { FollowedMachine, ListedSession, Phone, SessionsList } from "./phon
 export type Grouping = "needs" | "project";
 export type Ordering = "used" | "name";
 
-/** The list as the app last gave it, none before it has. */
-export const following = $state<{ list: SessionsList | null }>({ list: null });
+/** The list as the app last gave it, none before it has, and whether the
+    app failed to give one when last asked. */
+export const following = $state<{ list: SessionsList | null; failed: boolean }>({ list: null, failed: false });
 
 export const view = $state<{
   group: Grouping;
@@ -112,17 +113,20 @@ export function take(list: SessionsList) {
 /** Follows the list the app gives until the returned function is called. */
 export async function followSessions(phone: Phone): Promise<() => void> {
   loadView();
+  following.failed = false;
   let heard = false;
-  const stop = await phone.onSessions((list) => {
-    heard = true;
-    take(list);
-  });
+  let stop = () => {};
   try {
+    stop = await phone.onSessions((list) => {
+      heard = true;
+      take(list);
+    });
     const now = await phone.sessions();
     // A list the event brought meanwhile is newer.
     if (!heard) take(now);
   } catch {
-    // The event brings it.
+    // The event may still bring it.
+    following.failed = true;
   }
   return stop;
 }
@@ -384,6 +388,7 @@ export function putAway(away: Away) {
 /** Test seam. */
 export function resetSessions() {
   following.list = null;
+  following.failed = false;
   view.group = "needs";
   view.order = "used";
   view.machine = null;
