@@ -1,3 +1,4 @@
+import { appDocument } from "../../src/lib/mcpApp";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -930,6 +931,36 @@ describe("the real app", () => {
       (await textOf(driver, "[data-testid='media-fold']")).toLowerCase(),
     ).toContain("media (1)");
     await closeViewer(driver);
+  });
+
+  it("isolates an MCP app from the window and relays its messages", async () => {
+    const html = appDocument(`<script>
+      let readable = false;
+      try { readable = !!top.document; } catch {}
+      parent.postMessage({readable, ipc: typeof window.__TAURI_INTERNALS__}, "*");
+    </script>`);
+    const result = await app.driver.executeAsyncScript(
+      function (doc: string, done: (value: unknown) => void) {
+        const { invoke } = (window as unknown as {
+          __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<string> };
+        }).__TAURI_INTERNALS__;
+        invoke("page_frame", { html: doc, drawing: null }).then((address) => {
+          const frame = document.createElement("iframe");
+          frame.setAttribute("sandbox", "allow-scripts");
+          const receive = (event: MessageEvent) => {
+            if (event.source !== frame.contentWindow) return;
+            window.removeEventListener("message", receive);
+            frame.remove();
+            invoke("forget_page_frame", { address }).then(() => done({ origin: event.origin, ...event.data }));
+          };
+          window.addEventListener("message", receive);
+          frame.src = address;
+          document.body.append(frame);
+        }, done);
+      },
+      html,
+    );
+    expect(result).toEqual({ origin: "null", readable: false, ipc: "undefined" });
   });
 
   // An HTML page presented the same way loads the pictures in its own

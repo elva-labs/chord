@@ -342,6 +342,71 @@ An Antigravity CLI conversation cannot take part in a team: a push it runs in
 Auto would go past the team's gate, which [the hooks](hooks.md) keep only in a
 terminal. [Teams](teams.md) says what each harness holds.
 
+## MCP Apps
+
+Claude Code, Antigravity CLI and Codex share an inline host for
+[the MCP Apps protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx).
+The window receives a handle to a view in the running session. Opening it
+starts the sandbox. After initialization the view receives the arguments
+and result, including structured content and tool metadata where available.
+It can report its height. Close app asks it to tear down and waits up to
+half a second.
+
+### Self-contained views
+
+A successful MCP call can return one embedded resource with a `ui://` URI,
+a MIME type of `text/html;profile=mcp-app` and HTML in `text`. A URI in
+the result's `_meta.ui.resourceUri` must match. Chord passes the other
+content to the view without the resource blocks.
+
+- Claude Code can turn an embedded resource into text. Chord recognizes
+  the label `[Resource from SERVER at URI]` only when the server matches
+  the call and the URI matches the metadata of that single result.
+  Claude Code omits the original MIME type from this label.
+- Antigravity CLI identifies the tool through `call_mcp_tool` or the
+  name of a Chord tool. Chord reads MCP content from the ACP call's
+  `rawOutput` or its wrapped content blocks. A plain text description of
+  a resource carries no view.
+- Codex can include the resource in the completed call's result.
+
+All three can also call Chord's `present_app` tool in a conversation
+where Chord's server is available. The tool takes a `resource` with
+`uri`, `mimeType` and `text`, and optional objects `arguments` and
+`structuredContent`. It validates the supplied resource and returns a
+text acknowledgement. The session pairs that acknowledgement with the
+input of the same call. A reads-only session may offer this local view
+because it has no tools and changes nothing. The harness's ordinary
+approval policy still applies.
+
+The core keeps eight self-contained views per session. HTML and results
+each have a limit of 256 KiB and arguments 64 KiB. Claude Code keeps up
+to 16 pending MCP inputs of up to 384 KiB each. A harness that truncates
+a call or drops the resource can leave only the ordinary text step.
+These views have no server access. Chord starts no additional server and
+reads no address or file named in the input.
+
+### Resources read through Codex
+
+For a successful MCP call without an embedded view, Codex 0.178.0 or
+later is asked for the named server's tools with `mcpServerStatus/list`
+on that thread. The tool's `_meta.ui.resourceUri` must name a `ui://`
+resource and agree with any URI on the call. The core keeps up to 16
+such views per session. Opening one asks the same thread, server and
+environment for `mcpServer/resource/read` with the original call id.
+The HTML limit is 1 MiB, the input and identifiers together 64 KiB
+and the result 256 KiB.
+
+Views offer no follow-up tools while the session reads only, is in Plan,
+or is in a team run. The core checks these restrictions again when a call
+is sent, including after the question opens. A refused call says why in
+the conversation.
+
+This view can request one tool call at a time. Chord offers only the
+server's app-visible tools, excluding connector tools, and sends an
+approved call through `mcpServer/tool/call` with the original routing.
+The view supplies only the name and arguments. See
+[MCP Apps in a session](reference/sessions.md#mcp-apps).
+
 ## The mode a session starts in
 
 A session starts in the mode a terminal session of its harness would start
@@ -979,6 +1044,7 @@ events, counted from 1:
   output**, streamed, for a harness that streams it; and **tool finished**:
   the result as text, and the files the call created, updated, deleted or
   moved, each with its content or its hunks.
+- **MCP app** gives the call, server and view handle for a tool step.
 - **plan**: the harness's plan, written out or as a list of steps, whole
   each time it changes; and **turn diff**: everything the turn has changed
   so far as one diff, for a harness that keeps one.
