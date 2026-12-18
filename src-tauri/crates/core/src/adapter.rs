@@ -1570,9 +1570,10 @@ pub fn codex_developer_instructions(
         view,
         wakes.then_some(WAKES),
     );
+    let told = crate::mcp::for_codex(told);
     match workflow {
         Some(workflow) => format!("{told}\n\n{workflow}"),
-        None => told.to_string(),
+        None => told,
     }
 }
 
@@ -3467,10 +3468,13 @@ mod tests {
         // instructions, as one TOML string on one line. What the server says
         // holds nothing such a string escapes, so it goes in as it is, and
         // the workflow's line breaks and quotes are escaped.
-        assert!(!crate::mcp::ORCHESTRATOR_INSTRUCTIONS.contains(['"', '\\', '\n']));
+        assert!(
+            !crate::mcp::for_codex(crate::mcp::ORCHESTRATOR_INSTRUCTIONS)
+                .contains(['"', '\\', '\n'])
+        );
         let directed = format!(
             r#"developer_instructions="{}\n\n1. Direct the work.\n2. Say \"done\".""#,
-            crate::mcp::ORCHESTRATOR_INSTRUCTIONS
+            crate::mcp::for_codex(crate::mcp::ORCHESTRATOR_INSTRUCTIONS)
         );
         let codex_settings = [
             vec![
@@ -3672,7 +3676,7 @@ mod tests {
         let input: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let told = format!(
             "{}\n\n1. Direct the work.\n2. Say \"done\".",
-            crate::mcp::ORCHESTRATOR_WOKEN_INSTRUCTIONS
+            crate::mcp::for_codex(crate::mcp::ORCHESTRATOR_WOKEN_INSTRUCTIONS)
         );
         let given = input.as_array().unwrap().iter().any(|item| {
             item["role"] == "developer"
@@ -4279,9 +4283,9 @@ mod tests {
         // What the server says holds nothing a TOML string escapes, so the
         // setting quotes it as it is.
         for said in [
-            crate::mcp::INSTRUCTIONS,
-            crate::mcp::WOKEN_INSTRUCTIONS,
-            crate::mcp::ORCHESTRATOR_WOKEN_INSTRUCTIONS,
+            crate::mcp::for_codex(crate::mcp::INSTRUCTIONS),
+            crate::mcp::for_codex(crate::mcp::WOKEN_INSTRUCTIONS),
+            crate::mcp::for_codex(crate::mcp::ORCHESTRATOR_WOKEN_INSTRUCTIONS),
         ] {
             assert!(!said.contains(['"', '\\', '\n']));
         }
@@ -4302,7 +4306,11 @@ mod tests {
             "-c".to_string(),
             "mcp_servers.chord.tool_timeout_sec=1860".to_string(),
         ];
-        let whole = [server.to_vec(), told(crate::mcp::INSTRUCTIONS).to_vec()].concat();
+        let whole = [
+            server.to_vec(),
+            told(&crate::mcp::for_codex(crate::mcp::INSTRUCTIONS)).to_vec(),
+        ]
+        .concat();
         assert_eq!(codex_workflow(&configured, false, false).unwrap(), whole);
         // A session the workbench hears from at each turn's end is told the
         // rule for that, and an orchestrator its own, with the workflow's
@@ -4315,7 +4323,7 @@ mod tests {
             codex_workflow(&woken, false, false).unwrap(),
             [
                 server.to_vec(),
-                told(crate::mcp::WOKEN_INSTRUCTIONS).to_vec()
+                told(&crate::mcp::for_codex(crate::mcp::WOKEN_INSTRUCTIONS)).to_vec()
             ]
             .concat()
         );
@@ -4326,7 +4334,7 @@ mod tests {
         };
         let directed = format!(
             r"{}\n\nDirect the work.",
-            crate::mcp::ORCHESTRATOR_WOKEN_INSTRUCTIONS
+            crate::mcp::for_codex(crate::mcp::ORCHESTRATOR_WOKEN_INSTRUCTIONS)
         );
         assert_eq!(
             codex_workflow(&directing, false, false).unwrap()[8..],
@@ -4344,7 +4352,11 @@ mod tests {
         let approving = [server.to_vec(), tool_approvals()].concat();
         assert_eq!(
             codex_workflow(&named, false, false).unwrap(),
-            [approving.clone(), told(crate::mcp::INSTRUCTIONS).to_vec()].concat()
+            [
+                approving.clone(),
+                told(&crate::mcp::for_codex(crate::mcp::INSTRUCTIONS)).to_vec()
+            ]
+            .concat()
         );
         assert!(
             approving.contains(&"mcp_servers.chord.tools.notify.approval_mode=\"approve\"".into())

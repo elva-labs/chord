@@ -57,13 +57,25 @@ macro_rules! turn_in_a_conversation {
     };
 }
 
+macro_rules! viewer_instructions {
+    () => {
+        "When the user asks where something is, or you point them at a place in a file, call the show tool with the file and lines as well as saying it in words. When you point them at what changed in a file, call the diff tool with it. When the user asks to see an image, a diagram or a rendering, or you made an image, PDF, Markdown, HTML or Mermaid file for them, call the present tool with the files. When you ask the user a question, call the show, diff or present tool before it in the same message, never after: a question holds back the calls after it until it is answered. "
+    };
+}
+
+/// Codex gets the same viewer guidance in its developer message and
+/// when it loads the server's tools.
+pub(crate) fn for_codex(instructions: &str) -> String {
+    instructions.replace(viewer_instructions!(), "Use prose for routine work, progress, status, summaries and questions. Mentioning a file or describing edits is no reason to open the viewer or paste code or diffs. When the user asks to see or locate code, call the show tool with the relevant file and lines and say where it is. Use the diff tool when asked to see changes. Use the present tool for images, PDFs, Markdown, HTML or Mermaid diagrams the user asks to see or have you create for them. Otherwise use these tools or quote code only when the user needs to see it to make a concrete decision. Show only what they need. When a question depends on a view, call the tool before the question in the same message. A question holds back later calls. ")
+}
+
 /// What every session is told after how its turns end: the viewer's tools,
 /// the commands the user runs themselves, the notes and open items, the
 /// browser and the settings. What each tool takes and when it is refused
 /// is the tool's own description.
 macro_rules! instructions_rest {
     () => {
-        "When the user asks where something is, or you point them at a place in a file, call the show tool with the file and lines as well as saying it in words. When you point them at what changed in a file, call the diff tool with it. When the user asks to see an image, a diagram or a rendering, or you made an image, PDF, Markdown, HTML or Mermaid file for them, call the present tool with the files. When you ask the user a question, call the show, diff or present tool before it in the same message, never after: a question holds back the calls after it until it is answered. When the user says this, here or that without naming a file, call the selection tool first. When you want the user to run something themselves, a login or something that needs their approval, write it as `! <command>` in a code span or on a code block line of its own: typed as their message, it runs and its output comes to you; for a dev server or a watch they asked for, use the terminal tool. Keep notes with the note tool as you work, never a key, token, password or personal data: a brief of what is being built, a note whenever something settles, and an open item for each thing owed and not done this turn (a design agreed but not built, a fix asked for but not started, a question you put to the user, a session you started); close it by its number once done or dropped. Read the open items before telling the user where things stand, and the matching notes before asking about something you have no context for. When the user asks to see a page or web app, open it with browser_open and check it there after changes. Change Chord's own look, fonts or key chords (Chord is the app you run in, not the project you work on) with settings_change, theme_save or styles_write only when the user asks for it. "
+        concat!(viewer_instructions!(), "When the user says this, here or that without naming a file, call the selection tool first. When you want the user to run something themselves, a login or something that needs their approval, write it as `! <command>` in a code span or on a code block line of its own: typed as their message, it runs and its output comes to you; for a dev server or a watch they asked for, use the terminal tool. Keep notes with the note tool as you work, never a key, token, password or personal data: a brief of what is being built, a note whenever something settles, and an open item for each thing owed and not done this turn (a design agreed but not built, a fix asked for but not started, a question you put to the user, a session you started); close it by its number once done or dropped. Read the open items before telling the user where things stand, and the matching notes before asking about something you have no context for. When the user asks to see a page or web app, open it with browser_open and check it there after changes. Change Chord's own look, fonts or key chords (Chord is the app you run in, not the project you work on) with settings_change, theme_save or styles_write only when the user asks for it. ")
     };
 }
 
@@ -228,14 +240,16 @@ fn ambient(var: &str) -> Option<String> {
 /// Read when the agent asks rather than when the server starts, so what a
 /// session is told follows the environment it was started in and the
 /// settings as they are then.
-fn instructions(registry: &crate::adapter::Registry, home: &Path) -> String {
+fn instructions(registry: &crate::adapter::Registry, home: &Path, params: &Value) -> String {
     let role = ambient(crate::adapter::ROLE_VAR);
     let view = ambient(crate::adapter::VIEW_VAR);
     let wake = ambient(crate::adapter::WAKE_VAR);
-    told(
-        instructions_for(role.as_deref(), view.as_deref(), wake.as_deref()),
-        crate::settings::notes_on(registry, home),
-    )
+    let base = instructions_for(role.as_deref(), view.as_deref(), wake.as_deref());
+    let instructions = told(base, crate::settings::notes_on(registry, home));
+    match params["clientInfo"]["name"].as_str() {
+        Some("codex-mcp-client" | "codex") => for_codex(&instructions),
+        _ => instructions,
+    }
 }
 
 /// The sentences of the instructions that tell a session to keep notes and
@@ -737,7 +751,7 @@ pub fn diff_tool() -> Value {
     json!({
         "name": "diff",
         "annotations": { "readOnlyHint": true },
-        "description": "Opens a file's diff in the user's Chord viewer, with a short note above: one call, for the file you are telling them about. The diff is against the last commit; for a change already committed, name the commit or range. A file in another session's worktree opens from there. The answer says what the viewer was asked to show.",
+        "description": "Opens a file's diff in the user's Chord viewer, with a short note above. Use for a requested diff or a decision that requires seeing the changes. The diff is against the last commit; for a change already committed, name the commit or range. A file in another session's worktree opens from there. The answer says what the viewer was asked to show.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -763,7 +777,7 @@ pub fn present_tool() -> Value {
     json!({
         "name": "present",
         "annotations": { "readOnlyHint": true },
-        "description": "Opens one or more images, PDFs, Markdown documents, HTML pages or Mermaid diagrams in front of the user in Chord, rendered, one under the other with a caption, and keeps them on this session's media list. Give each file where it is: the file in the project when that is the one being worked on, never a copy of it. The same files presented again show as they are now on the same row of the list, so present a document again after changing it rather than making a new one. An HTML page runs in a frame of its own: its inline scripts run, but nothing it asks for is fetched from the network, and it reaches nothing of the app or the machine. It may load images, stylesheets, fonts, audio and video by a relative path from its own folder or a folder under it, so screenshots beside the page show; nothing above its folder, no hidden file, no address on the web and no script from a file loads, and the user is told what did not. A link to a picture, a film or a sound in its folder opens it over the window. A Mermaid file or a mermaid fence in a document is drawn. Files must exist; give them all in one call, in the order to look at them.",
+        "description": "Opens one or more images, PDFs, Markdown documents, HTML pages or Mermaid diagrams in front of the user in Chord, rendered, one under the other with a caption, and keeps them on this session's media list. Use for requested artifacts or a decision that requires seeing them. Give each file where it is: the file in the project when that is the one being worked on, never a copy of it. The same files presented again show as they are now on the same row of the list. An HTML page runs in a frame of its own: its inline scripts run, but nothing it asks for is fetched from the network, and it reaches nothing of the app or the machine. It may load images, stylesheets, fonts, audio and video by a relative path from its own folder or a folder under it, so screenshots beside the page show; nothing above its folder, no hidden file, no address on the web and no script from a file loads, and the user is told what did not. A link to a picture, a film or a sound in its folder opens it over the window. A Mermaid file or a mermaid fence in a document is drawn. Files must exist; give them all in one call, in the order to look at them.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1310,7 +1324,7 @@ pub fn tool() -> Value {
     json!({
         "name": "show",
         "annotations": { "readOnlyHint": true },
-        "description": "Opens a file in the user's Chord viewer, scrolled to a range of lines with those lines highlighted, and shows a short note above it. Use it when the user asks where something is, or when your answer points at a specific place in a file: one call, for the place you are telling them about.",
+        "description": "Opens a file in the user's Chord viewer, scrolled to a range of lines with those lines highlighted, and shows a short note above it. Use when asked to see or locate code or when a decision requires seeing those lines.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1493,7 +1507,7 @@ pub fn handle_with(
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "chord", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": instructions(registry, home),
+            "instructions": instructions(registry, home, &params),
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": all_tools(registry, home, session) })),
@@ -4769,6 +4783,46 @@ mod tests {
         switch(&home, true, true);
         assert!(names(&home).contains(&"notes".to_string()) && agent(&home));
         assert_eq!(test_switched_off(&home, "start", &note), None);
+    }
+
+    #[test]
+    fn codex_gets_the_same_viewer_rules_from_the_server_and_the_launcher() {
+        let home = home("viewer-rules");
+        let initialize = |client: &str| {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"clientInfo":{"name":client,"version":"1"}}});
+            let answer = test_handle(&home, Path::new("/p"), None, &request.to_string()).unwrap();
+            answer["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(initialize("claude-code"), INSTRUCTIONS);
+        let codex = initialize("codex-mcp-client");
+        assert_eq!(
+            codex,
+            crate::adapter::codex_developer_instructions(false, None, false, None)
+        );
+        for rule in [
+            "Use prose for routine work",
+            "paste code or diffs",
+            "see or locate code",
+            "asked to see changes",
+            "present tool",
+            "concrete decision",
+            "before the question",
+            "selection tool first",
+        ] {
+            assert!(codex.contains(rule), "{rule}");
+        }
+        assert!(!codex.contains("or you point them"));
+        assert!(!codex.contains("When you ask the user a question"));
+        for tool in [tool(), diff_tool(), present_tool()] {
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.contains("decision"));
+            assert!(!description.contains("telling them about"));
+            assert!(!description.contains("again after changing"));
+        }
     }
 
     #[test]
