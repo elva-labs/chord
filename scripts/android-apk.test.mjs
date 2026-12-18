@@ -1,0 +1,38 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { androidVersion } from "./android-version.mjs";
+
+const { version } = JSON.parse(readFileSync(new URL("../phone/src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+const badging = `package: name='com.elvalabs.chord' versionCode='${androidVersion(version)}' versionName='${version}'
+minSdkVersion:'30'
+application-label:'Chord'
+native-code: 'arm64-v8a'
+uses-permission: name='android.permission.CAMERA'
+uses-permission: name='android.permission.VIBRATE'
+feature-group: label=''
+  uses-feature-not-required: name='android.hardware.camera.any'
+`;
+const manifest = `A: android:allowBackup(0x01010280)=false
+A: android:usesCleartextTraffic(0x010104ec)=false
+`;
+
+test("APK verification rejects a permission-implied required camera", () => {
+  const folder = mkdtempSync(join(tmpdir(), "chord-apk-check-"));
+  try {
+    const check = (extra) => {
+      writeFileSync(join(folder, "aapt2"), `#!/usr/bin/env node\nprocess.stdout.write(process.argv.includes("badging") ? ${JSON.stringify(badging)} + ${JSON.stringify(extra)} : ${JSON.stringify(manifest)});\n`, { mode: 0o700 });
+      return spawnSync(process.execPath, ["scripts/check-android-apk.mjs", "test.apk"], {
+        env: { ...process.env, ANDROID_BUILD_TOOLS: folder }, encoding: "utf8",
+      });
+    };
+    assert.equal(check("").status, 0);
+    assert.notEqual(check("  uses-feature: name='android.hardware.camera'\n  uses-implied-feature: name='android.hardware.camera' reason='requested android.permission.CAMERA permission'\n").status, 0);
+    assert.notEqual(check("uses-permission: name='android.permission.RECORD_AUDIO'\n").status, 0);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

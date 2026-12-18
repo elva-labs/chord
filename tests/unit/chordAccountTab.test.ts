@@ -620,6 +620,11 @@ describe("phones", () => {
     render(ChordAccountTab);
     await fireEvent.click(screen.getByTestId("phone-start"));
     await waitFor(() => expect(screen.getByTestId("phone-short")).toHaveTextContent("HX4F 9KQ2"));
+    expect(screen.getByTestId("phone-code")).toHaveTextContent("Install Chord for Android: github.com/elva-labs/chord/releases.");
+    const download = screen.getByTestId("phone-download");
+    expect(download).toHaveAttribute("href", "https://github.com/elva-labs/chord/releases");
+    await fireEvent.click(download);
+    expect(fake.calls.pop()).toEqual(["openUrl", "https://github.com/elva-labs/chord/releases"]);
     expect(screen.getByTestId("phone-qr")).toBeInTheDocument();
     expect(screen.getByTestId("phone-after")).toBeInTheDocument();
 

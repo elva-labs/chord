@@ -82,7 +82,8 @@ Chord account when this app is signed out.
 
 The account's phones are in neither this list nor the one in Settings, since a
 phone runs no sessions. They are listed in Settings › Chord account, where one
-is [added](reference/settings.md#adding-a-phone).
+is [added](reference/settings.md#adding-a-phone). The
+[Android preview](reference/phone.md) has installation and privacy details.
 
 Settings › Remote machines says at its head whether the relay is on for the
 account and, when it is not, why. Under it are the account's machines with

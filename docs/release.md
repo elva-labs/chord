@@ -219,6 +219,36 @@ newest number each speaks. They also compare
 the methods the daemon answers with a list kept beside them, so adding or
 removing a method shows in review, where the first two rules are checked.
 
+## Android preview builds
+
+Each pushed beta tag builds the production arm64 Android APK and attaches
+`Chord.Android.preview.<version>.arm64.apk` and its SHA-256 checksum to the
+same draft as the desktop bundles. The Android job waits for the checks and
+the draft. A manual run builds, signs and checks the same APK, taking its
+version from the manifests, and keeps it as an `android-preview` workflow
+artifact for seven days without touching a release. Pull requests cannot
+enter the Android job.
+[Chord on Android](reference/phone.md) covers installing and updating it.
+
+The Android version name is the full release version. Its version code is
+`major × 10000000 + minor × 100000 + patch × 1000 + slot`, where beta N uses
+slot N and stable uses 999. Major is at most 209, minor and patch at most
+99, and beta N is 1 through 998. Other suffixes and numbers fail the build.
+The largest code is 2099999999, below Android's 2100000000 limit. Rebuilding
+a tag produces the same code; stable sorts after its last beta and before
+the next patch's first beta. The phone's Cargo and Tauri versions are part
+of the release tag check and must be bumped with the desktop's version.
+
+The release retains the Android template's optimization. Keep rules cover
+Rust's JNI calls, Tauri plugins and arguments, the TLS verifier and the
+page's JavaScript bridge. Signing is a separate step after building: only
+that step receives the Android secrets. It writes the PKCS12 under runner
+temporary storage and removes it on exit. The signed APK must pass
+`apksigner verify`, match the certificate exported from the configured key
+alias, and have one signer. Its packaged manifest must have the production
+identity, Android 11 minimum, no debugging, backup or cleartext traffic,
+and only the expected permissions.
+
 ## Signing
 
 A release is signed or it is not made: a tag whose build finds no
@@ -227,8 +257,9 @@ costs every user. macOS asks them to right-click and open the app the
 first time, and asks again for the daemon the app puts in the home
 directory, every time a new version puts a new one there, since the copy
 keeps the quarantine flag the app came with; Windows shows a SmartScreen
-warning. A manual run of the workflow builds unsigned when the secrets are
-missing, as workflow artifacts, for trying the workflow out.
+warning. A manual run of the workflow keeps its builds as workflow artifacts.
+The desktop builds can be unsigned when their secrets are missing; Android
+builds always require signing.
 
 - **macOS**: `MACOS_CERTIFICATE` (the Developer ID Application certificate
   as a base64 `.p12`) and `MACOS_CERTIFICATE_PASSWORD` sign the app and
@@ -244,6 +275,10 @@ missing, as workflow artifacts, for trying the workflow out.
   the release workflow from the Actions tab builds signed bundles as
   workflow artifacts without touching releases, which is how a change to
   the secrets is tried out.
+- **Android**: `ANDROID_KEYSTORE` is the release key as base64 PKCS12,
+  `ANDROID_KEYSTORE_PASSWORD` its store and key password, and
+  `ANDROID_KEY_ALIAS` its private key alias. A beta release or manual build
+  fails if any is missing. Keep the same key for updates over installed previews.
 - **Windows**: a code-signing certificate through the Tauri bundle
   configuration or Azure Trusted Signing. Not wired yet.
 

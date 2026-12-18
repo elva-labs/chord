@@ -929,6 +929,8 @@ The mark at the right end of the status bar is a person in outline signed out, t
 
 ### Adding a phone
 
+The first instruction gives the [Android preview download](phone.md#install).
+
 Add a phone, after the machines in the Chord account tab, shows a QR code to scan with Chord on the phone and the same code as eight characters to type, with the time it has left. It is there once the machine holds the account key. A code works for one phone and for 5 minutes, and Hide, signing out or quitting Chord ends it sooner; closing Settings does not. The code only lets a phone ask to join: it gives no access by itself, and the phone needs no sign-in with GitHub. When the code ran out before a phone used it, the row says so and offers a new one, and it says so when the account's service takes no phones.
 
 Once a phone has used the code, its request stands first among the machines, with the name and platform it gives and six digits, and the mark says A phone asks to join. The phone shows six digits too. Add it only when they are the same. Add asks the system who is there every time, or for your computer password where the system cannot ask, as showing the account key does, and then signs the phone's key and sends it the account's keys. Not me turns the phone away, also while the phone has yet to finish joining. How it went shows in the same place until it is closed. A phone that did not finish after Add, or was turned away after it, may have the account key, and the row then offers to make a new one.

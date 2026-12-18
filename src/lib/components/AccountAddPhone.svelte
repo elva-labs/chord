@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { core } from "$lib/core";
   import { chordAccount, hidePhone, leftWords, startPhone } from "$lib/chordAccount.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
 
@@ -34,6 +35,13 @@
     await startPhone();
     await tick();
     shown?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  const downloadUrl = "https://github.com/elva-labs/chord/releases";
+
+  function openDownload(event: MouseEvent) {
+    event.preventDefault();
+    void core().openUrl(downloadUrl).catch(() => {});
   }
 
   /** The light edge a scanner needs around the code, in its modules. */
@@ -81,7 +89,7 @@
         <span class="left" data-testid="phone-left">{leftWords(open.expires, now)} left</span>
       </div>
       <ol>
-        <li><b>Install Chord</b> on the phone from the App Store or Google Play.</li>
+        <li><b>Install Chord</b> for Android: <a href={downloadUrl} onclick={openDownload} data-testid="phone-download">github.com/elva-labs/chord/releases</a>.</li>
         <li><b>Scan this code</b>, or type the one under it.</li>
         <li>
           <b>Check the six digits</b> the phone shows, and add it here. This machine signs the phone's key.
@@ -165,6 +173,17 @@
     padding-left: 18px;
     font-size: 12.5px;
     line-height: 1.5;
+    color: var(--ink-2);
+  }
+
+  ol a {
+    color: var(--ink-3);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    user-select: text;
+  }
+
+  ol a:hover {
     color: var(--ink-2);
   }
 
