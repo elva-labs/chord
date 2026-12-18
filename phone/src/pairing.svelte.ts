@@ -1,3 +1,4 @@
+import { clearAppearance } from "./appearance.svelte";
 import { closeTalk } from "./talk.svelte";
 import { clearOutboxes } from "./outbox.svelte";
 import { completed, setAccountGeneration } from "./phone";
@@ -45,6 +46,7 @@ function told(view: PairingView) {
   if (pairing.view.state === "paired" && (view.state !== "paired" || view.account !== pairing.view.account)) {
     closeTalk();
     clearOutboxes();
+    clearAppearance();
   }
   setAccountGeneration(view.state === "paired" ? view.account ?? null : null);
   const moved = view.state !== pairing.view.state;
@@ -92,6 +94,8 @@ export function whyTyped(end: ScanEnd["ended"]): string | null {
     left. */
 export function endedWords(ended: PairingEnded | null): string | null {
   switch (ended) {
+    case "signed-out": return "You signed out on this phone. Add it again from a desktop to come back.";
+    case "sign-out-offline": return "This phone was wiped. Chord could not tell your account. On a desktop, open Settings › Chord account and remove this phone from your devices.";
     case "removed":
       return "This phone was removed from your account, and everything it kept is gone. You can add it again from a desktop.";
     case "cancelled":

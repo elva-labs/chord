@@ -26,3 +26,21 @@ body {
   --inset-left: 0px;
   --inset-keyboard: 0px;
 }
+
+:root[data-background] .sessions,
+:root[data-background] .settings {
+  background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
+  background-attachment: fixed;
+  color: var(--tint-ink);
+}
+:root[data-background] .sessions .top,
+:root[data-background] .settings .top { background: transparent; }
+:root[data-background] .sessions .list { --ink: var(--tint-ink); --ink-2: var(--tint-ink-2); --ink-3: var(--tint-ink-3); }
+:root[data-background] .conversation {
+  background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
+  background-attachment: fixed;
+}
+:root[data-background][data-cards] .settings section {
+  background: var(--paint-card);
+  background-attachment: fixed;
+}

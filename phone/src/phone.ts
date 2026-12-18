@@ -196,6 +196,8 @@ export function words(error: unknown): string {
 }
 /** Why a pairing ended, or why the phone left its account. */
 export type PairingEnded =
+  | "signed-out"
+  | "sign-out-offline"
   | "removed"
   | "cancelled"
   | "expired"
@@ -249,8 +251,25 @@ export type ScanEnd =
   /** The phone has no Google services, which the scanner needs. */
   | { ended: "no-services" };
 
+export interface AccountAppearance {
+  look: Record<string, unknown> | null;
+  themes: { name: string; fields: Record<string, unknown> }[];
+}
+
+export interface AccountSettings {
+  name: string | null;
+  login: string | null;
+  picture: string | null;
+  devices: { id: string; name: string | null; current: boolean; added: number; lastSeen: number; addedBy: string | null; platform: string }[];
+}
+
 export interface Phone {
   forAccount?(): Phone;
+  signOut(): Promise<void>;
+  settings(): Promise<AccountSettings>;
+  appearance(): Promise<AccountAppearance>;
+  onAppearance(heard: () => void): Promise<() => void>;
+  rename(name: string): Promise<void>;
   gate(): Promise<GateView>;
   /** Calls `heard` with each change of the lock, until the function it
       resolves to is called. It resolves once it is listening. */
@@ -364,6 +383,13 @@ function scopedPhone(account: number | null): Phone {
   return {
     ...tauriPhone,
     forAccount: () => scopedPhone(account),
+    onAppearance: (heard) => listen<number>("chord-appearance", (event) => {
+      if (event.payload === account && account === accountGeneration) heard();
+    }),
+    appearance: () => ask<AccountAppearance>("account_appearance", {}),
+    settings: () => ask<AccountSettings>("account_settings", {}),
+    rename: (name) => ask<void>("account_rename", { name }),
+    signOut: () => ask<void>("account_sign_out", {}),
     conversationFollow: (machine, token) => ask<number>("conversation_follow", { machine, token }),
     conversationUnfollow: (machine, token) => ask<void>("conversation_unfollow", { machine, token }),
     conversationSince: (n) => ask<ConversationItem[] | null>("conversation_since", { n }),
@@ -374,6 +400,11 @@ function scopedPhone(account: number | null): Phone {
 
 const tauriPhone: Phone = {
   forAccount: () => scopedPhone(accountGeneration),
+  onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
+  appearance: () => scopedPhone(accountGeneration).appearance(),
+  settings: () => scopedPhone(accountGeneration).settings(),
+  rename: (name) => scopedPhone(accountGeneration).rename(name),
+  signOut: () => scopedPhone(accountGeneration).signOut(),
   gate: () => invoke<GateView>("gate"),
   onGate: (heard) => listen<GateView>(GATE_CHANGED, (event) => heard(event.payload)),
   unlock: () => invoke<Unlocked>("unlock"),
@@ -409,6 +440,11 @@ const tauriPhone: Phone = {
 
 /** A page outside the app: open, with no bars and no account service. */
 const detachedPhone: Phone = {
+  onAppearance: async () => () => {},
+  async appearance() { return { look: null, themes: [] }; },
+  async settings() { throw new Error("No account."); },
+  async rename() {},
+  async signOut() {},
   async gate() {
     return { state: "open", ask: false };
   },

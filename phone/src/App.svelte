@@ -9,7 +9,9 @@
   import "$lib/styles/palettes.css";
   import "$lib/styles/fonts.css";
   import "$lib/styles/looks.css";
+  import "$lib/styles/background.css";
   import "./app.css";
+  import { followAppearance } from "./appearance.svelte";
 
   import { onMount } from "svelte";
   import CheckDigits from "./pages/CheckDigits.svelte";
@@ -19,6 +21,7 @@
   import NoScreenLock from "./pages/NoScreenLock.svelte";
   import Page from "./pages/Page.svelte";
   import Scan from "./pages/Scan.svelte";
+  import Settings from "./pages/Settings.svelte";
   import Sessions from "./pages/Sessions.svelte";
   import Stuck from "./pages/Stuck.svelte";
   import TypedCode from "./pages/TypedCode.svelte";
@@ -62,6 +65,10 @@
     };
   });
 
+  $effect(() => {
+    if (open && pairing.view.state === "paired") return followAppearance(phone());
+  });
+
   const paired = $derived(pairing.view);
   /** The app has not said yet where the pairing stands, or a paired phone
       has no sessions list yet. */
@@ -102,6 +109,8 @@
   <TypedCode />
 {:else if open && paired.state !== "paired"}
   <Welcome />
+{:else if open && top.screen === "settings"}
+  <Settings />
 {:else if open && top.screen === "session"}
   {#key JSON.stringify([top.machine, top.token])}
     <Conversation machine={top.machine} token={top.token} />
