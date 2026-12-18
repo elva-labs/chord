@@ -133,17 +133,23 @@ test("a session that asks under an inactive project brings it out", async ({ pag
   await expect(page.getByTestId("inactive-fold")).toHaveCount(0);
 });
 
-test("a filed project stays under Inactive after a reload takes its terminal session up again", async ({ page }) => {
-  await installFakeCore(page, { open: [PROJECT, OTHER], settings: { ...NO_WORKFLOW } });
+test("a filed project stays under Inactive when a reload takes its running conversation up again", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT, OTHER],
+    settings: { integrated: ["claude-code"], ...NO_WORKFLOW },
+    keepIntegrated: true,
+  });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
-  await expect(page.locator("section[data-pane='agent'] .xterm")).toBeVisible();
+  await page.getByTestId("composer-input").fill("Fix the tests");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.turn("${H}", "Done.");`);
+  await expect(page.getByTestId("agent-text")).toHaveText("Done.");
   await openMenu(page);
   await expect(page.getByTestId("project-menu-inactive")).toBeEnabled();
   await page.getByTestId("project-menu-inactive").click();
   await expect(page.getByTestId("inactive-fold")).toBeVisible();
-  await head(page, "other").click();
 
   // The window starts again with the other project in front.
   await page.addInitScript((front) => {
@@ -152,10 +158,18 @@ test("a filed project stays under Inactive after a reload takes its terminal ses
   }, OTHER);
   await page.reload();
   await expect(head(page, "other")).toBeVisible();
-  // The rows come up again a moment after the window does.
-  await page.waitForTimeout(1500);
-  await expect(head(page, "demo")).toHaveCount(0);
+  // The conversation the core still runs is taken up, at rest.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __integrated: { calls: { method: string }[] } }).__integrated.calls.filter((call) => call.method === "snapshot")
+            .length,
+      ),
+    )
+    .toBeGreaterThan(0);
   await expect(page.getByTestId("inactive-fold")).toBeVisible();
+  await expect(head(page, "demo")).toHaveCount(0);
 });
 
 for (const appearance of ["light", "dark"] as const) {
