@@ -1396,6 +1396,7 @@ struct AppServer {
     failure: Option<String>,
     told_signed_out: bool,
 
+    embedded: crate::mcp_apps::Embedded,
     calls: HashMap<String, Call>,
     /// The calls still open when their turn ended, whose end may come yet.
     left: HashMap<String, ToolKind>,
@@ -2096,6 +2097,7 @@ impl AppServer {
             shell: None,
             failure: None,
             told_signed_out: false,
+            embedded: Default::default(),
             calls: HashMap::new(),
             left: HashMap::new(),
             streamed: HashSet::new(),
@@ -3473,7 +3475,14 @@ impl AppServer {
                     changes,
                 });
                 if !error && item["type"] == "mcpToolCall" {
-                    self.discover(item, out);
+                    if let Some(view) =
+                        self.embedded
+                            .capture(id, &call.name, &item["arguments"], &item["result"])
+                    {
+                        out.events.push(view);
+                    } else {
+                        self.discover(item, out);
+                    }
                 }
                 self.follow_children(item, out);
             }
@@ -5065,6 +5074,9 @@ impl Driver for AppServer {
                     line,
                     key: id.to_string(),
                 })
+            }
+            Control::McpApp { token, action } if token.starts_with("embedded-") => {
+                self.embedded.read(token, action)
             }
             Control::McpApp { token, action } => self.app_request(token, action),
             Control::SignIn { server } => {

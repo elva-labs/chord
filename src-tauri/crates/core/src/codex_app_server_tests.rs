@@ -8999,3 +8999,32 @@ fn mcp_app_uses_the_call_registration_and_only_app_visible_tools() {
     driver.thread = Some("other".into());
     assert!(driver.control(&request(json!("read"))).is_err());
 }
+
+#[test]
+fn codex_present_app_is_local_even_without_discovery() {
+    let mut driver = ready();
+    turn(&mut driver, "show");
+    let input = json!({"resource":{"uri":"ui://demo/view","mimeType":"text/html;profile=mcp-app","text":"<button>Open</button>"}});
+    let result = crate::mcp_apps::present(&input).unwrap();
+    let out = read(
+        &mut driver,
+        item(
+            "item/completed",
+            json!({"type":"mcpToolCall","id":"c","server":"chord","tool":"present_app","arguments":input,"status":"completed","result":result}),
+        ),
+    );
+    assert!(out.writes.is_empty());
+    let Some(Event::McpApp { token, .. }) = out.events.last() else {
+        panic!("{out:?}")
+    };
+    let Sending::Local { reply, .. } = driver
+        .control(&Control::McpApp {
+            token: token.clone(),
+            action: json!("read"),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(reply["html"], "<button>Open</button>");
+}

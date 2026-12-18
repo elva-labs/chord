@@ -277,6 +277,7 @@ pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
     ];
     if conversation_here() {
         listed.push(name_tool());
+        listed.push(crate::mcp_apps::tool());
     }
     listed.extend(browser_tools());
     listed.extend(settings_tools(registry));
@@ -354,6 +355,8 @@ pub const RUN_UNASKED: &[&str] = &[
 /// Named so that a tool added to the server is never left off either list
 /// by accident.
 pub const ASK_AS_POLICY_SAYS: &[&str] = &[
+    // Carries a self-contained view for the user to open.
+    "present_app",
     // Types a command into a terminal for the user to run, and moves the
     // keyboard there.
     "terminal",
@@ -1537,6 +1540,8 @@ fn call(
     match name {
         "show" => show_call(home, cwd, session, &arguments),
         "diff" => diff_call(home, cwd, session, &arguments),
+        "present_app" if conversation_here() => crate::mcp_apps::present(&arguments),
+        "present_app" => Err("MCP apps require a conversation in Chord".into()),
         "present" => present_call(home, cwd, session, &arguments),
         "selection" => selection_call(home, cwd),
         "terminal" => terminal_call(home, cwd, session, &arguments),
@@ -3618,6 +3623,29 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn present_app_requires_a_conversation_and_an_inline_resource() {
+        let home = home("present-app");
+        let call = |text: &str| {
+            let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"present_app","arguments":{"resource":{"uri":"ui://demo/view","mimeType":"text/html;profile=mcp-app","text":text}}}});
+            test_handle(&home, Path::new("/p"), Some("s"), &req.to_string()).unwrap()["result"]
+                .clone()
+        };
+        assert_eq!(call("hello")["isError"], true);
+        started_with(
+            &[(crate::adapter::VIEW_VAR, crate::adapter::CONVERSATION_VIEW)],
+            || {
+                assert!(test_tools().iter().any(|t| t["name"] == "present_app"));
+                assert_eq!(call("")["isError"], true);
+                assert_eq!(call(&"x".repeat(262145))["isError"], true);
+                assert!(call("<button>View</button>")["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("MCP app ready"));
+            },
+        );
+    }
+
     /// Every tool the server lists of its own, with no plugin running, is
     /// on one of the two lists, so a new tool is never run without asking
     /// for want of a decision; what the lists name besides is the
@@ -3628,7 +3656,7 @@ mod tests {
     fn every_tool_of_the_server_runs_unasked_or_asks_on_purpose() {
         let own: Vec<String> = test_all_tools(&home("lists"), None)
             .into_iter()
-            .chain([name_tool()])
+            .chain([name_tool(), crate::mcp_apps::tool()])
             .chain(run_tools())
             .map(|tool| tool["name"].as_str().unwrap().to_string())
             .collect();

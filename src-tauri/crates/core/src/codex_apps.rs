@@ -116,12 +116,7 @@ impl AppServer {
         let Some(uri) = desc["_meta"]["ui"]["resourceUri"].as_str() else {
             return;
         };
-        if !uri.starts_with("ui://")
-            || uri.len() <= 5
-            || uri.len() > 2048
-            || uri.chars().any(|c| c.is_control() || c.is_whitespace())
-            || (!app.uri.is_empty() && app.uri != uri)
-        {
+        if !crate::mcp_apps::valid_uri(uri) || (!app.uri.is_empty() && app.uri != uri) {
             return;
         }
         app.uri = uri.into();
@@ -192,7 +187,7 @@ impl AppServer {
         let r = &data["contents"][0];
         if (!data["originCallId"].is_null() && data["originCallId"] != a.call)
             || r["uri"] != a.uri
-            || r["mimeType"] != "text/html;profile=mcp-app"
+            || r["mimeType"] != crate::mcp_apps::MIME
         {
             return Err(UNAVAILABLE.into());
         }

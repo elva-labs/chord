@@ -677,6 +677,7 @@ struct AcpDriver {
     after_cancel: Option<String>,
     block: Option<Block>,
     blocks: u64,
+    embedded: crate::mcp_apps::Embedded,
     /// The tool calls of the running turn that have not finished, and
     /// those that have.
     calls: HashMap<String, Call>,
@@ -764,6 +765,7 @@ impl AcpDriver {
             after_cancel: None,
             block: None,
             blocks: 0,
+            embedded: Default::default(),
             calls: HashMap::new(),
             finished: HashSet::new(),
             left: HashMap::new(),
@@ -2101,6 +2103,31 @@ impl AcpDriver {
         let call = self.calls.remove(&id).expect("the call");
         self.finished.insert(id.clone());
         out.events.push(finished(&id, &call, error));
+        if !error {
+            if let Some((name, input)) = renamed(&self.registry, names, &call) {
+                let mut result = call
+                    .raw_output
+                    .clone()
+                    .filter(Value::is_object)
+                    .unwrap_or(json!({}));
+                if !result["content"].is_array() {
+                    let mut blocks: Vec<_> = call
+                        .content
+                        .iter()
+                        .filter(|b| b["type"] == "content")
+                        .map(|b| b["content"].clone())
+                        .collect();
+                    if blocks.is_empty() {
+                        if let Some(Value::String(text)) = &call.raw_output {
+                            blocks.push(json!({"type":"text","text":text}));
+                        }
+                    }
+                    result["content"] = Value::Array(blocks);
+                }
+                out.events
+                    .extend(self.embedded.capture(&id, &name, &input, &result));
+            }
+        }
     }
 
     // The agent's requests of the client.
@@ -3040,7 +3067,7 @@ impl Driver for AcpDriver {
             }
             Control::Goal { .. } => Err(format!("{label} runs no goal of its own here")),
             Control::Review { .. } => Err(format!("Chord does not ask {label} to review")),
-            Control::McpApp { .. } => Err("MCP Apps are unavailable".into()),
+            Control::McpApp { token, action } => self.embedded.read(token, action),
             Control::SignIn { .. } => Err(format!("{label} signs in to no MCP server here")),
             Control::SetAgentSetting { key, .. } => Err(format!("{label} has no setting {key:?}")),
         }

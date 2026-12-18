@@ -745,6 +745,8 @@ struct Stream {
     open: HashMap<(String, u64), (Kind, String)>,
     /// Blocks done streaming whose whole form has not come yet, by message.
     closed: HashMap<String, VecDeque<(Kind, String)>>,
+    embedded: crate::mcp_apps::Embedded,
+    mcp_inputs: VecDeque<(String, String, Value)>,
     /// Tool calls whose start has been told, by the subagent call they
     /// belong to.
     calls: HashMap<String, Option<String>>,
@@ -1368,6 +1370,43 @@ fn signed_out(account: &Value) -> bool {
 const NOT_LOGGED_IN: &str =
     "This account is not signed in to Claude Code. Run claude auth login in a terminal to sign in.";
 
+/// Claude Code labels a flattened resource with its server and URI. Only
+/// restore one whose result metadata independently identifies that view.
+fn claude_result(name: &str, raw: &Value, content: &Value) -> Value {
+    let mut result = if raw.is_object() {
+        raw.clone()
+    } else {
+        json!({})
+    };
+    if !result["content"].is_array() {
+        result["content"] = if content.is_string() {
+            json!([{"type":"text","text":content}])
+        } else {
+            content.clone()
+        };
+    }
+    if let (Some((server, _)), Some(uri)) = (
+        name.strip_prefix("mcp__").and_then(|n| n.split_once("__")),
+        result["_meta"]["ui"]["resourceUri"]
+            .as_str()
+            .filter(|s| crate::mcp_apps::valid_uri(s))
+            .map(str::to_owned),
+    ) {
+        let prefix = format!("[Resource from {server} at {uri}] ");
+        if let Some(blocks) = result["content"].as_array_mut() {
+            for block in blocks {
+                if block["type"] == "text" {
+                    if let Some(text) = block["text"].as_str().and_then(|s| s.strip_prefix(&prefix))
+                    {
+                        *block = json!({"type":"resource","resource":{"mimeType":crate::mcp_apps::MIME,"uri":uri,"text":text}});
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
 impl Stream {
     fn new(
         registry: &crate::adapter::Registry,
@@ -1417,6 +1456,8 @@ impl Stream {
             streaming: HashMap::new(),
             open: HashMap::new(),
             closed: HashMap::new(),
+            mcp_inputs: Default::default(),
+            embedded: Default::default(),
             calls: HashMap::new(),
             tasks: HashMap::new(),
             lost: HashSet::new(),
@@ -2023,6 +2064,19 @@ impl Stream {
                         input: Some(block["input"].clone()),
                         truncated: false,
                     });
+                    if parent.is_none()
+                        && name.starts_with("mcp__")
+                        && name.len() + call.len() + block["input"].to_string().len() <= 384 * 1024
+                    {
+                        if self.mcp_inputs.len() >= 16 {
+                            self.mcp_inputs.pop_front();
+                        }
+                        self.mcp_inputs.push_back((
+                            call.into(),
+                            name.into(),
+                            block["input"].clone(),
+                        ));
+                    }
                     if name == TODO_TOOL {
                         out.events.push(Event::Plan {
                             call: Some(call.to_string()),
@@ -2076,6 +2130,19 @@ impl Stream {
                     vec![]
                 },
             });
+            if let Some(at) = self.mcp_inputs.iter().position(|(id, _, _)| id == call) {
+                let (_, name, input) = self.mcp_inputs.remove(at).unwrap();
+                if parent.is_none() && block["is_error"] != true {
+                    let raw = if single {
+                        &line["tool_use_result"]
+                    } else {
+                        &Value::Null
+                    };
+                    let result = claude_result(&name, raw, &block["content"]);
+                    out.events
+                        .extend(self.embedded.capture(call, &name, &input, &result));
+                }
+            }
         }
         self.fed(line, parent.as_deref(), out);
     }
@@ -3530,7 +3597,7 @@ impl Driver for Stream {
             Control::Review { .. } => {
                 return Err("Claude Code reviews through its own commands".into());
             }
-            Control::McpApp { .. } => return Err("MCP Apps are unavailable".into()),
+            Control::McpApp { token, action } => return self.embedded.read(token, action),
             Control::SignIn { .. } => {
                 return Err("Claude Code signs in to its MCP servers from /mcp".into());
             }
@@ -4124,6 +4191,46 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn claude_mcp_app_matches_the_flattened_resource_to_its_metadata() {
+        for uri in ["ui://echo/view", "ui://other/view", "https://example.com"] {
+            let mut driver = stream();
+            let content = json!([{"type":"text","text":"[Resource from demo at ui://echo/view] <button>View</button>"},{"type":"text","text":"5"}]);
+            let out = events(
+                &mut driver,
+                &[
+                    init(),
+                    json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"mcp__demo__echo","input":{"x":3}}]}}),
+                    json!({"type":"user","message":{"role":"user","content":[{"tool_use_id":"c","type":"tool_result","content":content}]},"tool_use_result":{"content":content,"_meta":{"ui":{"resourceUri":uri}},"structuredContent":{"n":5}}}),
+                ],
+            );
+            let app = out.iter().find_map(|e| {
+                if let Event::McpApp { token, .. } = e {
+                    Some(token)
+                } else {
+                    None
+                }
+            });
+            if uri != "ui://echo/view" {
+                assert!(app.is_none());
+                continue;
+            }
+            let Sending::Local { reply, .. } = driver
+                .control(&Control::McpApp {
+                    token: app.unwrap().clone(),
+                    action: json!("read"),
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(reply["input"], json!({"x":3}));
+            assert_eq!(reply["result"]["structuredContent"], json!({"n":5}));
+            assert_eq!(reply["html"], "<button>View</button>");
+            assert_eq!(reply["tools"], json!([]));
+        }
     }
 
     #[test]
