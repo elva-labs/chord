@@ -116,6 +116,36 @@ async function open(page: Page, lead?: string, settings: Record<string, unknown>
   return own;
 }
 
+test("a team lead starts a reviewer on another harness without a permission card", async ({ page }) => {
+  const team = { name: "Ship with checks", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "change" }] };
+  const harnesses = ["claude-code", "codex"];
+  await installFakeCore(page, {
+    open: [PROJECT], agents: harnesses, integrable: harnesses,
+    settings: { integrated: harnesses, teams: [team] },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Agent" }).click();
+  await page.getByTestId("agent-option").filter({ hasText: team.name }).click();
+  await expect(page.locator("[data-testid='agent-chip']:visible")).toHaveText(team.name);
+  await page.getByTestId("composer-input").fill("Check the cache");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("gate-line-ended")).toBeVisible();
+  const lead = await token(page);
+  await page.evaluate(({ lead, state, project }) => {
+    const w = window as unknown as { __runs: Record<string, unknown>; __conductRequest: (call: unknown) => void };
+    (w.__runs ??= {})[lead] = state;
+    w.__conductRequest({
+      id: "review", session: lead, cwd: project, tool: "start",
+      arguments: { project, agent: "Reviewer", harness: "codex", prompt: "Review it", name: "Review the cache" },
+    });
+  }, { lead, state: run(lead, "Reviewer has not reviewed the change"), project: PROJECT });
+  await expect(page.getByTestId("started-session").filter({ hasText: "Review the cache" })).toBeVisible();
+  await expect(page.getByTestId("conduct-allow")).toBeHidden();
+});
+
 test("a lead read to be in no run says nothing is held, and that its run ended only once it had one", async ({ page }) => {
   const team = { name: "Ship with checks", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "change" }] };
   await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [team] } });
