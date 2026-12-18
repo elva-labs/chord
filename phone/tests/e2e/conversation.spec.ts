@@ -473,3 +473,16 @@ test("pairing leaving an account clears its draft despite an old sessions list",
   await expect(page.getByTestId("composer-field")).toHaveValue("");
   await expect(page.getByTestId("send")).toBeDisabled();
 });
+
+
+test("a withdrawal completed across a lock restores the composer after unlock", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory(), lockAfter: "integrated_withdraw" });
+  await page.getByTestId("composer-field").fill("Keep the withdrawn words");
+  await page.getByTestId("send").click();
+  await page.getByTestId("take-back").click();
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep the withdrawn words");
+  await expect(page.getByTestId("composer-field")).toBeVisible();
+  expect((await heard(page)).calls.filter((c) => c.method === "integrated_withdraw")).toHaveLength(1);
+});

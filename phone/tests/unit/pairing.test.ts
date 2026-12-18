@@ -6,6 +6,8 @@ import {
   leaveScan,
   pairing,
   resetPairing,
+  resetPhone,
+  retryPairing,
   scanCode,
   typedCode,
   whyTyped,
@@ -216,4 +218,17 @@ describe("cancelling", () => {
     await cancelPairing(fake.phone);
     expect(pairing.view).toEqual({ state: "finishing", trouble: false });
   });
+});
+
+
+it("does not report completed pairing effects as failures when their answer is held by a lock", async () => {
+  const fake = fakePhone();
+  for (const method of ["pairReset", "pairRetry", "pairCode", "pairCancel", "pairScan"] as const)
+    vi.mocked(fake.phone[method]).mockRejectedValue({ completed: true });
+  await resetPhone(fake.phone);
+  await retryPairing(fake.phone);
+  await enterCode(fake.phone, "HX4F9KQ2");
+  await cancelPairing(fake.phone);
+  await scanCode(fake.phone);
+  expect(pairing.said).toBeNull();
 });

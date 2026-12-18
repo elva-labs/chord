@@ -16,6 +16,8 @@ export interface FakeConversation {
   sendError?: string;
   /** The session starts again only once the spec says so. */
   holdStart?: boolean;
+  /** Suppress one completed reply across a lock. */
+  lockAfter?: string;
 }
 /** The code the fake account knows. */
 export const GOOD_CODE = "HX4F9KQ2";
@@ -250,7 +252,13 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       async conversationCall(device, of, method, params = {}) {
         requireOpen();
         heard.calls.push({ machine: device, token: of, method, params });
-        return answer(device, of, method, params) as never;
+        const result = await answer(device, of, method, params);
+        if (conversations[of]?.lockAfter === method) {
+          delete conversations[of].lockAfter;
+          tell({ state: "locked", ask: false });
+          throw { completed: true };
+        }
+        return result as never;
       },
       async pairing() {
         refuseLocked();

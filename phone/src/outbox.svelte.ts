@@ -27,7 +27,7 @@ import { accountPhone } from "./phone";
 
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
-import { NO_CONVERSATION, NOT_RUNNING, words, type ConversationMethod, type Phone } from "./phone";
+import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone } from "./phone";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
 
 /** A message its agent has not taken. */
@@ -306,8 +306,11 @@ export class Outbox {
       if (this.#cleared) return Promise.reject({ message: "What was written is no longer kept." });
       return phone.conversationCall<T>(this.machine, this.token, method, params);
     }).catch((error) => {
-      if (method === "integrated_send" && error !== null && typeof error === "object" && "completed" in error && error.completed === true)
-        return undefined as T;
+      if (completed(error)) {
+        if (method === "integrated_send") return undefined as T;
+        // These are the destination we supplied, never a suppressed result.
+        if (method === "sessions_held_resume") return { machine: this.machine, token: this.token } as T;
+      }
       throw error;
     });
   }

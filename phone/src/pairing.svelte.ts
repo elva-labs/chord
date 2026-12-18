@@ -1,6 +1,6 @@
 import { closeTalk } from "./talk.svelte";
 import { clearOutboxes } from "./outbox.svelte";
-import { setAccountGeneration } from "./phone";
+import { completed, setAccountGeneration } from "./phone";
 import type { PairingEnded, PairingTrouble, PairingView, Phone, ScanEnd } from "./phone";
 import { current, home, push, replace, back } from "./route.svelte";
 
@@ -153,7 +153,7 @@ export async function resetPhone(phone: Phone): Promise<void> {
   try {
     told(await phone.pairReset());
   } catch (error) {
-    pairing.said = words(error, "That did not work. Try again.");
+    if (!completed(error)) pairing.said = words(error, "That did not work. Try again.");
   } finally {
     pairing.busy = false;
   }
@@ -167,7 +167,7 @@ export async function retryPairing(phone: Phone): Promise<void> {
   try {
     told(await phone.pairRetry());
   } catch (error) {
-    pairing.said = words(error, "That did not work. Try again.");
+    if (!completed(error)) pairing.said = words(error, "That did not work. Try again.");
   } finally {
     pairing.busy = false;
   }
@@ -207,7 +207,7 @@ export async function scanCode(phone: Phone): Promise<void> {
   try {
     end = await phone.pairScan();
   } catch (error) {
-    pairing.said = words(error, "The code did not go through. Try again.");
+    if (!completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
     end = { ended: "cancelled" };
   } finally {
     pairing.scanning = false;
@@ -242,7 +242,7 @@ export async function enterCode(phone: Phone, code: string): Promise<void> {
   try {
     told(await phone.pairCode(code));
   } catch (error) {
-    pairing.said = words(error, "The code did not go through. Try again.");
+    if (!completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
   } finally {
     pairing.entering = false;
   }
@@ -254,7 +254,7 @@ export async function cancelPairing(phone: Phone): Promise<void> {
   try {
     told(await phone.pairCancel());
   } catch (error) {
-    pairing.said = words(error, "The cancellation could not be saved. Try again.");
+    if (!completed(error)) pairing.said = words(error, "The cancellation could not be saved. Try again.");
   }
 }
 

@@ -153,6 +153,11 @@ export const NOT_RUNNING = "The session is not running.";
     history. */
 export const NO_CONVERSATION = "The session has no conversation to read.";
 
+/** An effect finished, but its private answer was suppressed by a lock. */
+export function completed(error: unknown): boolean {
+  return error !== null && typeof error === "object" && "completed" in error && error.completed === true;
+}
+
 /** The words of an error the app answered with. */
 export function words(error: unknown): string {
   if (typeof error === "string") return error;
