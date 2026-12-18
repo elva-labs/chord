@@ -2173,6 +2173,7 @@ async fn review_next(
     remotes: State<'_, Arc<Remotes>>,
     project: String,
     token: String,
+    held: Option<bool>,
 ) -> Result<Value, String> {
     let sent = token.clone();
     routed(
@@ -2180,8 +2181,15 @@ async fn review_next(
         Arc::clone(&remotes),
         route(&project),
         "review_next",
-        move |_| json!({ "token": sent }),
-        move |core, _| core.review_next(&token),
+        move |_| json!({ "token": sent, "held": held.unwrap_or(false) }),
+        move |core, _| {
+            if held.unwrap_or(false) {
+                core.review_hold(&token)?;
+                Ok(None)
+            } else {
+                core.review_next(&token)
+            }
+        },
     )
     .await
 }

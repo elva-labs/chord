@@ -2516,6 +2516,20 @@ impl Core {
     /// of a run that holds the session a token names joined it, so a
     /// window that lost what the session works as never widens a member.
     fn starts_reading_only(&self, said: Option<bool>, token: Option<&str>) -> bool {
+        if self
+            .home
+            .as_deref()
+            .zip(token)
+            .is_some_and(|(home, token)| {
+                crate::run::attempts::read(home, token)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+        {
+            return true;
+        }
+
         said.unwrap_or_else(|| {
             let token = token.map(str::trim).filter(|token| !token.is_empty());
             match (self.home.as_deref(), token) {
@@ -2928,6 +2942,7 @@ impl Core {
             &environment.vars,
             project,
         );
+        self.review_start_check(&run)?;
         let joining = self.engage(&run, project, session.as_deref())?;
         self.review_register(&run)?;
         let compaction = start.compaction(run.compact_at);

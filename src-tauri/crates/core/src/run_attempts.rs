@@ -213,6 +213,26 @@ pub fn notes(home: &Path, token: &str, findings: &str) -> Result<(), String> {
     })
 }
 
+/// A declined or failed start waits for an explicit retry, without spending a round.
+pub fn hold(home: &Path, token: &str) -> Result<(), String> {
+    update(home, token, |a| {
+        a.state = "held".into();
+    })
+}
+
+pub fn resume(home: &Path, token: &str) -> Result<Attempt, String> {
+    let runs = Runs::open(home)?;
+    runs.at_once(|runs| {
+        let mut a = get(runs, token)?.ok_or("No review attempt has that token.")?;
+        if a.state != "held" && a.state != "active" {
+            return Err("This attempt cannot start again.".into());
+        }
+        a.state = "active".into();
+        put(runs, &a)?;
+        Ok(a)
+    })
+}
+
 /// Called inside the same transaction that writes the verdict.
 pub(super) fn accept(runs: &Runs, token: &str, on: &str, gates: &[i64]) -> Result<(), String> {
     let Some(mut attempt) = get(runs, token)? else {

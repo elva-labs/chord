@@ -3376,6 +3376,14 @@ fn asks_line(gate: &crate::run::GateState) -> String {
 /// counted from.
 pub(crate) fn gates_text(state: &crate::run::State) -> String {
     let mut lines = vec![state.line()];
+    for attempt in &state.attempts {
+        let signature = &attempt.signature;
+        lines.push(format!("Review attempt for gate #{}: {} · {} · effort {} · account {} · directory {}. State: {}. Round {} unchanged. {}{}",
+            attempt.scope.gate, signature.harness, signature.model,
+            signature.effort.as_deref().unwrap_or("harness default"), signature.account.as_deref().unwrap_or("Default"),
+            signature.directory.as_deref().unwrap_or("harness's own"), attempt.state, attempt.scope.round,
+            attempt.reason.as_deref().unwrap_or(""), attempt.resets_at.map(|at|format!(" Reset: {at} seconds since epoch.")).unwrap_or_default()));
+    }
     if let Some(plan) = &state.plan {
         lines.push(format!(
             "The plan is at version {}, hash {}.",

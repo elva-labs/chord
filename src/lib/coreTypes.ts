@@ -2636,7 +2636,7 @@ export interface ReviewAttempt {
   state: string;
   resetsAt: number | null;
   reason: string | null;
-  launch: { askEveryStart?: boolean; primary?: ReviewAttempt["signature"] | null; project: string; harness: HarnessId; mode: string | null; account: Record<string, string>; instructions: string } | null;
+  launch: { choices?: AgentFallback[]; askEveryStart?: boolean; primary?: ReviewAttempt["signature"] | null; project: string; harness: HarnessId; mode: string | null; account: Record<string, string>; instructions: string } | null;
 }
 
 export interface OwnAgent {
@@ -2906,6 +2906,7 @@ export interface RunGateState {
 
 /** A team's run as the window reads it. */
 export interface RunState {
+  attempts?: ReviewAttempt[];
   run: Run;
   plan: RunPlan | null;
   /** The folders the run's work is in, the lead's first. */
@@ -4625,7 +4626,7 @@ export interface Core {
   /** The team's run the session with this token is in, as its lead or a
       member, read where its project is; null when it is in none. */
   runState(project: string, token: string): Promise<RunState | null>;
-  reviewNext(project: string, token: string): Promise<ReviewAttempt | null>;
+  reviewNext(project: string, token: string, held?: boolean): Promise<ReviewAttempt | null>;
   /** The user's waiver of a gate of the run the session with this token
       is in, with why, for the plan or the change as it stands now. A
       reason is required; a gate already waived takes the new one. `seen`

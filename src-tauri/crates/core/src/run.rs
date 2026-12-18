@@ -861,6 +861,7 @@ impl Place {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    pub attempts: Vec<attempts::Attempt>,
     pub run: Run,
     pub plan: Option<Plan>,
     /// The folders the run's work is in, the lead's first.
@@ -3781,6 +3782,7 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
         })
         .collect();
     let mut state = State {
+        attempts: attempts::list(&runs.home, &run.lead)?,
         run,
         plan,
         places,

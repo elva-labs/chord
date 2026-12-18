@@ -481,7 +481,7 @@ const tauriCore: Core = {
   teamsInUse: (project) => invoke<Team[]>("teams_in_use", { project }),
   teamCheck: (project, draft, editing, folders) =>
     invoke<TeamProblem[]>("team_check", { project, draft, editing, folders }),
-  reviewNext: (project, token) => invoke<ReviewAttempt | null>("review_next", { project, token }),
+  reviewNext: (project, token, held = false) => invoke<ReviewAttempt | null>("review_next", { project, token, held }),
   runState: (project, token) => invoke<RunState | null>("run_state", { project, token }),
   runWaive: (project, token, gate, reason, seen) =>
     invoke<RunWaiver>("run_waive", { project, token, gate, reason, seen }),

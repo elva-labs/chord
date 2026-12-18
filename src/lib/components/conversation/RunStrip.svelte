@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { attemptSignature, gateAttempts, resetTime, reviewLine } from "$lib/reviewAttempts";
+  import { retryReview } from "$lib/conductor.svelte";
   import { tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
@@ -154,7 +156,9 @@
 
   let working = $derived(run === null ? null : workingOf(run));
   let step = $derived<Step | null>(run === null ? null : stepNow(run));
-  let said = $derived(run === null || working === null ? null : saying(run, step, working));
+  let baseSaid = $derived(run === null || working === null ? null : saying(run, step, working));
+  let fallbackGate = $derived(run?.gates.find((g) => holds(g) && reviewLine(gateAttempts(run, g)) !== null) ?? null);
+  let said = $derived(fallbackGate === null ? baseSaid : { who: fallbackGate.gate.who, what: reviewLine(gateAttempts(run, fallbackGate)) ?? "" });
   let limit = $derived(run === null ? null : waitingOnYou(run));
   /** Whether the waiver being asked for was asked from the closed line. */
   let fromLine = $state(false);
@@ -540,7 +544,7 @@
   const earlier = (gate: RunGateState) => gate.waiver !== null && holds(gate);
 
   function summary(gate: RunGateState): string {
-    const lines = [title(gate)];
+    const lines = [title(gate), ...gateAttempts(run, gate).map((a) => `${attemptSignature(a)} · ${a.state}. ${a.reason ?? ""}`)];
     if (gate.verdict !== null) {
       lines.push(reviewed(gate));
       if (gate.verdict.findings.trim() !== "") lines.push("", gate.verdict.findings.trim());
@@ -644,6 +648,7 @@
     </span>
     {#if gate.gate.added}<span class="gsub">Added by the lead</span>{/if}
     {#if gate.kept !== null}<span class="gsub wraps" data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
+    {#if reviewLine(gateAttempts(run, gate)) !== null}<span class="gsub" data-testid="gate-fallback-line">{reviewLine(gateAttempts(run, gate))}</span>{/if}
     {#if holds(gate) && gate.atLimit}<span class="gsub" data-testid="gate-limit">{forYou(gate.reason)}</span>
     {:else if allowedSaid(gate) !== null}<span class="gsub" data-testid="gate-allowed">{allowedSaid(gate)}</span>
     {:else if roundOf(gate) !== null}<span class="gsub" data-testid="gate-round">{roundOf(gate)}</span>
@@ -894,6 +899,22 @@
           ><Icon name={copied ? "check" : "copy"} size={12} /><span aria-live="polite">{copied ? "Copied" : "Copy summary"}</span></button
         >
       </div>
+      {#if gateAttempts(run, shown).length > 0}
+        <section class="note" data-testid="gate-attempts">
+          <p>{reviewLine(gateAttempts(run, shown)) ?? "Reviewer attempts"}</p>
+          {#each gateAttempts(run, shown) as attempt (attempt.token)}
+            <p data-testid="gate-attempt"><b>{attemptSignature(attempt)}</b><br />
+              {attempt.state} · Round {attempt.scope.round} · Reads only · {attempt.worktree}<br />
+              Directory: {attempt.signature.directory ?? "Harness's own"}
+              {#if attempt.resetsAt !== null}<br />Reset: {resetTime(attempt.resetsAt)}{:else if attempt.state === "limited" || attempt.state === "superseded"}<br />Reset time unknown{/if}
+              {#if attempt.reason}<br />{attempt.reason}{/if}
+            </p>
+          {/each}
+          {#if ["limited", "held"].includes(gateAttempts(run, shown).at(-1)?.state ?? "")}
+            <button type="button" class="btn" data-testid="gate-retry-review" onclick={() => { const attempt=gateAttempts(run,shown!).at(-1); const row=byKey(sessionKey); if (attempt && row) void retryReview(row.project,attempt.lead,attempt.token); }}>Retry review</button>
+          {/if}
+        </section>
+      {/if}
       {#if shown.waiver !== null}
         <p class="note" data-testid="gate-record-waiver">
           <b>Waived by you{earlier(shown) ? ` for an earlier ${shown.gate.when === "plan" ? "plan" : "change"}` : ""}, {at(shown.waiver.at)}.</b>

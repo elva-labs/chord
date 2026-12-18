@@ -2932,6 +2932,10 @@ export function stateOf(session: Session): string {
 
 /** Starts a session for the caller, once the user allows it. With a
     session named, resumes one of the caller's own instead. */
+export function retryReview(project: string, lead: string, token: string): Promise<void> {
+  return handle({ id: crypto.randomUUID(), tool:"review_takeover", session:lead, cwd:project, arguments:{ project, token } });
+}
+
 /** Dispatches the replacement reserved by the core, without transferring a transcript. */
 async function continueReview(request: Placed): Promise<Answered> {
   const project = text(request, "project");
@@ -2951,7 +2955,7 @@ async function continueReview(request: Placed): Promise<Answered> {
   const start = { ...request, arguments: { project, prompt, harness: agent, model: signature.model, role: attempt.role, ...(signature.account ? { account: account } : {}) } };
   if (startAsk.every || launch.askEveryStart) {
     const answer = await askUser(start, project, prompt, false, { account: account, bare: null }, { label: accountLabel(account), projects: false, bare: null }, null);
-    if (answer === "no") return refused("The user did not allow the review to continue.");
+    if (answer === "no") { await core().reviewNext(project, attempt.token, true); return refused("The user did not allow the review to continue."); }
   }
   const looking = sessions.active;
   const session = create(project, null, agent, attempt.worktree, `${agentNote(attempt.role, launch.instructions, true)}\n\n${prompt}`, signature.model, account, null);
@@ -2962,7 +2966,7 @@ async function continueReview(request: Placed): Promise<Answered> {
   conductor.startedBy[session.key] = request.caller;
   sessions.active = looking;
   const id = await idFor(session.key);
-  if (id === null) return refused("The replacement review could not start.");
+  if (id === null) { await core().reviewNext(project, attempt.token, true); return refused("The replacement review could not start."); }
   remember(request.caller, { id, project, worktree: attempt.worktree, agent, name: session.title, account: account, ...(!startAsk.every && !launch.askEveryStart ? { unasked: true as const } : {}) });
   return said(`${attempt.role} continues the same review on ${signature.harness} · ${signature.model}${signature.effort ? ` · ${signature.effort}` : ""}. ${attempt.reason ?? "The previous choice reached its usage limit."} Round ${attempt.scope.round} is unchanged. Account: ${signature.account ?? "Default"}.`);
 }

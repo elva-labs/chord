@@ -163,6 +163,49 @@ impl Core {
         )
     }
 
+    pub(super) fn review_start_check(&self, run: &Run) -> Result<(), String> {
+        let (Some(home), Some(token)) = (self.home.as_deref(), run.token.as_deref()) else {
+            return Ok(());
+        };
+        let Some(a) = attempts::read(home, token)? else {
+            return Ok(());
+        };
+        let launch = a
+            .launch
+            .as_ref()
+            .ok_or("The attempt has no saved start context.")?;
+        let cap = launch
+            .mode
+            .as_deref()
+            .and_then(|mode| {
+                self.registry
+                    .adapter_for(&launch.harness)?
+                    .describe()
+                    .mode(mode)
+            })
+            .map(|mode| mode.standing)
+            .unwrap_or(0);
+        let standing = run
+            .mode
+            .as_deref()
+            .and_then(|mode| self.registry.adapter_for(&run.agent)?.describe().mode(mode))
+            .map(|mode| mode.standing);
+        if a.state != "active"
+            || !run.reads_only
+            || run.project != launch.project
+            || run.agent != a.signature.harness
+            || run.model.as_deref().unwrap_or_default() != a.signature.model
+            || run.config_dir != a.signature.directory
+            || run.cwd.as_deref().unwrap_or(&run.project) != a.worktree
+            || standing.is_none_or(|s| s > cap)
+        {
+            return Err(
+                "The start would change this review's saved identity, scope or permissions.".into(),
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn review_tap(&self, sink: Arc<dyn Sink>, token: Option<&str>) -> Arc<dyn Sink> {
         match (self.home.as_ref(), token) {
             (Some(home), Some(token)) => Arc::new(Tap {
@@ -197,18 +240,39 @@ impl Core {
         }
     }
 
+    pub fn review_hold(&self, token: &str) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("No home directory.")?;
+        let ids: Vec<String> = self
+            .runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, r)| r.token.as_deref() == Some(token))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            crate::integrated::stop_for_takeover(&self.integrated, &id)?;
+        }
+        attempts::hold(home, token)?;
+        if let Some(attempt) = attempts::read(home, token)? {
+            self.run_changed(&attempt.lead);
+        }
+        Ok(())
+    }
+
     /// Stops the exhausted process before atomically reserving the next saved choice.
     pub fn review_next(&self, token: &str) -> Result<Option<Attempt>, String> {
         let home = self.home.as_deref().ok_or("No home directory.")?;
         let Some(old) = attempts::read(home, token)? else {
             return Ok(None);
         };
-        let reserved = old.state == "active"
-            && crate::run::Runs::existing(home)?
-                .map(|r| r.member(token))
-                .transpose()?
-                .flatten()
-                .is_none();
+        let reserved = old.state == "held"
+            || old.state == "active"
+                && crate::run::Runs::existing(home)?
+                    .map(|r| r.member(token))
+                    .transpose()?
+                    .flatten()
+                    .is_none();
         if !reserved && old.state != "limited" {
             return Ok(None);
         }
@@ -254,7 +318,9 @@ impl Core {
             return Ok(None);
         }
         if reserved {
-            return Ok(Some(old));
+            let next = attempts::resume(home, token)?;
+            self.run_changed(&next.lead);
+            return Ok(Some(next));
         }
         let all = attempts::list(home, &old.lead)?;
         let launch = old
