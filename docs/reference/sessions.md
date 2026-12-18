@@ -2896,23 +2896,17 @@ folds under Inactive, takes no place in the projects' order, has no project
 menu, cannot be closed as a project and is not offered on the welcome. A
 chat never moves into a project.
 
-### The chats line
+### The chat bubble
 
-The sessions pane ends in one line for chats, pinned below the projects so
-it never scrolls away. It reads `Chats` with the number of chats, open and
-past, as in `Chats · 12`, and while it is closed it carries a mark when a
-chat is asking for a permission, has changed since you last looked, or is
-at work, in that order. A + for a new chat shows on the line while the
-pointer or the keyboard's cursor is on it. In compact mode the line is the
-same, and the folded column shows the chats' mark.
+The sessions pane has a 34 pixel round bubble over its lower left corner, with a quiet chat icon, a surface fill and a hairline. It stays there when the pane is folded. In compact mode it sits at the start of the status bar. There is no chat count. A chat asking has an accent ring and its name beside the bubble. An unread answer has an accent dot. Background sessions and compaction do not mark the bubble.
 
-A click on the line opens a tray under it: the five chats changed last,
-open or past, the newest first, a + for a new chat, and, when there are
-more, a row such as `7 more from before…`. That row opens a list of every
-chat, headed `Chats: all 12`, with a filter that takes what you type
-against a chat's name; Enter or a click opens the chat. With no chats at
-all, the tray says so. Picking a chat closes the tray, and the chat on
-screen keeps its row under the closed line.
+A click opens a chat asking first, then one unread, then the chat used last, or the most recently active one. With no open chats it resumes the latest past one, or starts a new chat. The tooltip names the chat and the shortcut. A terminal chat opens in the middle.
+
+The window is 400 by 520 pixels, 8 pixels above the bubble in every pane width, or above the status bar in compact mode. It can cover the session's composer. It becomes shorter to stay inside the app. Its composer takes focus on open; putting it away restores the previous focus. Clicking outside leaves it open. Drafts remain per chat when it is put away.
+
+The title opens a searchable list of open and past chats. The plus starts a new chat. Open in the middle moves the conversation into the middle, and Float returns it to the window. Something presented is a card with Open, which shows it in the viewer.
+
+Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside it, or puts it away when it has focus. Cmd+N starts a chat and Cmd+K opens the list inside the window; elsewhere they retain their meaning. In the Vim preset Cmd+K focuses the agent, so the list uses Shift+Cmd+K. Escape closes a menu or stops a turn first; at rest it puts the window away. Closing stops no work. The entrance takes 160 milliseconds with a fade and slight scale; reduced motion uses only a short fade.
 
 ### A chat on screen
 
@@ -2937,21 +2931,7 @@ remote machine has none.
 
 ### Starting a chat
 
-New chat is a command in the palette, the key <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>C</kbd>
-on macOS and <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> elsewhere, where
-<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> copies in a terminal, and the
-tray's +. A project with no session offers it too, quietly beside New
-session. Each opens the palette on a `New chat` chip and one line that says
-what the chat starts on, as `Claude Code`, with the model and `no project`
-beside it, and <kbd>Enter</kbd> starts it. Change picks another harness or
-account, as for a new session. The key can be changed in the settings with
-the others.
-
-The first chat starts on the app's defaults; later ones start on what the
-last chat was started with. A chat runs under the account last picked for a
-chat, and before any is picked, under the account the settings give every
-project, or the harness's own login with none. A chat follows no workflow.
-It runs in Chord or in a terminal as the setting for its harness says.
+New chat in the palette opens the floating window. Its plus and Cmd+N start a chat immediately in Chord. A new chat uses the account set for Chats under Harness accounts, or As projects to follow Every project. That choice uses the chats folder's account override. The account and harness controls before the first message apply only to that conversation.
 
 A chat gets no more than a project's session does. The hooks answer covers
 the chats folder as it covers an open project, and a chat runs in the
@@ -3025,14 +3005,11 @@ Its own folder is not a project, so a start in a project is asked about as
 a start in another project is, and once allowed there, starts in that
 project are not asked about again. Each session it starts runs in its
 project and is drawn there as a row of its own, with a small chat tag that
-goes to the chat. The chat's row says how many it has running and where,
-with a dot for each, and the conversation lists them with Open, as for any
-session that starts others.
+goes to the chat. The conversation lists the sessions it started with Open.
 
 ### Finding a chat
 
-Every past chat stays resumable, however old: from the tray, the list of
-older chats, or <kbd>Cmd</kbd><kbd>P</kbd>, which lists the chats in a
+Every past chat stays resumable, however old: from the window’s searchable list or <kbd>Cmd</kbd><kbd>P</kbd>, which lists the chats in a
 group of their own between Sessions and Projects, open and past, the one
 changed last first, each marked `chat`. Typing `chat` lists them all.
 Picking a past chat resumes it in front.
@@ -3253,7 +3230,7 @@ checkout lies in. Any other run that waits, one whose project is not open
 or is folded under Inactive, or whose saved record names none, has its row
 in a fold named Waits on you, with how many, as in `Waits on you · 1`. The
 fold is pinned at the foot of the sessions pane, below the projects and
-Inactive and above the chats line, and is there whether or not any project
+Inactive and above the chat bubble, and is there whether or not any project
 is open. It stands open until you close it, opens again once it has
 emptied, and is not there while no run waits in it. Selecting a row in it
 shows the run's card in the conversation's place, as from any other row.

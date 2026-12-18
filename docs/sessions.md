@@ -46,9 +46,11 @@ When the app starts again, the sessions that were open come back as rows with th
 
 ## Chats
 
-A chat is a conversation with an agent that belongs to no project. One line at the foot of the sessions pane, such as `Chats · 12`, counts them and carries a mark while one asks, waits unread or works. Click it for a tray of the recent chats, a + for a new one and a row that opens a searchable list of every older chat. A chat on screen is its conversation alone, with no changes pane or terminal panel, and the status bar says Chat.
+A chat is a conversation with an agent that belongs to no project. A round bubble sits over the foot of the sessions pane, including when it is folded, or at the start of the status bar in compact mode. A click opens the chat asking first, then one with an unread answer, then the chat used last. Its tooltip names that chat. Only asking uses the accent on the bubble; an unread answer has a small accent dot.
 
-New chat in the command palette, <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>C</kbd> (<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> off macOS) and the tray's + open the palette on a chat's defaults, and <kbd>Enter</kbd> starts it. A chat can start sessions in projects with the same tools any session has, and those sessions are drawn in their own project with a mark that leads back to the chat. Every past chat can be resumed, from the tray, the list or <kbd>Cmd</kbd><kbd>P</kbd>.
+The chat opens in a 400 by 520 window, 8 pixels above the bubble, or above the status bar in compact mode. It gives up height to fit the app. Clicking outside leaves it open and keeps its draft. Shift+Cmd+C (Ctrl+Shift+M off macOS) shows it or puts it away when it has the keyboard. In the window, Cmd+N starts a chat and Cmd+K opens its searchable list. Escape closes a menu or stops a turn first, and at rest puts the window away. The header opens the chat in the middle; Float brings it back. A terminal chat opens in the middle.
+
+New chat in the palette opens the window. Every past chat is reachable from its list or Cmd+P. A chat can start sessions in projects with the same tools any session has. Something presented appears as a card with Open, leaving the window in place.
 
 Every chat runs in one shared folder on this machine, never on a remote. A chat starts there without being asked to trust the folder while it holds only Chord's hooks. When it holds files Chord did not write that change what an agent does, such as a `CLAUDE.md`, the window names them once at start, and every chat asks before it starts and names them again. See [chats](reference/sessions.md#chats) and [the chats folder](reference/sessions.md#the-chats-folder).
 
@@ -121,6 +123,6 @@ machine instead, which opens the session live there; see [opening a
 session on its machine](reference/sessions.md#opening-a-session-on-its-machine).
 A run of continuing that
 waits on you and has no project in use to show under sits in a fold
-named Waits on you at the foot of the sessions pane, above the chats.
+named Waits on you at the foot of the sessions pane, above the chat bubble.
 See
 [continuing a session here](reference/sessions.md#continuing-a-session-here).
