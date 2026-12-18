@@ -299,3 +299,25 @@ fn a_file_the_last_releases_wrote_reads_and_writes_as_it_did_there() {
     store.set(&json!({})).unwrap();
     assert_eq!(std::fs::read_to_string(store.path()).unwrap(), text);
 }
+
+#[path = "beta27_account_reader.rs"]
+mod beta27_account_reader;
+
+#[test]
+fn beta27_rejects_the_approved_explicit_default_login_encoding() {
+    let explicit_default = json!({
+        "directories": {"claude-code": "~/.claude-work", "codex": ""},
+        "claude": "~/.claude-work", "codex": ""
+    });
+    assert!(!beta27_account_reader::reads(&explicit_default));
+    let shared_nondefault = json!({
+        "directories": {"claude-code": "~/.claude-work", "codex": "~/.codex-shared"},
+        "claude": "~/.claude-work", "codex": "~/.codex-shared"
+    });
+    assert!(beta27_account_reader::reads(&shared_nondefault));
+    let proposed = json!({ "accounts": { "list": {"Work": explicit_default}, "everywhere": "Work", "overrides": {} } });
+    let current =
+        super::parse(&crate::adapter::Registry::default(), &proposed.to_string()).unwrap();
+    assert!(current.accounts.list.is_empty());
+    assert!(current.accounts.everywhere.is_none());
+}
