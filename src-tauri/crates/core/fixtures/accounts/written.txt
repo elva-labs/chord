@@ -107,13 +107,11 @@ everywhere=None overrides={}
       },
       "Claude alone": {
         "claude": "~/.claude-solo",
-        "codex": null,
         "directories": {
           "claude-code": "~/.claude-solo"
         }
       },
       "Codex alone": {
-        "claude": null,
         "codex": "~/.codex-solo",
         "directories": {
           "codex": "~/.codex-solo"

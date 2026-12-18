@@ -55,7 +55,10 @@ const MOST_ACCOUNTS = 16;
 /** The accounts' part of the settings. */
 export function accountsSettings(): Settings["accounts"] {
   const list: Settings["accounts"]["list"] = {};
-  for (const [name, dirs] of Object.entries(accounts.list)) list[name] = { ...originals[name], directories: { ...dirs } };
+  for (const [name, dirs] of Object.entries(accounts.list)) {
+    const original = { ...originals[name] }; delete original.own;
+    list[name] = { ...original, ...storedDirs(dirs) };
+  }
   return {
     list,
     everywhere: accounts.everywhere,
@@ -71,9 +74,10 @@ function dirsIn(value: unknown): AccountDirs | null {
   if (typeof value !== "object" || value === null) return null;
   const given: unknown = (value as Record<string, unknown>).directories;
   if (typeof given !== "object" || given === null) return null;
-  return Object.fromEntries(
-    Object.entries(given).filter(([, dir]) => typeof dir === "string"),
-  ) as AccountDirs;
+  const dirs = Object.fromEntries(Object.entries(given).filter(([, dir]) => typeof dir === "string" && dir.trim() !== "")) as AccountDirs;
+  const own = (value as { own?: unknown }).own;
+  if (Array.isArray(own)) for (const harness of own) if (typeof harness === "string" && !Object.hasOwn(dirs, harness)) Object.defineProperty(dirs, harness, { value: "", enumerable: true, configurable: true, writable: true });
+  return dirs;
 }
 
 /** Takes the core's word for the accounts, which is the machine's. A name
@@ -273,8 +277,8 @@ export function addAccount(name: string, dirs: AccountDirs): string | null {
   for (const [harness, dir] of Object.entries(dirs)) {
     if (dir !== undefined) tidied[harness as HarnessId] = dir.trim();
   }
-  if (Object.keys(tidied).length === 0)
-    return "An account needs a directory for at least one harness.";
+  if (!Object.values(tidied).some(dir => dir?.trim()))
+    return "Choose at least one login that is not Default’s.";
   accounts.list[name.trim()] = tidied;
   save();
   return null;
@@ -336,12 +340,13 @@ export function missingHarness(account: string | null, agent: HarnessId): string
 export async function editAccount(previous: string, name: string, dirs: AccountDirs): Promise<string | null> {
   const problem = nameProblem(name, previous);
   if (problem !== null) return problem;
+  if (!Object.values(dirs).some(dir => dir?.trim())) return "Choose at least one login that is not Default’s.";
   if (!(previous in accounts.list)) return "That account no longer exists.";
   const next = accountsSettings();
   const renamed = name.trim();
-  const original = next.list[previous];
+  const original = { ...next.list[previous] }; delete original.own;
   delete next.list[previous];
-  next.list[renamed] = { ...original, directories: Object.fromEntries(Object.entries(dirs).filter(([, value]) => value !== undefined).map(([key, value]) => [key, value!.trim()])) };
+  next.list[renamed] = { ...original, ...storedDirs(dirs) };
   if (next.everywhere === previous) next.everywhere = renamed;
   for (const project of Object.keys(next.overrides)) if (next.overrides[project] === previous) next.overrides[project] = renamed;
   const error = await persist({ accounts: next }) ?? null;
@@ -350,4 +355,11 @@ export async function editAccount(previous: string, name: string, dirs: AccountD
   for (const project of Object.keys(accounts.picked)) if (accounts.picked[project] === previous) accounts.picked[project] = renamed;
   try { localStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked)); } catch { /* Picks stay for this window. */ }
   return null;
+}
+
+/** The stored form has no empty paths; own distinguishes Default from no choice. */
+export function storedDirs(dirs: AccountDirs): Settings["accounts"]["list"][string] {
+  const entries = Object.entries(dirs).filter((entry): entry is [HarnessId, string] => typeof entry[1] === "string");
+  const own = entries.filter(([, dir]) => dir.trim() === "").map(([harness]) => harness).sort();
+  return { directories: Object.fromEntries(entries.filter(([, dir]) => dir.trim() !== "").map(([harness, dir]) => [harness, dir.trim()])), ...(own.length ? { own } : {}) };
 }

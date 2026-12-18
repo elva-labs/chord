@@ -181,12 +181,10 @@ fn a_save_goes_through_with_the_file_open_elsewhere() {
 }
 
 #[test]
-fn a_window_is_not_sent_the_keys_kept_inside_the_tables() {
+fn a_window_gets_account_metadata_for_renames_and_keeps_other_unknowns_local() {
     let (_home, store) = store_with("sent", &from_a_newer_version());
     let sent = serde_json::to_string(&store.set(&json!({ "chime": true })).unwrap()).unwrap();
-    for key in [
-        "quiet", "colour", "groups", "pinned", "side", "hold", "when", "speed",
-    ] {
+    for key in ["quiet", "groups", "pinned", "side", "hold", "when", "speed"] {
         assert!(!sent.contains(&format!("\"{key}\"")), "{key} in {sent}");
     }
 }
@@ -283,7 +281,7 @@ fn a_harness_not_known_here_costs_no_other_its_place_among_the_integrated() {
 
 /// A file beta 22 wrote, as beta 20 and beta 21 write it too, with
 /// something for every setting. It reads as it did there, nothing is set
-/// aside, and a save that changes nothing writes the same file.
+/// aside. A save omits absent legacy account mirrors.
 #[test]
 fn a_file_the_last_releases_wrote_reads_and_writes_as_it_did_there() {
     let text = include_str!("../../fixtures/settings/beta-22.json");
@@ -297,27 +295,93 @@ fn a_file_the_last_releases_wrote_reads_and_writes_as_it_did_there() {
     );
     assert!(read.unread_entries.is_empty(), "{:?}", read.unread_entries);
     store.set(&json!({})).unwrap();
-    assert_eq!(std::fs::read_to_string(store.path()).unwrap(), text);
+    let mut expected: Value = serde_json::from_str(text).unwrap();
+    for account in expected["accounts"]["list"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        let fields = account.as_object_mut().unwrap();
+        for mirror in ["claude", "codex"] {
+            if fields.get(mirror).is_some_and(Value::is_null) {
+                fields.remove(mirror);
+            }
+        }
+    }
+    assert_eq!(file_of(&store), expected);
 }
 
-#[path = "beta27_account_reader.rs"]
-mod beta27_account_reader;
+#[path = "../settings_beta27.rs"]
+mod beta27;
 
 #[test]
-fn beta27_rejects_the_approved_explicit_default_login_encoding() {
-    let explicit_default = json!({
-        "directories": {"claude-code": "~/.claude-work", "codex": ""},
-        "claude": "~/.claude-work", "codex": ""
-    });
-    assert!(!beta27_account_reader::reads(&explicit_default));
-    let shared_nondefault = json!({
-        "directories": {"claude-code": "~/.claude-work", "codex": "~/.codex-shared"},
-        "claude": "~/.claude-work", "codex": "~/.codex-shared"
-    });
-    assert!(beta27_account_reader::reads(&shared_nondefault));
-    let proposed = json!({ "accounts": { "list": {"Work": explicit_default}, "everywhere": "Work", "overrides": {} } });
-    let current =
-        super::parse(&crate::adapter::Registry::default(), &proposed.to_string()).unwrap();
-    assert!(current.accounts.list.is_empty());
-    assert!(current.accounts.everywhere.is_none());
+fn beta27_reads_and_rewrites_explicit_default_login_choices() {
+    let file = json!({"accounts":{"list":{
+        "Work":{"directories":{"claude-code":"~/.claude-work"},"own":["codex"],"claude":"~/.claude-work"},
+        "Personal":{"directories":{"claude-code":"~/.claude-personal"},"own":["codex"],"claude":"~/.claude-personal"}
+    },"everywhere":"Work","overrides":{}},"future":{"kept":true}});
+    let (home, store) = store_with("beta27-own", &file);
+    let old = beta27::Store::new(&home, Arc::new(Recorder::default()));
+    assert_eq!(old.load().settings.accounts.list.len(), 2);
+    assert_eq!(
+        old.load().settings.accounts.everywhere.as_deref(),
+        Some("Work")
+    );
+    old.set(&json!({"wordWrap":true})).unwrap();
+    let rewritten = file_of(&store);
+    assert_eq!(
+        rewritten["accounts"]["list"]["Work"]["own"],
+        json!(["codex"])
+    );
+    assert_eq!(rewritten["future"], file["future"]);
+    let read = store.load().settings;
+    assert_eq!(
+        read.accounts.list["Work"]
+            .directories
+            .0
+            .get("codex")
+            .map(String::as_str),
+        Some("")
+    );
+    store
+        .set(&json!({"accounts":serde_json::to_value(read.accounts).unwrap()}))
+        .unwrap();
+    let written = file_of(&store);
+    assert!(written["accounts"]["list"]["Work"]["directories"]
+        .get("codex")
+        .is_none());
+    assert!(written["accounts"]["list"]["Work"].get("codex").is_none());
+    assert_eq!(written["accounts"]["list"]["Work"]["own"], json!(["codex"]));
+    assert_eq!(
+        old.load().settings.accounts.everywhere.as_deref(),
+        Some("Work")
+    );
+}
+
+#[test]
+fn a_saved_account_needs_a_nondefault_login_and_keeps_unknown_metadata() {
+    let (home, store) = store_with("own-validation", &json!({}));
+    assert!(store
+        .set(&json!({"accounts":{"list":{"Work":{"directories":{},"own":["codex"]}}}}))
+        .unwrap_err()
+        .contains("at least one login"));
+    store.set(&json!({"accounts":{"list":{"Work":{"directories":{"claude-code":"~/.claude-work"},"own":["codex"],"future":{"keep":true}}},"everywhere":"Work"}})).unwrap();
+    let mut renamed = serde_json::to_value(store.load().settings.accounts).unwrap();
+    renamed["list"]["Team"] = renamed["list"]["Work"].clone();
+    renamed["list"].as_object_mut().unwrap().remove("Work");
+    renamed["everywhere"] = json!("Team");
+    store.set(&json!({"accounts":renamed})).unwrap();
+    assert_eq!(
+        file_of(&store)["accounts"]["list"]["Team"]["future"],
+        json!({"keep":true})
+    );
+    assert_eq!(
+        beta27::Store::new(&home, Arc::new(Recorder::default()))
+            .load()
+            .settings
+            .accounts
+            .everywhere
+            .as_deref(),
+        Some("Team")
+    );
 }

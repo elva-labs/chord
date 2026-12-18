@@ -1659,29 +1659,6 @@ impl Core {
         &self,
         change: &serde_json::Value,
     ) -> Result<crate::settings::Settings, String> {
-        if let Some(list) = change
-            .get("accounts")
-            .and_then(|accounts| accounts.get("list"))
-        {
-            let home = self.home().ok_or("no home directory")?;
-            let before = crate::settings::read_from(&self.registry, home).accounts;
-            let changed = before.list.iter().any(|(name, account)| {
-                list.get(name)
-                    .and_then(|value| {
-                        serde_json::from_value::<crate::settings::Account>(value.clone()).ok()
-                    })
-                    .as_ref()
-                    != Some(account)
-            });
-            if changed {
-                let accounts = before
-                    .list
-                    .into_iter()
-                    .map(|(name, account)| (name, account.directories))
-                    .collect();
-                self.capture_session_logins(&accounts)?;
-            }
-        }
         self.settings()?.set(change)
     }
 
@@ -2013,7 +1990,7 @@ impl Core {
         rows: u16,
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
-        let login = if token.is_some() || session.is_some() {
+        let login = if (token.is_some() || session.is_some()) && self.home().is_some() {
             Some(self.session_login(
                 agent,
                 session.as_deref(),
@@ -2401,7 +2378,7 @@ impl Core {
         agent_settings: crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Started, String> {
         crate::integrated::agent_values_ok(&agent_settings)?;
-        let login = if token.is_some() || session.is_some() {
+        let login = if (token.is_some() || session.is_some()) && self.home().is_some() {
             Some(self.session_login(
                 agent,
                 session.as_deref(),
@@ -6022,7 +5999,10 @@ pub(crate) mod tests {
             plugins: None,
             settings: None,
             secrets: None,
-            session_store: None,
+            session_store: Some(Arc::new(crate::session_store::SessionStore::new(
+                home,
+                Arc::new(Recorder::default()),
+            ))),
             goal_lanes,
             goal_loop,
             #[cfg(all(test, unix))]
@@ -10112,7 +10092,10 @@ pub(crate) mod tests {
         let run = core.run(&started.id).unwrap();
         assert_eq!(run.session.as_deref(), Some("c-1"));
         assert_eq!(run.token.as_deref(), Some("t-held"));
-        assert_eq!(run.config_dir.as_deref(), Some("~/.reforking-work"));
+        assert_eq!(
+            run.config_dir.as_deref(),
+            home.join(".reforking-work").to_str()
+        );
         assert_eq!(run.effort.as_deref(), Some("high"));
         assert_eq!(run.profile.as_deref(), Some("deep"));
         assert!(run.reads_only);
@@ -12286,7 +12269,6 @@ pub(crate) mod tests {
             file["accounts"]["list"]["Work"],
             serde_json::json!({
                 "claude": "~/.claude-work",
-                "codex": null,
                 "directories": { "claude-code": "~/.claude-work", "third": "~/.third-work" }
             })
         );

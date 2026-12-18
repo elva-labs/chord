@@ -85,10 +85,11 @@ describe("adding and removing", () => {
   });
 
   it("keeps explicit Default distinct from an absent harness", () => {
-    expect(addAccount("Shared", { "claude-code": "", codex: "" })).toBeNull();
-    expect(accountsSettings().list.Shared.directories).toEqual({ "claude-code": "", codex: "" });
+    expect(addAccount("Only Default", { "claude-code": "", codex: "" })).toMatch(/not Default/);
+    expect(addAccount("Shared", { "claude-code": "/scratch/shared", codex: "" })).toBeNull();
+    expect(accountsSettings().list.Shared).toEqual({ directories: { "claude-code": "/scratch/shared" }, own: ["codex"] });
     expect(missingHarness("Shared", "codex")).toBeNull();
-    expect(addAccount("Partial", { "claude-code": "" })).toBeNull();
+    expect(addAccount("Partial", { "claude-code": "/scratch/partial" })).toBeNull();
     expect(missingHarness("Partial", "codex")).not.toBeNull();
   });
 
@@ -117,7 +118,7 @@ describe("adding and removing", () => {
       expect(addAccount(own, suggest("x"))).toBe("Default is the harnesses' own login, so no account can be called that.");
     expect(addAccount("x".repeat(41), suggest("x"))).toMatch(/at most/);
     expect(addAccount("Blank", {})).toMatch(
-      /at least one harness/,
+      /at least one login/,
     );
     expect(names()).toEqual(["Work"]);
   });

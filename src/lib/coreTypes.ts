@@ -407,6 +407,7 @@ export type AccountDirs = Partial<Record<HarnessId, string>>;
 /** One account as the settings hold it. */
 export interface StoredAccount {
   directories: AccountDirs;
+  own?: HarnessId[];
 }
 
 /** An agent and the name of one of its models. */
@@ -3965,6 +3966,7 @@ export interface StoredSettings {
 }
 
 export interface SessionLogin {
+  existed?: boolean;
   harness: HarnessId;
   directory: string;
   folder: string;

@@ -115,6 +115,8 @@ secret_forget
 secret_give
 secret_names
 secret_swap
+session_login
+session_logins_capture
 session_store_get
 session_store_hand_over
 session_store_update

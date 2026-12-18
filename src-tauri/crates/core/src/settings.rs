@@ -461,9 +461,34 @@ fn chosen(harnesses: &[Description], agent: &str, entry: &Value) -> Result<Chose
 /// file. Written, each account also holds those keys beside the table, as
 /// copies of its entries, so the earlier versions read the same account.
 /// Entries for a harness this version does not know are kept as they are.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Account {
     pub directories: Dirs,
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Serialize for Account {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let directories: BTreeMap<_, _> = self
+            .directories
+            .0
+            .iter()
+            .filter(|(_, dir)| !dir.trim().is_empty())
+            .collect();
+        let own: Vec<_> = self
+            .directories
+            .0
+            .iter()
+            .filter(|(_, dir)| dir.trim().is_empty())
+            .map(|(harness, _)| harness)
+            .collect();
+        let mut value = serde_json::to_value(&self.extra).map_err(serde::ser::Error::custom)?;
+        value["directories"] = serde_json::json!(directories);
+        if !own.is_empty() {
+            value["own"] = serde_json::json!(own);
+        }
+        value.serialize(serializer)
+    }
 }
 
 impl<'de> Deserialize<'de> for Account {
@@ -499,6 +524,9 @@ fn stored_account(value: &Value, strict: bool) -> Result<Account, String> {
     };
     let mut take = |harness: &str, dir: &Value| match dir {
         Value::String(dir) => {
+            if dir.trim().is_empty() {
+                return Err("a directory is a nonempty path; Default choices belong in own".into());
+            }
             directories.insert(harness.to_string(), dir.clone());
             Ok(())
         }
@@ -522,8 +550,23 @@ fn stored_account(value: &Value, strict: bool) -> Result<Account, String> {
             }
         }
     }
+    if let Some(own) = fields.get("own") {
+        let own = own.as_array().ok_or("own is a list of harness ids")?;
+        for harness in own {
+            let harness = harness.as_str().ok_or("own is a list of harness ids")?;
+            if directories.contains_key(harness) {
+                return Err(format!("{harness} has both a directory and an own login"));
+            }
+            directories.insert(harness.to_string(), String::new());
+        }
+    }
     Ok(Account {
         directories: Dirs(directories),
+        extra: fields
+            .iter()
+            .filter(|(key, _)| !["directories", "own", "claude", "codex"].contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
     })
 }
 
@@ -576,12 +619,19 @@ fn with_earlier_keys(fields: &mut Map<String, Value>, settings: &Settings) {
         else {
             continue;
         };
+        if !account.directories.0.values().any(|dir| dir.is_empty()) {
+            written.remove("own");
+        }
         for (harness, key) in EARLIER_KEYS {
             let dir = account.directories.0.get(harness);
-            written.insert(
-                key.into(),
-                dir.map_or(Value::Null, |dir| dir.as_str().into()),
-            );
+            match dir.filter(|dir| !dir.trim().is_empty()) {
+                Some(dir) => {
+                    written.insert(key.into(), dir.as_str().into());
+                }
+                None => {
+                    written.remove(key);
+                }
+            }
         }
     }
 }
@@ -1170,7 +1220,7 @@ fn account(
     account_name(name)?;
     let account = stored_account(value, true).map_err(|_| account_shape(registry, name))?;
     for dir in account.directories.0.values() {
-        if !is_directory(dir) {
+        if !dir.is_empty() && !is_directory(dir) {
             return Err(format!("a directory of {name} is a path, not {dir:?}"));
         }
     }
@@ -1290,8 +1340,18 @@ fn accounts(value: &Value) -> Result<Accounts, String> {
     }
     for (name, account) in &accounts.list {
         account_name(name)?;
+        if !account
+            .directories
+            .0
+            .values()
+            .any(|dir| !dir.trim().is_empty())
+        {
+            return Err(format!(
+                "{name} needs at least one login that is not Default’s."
+            ));
+        }
         for dir in account.directories.0.values() {
-            if !is_directory(dir) {
+            if !dir.is_empty() && !is_directory(dir) {
                 return Err(format!("a directory of {name} is a path, not {dir:?}"));
             }
         }
@@ -2177,10 +2237,17 @@ fn render_over(
     let mut value = for_file(settings);
     let earlier = earlier.and_then(|text| {
         let file = serde_json::from_str::<Value>(text).ok()?;
-        Some((file, for_file(&parse(registry, text)?)))
+        let mut read = parse(registry, text)?;
+        for account in read.accounts.list.values_mut() {
+            account.extra.clear();
+        }
+        Some((file, for_file(&read)))
     });
     if let Some((file, read)) = earlier {
         newer_keys::keep(NEWER, &file, &read, &mut value);
+    }
+    if let Some(fields) = value.as_object_mut() {
+        with_earlier_keys(fields, settings);
     }
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     format!("{text}\n")
@@ -2596,6 +2663,34 @@ impl Store {
             };
             let change = change(&current, stored)?;
             let next = apply(&self.registry, &current, &change)?;
+            if change.get("accounts").is_some() {
+                for (name, account) in &next.accounts.list {
+                    if !crate::account_logins::has_nondefault(&self.home, &self.registry, &account.directories) {
+                        return Err(format!("{name} needs at least one login that is not Default’s."));
+                    }
+                }
+            }
+            if current.accounts.list.iter().any(|(name, account)| {
+                next.accounts
+                    .list
+                    .get(name)
+                    .is_none_or(|next| next.directories != account.directories)
+            }) {
+                let accounts = current
+                    .accounts
+                    .list
+                    .iter()
+                    .map(|(name, account)| (name.clone(), account.directories.clone()))
+                    .collect();
+                let sessions =
+                    crate::session_store::SessionStore::new(&self.home, Arc::clone(&self.sink));
+                crate::account_logins::capture_at(
+                    &self.home,
+                    &self.registry,
+                    &sessions,
+                    &accounts,
+                )?;
+            }
             if unchanged_unwritten && seen.is_some() && next == current {
                 return Ok(next);
             }
@@ -5885,7 +5980,10 @@ mod tests {
         assert_eq!(
             reasons,
             [
-                ("Lab", "a directory of Lab is a path, not \"\""),
+                (
+                    "Lab",
+                    "Lab is a directory for Claude Code, one for Codex and one for Antigravity CLI"
+                ),
                 (
                     "Work",
                     if cfg!(target_os = "macos") {

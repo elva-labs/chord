@@ -1019,8 +1019,20 @@ impl SessionStore {
             .as_object_mut()
             .ok_or("the saved session logins cannot be read")?;
         if let Some(kept) = logins.get(key) {
-            return serde_json::from_value(kept.clone())
-                .map_err(|e| format!("the saved login cannot be read: {e}"));
+            let mut kept: crate::account_logins::Login = serde_json::from_value(kept.clone())
+                .map_err(|e| format!("the saved login cannot be read: {e}"))?;
+            if kept.existed || !Path::new(&kept.folder).is_dir() {
+                return Ok(kept);
+            }
+            kept.existed = true;
+            logins.insert(
+                key.into(),
+                serde_json::to_value(&kept).map_err(|e| e.to_string())?,
+            );
+            data.revision = data.revision.saturating_add(1);
+            write_atomic_resolved(&target, &render(&data)?)?;
+            self.announce(&data);
+            return Ok(kept);
         }
         logins.insert(
             key.into(),

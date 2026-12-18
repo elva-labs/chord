@@ -10,7 +10,6 @@ Work {"claude-code": "~/.b"}
     "list": {
       "Work": {
         "claude": "~/.b",
-        "codex": null,
         "directories": {
           "claude-code": "~/.b"
         }
@@ -29,7 +28,6 @@ Work {"codex": "~/.c"}
     "everywhere": null,
     "list": {
       "Work": {
-        "claude": null,
         "codex": "~/.c",
         "directories": {
           "codex": "~/.c"
@@ -49,8 +47,6 @@ Work {}
     "everywhere": null,
     "list": {
       "Work": {
-        "claude": null,
-        "codex": null,
         "directories": {}
       }
     },
@@ -68,7 +64,6 @@ Work {"claude-code": "~/.a"}
     "list": {
       "Work": {
         "claude": "~/.a",
-        "codex": null,
         "directories": {
           "claude-code": "~/.a"
         }
@@ -87,7 +82,6 @@ Work {"codex": "~/.c"}
     "everywhere": null,
     "list": {
       "Work": {
-        "claude": null,
         "codex": "~/.c",
         "directories": {
           "codex": "~/.c"
@@ -101,7 +95,7 @@ Work {"codex": "~/.c"}
   "accounts": { "list": { "Work": { "claude": "~/.a", "directories": { "claude-code": "" } } } }
 }
 -- read
-set aside Work: {"claude":"~/.a","directories":{"claude-code":""}} (a directory of Work is a path, not "")
+set aside Work: {"claude":"~/.a","directories":{"claude-code":""}} (Work is a directory for Claude Code and one for Codex)
 -- written
   "accounts": {
     "everywhere": null,
@@ -146,7 +140,6 @@ Work {"claude-code": "~/.a", "gemini": "~/.g"}
     "list": {
       "Work": {
         "claude": "~/.a",
-        "codex": null,
         "directories": {
           "claude-code": "~/.a",
           "gemini": "~/.g"

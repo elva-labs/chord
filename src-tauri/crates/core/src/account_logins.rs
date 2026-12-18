@@ -9,6 +9,8 @@ use crate::{account, api::Core};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Login {
+    #[serde(default = "recorded_folder_existed")]
+    pub existed: bool,
     pub harness: String,
     /// The absolute configuration directory, or home for a harness moved by HOME.
     pub directory: String,
@@ -18,44 +20,43 @@ pub struct Login {
     pub account: Option<String>,
 }
 
+fn recorded_folder_existed() -> bool {
+    true
+}
+
 impl Core {
+    pub fn approve_account_change(
+        &self,
+        kind: &str,
+        id: &str,
+        digest: &str,
+    ) -> Result<crate::account_here::Approved, String> {
+        if kind == "harness-accounts" {
+            let home = self.home().ok_or("no home directory")?;
+            let accounts = crate::settings::read_from(self.registry(), home)
+                .accounts
+                .list
+                .into_iter()
+                .map(|(name, account)| (name, account.directories))
+                .collect();
+            self.capture_session_logins(&accounts)?;
+        }
+        self.account()?.approve(kind, id, digest)
+    }
+
     pub fn resolve_login(
         &self,
         harness: &str,
         directory: Option<&str>,
         account: Option<&str>,
     ) -> Result<Login, String> {
-        let home = self.home().ok_or("no home directory")?;
-        let adapter = self
-            .registry()
-            .adapter_for(harness)
-            .ok_or("unknown harness")?;
-        let described = adapter.describe();
-        let environment = crate::env::environment();
-        let folder = account::directory_identity(&account::harness_dir(
-            described,
-            home,
+        resolve_at(
+            self.registry(),
+            self.home().ok_or("no home directory")?,
+            harness,
             directory,
-            &environment.vars,
-        ));
-        let default_folder = account::directory_identity(&account::harness_dir(
-            described,
-            home,
-            None,
-            &environment.vars,
-        ));
-        let directory = if described.moves_home() {
-            account::directory_identity(&account::run_home(described, home, directory))
-        } else {
-            folder.clone()
-        };
-        Ok(Login {
-            harness: harness.into(),
-            directory: directory.to_string_lossy().into_owned(),
-            folder: folder.to_string_lossy().into_owned(),
-            default_folder: default_folder.to_string_lossy().into_owned(),
-            account: account.map(str::to_string),
-        })
+            account,
+        )
     }
 
     pub fn session_login(
@@ -91,8 +92,8 @@ impl Core {
                 .map_err(|e| format!("The saved login cannot be read: {e}"))?,
             None => self.resolve_login(harness, directory, account)?,
         };
-        if resume && !Path::new(&login.directory).is_dir() {
-            return Err(format!("The saved {} login folder {} is missing. Restore that folder to resume this conversation.", login.harness, login.directory));
+        if resume && kept.is_some() && login.existed && !Path::new(&login.folder).is_dir() {
+            return Err(format!("The saved {} login folder {} is missing. Restore that folder to resume this conversation.", login.harness, login.folder));
         }
         let key = id_key
             .as_ref()
@@ -110,67 +111,169 @@ impl Core {
         &self,
         accounts: &BTreeMap<String, account::Dirs>,
     ) -> Result<(), String> {
-        let stored = self.session_store()?.get()?;
-        if stored.unreadable {
-            return Err("The session store cannot be read; accounts cannot be changed.".into());
-        }
-        let projects: Vec<_> = stored
-            .data
-            .mine
-            .keys()
-            .map(std::path::PathBuf::from)
-            .collect();
-        for harness in self.harnesses() {
-            let mut seen = std::collections::BTreeSet::new();
-            for (name, dirs) in std::iter::once((None, account::Dirs::default())).chain(
-                accounts
-                    .iter()
-                    .map(|(name, dirs)| (Some(name.as_str()), dirs.clone())),
-            ) {
-                let directory = dirs.of(&harness.id);
-                let login = self.resolve_login(&harness.id, directory, name)?;
-                if !seen.insert(login.folder.clone()) {
-                    continue;
-                }
-                for entries in self.sessions_list_many(&projects, &harness.id, directory) {
-                    for entry in entries {
-                        self.session_login(
-                            &harness.id,
-                            Some(&entry.id),
-                            None,
-                            directory,
-                            name,
-                            false,
-                        )?;
-                    }
+        capture_at(
+            self.home().ok_or("no home directory")?,
+            self.registry(),
+            self.session_store()?,
+            accounts,
+        )
+    }
+}
+
+fn resolve_at(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    harness: &str,
+    directory: Option<&str>,
+    account: Option<&str>,
+) -> Result<Login, String> {
+    let adapter = registry.adapter_for(harness).ok_or("unknown harness")?;
+    let described = adapter.describe();
+    let environment = crate::env::environment();
+    let folder = account::directory_identity(&account::harness_dir(
+        described,
+        home,
+        directory,
+        &environment.vars,
+    ));
+    let default_folder = account::directory_identity(&account::harness_dir(
+        described,
+        home,
+        None,
+        &environment.vars,
+    ));
+    let directory = if described.moves_home() {
+        account::directory_identity(&account::run_home(described, home, directory))
+    } else {
+        folder.clone()
+    };
+    Ok(Login {
+        existed: folder.is_dir(),
+        harness: harness.into(),
+        directory: directory.to_string_lossy().into_owned(),
+        folder: folder.to_string_lossy().into_owned(),
+        default_folder: default_folder.to_string_lossy().into_owned(),
+        account: account.map(str::to_string),
+    })
+}
+
+pub(crate) fn has_nondefault(home: &Path, registry: &crate::adapter::Registry, dirs: &account::Dirs) -> bool {
+    dirs.0.iter().any(|(harness, directory)| !directory.is_empty() && resolve_at(registry, home, harness, Some(directory), None).map_or(true, |login| login.folder != login.default_folder))
+}
+
+/// Captures old logins under the settings writer's lock, including synced changes.
+pub(crate) fn capture_at(
+    home: &Path,
+    registry: &crate::adapter::Registry,
+    store: &crate::session_store::SessionStore,
+    accounts: &BTreeMap<String, account::Dirs>,
+) -> Result<(), String> {
+    let stored = store.get()?;
+    if stored.unreadable {
+        return Err("The session store cannot be read; accounts cannot be changed.".into());
+    }
+    if stored.data.mine.is_empty() && stored.data.tokens.is_empty() { return Ok(()); }
+    let projects: Vec<_> = stored
+        .data
+        .mine
+        .keys()
+        .cloned()
+        .chain(
+            stored
+                .data
+                .tokens
+                .values()
+                .map(|token| token.project.clone()),
+        )
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    let environment = crate::env::environment();
+    let held = crate::rewind::Held::new(Some(home));
+    for harness in registry.harnesses_at(Some(home)) {
+        let Some(adapter) = registry.adapter_for(&harness.id) else {
+            continue;
+        };
+        let Some(records) = adapter.records() else {
+            continue;
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, dirs) in std::iter::once((None, account::Dirs::default())).chain(
+            accounts
+                .iter()
+                .map(|(name, dirs)| (Some(name.as_str()), dirs.clone())),
+        ) {
+            let directory = dirs.of(&harness.id);
+            let login = resolve_at(registry, home, &harness.id, directory, name)?;
+            if !seen.insert(login.folder.clone()) {
+                continue;
+            }
+            let ctx = crate::records::RecordsCtx::new(
+                registry,
+                adapter.describe(),
+                home,
+                directory,
+                &environment.vars,
+                &held,
+            );
+            for entries in records.list_many(&ctx, &projects) {
+                for entry in entries {
+                    let key = format!("{}:{}", harness.id, entry.id);
+                    let token = stored
+                        .data
+                        .tokens
+                        .get(&entry.id)
+                        .map(|token| format!("token:{}", token.token));
+                    let kept = token
+                        .as_ref()
+                        .and_then(|token| {
+                            stored
+                                .data
+                                .extra
+                                .get("sessionLogins")
+                                .and_then(|logins| logins.get(token))
+                        })
+                        .and_then(|value| serde_json::from_value::<Login>(value.clone()).ok());
+                    store.keep_login(&key, kept.as_ref().unwrap_or(&login))?;
                 }
             }
         }
-        let after = self.session_store()?.get()?;
-        for id in stored
+    }
+    let after = store.get()?;
+    for id in stored
+        .data
+        .mine
+        .values()
+        .flatten()
+        .chain(stored.data.tokens.keys())
+    {
+        let known = after
             .data
-            .mine
-            .values()
-            .flatten()
-            .chain(stored.data.tokens.keys())
-        {
-            let found = after
+            .extra
+            .get("sessionLogins")
+            .and_then(|value| value.as_object())
+            .is_some_and(|logins| {
+                logins.keys().any(|key| {
+                    !key.starts_with("token:")
+                        && key.split_once(':').is_some_and(|(_, saved)| saved == id)
+                })
+            });
+        let token_known = stored.data.tokens.get(id).is_some_and(|token| {
+            after
                 .data
                 .extra
                 .get("sessionLogins")
-                .and_then(|v| v.as_object())
-                .is_some_and(|logins| {
-                    logins.keys().any(|key| {
-                        key.strip_prefix("token:").is_none()
-                            && key.split_once(':').is_some_and(|(_, saved)| saved == id)
-                    })
-                });
-            if !found {
-                return Err(format!("The login for conversation {id} cannot be recovered. Accounts have not changed."));
-            }
+                .and_then(|logins| logins.get(format!("token:{}", token.token)))
+                .is_some()
+        });
+        if !known && !token_known {
+            return Err(format!(
+                "The login for conversation {id} cannot be recovered. Accounts have not changed."
+            ));
         }
-        Ok(())
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,10 +400,43 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_missing_folder_is_captured_without_refusing_its_first_resume() {
+        let home = Scratch::new("login-legacy-missing");
+        let folder = home.join("login");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let first = core
+            .session_login(
+                "codex",
+                Some("legacy"),
+                None,
+                folder.to_str(),
+                Some("Work"),
+                true,
+            )
+            .unwrap();
+        assert!(!first.existed);
+        assert!(core
+            .session_login("codex", Some("legacy"), None, None, None, true)
+            .is_ok());
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(
+            core.session_login("codex", Some("legacy"), None, None, None, true)
+                .unwrap()
+                .existed
+        );
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(core
+            .session_login("codex", Some("legacy"), None, None, None, true)
+            .unwrap_err()
+            .contains("Restore that folder"));
+    }
+
+    #[test]
     fn released_beta27_reader_and_writer_preserve_resolved_logins() {
         let home = Scratch::new("login-beta27");
         let store = SessionStore::new(&home, Arc::new(Recorder::default()));
         let login = Login {
+            existed: false,
             harness: "codex".into(),
             directory: home.join("login").display().to_string(),
             folder: home.join("login").display().to_string(),
@@ -331,6 +467,7 @@ mod tests {
         let home = Scratch::new("login-immutable");
         let store = SessionStore::new(&home, Arc::new(Recorder::default()));
         let login = Login {
+            existed: false,
             harness: "codex".into(),
             directory: "first".into(),
             folder: "first".into(),
