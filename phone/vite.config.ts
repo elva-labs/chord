@@ -17,6 +17,7 @@ const tsconfig = path.join(here, "tsconfig.json");
  * which is the phone's own core.
  */
 export const phoneAliases = [
+  { find: /^\$lib\/components\/conversation\/McpApp\.svelte$/, replacement: path.join(here, "src/components/McpApp.svelte") },
   { find: /^\$lib\/core$/, replacement: path.join(here, "src/core.ts") },
   { find: "$lib", replacement: path.join(here, "../src/lib") },
 ];

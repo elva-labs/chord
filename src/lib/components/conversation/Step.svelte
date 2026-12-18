@@ -23,6 +23,7 @@
   import { callerToken } from "$lib/stepCaller";
   import { threadOpener } from "$lib/subagentThread.svelte";
   import { asked } from "$lib/subagents";
+  import McpApp from "$lib/components/conversation/McpApp.svelte";
   import Copy from "./Copy.svelte";
   import FileChange from "./FileChange.svelte";
   import Icon from "./Icon.svelte";
@@ -210,6 +211,9 @@
       {#if part.kind !== "tool"}
         <div class="thinking"><Markdown text={part.text} /></div>
       {:else}
+        {#if part.app}
+          {#key part.app.token}<McpApp app={part.app} />{/key}
+        {/if}
         {#if part.tool === "agent"}
           {#if thread !== null}
             {@const given = subagentGiven(part)}

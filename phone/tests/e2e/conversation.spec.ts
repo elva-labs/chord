@@ -486,3 +486,20 @@ test("a withdrawal completed across a lock restores the composer after unlock", 
   await expect(page.getByTestId("composer-field")).toBeVisible();
   expect((await heard(page)).calls.filter((c) => c.method === "integrated_withdraw")).toHaveLength(1);
 });
+
+test("an MCP app step keeps its text without desktop controls", async ({ page }) => {
+  const history = relayDone();
+  history.items.push(
+    { at: NOW, event: { type: "toolStarted", call: "app", parent: null, name: "mcp__demo__view", kind: "mcp" } },
+    { at: NOW + 1, event: { type: "toolFinished", call: "app", parent: null, output: "The chart has twelve entries.", error: false, truncated: false, changes: [] } },
+    { at: NOW + 2, event: { type: "mcpApp", call: "app", token: "view", server: "demo" } },
+  );
+  await openConversation(page, { snapshot: null, history }, { sessions: list({ running: false, live: false }) });
+  const step = page.getByTestId("step-row").filter({ hasText: /view/ });
+  // Work and tool steps are folded independently.
+  for (const fold of await page.getByTestId("work-line").all()) await fold.click();
+  await step.click();
+  await expect(page.getByTestId("step-detail").filter({ hasText: "The chart has twelve entries." })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open app" })).toHaveCount(0);
+  await expect(page.getByTestId("app-frame")).toHaveCount(0);
+});

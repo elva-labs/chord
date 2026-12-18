@@ -1043,6 +1043,40 @@ last is drawn again as words come, so a long reply streams as a short one
 does and a selection in what it has already said holds. While an element of
 its HTML is open across blocks, everything it holds counts as the last.
 
+<a id="mcp-apps"></a>
+
+**MCP Apps.** In a live Claude Code, Antigravity CLI or Codex conversation,
+expand the work and open a tool step. Open app loads the view inside
+the step and gives it the call's input and result. Open only views you trust.
+The usual text stays available when a view fails, expires or takes more
+than 15 seconds to start. Older calls in a resumed conversation and
+subagent calls have text alone.
+
+All three harnesses can show a self-contained view returned with a tool
+result or supplied through Chord's `present_app` tool. These views support
+local interaction only. A reads-only session may offer a local `present_app`
+view because it has no tools and changes nothing. The ordinary approval
+policy still applies. A resource URI alone needs Codex 0.178.0 or later.
+Claude Code and Antigravity CLI give Chord no way to read a URI through
+the tool's existing connection. See [what each harness supplies](../integrated.md#mcp-apps).
+
+Views offer no follow-up tools while the session reads only, is in Plan,
+or is in a team run. The core checks these restrictions again when a call
+is sent, including after the question opens. A refused call says why in
+the conversation.
+
+When a view fetched through Codex asks to run another tool, Chord shows
+the server, tool and arguments outside the view. Allow once sends that call to the same server
+and gives the view its answer. Deny refuses it. Closing the view discards
+its state. A call already sent can still take effect.
+
+Views must work inline with the scripts and styles they carry. They run
+in two sandboxed frames with the restrictions of a
+[presented page](../hooks.md), including the limits on blocking network
+hints and WebRTC. Chord grants no file access, external links, forms,
+storage, popups or access to the conversation. A view cannot ask Chord
+to send a message or switch to full screen.
+
 What the agent did between two things it said folds into one line, such as
 Worked for 3m, changed 3 files, ran 1 command, which opens into the steps:
 each tool call with what it did to what, its input, a command's output as it
