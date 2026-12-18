@@ -37,6 +37,8 @@ function words(error: unknown, otherwise: string): string {
 const rootStates: ReadonlySet<PairingView["state"]> = new Set(["joined", "finishing", "paired"]);
 
 function told(view: PairingView) {
+  const held = pairing.view.number;
+  if (view.number !== undefined && held !== undefined && view.number < held) return;
   const moved = view.state !== pairing.view.state;
   pairing.view = view;
   if (moved && rootStates.has(view.state)) home();

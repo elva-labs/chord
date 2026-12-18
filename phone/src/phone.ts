@@ -180,8 +180,11 @@ export type PairingEnded =
 export type PairingTrouble = "unwiped" | "unreadable" | "damaged" | "newer";
 
 /** Where the pairing with a desktop stands. No code, key or token is in
-    it: only what the page draws. */
-export type PairingView =
+    it: only what the page draws. `number` counts the changes, so a view
+    that arrives after a newer one is known as older. */
+export type PairingView = PairingState & { number?: number };
+
+type PairingState =
   | { state: "starting" }
   /** This build talks to no account service. */
   | { state: "no-service" }

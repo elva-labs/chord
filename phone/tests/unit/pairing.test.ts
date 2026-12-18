@@ -84,6 +84,19 @@ describe("following the pairing", () => {
     await vi.waitFor(() => expect(route.stack).toHaveLength(1));
   });
 
+  it("drops a view older than the one it holds", async () => {
+    const fake = fakePhone();
+    fake.setPairing({ ...joined, number: 1 } as PairingView);
+    followPairing(fake.phone);
+    await vi.waitFor(() => expect(pairing.view.number).toBe(1));
+    fake.phone.pairCancel = vi.fn(async () => ({ state: "unpaired", ended: null, number: 7 }) as PairingView);
+    await cancelPairing(fake.phone);
+    fake.setPairing({ ...joined, number: 6 } as PairingView);
+    expect(pairing.view).toEqual({ state: "unpaired", ended: null, number: 7 });
+    fake.setPairing({ state: "paired", login: "maja", number: 8 } as PairingView);
+    expect(pairing.view.state).toBe("paired");
+  });
+
   it("keeps the person where they are when told the state it was in", async () => {
     const fake = fakePhone();
     fake.setPairing({ state: "paired", login: "maja" });

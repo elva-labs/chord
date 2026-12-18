@@ -72,7 +72,17 @@ pub trait Follower: Send + Sync {
 pub type Gone = Arc<dyn Fn() + Send + Sync>;
 
 /// Called with each change of the pairing.
-pub type Told = Arc<dyn Fn(&View) + Send + Sync>;
+pub type Told = Arc<dyn Fn(&Seen) + Send + Sync>;
+
+/// A view as the page is told it, numbered in the order the changes were
+/// made: changes told from several threads may reach the page out of
+/// order, and it drops a view older than the one it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Seen {
+    pub number: u64,
+    #[serde(flatten)]
+    pub view: View,
+}
 
 /// How long the waits are.
 #[derive(Debug, Clone, Copy)]
@@ -196,6 +206,8 @@ struct Shared {
 
 struct State {
     view: View,
+    /// Counts the changes of `view`.
+    number: u64,
     /// Counts each pairing and each change of account, so a worker of an
     /// earlier one changes nothing.
     run: u64,
@@ -221,12 +233,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+impl State {
+    /// Moves to `view`, numbered as the next change.
+    fn show(&mut self, view: View) -> Seen {
+        self.number += 1;
+        self.view = view;
+        self.seen()
+    }
+
+    fn seen(&self) -> Seen {
+        Seen {
+            number: self.number,
+            view: self.view.clone(),
+        }
+    }
+}
+
 impl Pairing {
     pub fn new(told: Told, follower: Arc<dyn Follower>, timing: Timing) -> Self {
         Pairing {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     view: View::Starting,
+                    number: 0,
                     run: 0,
                     wakes: 0,
                     entering: false,
@@ -248,6 +277,11 @@ impl Pairing {
     /// Where the pairing stands.
     pub fn view(&self) -> View {
         lock(&self.shared.state).view.clone()
+    }
+
+    /// Where the pairing stands, numbered as the page is told it.
+    pub fn seen(&self) -> Seen {
+        lock(&self.shared.state).seen()
     }
 
     /// Reads what the phone keeps once its stores are open, as the app
@@ -334,18 +368,17 @@ impl Pairing {
         }
         state.run += 1;
         let run = state.run;
-        state.view = View::Joined {
+        let seen = state.show(View::Joined {
             digits: None,
             desktop: None,
             phone: name,
             trouble,
-        };
-        let view = state.view.clone();
+        });
         drop(state);
-        (self.shared.told)(&view);
+        (self.shared.told)(&seen);
         let shared = Arc::clone(&self.shared);
         std::thread::spawn(move || shared.poll(run, &account, joining));
-        Ok(view)
+        Ok(seen.view)
     }
 
     /// Reads and looks up the code, and sends the join once. A join that
@@ -384,18 +417,17 @@ impl Pairing {
             _ => return Err(Failure::new("No pairing is waiting.")),
         }
         state.wakes += 1;
-        if state.may_keep {
+        let seen = if state.may_keep {
             state.cancelled = true;
-            state.view = View::Cancelling;
+            state.show(View::Cancelling)
         } else {
             state.run += 1;
-            state.view = View::Unpaired { ended: None };
-        }
-        let view = state.view.clone();
+            state.show(View::Unpaired { ended: None })
+        };
         drop(state);
         self.shared.woken.notify_all();
-        (self.shared.told)(&view);
-        Ok(view)
+        (self.shared.told)(&seen);
+        Ok(seen.view)
     }
 
     /// Deletes a damaged record and everything the phone keeps with it,
@@ -501,7 +533,7 @@ impl Shared {
     /// Moves to `view` and tells it, while `run` is still the one under
     /// way, or whatever runs when it is none. Answers whether it moved.
     fn set_view(&self, run: Option<u64>, view: View) -> bool {
-        {
+        let seen = {
             let mut state = lock(&self.state);
             if run.is_some_and(|run| run != state.run) {
                 return false;
@@ -519,9 +551,9 @@ impl Shared {
             if state.view == view {
                 return true;
             }
-            state.view = view.clone();
-        }
-        (self.told)(&view);
+            state.show(view)
+        };
+        (self.told)(&seen);
         true
     }
 

@@ -326,8 +326,8 @@ fn while_open(gate: Arc<Gate>, emit: sessions::follow::Emit) -> sessions::follow
 async fn pairing(
     phone: State<'_, Phone>,
     pairing: State<'_, Pairing>,
-) -> Result<pairing::View, Failure> {
-    guarded(&phone, "pairing", || Ok(pairing.view())).await
+) -> Result<pairing::Seen, Failure> {
+    guarded(&phone, "pairing", || Ok(pairing.seen())).await
 }
 
 /// Looks up and joins the code the person typed.
@@ -336,10 +336,14 @@ async fn pair_code(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
     code: String,
-) -> Result<pairing::View, Failure> {
+) -> Result<pairing::Seen, Failure> {
     let code = Zeroizing::new(code);
     require_open(&phone, "pair_code").await?;
-    blocking("pair_code", move || app.state::<Pairing>().enter(&code)).await
+    blocking("pair_code", move || {
+        let pairing = app.state::<Pairing>();
+        pairing.enter(&code).map(|_| pairing.seen())
+    })
+    .await
 }
 
 /// How a scan ended, for the page. What the camera read never reaches it:
@@ -349,7 +353,7 @@ async fn pair_code(
 pub enum ScanEnd {
     /// The code was joined; the pairing now stands at `view`.
     Joined {
-        view: pairing::View,
+        view: pairing::Seen,
     },
     Cancelled,
     /// The person at the phone did not let the app use the camera.
@@ -403,7 +407,9 @@ fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
         Ok(Scanned::Read(text)) => {
             // The app may have locked while the camera was up.
             phone.gate.require_open()?;
-            pairing.enter(&text).map(|view| ScanEnd::Joined { view })
+            pairing.enter(&text).map(|_| ScanEnd::Joined {
+                view: pairing.seen(),
+            })
         }
         Ok(Scanned::Cancelled) => Ok(ScanEnd::Cancelled),
         Err(error) => {
@@ -481,8 +487,11 @@ fn gate_told(
 async fn pair_cancel(
     phone: State<'_, Phone>,
     pairing: State<'_, Pairing>,
-) -> Result<pairing::View, Failure> {
-    guarded(&phone, "pair_cancel", || pairing.cancel()).await
+) -> Result<pairing::Seen, Failure> {
+    guarded(&phone, "pair_cancel", || {
+        pairing.cancel().map(|_| pairing.seen())
+    })
+    .await
 }
 
 /// Tries again what the phone is stuck on, on a thread that may wait.
@@ -490,9 +499,13 @@ async fn pair_cancel(
 async fn pair_retry(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
-) -> Result<pairing::View, Failure> {
+) -> Result<pairing::Seen, Failure> {
     require_open(&phone, "pair_retry").await?;
-    blocking("pair_retry", move || app.state::<Pairing>().retry()).await
+    blocking("pair_retry", move || {
+        let pairing = app.state::<Pairing>();
+        pairing.retry().map(|_| pairing.seen())
+    })
+    .await
 }
 
 /// Deletes a damaged record and everything the phone keeps with it, once
@@ -501,9 +514,13 @@ async fn pair_retry(
 async fn pair_reset(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
-) -> Result<pairing::View, Failure> {
+) -> Result<pairing::Seen, Failure> {
     require_open(&phone, "pair_reset").await?;
-    blocking("pair_reset", move || app.state::<Pairing>().reset()).await
+    blocking("pair_reset", move || {
+        let pairing = app.state::<Pairing>();
+        pairing.reset().map(|_| pairing.seen())
+    })
+    .await
 }
 
 /// Follows the account of the paired phone with the sessions list, telling

@@ -270,7 +270,7 @@ struct Phone {
     chain: MemoryKeychain,
     canned: Canned,
     pairing: Pairing,
-    views: Arc<Mutex<Vec<View>>>,
+    views: Arc<Mutex<Vec<Seen>>>,
     follower: Arc<Kept>,
     store: AccountStore,
 }
@@ -301,7 +301,7 @@ impl Phone {
         let told = views.clone();
         let follower = Arc::new(Kept::default());
         let pairing = Pairing::new(
-            Arc::new(move |view: &View| told.lock().unwrap().push(view.clone())),
+            Arc::new(move |seen: &Seen| told.lock().unwrap().push(seen.clone())),
             follower.clone(),
             QUICK,
         );
@@ -395,7 +395,12 @@ impl Phone {
     }
 
     fn told(&self) -> Vec<View> {
-        self.views.lock().unwrap().clone()
+        self.views
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|seen| seen.view.clone())
+            .collect()
     }
 }
 
@@ -452,7 +457,10 @@ fn a_scanned_link_pairs_through_the_camera() {
     assert!(matches!(
         crate::scan(&app, &phone.pairing),
         Ok(crate::ScanEnd::Joined {
-            view: View::Joined { .. }
+            view: Seen {
+                view: View::Joined { .. },
+                ..
+            }
         })
     ));
     desk.request(&mut pairing);
@@ -1300,6 +1308,27 @@ fn a_damaged_record_is_reset_only_when_asked() {
     );
     assert_eq!(phone.pairing.reset(), Ok(View::Unpaired { ended: None }));
     assert!(phone.keeps_nothing());
+}
+
+#[test]
+fn each_view_told_is_numbered_after_the_one_before() {
+    let (_desk, phone) = paired();
+    let numbers: Vec<u64> = phone
+        .views
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|seen| seen.number)
+        .collect();
+    assert!(
+        numbers.windows(2).all(|pair| pair[0] < pair[1]),
+        "{numbers:?}"
+    );
+    assert_eq!(phone.pairing.seen().number, *numbers.last().unwrap());
+    assert_eq!(
+        serde_json::to_value(phone.pairing.seen()).unwrap()["state"],
+        "paired"
+    );
 }
 
 #[test]
