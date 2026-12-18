@@ -7,6 +7,8 @@
    * pairing can be cancelled here until the desktop's Add arrives. The
    * name is the desktop's own, so each mention of it is isolated, and text
    * written right to left in it cannot reorder the sentence around it.
+   * The digits are said by a live line out of sight, there from the start
+   * so that a screen reader hears them as they come.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import Page from "./Page.svelte";
@@ -20,6 +22,17 @@
     name,
     trouble,
   }: { digits: string | null; desktop: string | null; name: string; trouble: boolean } = $props();
+
+  /** The digits as a screen reader says them: each on its own, the two
+   * halves apart, where "482 117" would be read as two numbers. */
+  const said = $derived(
+    digits === null
+      ? ""
+      : `The six digits are ${digits
+          .split(" ")
+          .map((half) => [...half].join(" "))
+          .join(", ")}`,
+  );
 </script>
 
 <Page testid="check-digits">
@@ -36,7 +49,8 @@
       <p>This phone's key is on its way to your desktop. The six digits to compare show here once the desktop has them.</p>
     {/if}
   </div>
-  <div class="code6" class:waiting={digits === null} data-testid="digits">{digits ?? "··· ···"}</div>
+  <div class="code6" class:waiting={digits === null} data-testid="digits" aria-hidden="true">{digits ?? "··· ···"}</div>
+  <p class="sr" role="status" aria-live="polite" data-testid="digits-said">{said}</p>
   <p class="pair-fine" data-testid="check-fine">
     {#if trouble}
       Chord cannot reach your account just now. It keeps trying.
@@ -100,6 +114,16 @@
 
   .code6.waiting {
     color: var(--ink-3);
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .pair-fine {

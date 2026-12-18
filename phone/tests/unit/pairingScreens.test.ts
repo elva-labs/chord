@@ -91,6 +91,17 @@ describe("Check the digits", () => {
     expect(rest.textContent).not.toContain("studio");
   });
 
+  it("announces the digits to a screen reader once they come, one by one", async () => {
+    const shown = render(CheckDigits, { digits: null, desktop: null, name: "Pixel 9", trouble: false });
+    const said = screen.getByRole("status");
+    expect(said).toHaveAttribute("aria-live", "polite");
+    expect(said).toHaveTextContent(/^$/);
+    await shown.rerender({ digits: "482 117", desktop: "studio", name: "Pixel 9", trouble: false });
+    expect(screen.getByRole("status")).toBe(said);
+    expect(said).toHaveTextContent("The six digits are 4 8 2, 1 1 7");
+    expect(screen.getByTestId("digits")).toHaveAttribute("aria-hidden", "true");
+  });
+
   it("says when the account cannot be reached, and cancels", async () => {
     const fake = fakePhone();
     window.__CHORD_PHONE__ = fake.phone;
