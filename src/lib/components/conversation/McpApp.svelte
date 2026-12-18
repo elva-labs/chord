@@ -9,6 +9,7 @@
 
   let { app }: { app: { token: string; server: string } } = $props();
   const questionId = $props.id();
+  const fullName = $derived(appServerName(app.server, Infinity));
   const session = getContext<(() => string | null) | undefined>(appSession);
   let frame: HTMLIFrameElement | undefined = $state();
   let src = $state("");
@@ -103,14 +104,20 @@
 <svelte:window onmessage={receive} />
 {#if session?.()}
   <section data-testid="mcp-app" data-app-owner={questionId}>
-    <strong>MCP app · <Plain text={appServerName(app.server)} /></strong>
-    <details><summary>Full server name</summary><div class="server-name"><Plain text={appServerName(app.server, Infinity)} /></div></details>
-    {#if status === "closed" || status === "failed"}
-      <button onclick={open} data-testid="app-open">Open app</button>
-      {#if status === "failed"}App unavailable.{/if}
-    {:else}
-      <button onclick={dismiss} data-testid="app-close">Close app</button>
-      {#if status === "loading"}Loading…{/if}
+    <header>
+      <strong>MCP app · <Plain text={appServerName(app.server)} /></strong>
+      {#if status === "closed" || status === "failed"}
+        {#if status === "failed"}<span>App unavailable.</span>{/if}
+        <button onclick={open} data-testid="app-open">Open app</button>
+      {:else}
+        {#if status === "loading"}<span>Loading…</span>{/if}
+        <button onclick={dismiss} data-testid="app-close">Close app</button>
+      {/if}
+    </header>
+    {#if appServerName(app.server) !== fullName}
+      <details><summary>Full server name</summary><div class="server-name"><Plain text={fullName} /></div></details>
+    {/if}
+    {#if status !== "closed" && status !== "failed"}
       {#if src}
         <iframe bind:this={frame} {src} title="MCP app sandbox" sandbox="allow-scripts"
           referrerpolicy="no-referrer" hidden={status !== "ready"} style:height="{height}px" data-testid="app-frame"></iframe>
@@ -138,12 +145,15 @@
 
 <style>
   section { border: 1px solid var(--rule); padding: 10px; border-radius: var(--radius); overflow-wrap: anywhere; background: var(--surface); color: var(--ink); font-family: var(--chrome); }
+  header { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); }
+  header strong { flex: 1; min-width: 0; color: var(--ink); }
   details { margin: 4px 0; font-size: 12px; color: var(--ink-2); }
   summary { cursor: pointer; }
   .server-name { max-height: 8em; overflow: auto; white-space: pre-wrap; }
   strong { font-size: 12px; font-weight: 500; }
-  iframe { display: block; width: 100%; background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--radius); margin: 8px 0; max-height: 60vh; }
-  button { border: 0; box-shadow: inset 0 0 0 1px var(--rule-strong); border-radius: var(--radius); padding: 4px 10px; margin: 4px; cursor: pointer; font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); }
+  iframe { display: block; width: 100%; background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--radius); margin: 8px 0 0; max-height: 60vh; }
+  button { border: 0; box-shadow: inset 0 0 0 1px var(--rule-strong); border-radius: var(--radius); padding: 4px 10px; cursor: pointer; font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); }
+  [data-testid="app-consent"] { margin-top: 8px; }
   button:hover { background: var(--surface-2); }
   pre { margin: 0; max-height: 12em; overflow: auto; white-space: pre-wrap; font-family: var(--mono); }
 </style>

@@ -1056,7 +1056,10 @@ policy still applies. A resource URI alone needs Codex 0.178.0 or later.
 Claude Code and Antigravity CLI give Chord no way to read a URI through
 the tool's existing connection. See [what each harness supplies](../integrated.md#mcp-apps).
 
-Views offer no follow-up tools while the session reads only, is in Plan, or is in a team run. The core checks these restrictions again when a call is sent, including after the question opens. A refused call says why in the conversation.
+Views offer no follow-up tools while the session reads only, is in Plan,
+or is in a team run. The core checks these restrictions again when a call
+is sent, including after the question opens. A refused call says why in
+the conversation.
 
 When a view fetched through Codex asks to run another tool, Chord shows
 the server, tool and arguments outside the view. Allow once sends that call to the same server

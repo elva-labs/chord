@@ -391,7 +391,10 @@ environment for `mcpServer/resource/read` with the original call id.
 The HTML limit is 1 MiB, the input and identifiers together 64 KiB
 and the result 256 KiB.
 
-Views offer no follow-up tools while the session reads only, is in Plan, or is in a team run. The core checks these restrictions again when a call is sent, including after the question opens. A refused call says why in the conversation.
+Views offer no follow-up tools while the session reads only, is in Plan,
+or is in a team run. The core checks these restrictions again when a call
+is sent, including after the question opens. A refused call says why in
+the conversation.
 
 This view can request one tool call at a time. Chord offers only the
 server's app-visible tools, excluding connector tools, and sends an
