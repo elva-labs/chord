@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { attemptState, attemptSignature, gateAttempts, resetTime, reviewLine } from "$lib/reviewAttempts";
+  import { continuedAfter, attemptState, attemptSignature, gateAttempts, resetTime, reviewLine } from "$lib/reviewAttempts";
   import { retryReview } from "$lib/conductor.svelte";
   import { tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
@@ -899,22 +899,6 @@
           ><Icon name={copied ? "check" : "copy"} size={12} /><span aria-live="polite">{copied ? "Copied" : "Copy summary"}</span></button
         >
       </div>
-      {#if gateAttempts(run, shown).length > 0}
-        <section class="note" data-testid="gate-attempts">
-          <p>{reviewLine(gateAttempts(run, shown)) ?? "Reviewer attempts"}</p>
-          {#each gateAttempts(run, shown) as attempt (attempt.token)}
-            <p data-testid="gate-attempt"><b>{attemptSignature(attempt)}</b><br />
-              {attemptState(attempt)} · Round {attempt.scope.round} · Reads only · {attempt.worktree}<br />
-              Directory: {attempt.signature.directory ?? "Harness's own"}
-              {#if attempt.resetsAt !== null}<br />Reset: {resetTime(attempt.resetsAt)}{:else if attempt.state === "limited" || attempt.state === "superseded"}<br />Reset time unknown{/if}
-              {#if attempt.reason}<br />{attempt.reason}{/if}
-            </p>
-          {/each}
-          {#if ["limited", "held"].includes(gateAttempts(run, shown).at(-1)?.state ?? "")}
-            <button type="button" class="btn" data-testid="gate-retry-review" onclick={() => { const attempt=gateAttempts(run,shown!).at(-1); const row=byKey(sessionKey); if (attempt && row) void retryReview(row.project,attempt.lead,attempt.token); }}>Retry review</button>
-          {/if}
-        </section>
-      {/if}
       {#if shown.waiver !== null}
         <p class="note" data-testid="gate-record-waiver">
           <b>Waived by you{earlier(shown) ? ` for an earlier ${shown.gate.when === "plan" ? "plan" : "change"}` : ""}, {at(shown.waiver.at)}.</b>
@@ -980,6 +964,24 @@
       {:else if shown.standing !== "waived"}
         <p class="vd">{forYou(shown.reason)}</p>
       {/if}
+      {#if gateAttempts(run, shown).length > 0}
+        {@const attempts = gateAttempts(run, shown)}
+        {@const current = attempts.at(-1)!}
+        <section class="review-record" data-testid="gate-attempts">
+          <p><b>{current.state === "completed" ? "Reviewed by" : "Reviewing"} {attemptSignature(current)}</b></p>
+          <p>Round {current.scope.round} · Reads only</p>
+          {#if continuedAfter(attempts)}<p>{continuedAfter(attempts)}</p>{/if}
+          {#if current.state !== "completed"}
+            <p>{reviewLine(attempts)}</p>
+            {#each attempts.filter((a) => a.resetsAt !== null || a.state === "limited" || a.state === "superseded") as attempt (attempt.token)}
+              <p data-testid="gate-attempt">{attemptSignature(attempt)} · {attempt.resetsAt === null ? "Reset time unknown" : `Reset: ${resetTime(attempt.resetsAt)}`}</p>
+            {/each}
+          {/if}
+          {#if ["limited", "held"].includes(gateAttempts(run, shown).at(-1)?.state ?? "")}
+            <button type="button" class="btn" data-testid="gate-retry-review" onclick={() => { const attempt=gateAttempts(run,shown!).at(-1); const row=byKey(sessionKey); if (attempt && row) void retryReview(row.project,attempt.lead,attempt.token); }}>Retry review</button>
+          {/if}
+        </section>
+      {/if}
       {#if shown.gate.added}
         <p class="what"><Icon name="shield" size={13} /><span>Added by the lead.</span></p>
       {/if}
@@ -998,6 +1000,8 @@
 {/if}
 
 <style>
+  .review-record { border-top: 1px solid var(--rule); padding-top: 12px; color: var(--ink-2); font-size: 12px; line-height: 1.5; }
+  .review-record p { margin: 0; }
   .gbox {
     position: relative;
     max-width: 740px;

@@ -1655,10 +1655,11 @@ window. A session another session started has no choice of its own: it
 goes by the choice of the session that started it, for as long as the
 window has that one, and its chip says so.
 
-The chip is there only for a Claude Code conversation whose account's
+The chip is there for Claude Code and Codex conversations whose account's
 figures hold a session window. An account metered some other way has no
-such window and is offered nothing. Codex and terminal sessions are not offered it: only a Claude
-Code conversation in Chord says for certain that the limit ended its turn.
+such window and is offered nothing. Terminal sessions are not offered it.
+A reviewer whose gate owns continuation on a fallback does not also resume
+its limited conversation.
 
 Only the harness's own word is taken that the limit ended a turn. Claude
 Code names a request that the account's usage limit refused with a kind
@@ -1666,7 +1667,10 @@ of its own, on the message it writes for the refusal and on the result
 that ends the turn, and gives the limit window and the time it starts
 over with the message. The core sends the limitReached event only where
 the turn failed and both name that kind; a refusal by a throttle, a
-capacity switch-off or an organization's policy does not carry it. So a
+capacity switch-off or an organization's policy does not carry it. Codex
+reports a structured `usageLimitExceeded` error. Its reset is the latest
+among the exhausted windows, since the login is held until all of them
+open. Aggregate usage readings alone never say a turn was refused. So a
 turn the user stopped, one that finished, one that failed for any other
 reason and a session waiting on an answer are never waited for, and a
 stop the user asked for as the refusal landed is the user's stop. Nor is a
@@ -1769,8 +1773,7 @@ a page, and no session or plugin may send a line that opens or closes the
 note. A later briefing quotes the message that carried them without the
 note, so the user's words are quoted once.
 
-Where it stops: Codex is not carried for, since it does not say a limit
-ended its turn. A message that failed to send and carried nothing is not
+A message that failed to send and carried nothing is not
 kept between runs, so one that failed before a reload or a restart is not
 carried after it. A message the window can show neither to be the user's
 typing nor to be another's is not carried at all: the user is told to

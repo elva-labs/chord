@@ -5,13 +5,14 @@ import type { ReviewAttempt, RunGateState, RunState } from "$lib/core";
 
 /** Attempts belonging to the current review, or to the verdict shown in its record. */
 export function gateAttempts(run: RunState | null, gate: RunGateState): ReviewAttempt[] {
-  const all = (run?.attempts ?? []).filter((a) => a.scope.gate === gate.gate.id);
+  const all = (run?.attempts ?? []).filter((a) => a.scope.gate === gate.gate.id || a.token === gate.verdict?.token);
   const verdict = all.find((a) => a.token === gate.verdict?.token && a.scope.on === gate.verdict?.on);
   const current = all.filter((a) => a.scope.plan !== null
     ? run?.plan?.version === a.scope.plan && run.plan.hash === a.scope.on
     : run?.places.some((p) => p.folder === a.scope.folder && "ok" in p.change && p.change.ok === a.scope.on));
   const last = current.at(-1) ?? verdict;
-  return last === undefined ? [] : all.filter((a) => a.review === last.review);
+  const group = last === undefined ? [] : (run?.attempts ?? []).filter((a) => a.review === last.review);
+  return group.some((a) => a.limitedAt != null || a.resetsAt !== null || a.reason !== null || a.state === "limited") ? group : [];
 }
 
 export function resetTime(seconds: number): string {
@@ -45,4 +46,9 @@ export function reviewLine(attempts: ReviewAttempt[]): string | null {
 
 export function attemptState(attempt: ReviewAttempt): string {
   return ({active:"Working",limited:"At limit",superseded:"At limit",completed:"Verdict recorded",held:"Waiting for an allowed start"} as Record<string,string>)[attempt.state] ?? attempt.state;
+}
+
+export function continuedAfter(attempts: ReviewAttempt[]): string | null {
+  const previous = attempts.find((a) => a.limitedAt != null || a.state === "superseded" || a.state === "limited");
+  return previous ? `Continued after ${harnessLabel(previous.signature.harness)} · ${modelLabel(previous.signature.harness, previous.signature.model)} reached its usage limit.` : null;
 }

@@ -532,7 +532,8 @@ named under the list with the rule, not used, and kept as written. The
 agents are the user's to change, and an agent's settings tools refuse
 them.
 
-Under the model and effort, **When at its limit** holds an optional ordered
+For agents that read only or already have choices, **When at its limit**
+under the model and effort holds an optional ordered
 list of other choices, kept in the agent's `fallbacks` array. Each entry
 names `harness` and `model`, optional `effort` or that harness's setting,
 and optional `account` or the session's account rules.

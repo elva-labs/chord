@@ -671,22 +671,29 @@ recorded findings and evidence, with no conversation transcript from the
 other harness. Reviewers can save partial evidence with `review_notes`.
 Without saved notes, the replacement reads the whole scope again.
 
-A takeover uses no round. A completed verdict ends that review, and a
-replaced attempt cannot give a late verdict. Verdict ownership and takeover
-are decided atomically. The record signs the verdict with the harness,
-model, effort, account and directory source that actually ran.
+A takeover uses no round. A completed verdict is not retried on another
+choice. Its reviewer may revise or withdraw it, as with any other review.
+An owning attempt follows the ordinary reread rules when the plan or change
+moves; its recorded scope follows the accepted verdict. A limited, held or
+replaced attempt cannot give a verdict. Ownership and takeover are decided
+atomically. The record signs the verdict with the harness, model, effort
+and account that actually gave it. Opening or continuing any conversation
+remains possible, including on another model, with the read-only hold.
 
 Attempts survive a restart. When no choice can run, the gate stays pending
 and lists known reset times. Chord wakes once at the earliest known reset
-and tries eligible choices in order, without polling. Unknown resets wait
+and tries eligible choices in order, without polling the provider. The wake
+checks wall time so sleeping the computer does not extend the wait. Unknown resets wait
 for an explicit retry. A declined start also waits for Retry review in the
 gate's detail. Accounts follow the ordinary inheritance rules unless the
 list explicitly names another account; exhaustion never rotates accounts.
 
-The gate's line and detail say which model took over and why. The lead
+Only reviews that reached a usage limit show an attempt record. The gate's
+line and detail say which model took over and why. The lead
 receives that reason through its tool news and can read the attempt record
 with `gates`. The session row receives no takeover label, toast or unread
-mark.
+mark. The limited conversation does not also resume itself at the reset,
+and the lead receives the takeover result instead of an old limit wait.
 
 ## In the window
 

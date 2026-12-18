@@ -426,17 +426,6 @@
   {:else if view.kind === "team"}
     <TeamEditor editing={view.editing} {project} onclose={closeTeam} />
   {:else if view.kind === "edit"}
-    <div class="editor-layout">
-      <aside class="editor-list" aria-label="Agents and teams">
-        <h3>Agents</h3>
-        {#each listed as agent (agent.key)}
-          <button type="button" class:chosen={last === agent.key} onclick={() => open(agent)}><b>{agent.title}</b><small>{agent.firstLine}</small></button>
-        {/each}
-        <button type="button" onclick={create}>+ New agent</button>
-        <h3>Teams</h3>
-        {#each teams.inUse as team (team.name)}<button type="button" onclick={() => openTeam(team.name)}>{team.name}</button>{/each}
-      </aside>
-      <div class="editor-form">
     <div class="pg-h">
       <button type="button" class="back" onclick={() => void show({ kind: "list" })} data-testid="agent-back"
         >Agents /</button
@@ -459,7 +448,7 @@
       <span class="lab">Description</span>
       <textarea
         bind:value={draft.description}
-        rows="5"
+        rows="9"
         placeholder="Its first line says what it does; the rest, how it works."
         data-testid="agent-description"
       ></textarea>
@@ -519,7 +508,7 @@
       </div>
     {/if}
 
-    <AgentFallbacks bind:draft />
+    {#if draft.readsOnly || draft.fallbacks?.length}<AgentFallbacks bind:draft />{/if}
 
     {#if problem !== null}
       <p class="error" role="alert" data-testid="agent-problem">{problem}</p>
@@ -562,8 +551,6 @@
         </span>
       </div>
     {/if}
-      </div>
-    </div>
   {:else if reading !== undefined}
     <div class="pg-h">
       <button type="button" class="back" onclick={() => void show({ kind: "list" })} data-testid="agent-back"
@@ -606,18 +593,6 @@
 </section>
 
 <style>
-  .editor-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 20px; }
-  .editor-form .foot { position: sticky; bottom: 0; z-index: 1; background: var(--s-ground); padding-bottom: 8px; }
-  .editor-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-  .editor-list { max-height: 70vh; overflow-y: auto; padding: 8px; background: var(--surface); border-radius: var(--card-radius); }
-  .editor-list h3 { margin: 8px 8px 12px; }
-  .editor-list h3:not(:first-child) { margin-top: 24px; }
-  .editor-list button { width: 100%; padding: 8px; border: 0; background: transparent; color: var(--ink-2); text-align: left; font: inherit; border-radius: var(--radius); cursor: pointer; }
-  .editor-list button.chosen { background: var(--accent-soft); color: var(--accent); }
-  .editor-list b { display: block; font-size: 12.5px; font-weight: 500; }
-  .editor-list small { display: block; font-size: 11.5px; line-height: 1.4; margin-top: 3px; }
-  @media (max-width: 1050px) { .editor-layout { grid-template-columns: minmax(0, 1fr); } .editor-list { display: none; } }
-
   /* The column the other tabs read on, edge to edge. */
   .agents {
     display: flex;
@@ -839,7 +814,7 @@
   }
 
   textarea {
-    min-height: 102px;
+    min-height: 196px;
     padding: 8px 10px;
     font-size: 12.5px;
     resize: vertical;

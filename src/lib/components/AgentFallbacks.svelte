@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./conversation/Icon.svelte";
   import type { AgentFallback, OwnAgent } from "$lib/core";
   import { agentEfforts, fallbackProblem } from "$lib/agents.svelte";
   import { accounts, names } from "$lib/accounts.svelte";
@@ -13,6 +14,7 @@
   let adding = $state("");
   let announcement = $state("");
   let grabbed = -1;
+  let folded = $state((draft.fallbacks?.length ?? 0) === 0);
 
   function move(from: number, to: number) {
     if (from < 0 || to < 0 || to >= choices.length) return;
@@ -43,14 +45,14 @@
   }
 </script>
 
-<details open={choices.length > 0} data-testid="agent-fallbacks">
-  <summary>When at its limit{#if choices.length > 0} · {choices.length} choices{/if}</summary>
-  <p>Try these in order, only when a usage limit stops work.</p>
-  {#if choices.length === 0}<p>No other choices. Wait for this model to be available.</p>{/if}
+<div data-testid="agent-fallbacks">
+  <button type="button" class="fold" aria-expanded={!folded} onclick={() => folded = !folded} data-testid="agent-fallback-fold"><span class="chev" class:rot={!folded}><Icon name="chev" size={12} /></span><span>When at its limit{#if choices.length > 0} · {choices.length} choices{/if}</span></button>
+  {#if !folded}<div class="body">
+  <p>Tried in order when a usage limit stops a review.</p>
   <ol>
     {#each choices as choice, i (choice)}
       <li draggable="true" ondragstart={(event) => { grabbed=i; event.dataTransfer?.setData("text/plain",String(i)); if(event.dataTransfer) event.dataTransfer.effectAllowed="move"; }} ondragover={(event) => event.preventDefault()} ondrop={(event) => { event.preventDefault(); move(grabbed, i); grabbed = -1; }} data-testid="agent-fallback-row">
-        <button type="button" class="grip" draggable="true" aria-label={`Move choice ${i + 1}. Use Up or Down`} onkeydown={(event) => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); move(i, i + (event.key === "ArrowUp" ? -1 : 1)); } }}>⠿</button>
+        <button type="button" class="grip" draggable="true" aria-label={`Move choice ${i + 1}. Use Up or Down`} onkeydown={(event) => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); move(i, i + (event.key === "ArrowUp" ? -1 : 1)); } }}><Icon name="grip" size={12} /></button>
         <span class="position">{i + 1}</span>
         <div class="choice">
           <span>{harnessName(choice.harness)} · {modelLabel(choice.harness, choice.model)}</span>
@@ -58,24 +60,25 @@
             <label>Effort <select bind:value={choice.effort} aria-label={`Effort for choice ${i + 1}`}><option value={null}>Harness's effort</option>{#each efforts(choice) as effort}<option value={effort}>{effortName(effort)}</option>{/each}</select></label>
             <label>Account <select bind:value={choice.account} aria-label={`Account for choice ${i + 1}`}><option value={null}>Session's account</option><option value="Default">Default</option>{#each [...new Set([...names(), ...(choice.account && choice.account !== "Default" ? [choice.account] : [])])] as name}<option value={name}>{name}</option>{/each}</select></label>
           </div>
-          {#if choice.account && choice.account !== "Default" && choice.account in accounts.list}<small>Login: {accounts.list[choice.account][choice.harness] || "Harness's own"}</small>{:else if choice.account === "Default"}<small>Login: Harness's own</small>{/if}
           {#if unavailable(choice)}<small>{unavailable(choice)}</small>{/if}
         </div>
-        <span class="arrows"><button type="button" aria-label={`Move choice ${i + 1} up`} disabled={i === 0} onclick={() => move(i, i - 1)}>↑</button><button type="button" aria-label={`Move choice ${i + 1} down`} disabled={i === choices.length - 1} onclick={() => move(i, i + 1)}>↓</button></span>
-        <button type="button" aria-label={`Remove choice ${i + 1}`} onclick={() => { draft.fallbacks = choices.filter((_, at) => at !== i); announcement = "Choice removed."; }}>×</button>
+        <span class="arrows"><button type="button" aria-label={`Move choice ${i + 1} up`} disabled={i === 0} onclick={() => move(i, i - 1)}><Icon name="up" size={12} /></button><button type="button" aria-label={`Move choice ${i + 1} down`} disabled={i === choices.length - 1} onclick={() => move(i, i + 1)}><Icon name="arrow-down" size={12} /></button></span>
+        <button type="button" aria-label={`Remove choice ${i + 1}`} onclick={() => { draft.fallbacks = choices.filter((_, at) => at !== i); announcement = "Choice removed."; }}><Icon name="x" size={12} /></button>
       </li>
     {/each}
   </ol>
-  <div class="add"><select bind:value={adding} aria-label="Fallback to add"><option value="">Choose a model</option>{#each options as option (modelKey(option))}<option value={modelKey(option)}>{harnessName(option.agent)} · {option.label}</option>{/each}</select><button type="button" onclick={add} disabled={!adding}>+ Add choice</button><span class="hint">Drag the grip or use its ↑ ↓ keys.</span></div>
+  <div class="add"><select bind:value={adding} aria-label="Fallback to add"><option value="">Choose a model</option>{#each options as option (modelKey(option))}<option value={modelKey(option)}>{harnessName(option.agent)} · {option.label}</option>{/each}</select><button type="button" onclick={add} disabled={!adding}><Icon name="plus" size={12} /> Add choice</button></div>
   {#if fallbackProblem(draft)}<p class="error" role="alert" data-testid="agent-fallback-problem">{fallbackProblem(draft)}</p>{/if}
-  <p>Account: follows the session unless a choice names one. Each harness uses that account's login.</p>
-  <p>Saving allows these choices for this role and these accounts in the lead's project. Ask before every start still applies.</p>
+  <p>Once saved, these start without asking, unless every start is asked about.</p>
   <span aria-live="polite" class="live">{announcement}</span>
-</details>
+</div>{/if}
+</div>
 
 <style>
-  details { margin: 0 0 8px 18px; font-size: 12.5px; }
-  summary { cursor: pointer; color: var(--ink-2); }
+  .body { margin-left: 18px; font-size: 12.5px; }
+  .fold { display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; font-family: var(--chrome); font-size: 12.5px; text-align: left; color: var(--ink-2); cursor: pointer; }
+  .chev { display: inline-flex; color: var(--ink-3); transition: transform 0.12s; }
+  .chev.rot { transform: rotate(90deg); }
   p, small, .position { color: var(--ink-2); font-size: 11.5px; }
   p { margin: 10px 0; }
   ol { list-style: none; padding: 0; margin: 12px 0; }
@@ -84,15 +87,15 @@
   small { display: block; margin-top: 4px; }
   .fields { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
   label { font-size: 11.5px; color: var(--ink-2); }
-  select { border: 0; background: var(--surface-2); border-radius: var(--control-radius, 6px); padding: 4px 6px; color: var(--ink); font: inherit; max-width: 180px; }
+  select { box-sizing: border-box; height: 28px; border: 1px solid var(--field-border); border-radius: var(--radius); background: var(--surface-2); padding: 0 6px 0 8px; color: var(--ink); font-family: var(--chrome); font-size: 12.5px; max-width: 180px; }
   button { border: 0; background: transparent; padding: 2px 5px; color: var(--ink-2); cursor: pointer; font: inherit; }
   button:disabled { opacity: .4; cursor: default; }
   .arrows, .add { display: flex; gap: 4px; align-items: center; }
   .add { gap: 8px; }
-  .add button { border: 1px solid var(--rule-strong); border-radius: var(--control-radius, 6px); padding: 4px 10px; }
+  .add button { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--radius); background: none; font-family: var(--chrome); font-size: var(--btn-size); font-weight: var(--btn-weight); letter-spacing: var(--label-track-tight); text-transform: var(--label-case); }
   .error { color: var(--del); }
-  .hint { color: var(--ink-2); font-size: 11.5px; }
   .add { flex-wrap: wrap; }
   .live:empty { min-height: 0; }
-  .live { display: block; min-height: 16px; color: var(--ink-2); font-size: 11.5px; }
+  .live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 </style>
