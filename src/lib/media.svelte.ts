@@ -206,7 +206,7 @@ export function presented(request: PresentRequest, now = Date.now()) {
     if (workspace.active !== project) activate(project);
     showMedia(item);
   };
-  if (sessionFor(request)?.key === quickChats.key) return;
+  if (quickChats.open && sessionFor(request)?.key === quickChats.key) return;
   if (held(request, open)) return;
   open();
 }

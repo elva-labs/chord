@@ -1,3 +1,4 @@
+import { quickChats } from "$lib/quickChats.svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   blobOf,
@@ -154,6 +155,8 @@ const request = (
 ) => ({ files, caption, cwd, session });
 
 beforeEach(() => {
+  quickChats.open = false;
+  quickChats.key = null;
   localStorage.clear();
   project.reads.length = 0;
   project.fetched.length = 0;
@@ -178,6 +181,16 @@ describe("a PDF's bytes", () => {
 });
 
 describe("whose media it is", () => {
+  it.each([true, false])("opens media only outside a floating chat, open=%s", (open) => {
+    const session = create("/one");
+    started(session.key, "pty-floating", "conversation-floating");
+    quickChats.key = session.key;
+    quickChats.open = open;
+    presented(request(["/one/a.png"], "/one", "A picture", session.token));
+    expect(media.items).toHaveLength(1);
+    expect(files.media === null).toBe(open);
+  });
+
   it("is the session the request's token names, kept by the agent's id", () => {
     const a = create("/one");
     started(a.key, "pty-1", "s1");
