@@ -446,6 +446,12 @@ fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
         Ok(_) => Ok(Scanned::Cancelled),
         Err(ref error) => Err(error.clone()),
     };
+    if phone.scans.state().showing {
+        phone
+            .platform
+            .settle_scan()
+            .map_err(|_| Failure::new("The camera has not finished closing."))?;
+    }
     let cancelled = phone.scans.end(scan);
     if matches!(allowed, Ok(false)) && !cancelled {
         return Ok(ScanEnd::Refused);

@@ -105,6 +105,7 @@ val rustlsVersion = providers.of(RustlsVersion::class.java) {
 }
 
 dependencies {
+    implementation("androidx.camera:camera-lifecycle:1.5.1")
     implementation(rustlsVersion.map { "org.rustls:rustls-platform-verifier:$it" })
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.appcompat:appcompat:1.8.0")

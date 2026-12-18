@@ -1818,3 +1818,28 @@ fn a_wipe_waits_for_confirmed_quiescence() {
     phone.unpaired();
     assert!(phone.keeps_nothing());
 }
+
+#[test]
+fn a_scan_rejected_before_provider_binding_stays_active_until_dismantled() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    platform.reject_before_binding();
+    let app = Arc::new(app_phone(platform.clone()));
+    let end = scanning(&app, &phone);
+    until("scanner starts", || platform.scanning() == 1);
+    put_away(&app);
+    let premature = Mutex::new(None);
+    until("cancel settles or returns", || {
+        *premature.lock().unwrap() = end.try_recv().ok();
+        premature.lock().unwrap().is_some() || platform.settling()
+    });
+    assert!(
+        premature.into_inner().unwrap().is_none(),
+        "scan ended before the provider listener settled"
+    );
+    assert!(app.scans.is_open());
+    platform.bind();
+    assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
+    assert!(!app.scans.is_open());
+}
