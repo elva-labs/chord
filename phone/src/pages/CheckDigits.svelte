@@ -4,7 +4,9 @@
    * account, and the phone waits for Add there. Once the desktop shows
    * them, the six digits and the desktop's name are here to compare. The
    * name the phone joined with is how the account's machines list it. The
-   * pairing can be cancelled here until the desktop's Add arrives.
+   * pairing can be cancelled here until the desktop's Add arrives. The
+   * name is the desktop's own, so each mention of it is isolated, and text
+   * written right to left in it cannot reorder the sentence around it.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import Page from "./Page.svelte";
@@ -24,10 +26,10 @@
   <div class="hero">
     <span class="ic" aria-hidden="true"><Icon name="check" size={24} /></span>
     {#if digits !== null && desktop !== null}
-      <h1>Check the digits on {desktop}</h1>
+      <h1>Check the digits on <bdi>{desktop}</bdi></h1>
       <p>
-        This phone's key went to {desktop}. Add it there if {desktop} shows the same six digits; that signs the key and
-        lets the phone in.
+        This phone's key went to <bdi>{desktop}</bdi>. Add it there if <bdi>{desktop}</bdi> shows the same six digits;
+        that signs the key and lets the phone in.
       </p>
     {:else}
       <h1>Sent to your desktop</h1>
@@ -36,9 +38,13 @@
   </div>
   <div class="code6" class:waiting={digits === null} data-testid="digits">{digits ?? "··· ···"}</div>
   <p class="pair-fine" data-testid="check-fine">
-    {trouble
-      ? "Chord cannot reach your account just now. It keeps trying."
-      : `Waiting for ${desktop ?? "your desktop"}`}
+    {#if trouble}
+      Chord cannot reach your account just now. It keeps trying.
+    {:else if desktop !== null}
+      Waiting for <bdi>{desktop}</bdi>
+    {:else}
+      Waiting for your desktop
+    {/if}
   </p>
   <span class="grow"></span>
   <div class="card" data-testid="phone-name">

@@ -996,6 +996,52 @@ fn the_waits_grow_to_the_longest() {
     assert_eq!(timing.wait_after(u32::MAX).as_secs(), 60);
 }
 
+/// The desktop's name as the phone shows it, for a desktop that opened
+/// its pairing as `name`.
+fn desktop_shown_as(name: &str) -> Option<String> {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desktop::open(&desk.world.client, name).unwrap();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    match phone.until("the phone shows the digits", |view| {
+        matches!(
+            view,
+            View::Joined {
+                digits: Some(_),
+                ..
+            }
+        )
+    }) {
+        View::Joined { desktop, .. } => desktop,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn the_desktops_name_shows_without_control_or_bidi_characters() {
+    assert_eq!(
+        desktop_shown_as("Studio\u{202E}\u{200B} iMac\u{0007}\u{2066}").as_deref(),
+        Some("Studio iMac")
+    );
+    assert_eq!(
+        desktop_shown_as("Studio\n\t  iMac").as_deref(),
+        Some("Studio iMac")
+    );
+    assert_eq!(
+        desktop_shown_as("\u{202E}\u{200F}").as_deref(),
+        Some("your desktop")
+    );
+}
+
+#[test]
+fn a_long_desktop_name_is_cut_short() {
+    let shown = desktop_shown_as(&"Studio iMac ".repeat(5)).unwrap();
+    assert!(shown.chars().count() <= DESKTOP_NAME_LONGEST, "{shown}");
+    assert!(shown.starts_with("Studio iMac Studio iMac"));
+    assert!(shown.ends_with('…') && !shown.ends_with(" …"), "{shown}");
+}
+
 #[test]
 fn an_app_ended_before_add_starts_over() {
     let desk = Desk::new();

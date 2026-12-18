@@ -77,6 +77,20 @@ describe("Check the digits", () => {
     expect(screen.getByTestId("check-fine")).toHaveTextContent("Waiting for studio");
   });
 
+  it("isolates each mention of the desktop's name from the text around it", () => {
+    const { container } = render(CheckDigits, {
+      digits: "482 117",
+      desktop: "studio",
+      name: "Pixel 9",
+      trouble: false,
+    });
+    const isolated = [...container.querySelectorAll("bdi")].map((bdi) => bdi.textContent);
+    expect(isolated).toEqual(["studio", "studio", "studio", "studio"]);
+    const rest = container.cloneNode(true) as HTMLElement;
+    rest.querySelectorAll("bdi").forEach((bdi) => bdi.remove());
+    expect(rest.textContent).not.toContain("studio");
+  });
+
   it("says when the account cannot be reached, and cancels", async () => {
     const fake = fakePhone();
     window.__CHORD_PHONE__ = fake.phone;

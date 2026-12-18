@@ -46,6 +46,10 @@ use crate::platform::Network;
 use crate::sessions::NetworkWatch;
 
 /// The event the page hears each change of the pairing in.
+/// The most characters of a desktop's name the phone shows, its cut
+/// included.
+pub const DESKTOP_NAME_LONGEST: usize = 32;
+
 pub const PAIRING_CHANGED: &str = "chord-pairing";
 
 /// How the phone reaches the account: the API's calls that take no token,
@@ -625,7 +629,7 @@ impl Shared {
                 },
                 Ok(Status::Compare { digits, desktop }) => View::Joined {
                     digits: Some(digits),
-                    desktop: Some(desktop),
+                    desktop: Some(shown_name(&desktop)),
                     phone: name.clone(),
                     trouble: false,
                 },
@@ -1013,6 +1017,69 @@ fn this_platform() -> AccountPlatform {
 
 /// Whether a later call may get past `error`: the account could not be
 /// reached, or asked the phone to wait.
+/// A desktop's name as the phone shows it: what the desktop says it is
+/// called, with nothing in it that is drawn as something else or not at
+/// all, its spaces single, cut to [`DESKTOP_NAME_LONGEST`] characters, and
+/// "your desktop" for a name with nothing left.
+fn shown_name(name: &str) -> String {
+    let drawn: String = name
+        .chars()
+        .filter_map(|c| {
+            if c.is_control() || c.is_whitespace() || matches!(c, '\u{2028}' | '\u{2029}') {
+                Some(' ')
+            } else if hidden(c) {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    let words = drawn.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        return "your desktop".into();
+    }
+    if words.chars().count() <= DESKTOP_NAME_LONGEST {
+        return words;
+    }
+    let cut: String = words.chars().take(DESKTOP_NAME_LONGEST - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// A character drawn as something else or not at all: a format character,
+/// such as a bidirectional override or isolate or a zero-width space, and
+/// any other character Unicode leaves undrawn. These are Unicode 16's Cf
+/// and Default_Ignorable_Code_Point, as the desktop's own check has them.
+fn hidden(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x034F
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
+}
+
 fn passing(error: &Error) -> bool {
     matches!(
         error,
