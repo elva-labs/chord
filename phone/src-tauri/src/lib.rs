@@ -134,14 +134,52 @@ async fn guarded<T>(
     command: &'static str,
     body: impl FnOnce() -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    require_open(phone, command).await?;
-    edge(command, body)
+    let generation = require_open(phone, command).await?;
+    let result = edge(command, body);
+    answer(phone, command, generation, result).await
+}
+
+/// Data admitted in an earlier lock generation never reaches the page.
+/// A completed effect is acknowledged without returning its private result.
+async fn answer<T>(
+    phone: &Phone,
+    command: &'static str,
+    generation: u64,
+    result: Result<T, Failure>,
+) -> Result<T, Failure> {
+    let gate = phone.gate.clone();
+    let open = blocking(command, move || {
+        Ok(gate.require_open().is_ok() && gate.generation() == generation)
+    })
+    .await?;
+    if open {
+        return result;
+    }
+    let mut failure = Failure::new(
+        "The command answered after Chord locked. Open it again to see what happened.",
+    );
+    failure.completed = result.is_ok();
+    Err(failure)
+}
+
+async fn guarded_blocking<T: Send + 'static>(
+    phone: &Phone,
+    command: &'static str,
+    body: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
+    let generation = require_open(phone, command).await?;
+    let result = blocking(command, body).await;
+    answer(phone, command, generation, result).await
 }
 
 /// Refuses unless the app is open, asked off the main thread.
-async fn require_open(phone: &Phone, command: &'static str) -> Result<(), Failure> {
+async fn require_open(phone: &Phone, command: &'static str) -> Result<u64, Failure> {
     let gate = phone.gate.clone();
-    blocking(command, move || gate.require_open()).await
+    blocking(command, move || {
+        gate.require_open()?;
+        Ok(gate.generation())
+    })
+    .await
 }
 
 /// Runs a body that blocks, as the prompt does, off the main thread.
@@ -194,8 +232,7 @@ async fn sessions(
 /// wait.
 #[tauri::command]
 async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<(), Failure> {
-    require_open(&phone, "sessions_try_now").await?;
-    blocking("sessions_try_now", move || {
+    guarded_blocking(&phone, "sessions_try_now", move || {
         app.state::<sessions::Sessions>().try_now();
         Ok(())
     })
@@ -274,8 +311,7 @@ async fn conversation_call(
     method: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
-    require_open(&phone, "conversation_call").await?;
-    blocking("conversation_call", move || {
+    guarded_blocking(&phone, "conversation_call", move || {
         app.state::<Pairing>().in_account(account, || {
             let sessions = app.state::<sessions::Sessions>();
             let of = conversation::Of {
@@ -351,8 +387,7 @@ async fn pair_code(
     code: String,
 ) -> Result<pairing::Seen, Failure> {
     let code = Zeroizing::new(code);
-    require_open(&phone, "pair_code").await?;
-    blocking("pair_code", move || {
+    guarded_blocking(&phone, "pair_code", move || {
         let pairing = app.state::<Pairing>();
         pairing
             .enter(&code, pairing::Source::Typed)
@@ -383,8 +418,7 @@ pub enum ScanEnd {
 /// and looks up and joins it.
 #[tauri::command]
 async fn pair_scan(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<ScanEnd, Failure> {
-    require_open(&phone, "pair_scan").await?;
-    blocking("pair_scan", move || {
+    guarded_blocking(&phone, "pair_scan", move || {
         let phone = app.state::<Phone>();
         scan(&phone, &app.state::<Pairing>())
     })
@@ -517,8 +551,7 @@ async fn pair_retry(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
 ) -> Result<pairing::Seen, Failure> {
-    require_open(&phone, "pair_retry").await?;
-    blocking("pair_retry", move || {
+    guarded_blocking(&phone, "pair_retry", move || {
         let pairing = app.state::<Pairing>();
         pairing.retry().map(|_| pairing.seen())
     })
@@ -532,8 +565,7 @@ async fn pair_reset(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
 ) -> Result<pairing::Seen, Failure> {
-    require_open(&phone, "pair_reset").await?;
-    blocking("pair_reset", move || {
+    guarded_blocking(&phone, "pair_reset", move || {
         let pairing = app.state::<Pairing>();
         pairing.reset().map(|_| pairing.seen())
     })
@@ -639,8 +671,7 @@ async fn probe_tls(
     host: String,
     port: u16,
 ) -> Result<Result<(), String>, Failure> {
-    require_open(&phone, "probe_tls").await?;
-    blocking("probe_tls", move || {
+    guarded_blocking(&phone, "probe_tls", move || {
         #[cfg(target_os = "android")]
         return Ok(probe::tls(&host, port));
         #[cfg(not(target_os = "android"))]
@@ -917,5 +948,29 @@ mod tests {
         let answer =
             tauri::async_runtime::block_on(guarded::<()>(&phone, "panics", || panic!("secret")));
         assert!(!answer.unwrap_err().message.contains("secret"));
+    }
+}
+
+#[cfg(test)]
+mod review842 {
+    use super::*;
+    use platform::{Lock, Prompted, StandIn};
+    #[test]
+    fn guarded_answer_is_refused_if_phone_locked_during_body() {
+        let platform = Arc::new(StandIn::default());
+        let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
+        gate.start();
+        platform.answer(Ok(Prompted::Passed));
+        gate.unlock();
+        let phone = Phone {
+            platform: platform.clone(),
+            gate,
+            scans: Arc::default(),
+        };
+        let answer = tauri::async_runtime::block_on(guarded(&phone, "pairing", || {
+            platform.set_lock(Lock::Locked);
+            Ok("pairing data")
+        }));
+        assert!(answer.is_err(), "locked command returned data");
     }
 }

@@ -118,6 +118,11 @@ impl Gate {
 
     /// Whether the app was open when last told. It asks the phone nothing
     /// and waits on no lock, so it answers on any thread and under any lock.
+    /// Identifies lock transitions, including a lock followed by an unlock.
+    pub fn generation(&self) -> u64 {
+        self.inner().locks
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst)
     }

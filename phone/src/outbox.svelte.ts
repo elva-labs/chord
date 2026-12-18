@@ -305,6 +305,10 @@ export class Outbox {
     return onceOpen(() => {
       if (this.#cleared) return Promise.reject({ message: "What was written is no longer kept." });
       return phone.conversationCall<T>(this.machine, this.token, method, params);
+    }).catch((error) => {
+      if (method === "integrated_send" && error !== null && typeof error === "object" && "completed" in error && error.completed === true)
+        return undefined as T;
+      throw error;
     });
   }
 

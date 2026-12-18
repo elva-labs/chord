@@ -765,3 +765,12 @@ test("a start that fails fails every message that waits for it", async () => {
     ["Second", "failed"],
   ]);
 });
+
+it("does not resend a send acknowledged as completed after locking", async () => {
+  const fake = fakePhone();
+  fake.answerCall("integrated_send", () => { throw { message: "Command completed while locked.", completed: true }; });
+  const box = outboxOf("studio", "tok-1");
+  await box.send(fake.phone, crypto.randomUUID(), "once", [], 0);
+  expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
+  expect(box.unsent[0]?.state).toBe("held");
+});
