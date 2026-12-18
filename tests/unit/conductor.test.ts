@@ -8488,7 +8488,7 @@ describe("a start of an agent whose team gate waits for the user", () => {
   });
 
   const waiting = (over: Record<string, unknown> = {}) => ({
-    run: { lead: "" },
+    run: { lead: "", team: { name: "Quick fix", members: [{ agent: "Reviewer" }] } },
     plan: null,
     places: [],
     members: [{ token: "rev-token", agent: "Reviewer", session: "sid-rev" }],
@@ -8528,6 +8528,53 @@ describe("a start of an agent whose team gate waits for the user", () => {
     callerKey("caller-1");
     byToken(tok("caller-1"))!.team = "Quick fix";
   };
+
+  function review(args: Record<string, unknown> = {}) {
+    accounts.list = { Work: { "claude-code": "~/.work" } };
+    accounts.overrides[A] = "Work";
+    sessionKinds.integrated = ["claude-code"];
+    const lead = create(A, null, "codex", null, null, null, null);
+    started(lead.key, "pty-lead", "caller-1");
+    byKey(lead.key)!.team = "Quick fix";
+    return handle(call("start", { project: A, prompt: "Check it", agent: "Reviewer", ...args }, { session: "caller-1" }));
+  }
+
+  it("starts the Claude reviewer under the Codex lead's implicit Default login without asking", async () => {
+    teamRun = waiting({ atLimit: false });
+    const answer = review();
+    await settle();
+    expect(conductor.asking).toBeNull();
+    const row = forProject(A).at(-1)!;
+    expect(row.agent).toBe("claude-code");
+    expect(row.account).toBeNull();
+    started(row.key, "pty-review", "sid-rev");
+    await answer;
+    expect(last().error).toBeNull();
+    expect(conductor.started[tok("caller-1")][0].unasked).toBe(true);
+    ended({ id: "pty-review", code: 0, clean: true });
+    flushSync();
+    teamRun = waiting();
+    const resume = handle(call("start", { session: "sid-rev", prompt: "Check again" }, { session: "caller-1" }));
+    await settle();
+    expect(conductor.asking?.round?.gate?.id).toBe(1);
+    refuse();
+    await resume;
+  });
+
+  it.each([{ account: "Default" }, { project: B }])("asks about a teammate with %o", async (args) => {
+    teamRun = waiting({ atLimit: false });
+    const answer = review(args);
+    await settle();
+    expect(conductor.asking).not.toBeNull();
+    refuse();
+    await answer;
+  });
+
+  it("refuses a command in an unasked teammate's prompt", async () => {
+    teamRun = waiting({ atLimit: false });
+    await review({ prompt: "/permissions" });
+    expect(last().error).toContain("slash");
+  });
 
   it("is put to the user as another round, refused on no and allowed in the core on yes", async () => {
     leading();

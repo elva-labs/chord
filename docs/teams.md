@@ -12,10 +12,20 @@ workflow does (see [orchestrator](orchestrator.md)). When no builder is
 named, the lead builds the change itself. When a member is named to plan,
 the lead hands it the task and records the plan itself with the `plan`
 tool. Whoever drafted the plan, the lead first checks it against what the
-user asked for before the gates. The lead is told to do the small steps
-that change no file itself, such as checking CI, asking a member a
-question, or marking a pull request ready and commenting on it, and to ask
-the user rather than start a session when its sandbox refuses one.
+user asked for before the gates. The lead handles small steps itself, such
+as checking CI, asking a member a question or marking a pull request ready
+and commenting on it. When its sandbox refuses a step, the lead asks the
+user rather than starting a session.
+
+The lead is told to prefer trusted read-only GitHub tools for issues and
+repository details. Neither read needs a `git fetch`, which can update
+local references. The lead runs reads separately from writes unless the
+task needs both a fetch and a GitHub read, both need approval and the
+policy allows one request for both.
+
+In a Codex team run, even a separate
+`gh issue view` or `gh repo view` can still ask for approval to use the
+network. See [permissions](integrated.md#permissions).
 
 ## What a team holds
 
@@ -889,13 +899,15 @@ send and stop where the session they name is a member of its run, named as
 started, which no run holds, or by a name that names no member, is asked
 about as for any session that only reads (see [reading
 only](integrated.md#the-mode-a-session-starts-in)). Left to the mode, a
-call is asked about where the mode asks for it. The window's own questions
-stand as well: before a start in another project, on another harness or
-under another account, before every start while the settings say so, and
-before a round of review past its limit (see
-[orchestrator](orchestrator.md#what-the-user-is-asked)), and before a
-member's round at a gate that waits for the user (see
-[another round](#another-round)).
+call is asked about where the mode asks for it.
+
+In the lead's project the window lets the lead start a member of its team
+without asking, even on another harness, when the lead leaves the account
+to Chord. A start that names an account or goes to another project follows
+the [usual rules](orchestrator.md#what-the-user-is-asked). The setting to
+ask before every start still applies. Resuming a member needs no new
+permission. A gate that waits for the user still asks before
+[another round](#another-round), on a start or a resume.
 
 A Codex lead in Chord is not asked by Codex before a start, or before a
 send or a stop where the session it names is a member of its run, while

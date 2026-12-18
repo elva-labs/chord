@@ -637,7 +637,7 @@ fn a_session_under_a_workflow_is_told_it_in_the_thread_and_delegates_only_throug
     let told = "1. Direct the work.\n2. Say \"done\" when it is.";
     let directed = format!(
         "{}\n\n{told}",
-        crate::mcp::ORCHESTRATOR_CONVERSATION_INSTRUCTIONS
+        crate::mcp::for_codex(crate::mcp::ORCHESTRATOR_CONVERSATION_INSTRUCTIONS)
     );
     let no_subagents = json!({
         "multi_agent": false,
@@ -736,7 +736,7 @@ fn a_session_under_a_workflow_is_told_it_in_the_thread_and_delegates_only_throug
         let params = &h.sent(method)[0]["params"];
         assert_eq!(
             params["developerInstructions"],
-            crate::mcp::CONVERSATION_INSTRUCTIONS,
+            crate::mcp::for_codex(crate::mcp::CONVERSATION_INSTRUCTIONS),
             "{method}"
         );
         assert!(params["config"].get("features").is_none(), "{params}");
