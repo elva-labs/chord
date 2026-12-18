@@ -33,6 +33,7 @@
     running: boolean;
     /** Why nothing can be sent now, where nothing can. */
     off?: string | null;
+    onStop?: () => void;
     onSend: (text: string, images: IntegratedImage[]) => void;
     onConfigure: (change: Partial<Pick<IntegratedSettings, "model" | "effort">>) => void;
     /** What is written, bound so a message taken back comes into it. */
@@ -40,7 +41,7 @@
     images?: IntegratedImage[];
   }
 
-  let { conversation, agent, running, off = null, onSend, onConfigure, text = $bindable(""), images = $bindable([]) }: Props = $props();
+  let { conversation, agent, running, off = null, onStop, onSend, onConfigure, text = $bindable(""), images = $bindable([]) }: Props = $props();
 
   let field = $state<HTMLTextAreaElement | null>(null);
   let picker = $state<HTMLInputElement | null>(null);
@@ -165,9 +166,14 @@
     </div>
     <div class="end">
       {#if context !== null}<span class="pct" aria-label={context.label} data-testid="context">{context.text}</span>{/if}
+      {#if conversation.turn !== null}
+        <button class="round stop tap" aria-label="Stop" data-testid="stop" disabled={conversation.interrupting || off !== null} onclick={onStop}><span class="stop-mark"></span></button>
+      {/if}
+      {#if conversation.turn === null || text.trim() !== "" || images.length > 0}
       <button class="round tap" class:off={!canSend} aria-label="Send" disabled={!canSend} data-testid="send" onclick={send}
         ><Icon name="up" size={16} /></button
       >
+      {/if}
     </div>
   </div>
 </div>
@@ -356,6 +362,9 @@
     background: var(--accent);
     color: var(--on-accent);
   }
+
+  .round.stop { background: var(--stop-bg, var(--ink)); color: var(--stop-ink, var(--surface)); }
+  .stop-mark { width: 12px; height: 12px; border-radius: 2px; background: currentColor; }
 
   .round.off {
     background: var(--surface-2);

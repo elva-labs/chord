@@ -826,3 +826,52 @@ test("a vanished request returns its draft words to the composer", async () => {
   expect(talk.answerNotice).toContain("composer");
   talk.close();
 });
+
+for (const failure of [null, { message: LOCKED }, { message: "the connection closed", unsure: true }]) {
+  test(`stop names the displayed run and is never replayed: ${failure?.message ?? "taken"}`, async () => {
+    const fake = machine(snapshot({ run: "run-2", turn: true }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    fake.answerCall("integrated_interrupt", () => { if (failure) throw failure; });
+    await talk.stop();
+    if (failure && "unsure" in failure) await vi.waitFor(() => expect(talk.stopError).toContain("did not get there"));
+    const calls = fake.calls.filter((call) => call.method === "integrated_interrupt");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].params).toEqual({ run: "run-2" });
+    if (failure && !("unsure" in failure)) expect(talk.conversation.interrupting).toBe(false);
+    talk.close();
+  });
+}
+
+for (const why of ["The session has started again since.", "The session is not waiting on that"] ) {
+  test(`a stale answer reads again after the event grace: ${why}`, async () => {
+    vi.useFakeTimers();
+    const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    try {
+      await talk.open();
+      fake.answerCall("integrated_reply", () => { throw { message: why }; });
+      await talk.reply("ask-1", [["words"]]);
+      expect(talk.conversation.open[0].answering).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(talk.conversation.open[0].answering).toBe(false);
+      expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+    } finally { talk.close(); vi.useRealTimers(); }
+  });
+}
+
+test("an answered event settles an unsure answer before its snapshot returns", async () => {
+  const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  let finish!: (value: IntegratedSnapshot) => void;
+  fake.answerCall("integrated_reply", () => { throw { message: "closed", unsure: true }; });
+  fake.answerCall("integrated_snapshot", () => new Promise<IntegratedSnapshot>((done) => { finish = done; }));
+  await talk.reply("ask-1", [["words"]]);
+  fake.tellItem({ event: { id: "run-2", type: "answered", request: "ask-1", choice: "allow", answers: [["words"]], message: null } });
+  finish(snapshot({ run: "run-2", requests: [ASK as never] }));
+  await settle();
+  expect(talk.conversation.open).toHaveLength(0);
+  expect(talk.answerNotice).not.toContain("did not get there");
+  talk.close();
+});

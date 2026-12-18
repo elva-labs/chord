@@ -382,7 +382,7 @@ test("a short model and effort stand beside each other at their own widths", asy
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   const model = await box(page, "model-pill");
   const effort = await box(page, "effort-pill");
-  const send = await box(page, "send");
+  const send = await box(page, "stop");
   expect(Math.round(effort.x - model.x - model.width)).toBe(6);
   expect(Math.abs(send.y + send.height / 2 - model.y - model.height / 2)).toBeLessThan(1);
   expect(await page.getByTestId("model-pill").locator(".name").evaluate((name) => name.scrollWidth <= name.clientWidth)).toBe(true);
@@ -407,7 +407,7 @@ test("every control takes presses over 48 pixels", async ({ page }) => {
   await page.getByTestId("composer-field").fill("Keep the cap configurable");
   await page.getByTestId("send").click();
   await expect(page.getByTestId("take-back")).toBeVisible();
-  for (const control of ["back", "attach", "model-pill", "effort-pill", "send", "send-now", "take-back"])
+  for (const control of ["back", "attach", "model-pill", "effort-pill", "stop", "send-now", "take-back"])
     expect(await takesPresses(page, control), control).toEqual([]);
 
   const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -489,5 +489,20 @@ for (const scheme of ["light", "dark"] as const) {
     await shoot(page, `ask-permission-${scheme}`);
     await page.getByTestId("choice-allow").click();
     await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`Stop ends the turn and writing keeps Send beside it, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, { scheme });
+    await expect(page.getByTestId("stop")).toBeVisible();
+    await page.getByTestId("composer-field").fill("Keep this queued");
+    await expect(page.getByTestId("send")).toBeVisible();
+    await shoot(page, `stop-${scheme}`);
+    await page.getByTestId("stop").click();
+    await expect(page.getByTestId("stop")).toHaveCount(0);
+    await expect(page.getByTestId("send")).toBeEnabled();
+    await shoot(page, `stopped-${scheme}`);
+    expect((await heard(page)).calls.filter((call) => call.method === "integrated_interrupt")).toHaveLength(1);
   });
 }

@@ -164,11 +164,13 @@
           {off}
           bind:text={outbox.text}
           bind:images={outbox.images}
+          onStop={() => void talk?.stop()}
           onSend={(said, attached) => void talk?.send(said, attached)}
           onConfigure={(change) => void talk?.configure(change)}
         />
       {/if}
       {#if talk.answerNotice}<p class="note" role="status">{talk.answerNotice}</p>{/if}
+      {#if talk.stopError}<p class="note error" role="alert">{talk.stopError}</p>{/if}
       {#if talk.configureError !== null}
         <p class="note error" role="alert" data-testid="configure-error">{talk.configureError}</p>
       {/if}
