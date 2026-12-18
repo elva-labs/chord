@@ -223,6 +223,9 @@ let accountsAsked = 0;
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
+    sessionLoginsCapture: async () => {},
+    sessionStoreGet: async () => ({ stored: false, data: {} }),
     async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
       accountsAsked++;
       if (accountsHere === "unknown") throw new Error("unknown method: accounts_here");

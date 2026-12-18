@@ -14,6 +14,9 @@ let listedProfiles: unknown[] = [];
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
+    sessionLoginsCapture: async () => {},
+    sessionStoreGet: async () => ({ stored: false, data: {} }),
     projectInfo: async (path: string) => {
       asked.push(path);
       if (!isRepository) throw new Error("not a repository");
@@ -41,17 +44,17 @@ function open() {
 }
 
 describe("the status bar's session words", () => {
-  it("names the account only once there is more than one", async () => {
+  it("names the Default login without saved accounts", async () => {
     open();
     render(StatusBar);
-    expect(screen.queryByTestId("account-readout")).toBeNull();
+    expect(screen.getByTestId("account-readout")).toHaveTextContent("login: Default");
   });
 
   it("names the account when the user has accounts of their own", async () => {
     accounts.list.Work = { "claude-code": "~/.claude-work" };
     open();
     render(StatusBar);
-    expect(screen.getByTestId("account-readout")).toHaveTextContent("account: Default");
+    expect(screen.getByTestId("account-readout")).toHaveTextContent("login: Default");
   });
 
   it("names the Codex profile the session runs under, and none for a session under none", async () => {

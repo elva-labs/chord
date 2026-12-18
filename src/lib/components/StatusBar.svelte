@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { savedLogin, sessionDir, loginLabel, loginAccounts, resolveChoices } from "$lib/logins.svelte";
+
   import { tick, untrack } from "svelte";
   import { accountLabel, dirFor, hasAccounts, ownDir } from "$lib/accounts.svelte";
   import { harnessLabel, profileFile, profileNoun } from "$lib/harness.svelte";
@@ -127,7 +129,7 @@
   let machine = $derived(host === null ? null : machineName(host));
   let through = $derived(host !== null && isFromSsh(host) ? "ssh" : "the relay");
 
-  let account = $derived(session !== null && hasAccounts() ? accountLabel(session.account) : null);
+  let account = $derived(session !== null ? loginLabel(session) : null);
   let profile = $derived(session?.profile ?? null);
   /** The keys of the profile's settings the session is not given. */
   let leftOut = $derived(
@@ -143,16 +145,17 @@
     const { project, account } = session;
     if (!profilesKnown(project, account, session.agent)) void readProfiles(project, account, session.agent);
   });
-  let report = $derived(session === null ? null : limitsOf(hostOf(session.project), session.agent, session.account));
+  $effect(() => { if (session !== null) void resolveChoices(session.project, session.agent); });
+  let report = $derived(session === null ? null : limitsOf(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined));
   let figures = $derived(report === null ? [] : figuresOf(report, now));
   let top = $derived(topFigure(figures));
   let age = $derived(report === null ? null : ageOf(report, now));
-  let readState = $derived(session === null ? null : readStateOf(hostOf(session.project), session.agent, session.account));
+  let readState = $derived(session === null ? null : readStateOf(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined));
   /** The folder the core reads for this account and harness, as the user
       would write it: the account's own, or the harness's where the account
       names none. */
   let folder = $derived(
-    session === null ? null : (dirFor(session.account, session.agent) ?? ownDir(session.agent)),
+    session === null ? null : (savedLogin(session)?.folder ?? sessionDir(session) ?? ownDir(session.agent)),
   );
   let told = $derived(
     session === null
@@ -163,7 +166,7 @@
   let mark = $derived(figures.length === 0 ? (told?.mark ?? null) : null);
   /** Old figures the newer read failed to replace carry a clock on the bar. */
   let staleFailed = $derived(figures.length > 0 && age?.stale === true && told?.failed === true);
-  let byHand = $derived(session !== null && isReadingByHand(hostOf(session.project), session.agent, session.account));
+  let byHand = $derived(session !== null && isReadingByHand(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined));
   /** Refresh at rest, while a read runs, or resting for a minute after the
       newest read ended. */
   let refreshing = $derived.by((): "rest" | "reading" | "soon" | null => {
@@ -374,9 +377,11 @@
     void refreshFor(session);
   }
 
-  let heading = $derived(account ?? (session === null ? "" : harnessLabel(session.agent)));
+  let heading = $derived(account === null ? "" : `${account} login`);
   let subheading = $derived(
-    [account === null || session === null ? null : harnessLabel(session.agent), planName(report?.plan ?? null)]
+    [session === null ? null : harnessLabel(session.agent),
+      session !== null && savedLogin(session) ? loginAccounts(session.project, session.agent, savedLogin(session)!).map(name => name ?? "Default").join(", ") : null,
+      planName(report?.plan ?? null)]
       .filter((part) => part !== null)
       .join(" · "),
   );
@@ -439,7 +444,7 @@
   {#if session !== null && (account !== null || profile !== null || figures.length > 0 || mark !== null)}
     {#snippet who()}
       {#if account !== null}
-        <span class="who" data-testid="account-readout"><span class="pre">{"account: "}</span><span class="name">{account}</span></span>
+        <span class="who" data-testid="account-readout"><span class="pre">{"login: "}</span><span class="name">{account}</span></span>
       {/if}
       {#if profile !== null}
         <span
@@ -542,6 +547,7 @@
           {/each}
         </div>
         {/if}
+        <p class="why" data-testid="allowance-login-details">{folder}. Sharing includes configuration and history. Different folders may still share a provider allowance.</p>
         {#if told?.why}<p class="why" data-testid="allowance-why">{told.why}</p>{/if}
         <span class="sr" role="status" aria-live="polite" data-testid="allowance-heard">{heard}</span>
         <div class="ft">

@@ -1,3 +1,4 @@
+import { folderForAccount } from "$lib/logins.svelte";
 import type { HarnessId, IntegratedEventBody, IntegratedLimitWindow, LimitsState, LimitsTold } from "$lib/core";
 
 /**
@@ -30,8 +31,8 @@ const states = $state<Record<string, LimitsState>>({});
 /** The accounts a read by hand is out for. */
 const byHand = $state<Record<string, true>>({});
 
-function keyOf(host: string | null, agent: string, account: string | null): string {
-  return JSON.stringify([host, agent, account]);
+function keyOf(host: string | null, agent: string, account: string | null, folder?: string): string {
+  return JSON.stringify([host, agent, folder ?? folderForAccount(host, agent as HarnessId, account)]);
 }
 
 /** The report with the windows the other has that it lacks, each as the
@@ -60,8 +61,8 @@ function filled(report: LimitsReport, other: LimitsReport): LimitsReport {
     stands. Either way a window only the other has is kept. A plan-only
     report (with no windows) updates the plan on held figures without
     moving their timestamps or dropping their windows. */
-export function heardLimits(host: string | null, account: string | null, report: LimitsReport) {
-  const key = keyOf(host, report.agent, account);
+export function heardLimits(host: string | null, account: string | null, report: LimitsReport, folder?: string) {
+  const key = keyOf(host, report.agent, account, folder);
   const held = known[key];
   if (held === undefined) {
     known[key] = filled(report, { ...report, windows: [] });
@@ -79,8 +80,8 @@ export function heardLimits(host: string | null, account: string | null, report:
 
 /** The last report for an agent under an account on a machine, or null
     before one. */
-export function limitsOf(host: string | null, agent: HarnessId, account: string | null): LimitsReport | null {
-  return known[keyOf(host, agent, account)] ?? null;
+export function limitsOf(host: string | null, agent: HarnessId, account: string | null, folder?: string): LimitsReport | null {
+  return known[keyOf(host, agent, account, folder)] ?? null;
 }
 
 /** Takes what a machine answered for an account: the figures alone, as an
@@ -90,32 +91,33 @@ export function heardAnswer(
   agent: HarnessId,
   account: string | null,
   answer: LimitsReport | LimitsTold | null | undefined,
+  folder?: string,
 ) {
   if (answer === null || answer === undefined) return;
   if ("type" in answer) {
-    heardLimits(host, account, answer);
+    heardLimits(host, account, answer, folder);
     return;
   }
-  if (answer.limits !== null) heardLimits(host, account, answer.limits);
-  states[keyOf(host, agent, account)] = answer.state;
+  if (answer.limits !== null) heardLimits(host, account, answer.limits, folder);
+  states[keyOf(host, agent, account, folder)] = answer.state;
 }
 
 /** Where the reads of an account stand, or null where its machine has not
     said. */
-export function readStateOf(host: string | null, agent: HarnessId, account: string | null): LimitsState | null {
-  return states[keyOf(host, agent, account)] ?? null;
+export function readStateOf(host: string | null, agent: HarnessId, account: string | null, folder?: string): LimitsState | null {
+  return states[keyOf(host, agent, account, folder)] ?? null;
 }
 
 /** Marks a read by hand of an account as out, or no longer. */
-export function readingByHand(host: string | null, agent: HarnessId, account: string | null, out: boolean) {
-  const key = keyOf(host, agent, account);
+export function readingByHand(host: string | null, agent: HarnessId, account: string | null, out: boolean, folder?: string) {
+  const key = keyOf(host, agent, account, folder);
   if (out) byHand[key] = true;
   else delete byHand[key];
 }
 
 /** Whether a read by hand of an account is out. */
-export function isReadingByHand(host: string | null, agent: HarnessId, account: string | null): boolean {
-  return byHand[keyOf(host, agent, account)] === true;
+export function isReadingByHand(host: string | null, agent: HarnessId, account: string | null, folder?: string): boolean {
+  return byHand[keyOf(host, agent, account, folder)] === true;
 }
 
 /** Test seam. */

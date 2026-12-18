@@ -1,3 +1,4 @@
+import { sessionDir, savedLogin } from "$lib/logins.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
@@ -781,7 +782,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       titled(key, body.title);
       break;
     case "limits":
-      heardLimits(hostOf(session.project), session.account, body);
+      heardLimits(hostOf(session.project), session.account, body, savedLogin(session)?.folder || undefined);
       break;
     case "limitReached":
       link.limitReached = { window: body.window, resetsAt: body.resetsAt };
@@ -1133,7 +1134,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     model: starting.model ?? undefined,
     mode,
     effort,
-    configDir: dirFor(starting.account, starting.agent),
+    configDir: sessionDir(starting),
     account: dirsFor(starting.account),
     // A row with neither a switch turned by hand nor an agent known leaves
     // it to the core, which keeps a member that reads only reading only.
@@ -1852,7 +1853,7 @@ export async function trust(key: string): Promise<void> {
       agent: session.agent,
       project: session.project,
       cwd: session.startIn ?? undefined,
-      configDir: dirFor(session.account, session.agent),
+      configDir: sessionDir(session),
     });
   } catch (error) {
     link.busy = false;
@@ -1877,7 +1878,7 @@ export async function signIn(key: string): Promise<void> {
   link.signIn = { phase: "waiting", id };
   let outcome: SignInOutcome;
   try {
-    outcome = await core().signIn({ id, agent: session.agent, configDir: dirFor(session.account, session.agent) });
+    outcome = await core().signIn({ id, agent: session.agent, configDir: sessionDir(session) });
   } catch (error) {
     outcome = { outcome: "failed", reason: message(error) };
   }
@@ -1891,11 +1892,11 @@ export async function signIn(key: string): Promise<void> {
   if (outcome.outcome !== "signedIn") return;
   // The other sessions of the account that wait on the card are signed in
   // as well; one that waits on the same sign-in hears it from its own call.
-  const dir = dirFor(session.account, session.agent);
+  const dir = sessionDir(session);
   for (const [other, waiting] of links) {
     const row = byKey(other);
     if (other === key || row === null || row.kind !== "integrated" || row.agent !== session.agent) continue;
-    if (dirFor(row.account, row.agent) !== dir || !waiting.conversation.notLoggedIn) continue;
+    if (sessionDir(row) !== dir || !waiting.conversation.notLoggedIn) continue;
     if (waiting.signIn.phase !== "waiting") void startAgain(other);
   }
   await startAgain(key);
@@ -2134,7 +2135,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       // The state as the snapshot, and the events heard with it, leave it.
       const state = link.conversation.state ?? snapshot.state;
       if (link.conversation.current !== null || state !== "idle") link.worked = true;
-      if (snapshot.limits !== null) heardLimits(hostOf(session.project), session.account, snapshot.limits);
+      if (snapshot.limits !== null) heardLimits(hostOf(session.project), session.account, snapshot.limits, savedLogin(session)?.folder || undefined);
       // Only a session that was spoken to has earlier messages to point
       // at, where they could not be read.
       link.conversation.late = spoken && link.conversation.earlier !== "read";

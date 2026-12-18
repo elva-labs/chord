@@ -1,3 +1,4 @@
+import { savedLogin, sessionDir, loginLabel, loginAccounts, resolveChoices } from "$lib/logins.svelte";
 /**
  * A local log of what each session spends, kept by the core in the
  * workbench's directory, a file per session token, and shown to nobody:
@@ -18,7 +19,7 @@ export type UsageKind = "turn" | "resume" | "wake" | "start";
 /** The account's five-hour figure as last reported, with when it last
     moved, in seconds since the epoch. */
 function fiveHour(session: Session): { percent: number; takenAt: number } | null {
-  const report = limitsOf(hostOf(session.project), session.agent, session.account);
+  const report = limitsOf(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined);
   const window = report?.windows.find((one) => one.kind === "session") ?? null;
   return report === null || window === null ? null : { percent: window.percent, takenAt: report.takenAt };
 }

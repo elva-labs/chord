@@ -31,6 +31,9 @@ beforeEach(async () => {
   spawned.length = 0;
   fake = fakeIntegrated();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
+    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
+    sessionLoginsCapture: async () => {},
+    sessionStoreGet: async () => ({ stored: false, data: {} }),
     integratedStart: async (start: Parameters<FakeIntegrated["start"]>[0]) => fake.start(start),
     integratedSend: async (id: string, message: string, text: string, images?: never[], answering?: string[]) =>
       fake.send(id, message, text, images, answering),

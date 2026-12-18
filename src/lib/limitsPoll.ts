@@ -1,3 +1,4 @@
+import { savedLogin, sessionDir, folderForAccount, resolveChoices } from "$lib/logins.svelte";
 import { core, type HarnessId } from "$lib/core";
 import { accounts, dirFor } from "$lib/accounts.svelte";
 import { HARNESSES } from "$lib/harness.svelte";
@@ -50,22 +51,26 @@ export interface InUse {
   project: string;
   agent: HarnessId;
   account: string | null;
+  folder?: string;
+  directory?: string;
 }
 
 function keyOf(use: InUse): string {
-  return JSON.stringify([use.host, use.agent, use.account]);
+  return JSON.stringify([use.host, use.agent, use.folder ?? folderForAccount(use.host, use.agent, use.account)]);
 }
 
 /** A session's account in use, or none for an agent with no figures, or
     an account no longer in the list, whose directories are not known. */
 function useOf(session: Session): InUse | null {
   if (!HARNESSES.includes(session.agent)) return null;
-  if (session.account !== null && accounts.list[session.account] === undefined) return null;
+  if (!savedLogin(session) && session.account !== null && accounts.list[session.account] === undefined) return null;
   return {
     host: hostOf(session.project),
     project: session.project,
     agent: session.agent,
     account: session.account,
+    folder: savedLogin(session)?.folder || undefined,
+    directory: sessionDir(session),
   };
 }
 
@@ -138,7 +143,7 @@ function workedSince(use: InUse): boolean {
   if (atWork) return true;
   const worked = workedAt.get(key);
   if (worked === undefined) return false;
-  const readAt = limitsOf(use.host, use.agent, use.account)?.readAt ?? 0;
+  const readAt = limitsOf(use.host, use.agent, use.account, use.folder)?.readAt ?? 0;
   return worked >= readAt * 1000;
 }
 
@@ -154,13 +159,13 @@ async function take(use: InUse, read: boolean): Promise<void> {
     const answer = await core().accountLimits({
       project: use.project,
       agent: use.agent,
-      configDir: dirFor(use.account, use.agent),
+      configDir: use.directory ?? dirFor(use.account, use.agent),
       read,
       worked: read && workedSince(use),
       ...turnsOf(use),
       state: true,
     });
-    heardAnswer(use.host, use.agent, use.account, answer);
+    heardAnswer(use.host, use.agent, use.account, answer, use.folder);
   } catch {
     // Quiet: the figures stay as they were, and the next minute asks again.
   }
@@ -196,40 +201,42 @@ const REREAD_TIMES = 60;
 export async function refreshFor(session: Session): Promise<void> {
   const use = useOf(session);
   if (use === null) return;
-  readingByHand(use.host, use.agent, use.account, true);
+  readingByHand(use.host, use.agent, use.account, true, use.folder);
   try {
     const answer = await core().refreshLimits({
       project: use.project,
       agent: use.agent,
-      configDir: dirFor(use.account, use.agent),
+      configDir: use.directory ?? dirFor(use.account, use.agent),
       ...turnsOf(use),
     });
-    heardAnswer(use.host, use.agent, use.account, answer);
+    heardAnswer(use.host, use.agent, use.account, answer, use.folder);
     let stillReading = answer?.refused === "reading";
     for (let times = 0; stillReading && times < REREAD_TIMES; times++) {
       await new Promise((done) => setTimeout(done, REREAD_EVERY));
       const now = await core().accountLimits({
         project: use.project,
         agent: use.agent,
-        configDir: dirFor(use.account, use.agent),
+        configDir: use.directory ?? dirFor(use.account, use.agent),
         read: false,
         worked: false,
         ...turnsOf(use),
         state: true,
       });
-      heardAnswer(use.host, use.agent, use.account, now);
+      heardAnswer(use.host, use.agent, use.account, now, use.folder);
       stillReading = now !== null && !("type" in now) && now.state.reading;
     }
   } catch {
     // Quiet: an older machine has no read by hand, and the figures stay.
   } finally {
-    readingByHand(use.host, use.agent, use.account, false);
+    readingByHand(use.host, use.agent, use.account, false, use.folder);
   }
 }
 
 /** Asks for the figures of every account in use. */
-export function askAll(): Promise<void> {
-  return Promise.all(accountsInUse().map(askFor)).then(() => {});
+export async function askAll(): Promise<void> {
+  const uses = accountsInUse();
+  await Promise.all(uses.map(use => resolveChoices(use.project, use.agent)));
+  await Promise.all(accountsInUse().map(askFor));
 }
 
 /** Asks for the account of the session with this key, as it comes on

@@ -1,3 +1,4 @@
+import { loginLabel, loginForChoice, resolveChoices } from "$lib/logins.svelte";
 import { tick } from "svelte";
 import { asksThere } from "$lib/accountThere";
 import { ACTIONS, chordFor, describe, type ActionKey } from "$lib/keys.svelte";
@@ -1009,7 +1010,7 @@ function accountChoices(project: string): PaletteItem[] {
     label: accountLabel(account),
     group,
     step: { kind: "account", account },
-    detail: "",
+    detail: loginForChoice(project, defaultAgent(project), account)?.folder === loginForChoice(project, defaultAgent(project), own)?.folder && account !== own ? "same login" : "",
     end: account === own ? why : "",
   }));
 }
@@ -1138,11 +1139,15 @@ function readyLine(path: string, steps: Step[]): string {
   const account = steps.find((step) => step.kind === "account");
   const profile = steps.find((step) => step.kind === "profile" && step.profile !== null);
   const as = steps.find((step) => step.kind === "as" && (step.agent !== null || step.team !== null));
+  const agent = harnessOfSteps(steps, path);
+  const chosen = accountOfSteps(steps, path);
+  void resolveChoices(path, agent);
   return [
+    `${chosen ?? "Default"} account`,
     how === undefined ? harnessLabel(defaultAgent(path)) : chipOf(how),
     ...(profile === undefined ? [] : [chipOf(profile)]),
     ...(as === undefined ? [] : [chipOf(as, path)]),
-    ...(account === undefined ? [] : [chipOf(account)]),
+    `${loginLabel({ project: path, agent, account: chosen })} login`,
   ].join(" · ");
 }
 

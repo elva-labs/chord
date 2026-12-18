@@ -41,6 +41,9 @@ const sets = vi.hoisted(() => [] as Partial<Settings>[]);
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
+    sessionLoginsCapture: async () => {},
+    sessionStoreGet: async () => ({ stored: false, data: {} }),
     settingsSet: async (change: Partial<Settings>) => {
       sets.push(change);
       return change;
