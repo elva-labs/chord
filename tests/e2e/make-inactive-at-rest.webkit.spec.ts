@@ -144,12 +144,15 @@ for (const appearance of ["light", "dark"] as const) {
 
     await openMenu(page);
     await expect(page.getByTestId("project-menu-inactive")).toBeEnabled();
+    await expect(menu).toHaveCSS("opacity", "1");
+    await expect(page.getByTestId("project-menu-other")).toBeEnabled();
     if (dir) await menu.screenshot({ path: `${dir}/make-inactive-enabled-${appearance}.png` });
     await closeMenu(page);
 
     await agent(page, `f.startTurn("${H}");`);
     await openMenu(page);
     await expect(page.getByTestId("project-menu-inactive")).toBeDisabled();
+    await expect(menu).toHaveCSS("opacity", "1");
     if (dir) await menu.screenshot({ path: `${dir}/make-inactive-held-${appearance}.png` });
   });
 }
