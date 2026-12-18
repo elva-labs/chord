@@ -8027,3 +8027,145 @@ fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
         }
     }
 }
+
+#[test]
+fn a_remote_ahead_that_cannot_be_fetched_confirms_nothing() {
+    for older in [false, true] {
+        hidden_work(
+            "apart-unfetchable",
+            older,
+            "has newer commits there that Chord could not fetch",
+            |dir, bare| {
+                git(dir, &["update-ref", "refs/remotes/origin/main", "work"]);
+                main_gains(dir, bare, "lib/theirs.txt");
+                // The remote says where the branch is, and lacks its files.
+                let tree = git(bare, &["rev-parse", "main^{tree}"]);
+                let (start, rest) = tree.split_at(2);
+                std::fs::remove_file(bare.join("objects").join(start).join(rest)).unwrap();
+            },
+        );
+    }
+}
+
+#[test]
+fn a_gap_in_the_log_of_another_repository_s_branch_confirms_nothing() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-gap");
+    let tree_dir = worktree(&other, "work");
+    builds_in(home.path(), &tree_dir);
+    write(&tree_dir, "lib/unseen.txt", "x\n");
+    commit(&tree_dir);
+    at_remote(&tree_dir, &bare, &["push", "-q", "origin", "work:main"]);
+    let log = other.join(".git/logs/refs/remotes/origin/main");
+    let lines = std::fs::read_to_string(&log).unwrap();
+    let kept: Vec<&str> = lines
+        .lines()
+        .filter(|line| !line.ends_with("update by push"))
+        .collect();
+    std::fs::write(&log, format!("{}\n", kept.join("\n"))).unwrap();
+    counts_from_nothing(home.path(), &tree_dir, "is missing or incomplete");
+}
+
+#[test]
+fn a_push_from_another_repository_of_the_run_confirms_nothing() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-pushed-elsewhere");
+    let tree_dir = worktree(&other, "work");
+    builds_in(home.path(), &tree_dir);
+    let clone = elsewhere(&other, &bare, "clone");
+    git(
+        &clone,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/p.git",
+        ],
+    );
+    answers(&clone, &bare);
+    joins_as(home.path(), "dev2", &clone);
+    write(&clone, "lib/unseen.txt", "x\n");
+    commit(&clone);
+    at_remote(&clone, &bare, &["push", "-q", "origin", "HEAD:main"]);
+    at_remote(&tree_dir, &bare, &["fetch", "-q", "origin"]);
+    git(&tree_dir, &["reset", "-q", "--hard", "origin/main"]);
+    counts_from_nothing(home.path(), &tree_dir, "was pushed there");
+    let _ = std::fs::remove_dir_all(&clone);
+}
+
+#[test]
+fn a_reading_from_before_another_puts_nothing_in_place_of_what_that_one_kept() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-overtaken");
+    let tree_dir = worktree(&other, "work");
+    builds_in(home.path(), &tree_dir);
+    let runs = Runs::open(home.path()).unwrap();
+    let run = runs.run("lead").unwrap().unwrap();
+    let kept = || {
+        let member = runs.member("dev").unwrap().unwrap();
+        (member.base, member.apart)
+    };
+    let reads_late = |members: Vec<Member>| {
+        let repository = git::common_dir(&tree_dir).unwrap();
+        let mut found = Known::default();
+        runs.landed_apart(
+            &run,
+            &repository.to_string_lossy(),
+            members,
+            &[],
+            Patience::Answer,
+            &mut found,
+        )
+        .unwrap();
+        found.apart.remove("dev").unwrap().0
+    };
+
+    // It doubts what the remote confirmed to the other meanwhile.
+    let unconfirmed = runs.members("lead").unwrap();
+    now_in(home.path(), &tree_dir);
+    let confirmed = kept();
+    assert!(confirmed.1.as_ref().unwrap().sure);
+    write(&tree_dir, "lib/unseen.txt", "x\n");
+    commit(&tree_dir);
+    at_remote(&tree_dir, &bare, &["push", "-q", "origin", "work:main"]);
+    assert_eq!(reads_late(unconfirmed), None);
+    assert_eq!(kept(), confirmed);
+
+    // It found the remote at another address than the other recorded.
+    recorded_by_an_older_build(home.path());
+    let unrecorded = runs.members("lead").unwrap();
+    now_in(home.path(), &tree_dir);
+    let recorded = kept();
+    let address = "https://example.invalid/another.git";
+    git(&other, &["remote", "set-url", "origin", address]);
+    assert_eq!(reads_late(unrecorded), None);
+    assert_eq!(kept(), recorded);
+}
+
+#[test]
+fn a_verdict_read_on_another_base_is_matched_by_the_folder_s_own_default_branch() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-read-in");
+    let tree_dir = worktree(&other, "work");
+    builds_in(home.path(), &tree_dir);
+    write(&tree_dir, "lib/work.txt", "x\n");
+    commit(&tree_dir);
+    now_in(home.path(), &tree_dir);
+    main_gains(&other, &bare, "lib/theirs.txt");
+    at_remote(&tree_dir, &bare, &["fetch", "-q", "origin"]);
+    let reads_in = worktree(&other, "reads");
+    git(&reads_in, &["reset", "-q", "--hard", "origin/main"]);
+    git(&reads_in, &["cherry-pick", "work"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    let (place, anchor) = now.read_in(&reads_in).unwrap();
+    assert!(same(&place.folder, &tree_dir));
+    assert_eq!(anchor, Some(git(&other, &["rev-parse", "origin/main"])));
+}
+
+#[test]
+fn one_that_joined_since_the_remotes_were_read_is_not_measured_by_the_lead_s() {
+    let (home, _dir, other, _bare) = in_two_repositories("apart-joined-since");
+    let runs = Runs::open(home.path()).unwrap();
+    let known = runs.landed("lead", Patience::Answer).unwrap();
+    assert!(known.lead.tip.is_some());
+    let tree_dir = worktree(&other, "work");
+    builds_in(home.path(), &tree_dir);
+    let now = state_in(&runs, "lead", known).unwrap().unwrap();
+    assert_eq!(place_in(&now, &tree_dir).tip, None);
+}

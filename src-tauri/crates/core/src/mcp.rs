@@ -6587,6 +6587,19 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_ended_gives_no_session_its_tools() {
+        let (home, _folder) = in_a_run("run-list-ended");
+        let none = listed_names(&home, Some("other"));
+        for session in ["lead", "sec", "dev"] {
+            assert_ne!(listed_names(&home, Some(session)), none, "{session}");
+        }
+        assert!(crate::run::end(&home, "lead").unwrap());
+        for session in ["lead", "sec", "dev"] {
+            assert_eq!(listed_names(&home, Some(session)), none, "{session}");
+        }
+    }
+
+    #[test]
     fn a_member_that_approves_a_gate_is_given_verdict_whatever_of_its_run_cannot_be_read() {
         let (home, folder) = in_a_run("run-list-unread");
         let given = || listed_names(&home, Some("sec")).contains(&"verdict".to_string());
