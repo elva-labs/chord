@@ -965,7 +965,7 @@ it follow the rest again.
 
 An explicit account choice for a new session requires an entry for its harness.
 A missing entry is refused with the available accounts and Default; a blank
-directory deliberately uses the harness’s own login.
+directory deliberately uses the harness's own login.
 
 Naming an account does not log anything in. The directory is empty until
 the harness has been run with it once: in a terminal, with

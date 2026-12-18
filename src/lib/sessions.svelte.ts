@@ -1,5 +1,4 @@
 import { SvelteMap } from "svelte/reactivity";
-import { missingHarness } from "$lib/accounts.svelte";
 import { accountThere, asksThere } from "$lib/accountThere";
 import { heldHere } from "$lib/movedAway.svelte";
 import {
@@ -30,7 +29,7 @@ import {
   sessionStoreDisconnected,
 } from "$lib/sessionStore";
 import { SvelteSet } from "svelte/reactivity";
-import { accountToStart, dirFor, loadPicked, names, pickAccount } from "$lib/accounts.svelte";
+import { accountToStart, dirFor, loadPicked, missingHarness, names, pickAccount } from "$lib/accounts.svelte";
 import { loadPickedProfiles, profileOf, profileToStartHeard, profilesKnown, readProfiles } from "$lib/codexProfiles.svelte";
 import { agentStartsAt, loadPickedAgents, ownStartsAt, runsAsOn } from "$lib/sessionAgents.svelte";
 import { HARNESS_DEFAULT, commandModel } from "$lib/models";
@@ -2507,14 +2506,16 @@ export async function toldAtStart(key: string): Promise<Told | null> {
     takeUp(session, resumed);
     if (session.status !== "starting") return null;
   }
-  // A new session on another machine starts under an account that machine
-  // has, or is refused where its start named one the machine lacks.
+  // A new session whose start named an account that cannot offer the
+  // harness is refused.
   const missing = session.accountNamed && session.resumedFrom === null && session.id === null
     ? missingHarness(session.account, session.agent) : null;
   if (missing !== null) {
     failed(key, missing);
     return null;
   }
+  // One on another machine starts under an account that machine has, or is
+  // refused where its start named one the machine lacks.
   const check = onStart.get(key);
   onStart.delete(key);
   if (
