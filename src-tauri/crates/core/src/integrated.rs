@@ -1576,6 +1576,12 @@ pub trait Driver: Send {
         false
     }
 
+    /// Whether the driver knows that no turn runs and none is on its way,
+    /// so that a turn the core still holds open is one nothing will end.
+    fn at_rest(&self) -> bool {
+        false
+    }
+
     /// How a control request goes.
     fn control(&mut self, control: &Control) -> Result<Sending, String>;
 
@@ -2956,6 +2962,28 @@ impl Machine {
         }
     }
 
+    /// Ends the turn held open here where the driver knows that none runs:
+    /// the agent has no turn to end, and what waits for this one to end
+    /// would wait for good. Whether there was one.
+    fn end_stale_turn(&mut self, outcome: Outcome, out: &mut Vec<Event>) -> bool {
+        let stale = self.tracker.turn && self.driver.at_rest();
+        if stale {
+            self.allowed.clear();
+            self.tracker.observe(
+                Event::TurnEnded {
+                    outcome,
+                    error: None,
+                    total_cost_usd: None,
+                    duration_ms: None,
+                    usage: None,
+                    activity: None,
+                },
+                out,
+            );
+        }
+        stale
+    }
+
     /// Holds a message or a command, after those held before.
     fn hold(&mut self, message: &str, text: &str, images: &[Image], command: bool) {
         self.holds += 1;
@@ -3227,6 +3255,7 @@ impl Live {
                 });
             }
         } else {
+            machine.end_stale_turn(Outcome::Done, &mut out);
             self.release(machine, &mut out);
         }
         self.emit(&out);
@@ -5617,6 +5646,9 @@ fn asked(
         let mut out = Vec::new();
         if *control == Control::Interrupt {
             machine.tracker.interrupted(&mut out);
+            if machine.end_stale_turn(Outcome::Interrupted, &mut out) {
+                live.release(&mut machine, &mut out);
+            }
         }
         match sending {
             Sending::Local { reply, events } => {
@@ -6800,6 +6832,8 @@ pub(crate) mod tests {
         chats: bool,
         /// Whether a message steered into a turn settles its questions.
         steers: bool,
+        /// Whether it knows that no turn runs.
+        rests: bool,
     }
 
     /// A driver that answers as [`Minting`]'s does.
@@ -6817,6 +6851,7 @@ pub(crate) mod tests {
             due: false,
             chats: false,
             steers: false,
+            rests: false,
         })
     }
 
@@ -6946,6 +6981,12 @@ pub(crate) mod tests {
                         ..Reading::default()
                     };
                 }
+                (Some("says"), Some(text)) => vec![Event::Text {
+                    block: "b".into(),
+                    parent: None,
+                    text: text.to_string(),
+                    done: true,
+                }],
                 (Some("recorded"), _) => {
                     self.recording = None;
                     vec![]
@@ -7053,6 +7094,10 @@ pub(crate) mod tests {
             self.steers
         }
 
+        fn at_rest(&self) -> bool {
+            self.rests
+        }
+
         fn control(&mut self, control: &Control) -> Result<Sending, String> {
             let model = match control {
                 Control::SetModel(model) => model,
@@ -7065,6 +7110,12 @@ pub(crate) mod tests {
                 Control::Compact { .. } => {
                     return Ok(Sending::Line {
                         line: "compact".into(),
+                    })
+                }
+                Control::Interrupt if self.rests => {
+                    return Ok(Sending::Local {
+                        reply: Value::Null,
+                        events: vec![],
                     })
                 }
                 Control::Interrupt
@@ -7399,6 +7450,60 @@ pub(crate) mod tests {
         );
         let events = bench.events();
         assert!(!events.iter().any(|e| e["type"] == "notice"), "{events:?}");
+    }
+
+    /// What a session at rest tells of a turn that was never the agent's.
+    fn closing(events: &[Value]) -> (&Value, &Value) {
+        let last = |kind: &str| events.iter().rfind(|e| e["type"] == kind).unwrap();
+        (last("turnEnded"), last("state"))
+    }
+
+    #[test]
+    fn a_turn_the_driver_knows_nothing_of_is_over_once_told_and_holds_no_message() {
+        let mut driver = fake();
+        driver.rests = true;
+        let bench = Bench::new(driver);
+        bench.live.take("says stray");
+        let events = bench.events();
+        let (ended, state) = closing(&events);
+        assert_eq!(ended["outcome"], "done");
+        assert_eq!(state["state"], "idle");
+        bench.send(M1, "one");
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("send {M1} one on haiku").as_str())
+        );
+    }
+
+    #[test]
+    fn stopping_a_turn_the_driver_knows_nothing_of_ends_it_at_once_and_sends_what_waited() {
+        for waiting in [false, true] {
+            let bench = Bench::new(fake());
+            bench.live.take("start");
+            if waiting {
+                bench.send(M1, "one");
+                assert_eq!(bench.next(), None);
+            }
+            let mut resting = fake();
+            resting.rests = true;
+            bench.live.machine.lock().unwrap().driver = resting;
+            control(&bench.sessions, "int-bench", &Control::Interrupt).unwrap();
+            let events = bench.events();
+            let (ended, state) = closing(&events);
+            assert_eq!(ended["outcome"], "interrupted");
+            if waiting {
+                assert_eq!(
+                    bench.next().as_deref(),
+                    Some(format!("send {M1} one on haiku").as_str())
+                );
+                bench.live.take(&format!("start {M1}"));
+                bench.live.take("end");
+                let events = bench.events();
+                assert_eq!(closing(&events).1["state"], "idle");
+            } else {
+                assert_eq!(state["state"], "idle");
+            }
+        }
     }
 
     #[test]

@@ -963,6 +963,41 @@ test("says nothing is at work under a run that was interrupted, though a message
   await expect(page.getByTestId("message-waiting")).toBeVisible();
 });
 
+test("fills in the step a stop closed when its command finishes late, and starts no turn for it", async ({ page }) => {
+  await openIntegrated(page);
+  await agent(
+    page,
+    `f.send("${H}", crypto.randomUUID(), "Run the tests");
+     f.startTurn("${H}");
+     window.__late = f.startTool("${H}", "Bash", { command: "swift test" }, { kind: "command" });`,
+  );
+  await expect(page.getByTestId("now")).toHaveText("Running swift test");
+  // The core closes what the stopped turn left open as failed, with no
+  // output.
+  await agent(page, `f.finishTool("${H}", window.__late, "", { error: true }); f.interrupt("${H}");`);
+  await expect(page.getByTestId("turn-outcome")).toHaveText("Interrupted");
+  await page.getByTestId("work-line").click();
+  const step = page.getByTestId("step");
+  await expect(step.getByTestId("step-status")).toHaveText("failed");
+  await step.getByTestId("step-row").click();
+  await expect(step.getByTestId("step-row")).toHaveAttribute("aria-expanded", "true");
+  await expect(step.getByTestId("step-output")).toHaveCount(0);
+
+  await agent(page, `f.finishTool("${H}", window.__late, "12 tests passed");`);
+  await expect(step.getByTestId("step-output")).toHaveText("12 tests passed");
+  await expect(step.getByTestId("step-status").filter({ hasText: "failed" })).toHaveCount(0);
+  // The output is drawn under its own step's row, in the run that was
+  // stopped, and nothing is at work.
+  const row = (await step.getByTestId("step-row").boundingBox())!;
+  const output = (await step.getByTestId("step-output").boundingBox())!;
+  expect(output.height).toBeGreaterThan(0);
+  expect(output.y).toBeGreaterThanOrEqual(row.y + row.height);
+  await expect(page.getByTestId("agent-run")).toHaveCount(1);
+  await expect(page.getByTestId("turn-outcome")).toHaveText("Interrupted");
+  await expect(page.getByTestId("now")).toHaveCount(0);
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "idle");
+});
+
 test("keeps the thread's text clear of the edges in a narrow agent pane", async ({ page }) => {
   // A narrow window: the changes pane is gone and the sessions pane holds
   // its width beside an agent pane near its least width.

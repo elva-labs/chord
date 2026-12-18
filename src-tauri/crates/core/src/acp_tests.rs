@@ -524,6 +524,42 @@ fn update_kinds_never_seen_are_logged_up_to_a_bound() {
 }
 
 #[test]
+fn updates_with_no_prompt_running_are_dropped_and_each_kind_logged_once() {
+    let mut driver = in_turn();
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    for _ in 0..2 {
+        for late in [
+            r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Late"}}"#,
+            r#"{"sessionUpdate":"plan","entries":[]}"#,
+        ] {
+            assert!(update(&mut driver, late).events.is_empty(), "{late}");
+        }
+    }
+    assert!(driver
+        .skipped_kinds
+        .iter()
+        .eq(["agent_message_chunk", "plan"]));
+}
+
+#[test]
+fn the_driver_is_at_rest_only_while_no_prompt_is_out() {
+    let mut driver = driver();
+    open(&mut driver);
+    assert!(driver.at_rest(), "idle");
+    driver.message("m1", "hello", &[]).unwrap();
+    assert!(!driver.at_rest(), "the prompt is sent");
+    update(
+        &mut driver,
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}"#,
+    );
+    assert!(!driver.at_rest(), "the turn runs");
+    driver.control(&Control::Interrupt).unwrap();
+    assert!(!driver.at_rest(), "the stop is not answered yet");
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#);
+    assert!(driver.at_rest(), "the turn is over");
+}
+
+#[test]
 fn a_mode_the_agent_raises_itself_to_is_not_kept_and_one_it_lowers_to_is() {
     let mut driver = driver();
     open(&mut driver);
@@ -628,10 +664,13 @@ fn a_held_lead_goes_on_only_where_something_the_gate_is_for_was_done() {
         said(&mut driver);
         doing(&mut driver);
         if driver.read(&answer(3, first)).writes.is_empty() {
+            assert!(driver.at_rest(), "the turn is over");
             return false;
         }
+        assert!(!driver.at_rest(), "the turn held at its end goes on");
         let out = driver.read(&answer(4, then));
         assert!(out.writes.is_empty(), "sent back once");
+        assert!(driver.at_rest(), "the turn is over");
         true
     };
     let held = |doing: &dyn Fn(&mut AcpDriver)| held_then(done, done, doing);

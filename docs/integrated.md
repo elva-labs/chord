@@ -1071,6 +1071,18 @@ started by itself, which happens when work it left running in the
 background finishes while the session is idle. A turn the harness ends
 without having said it started is started first, so every end has a start.
 
+A command can outlive the turn it ran in, as one does that takes a while to
+exit after a stop. What the harness still says of a turn that is over never
+starts another: the result of a step that was open when the turn ended goes
+to that step, a request is refused, and the rest is left out. Codex names
+the turn with everything it says, so this also holds while a later turn
+runs. An ACP agent works only on a prompt, so what it says with none to
+answer is of a turn that is over. Claude Code names no turn, and a tool's
+result that comes after one goes to its step and starts nothing. Should the
+core still hold a turn open that the harness is known not to run, the core
+ends it itself, so that the messages that wait go and a stop brings the
+session to rest at once.
+
 Codex folds a message sent while a turn runs into that turn, which then
 answers it along with what it was doing. The core holds each message for
 a harness like it instead, so that each message gets a turn of its own and

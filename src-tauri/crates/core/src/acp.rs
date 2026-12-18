@@ -565,6 +565,24 @@ struct Call {
     started: bool,
 }
 
+impl Call {
+    /// Takes what an update says of the call's output, and whether the call
+    /// failed, where the update ends it.
+    fn took(&mut self, update: &Value) -> Option<bool> {
+        if let Some(content) = update["content"].as_array() {
+            self.content = content.clone();
+        }
+        if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {
+            self.raw_output = Some(raw.clone());
+        }
+        match update["status"].as_str() {
+            Some("completed") => Some(false),
+            Some("failed") => Some(true),
+            _ => None,
+        }
+    }
+}
+
 /// One session's side of ACP.
 struct AcpDriver {
     registry: crate::adapter::Registry,
@@ -660,6 +678,8 @@ struct AcpDriver {
     /// those that have.
     calls: HashMap<String, Call>,
     finished: HashSet<String>,
+    /// The calls still open when their turn ended, whose end may come yet.
+    left: HashMap<String, Call>,
     /// The agent's requests turned down without asking in the running
     /// turn.
     refusals: u64,
@@ -742,6 +762,7 @@ impl AcpDriver {
             blocks: 0,
             calls: HashMap::new(),
             finished: HashSet::new(),
+            left: HashMap::new(),
             refusals: 0,
             skipped_head: vec![],
             skipped_tail: vec![],
@@ -1682,7 +1703,7 @@ impl AcpDriver {
                 out.events.push(started(&self.registry, id, call, names));
             }
         }
-        self.calls.clear();
+        self.left.extend(self.calls.drain());
         self.finished.clear();
         if turn.compacting {
             out.events.push(match outcome {
@@ -1891,6 +1912,13 @@ impl AcpDriver {
                 return;
             }
             _ if replaying => return,
+            "tool_call_update" if self.late_tool(update, out) => return,
+            // The agent works only on a prompt, so this is what is left of
+            // a turn that is over, and begins none.
+            _ if self.turn.is_none() => {
+                self.skipped_kind(kind, " that came with no prompt running");
+                return;
+            }
             _ => {}
         }
         match kind {
@@ -1911,13 +1939,16 @@ impl AcpDriver {
                     steps: steps(&update["entries"]),
                 });
             }
-            other => {
-                if self.skipped_kinds.len() < SKIPPED_KINDS_KEEP
-                    && self.skipped_kinds.insert(other.to_string())
-                {
-                    self.log(&format!("skipped updates of kind {other:?}"));
-                }
-            }
+            other => self.skipped_kind(other, ""),
+        }
+    }
+
+    /// Logs that updates of a kind are skipped, once for each kind.
+    fn skipped_kind(&mut self, kind: &str, why: &str) {
+        if self.skipped_kinds.len() < SKIPPED_KINDS_KEEP
+            && self.skipped_kinds.insert(kind.to_string())
+        {
+            self.log(&format!("skipped updates of kind {kind:?}{why}"));
         }
     }
 
@@ -1999,6 +2030,22 @@ impl AcpDriver {
         });
     }
 
+    /// Takes an update of a call its turn left open when it ended, and
+    /// says whether it was one: the call's end is told, and nothing before.
+    fn late_tool(&mut self, update: &Value, out: &mut Reading) -> bool {
+        let Some(id) = update["toolCallId"].as_str() else {
+            return false;
+        };
+        let Some(call) = self.left.get_mut(id) else {
+            return false;
+        };
+        if let Some(error) = call.took(update) {
+            let call = self.left.remove(id).expect("the call");
+            out.events.push(finished(id, &call, error));
+        }
+        true
+    }
+
     fn tool(&mut self, update: &Value, out: &mut Reading) {
         let Some(id) = text(&update["toolCallId"]) else {
             return;
@@ -2007,6 +2054,8 @@ impl AcpDriver {
             return;
         }
         let names = self.profile.own_tools.and_then(|own| own.names_call);
+        // A call begun under the id of one left open takes the id over.
+        self.left.remove(&id);
         let call = self.calls.entry(id.clone()).or_default();
         if let Some(kind) = text(&update["kind"]) {
             call.kind = Some(kind);
@@ -2026,11 +2075,7 @@ impl AcpDriver {
             call.locations = Some(Value::Array(locations.clone()));
             input_changed = true;
         }
-        let error = match update["status"].as_str() {
-            Some("completed") => Some(false),
-            Some("failed") => Some(true),
-            _ => None,
-        };
+        let error = call.took(update);
         let waits = names.is_some() && call.name.is_some() && call.raw_input.is_none();
         let starts = !call.started && (!waits || error.is_some());
         if starts {
@@ -2046,25 +2091,12 @@ impl AcpDriver {
                 truncated: false,
             });
         }
-        if let Some(content) = update["content"].as_array() {
-            call.content = content.clone();
-        }
-        if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {
-            call.raw_output = Some(raw.clone());
-        }
         let Some(error) = error else {
             return;
         };
         let call = self.calls.remove(&id).expect("the call");
         self.finished.insert(id.clone());
-        out.events.push(Event::ToolFinished {
-            call: id,
-            parent: None,
-            output: tool_output(&call),
-            error,
-            truncated: false,
-            changes: changes(&call),
-        });
+        out.events.push(finished(&id, &call, error));
     }
 
     // The agent's requests of the client.
@@ -2674,6 +2706,18 @@ fn tool_input(
     Value::Object(input)
 }
 
+/// The end of a call, with its output and the files it changed.
+fn finished(id: &str, call: &Call, error: bool) -> Event {
+    Event::ToolFinished {
+        call: id.to_string(),
+        parent: None,
+        output: tool_output(call),
+        error,
+        truncated: false,
+        changes: changes(call),
+    }
+}
+
 /// A finished call's output as text: the text of its content, else its
 /// raw output.
 fn tool_output(call: &Call) -> String {
@@ -2961,6 +3005,10 @@ impl Driver for AcpDriver {
         let line = acp_rpc::answer(id, answer);
         self.asked.remove(request);
         Ok(line)
+    }
+
+    fn at_rest(&self) -> bool {
+        self.turn.is_none()
     }
 
     fn control(&mut self, control: &Control) -> Result<Sending, String> {

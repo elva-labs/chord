@@ -1274,7 +1274,18 @@ export class Conversation {
       }
       case "toolFinished": {
         const call = this.#calls.get(event.call);
-        if (call === undefined || call.done) break;
+        if (call === undefined) break;
+        if (call.done) {
+          // A step closed with nothing as its turn ended takes the result
+          // its tool comes to after that.
+          if (call.error && call.result === "" && call.changes.length === 0) {
+            call.error = event.error;
+            call.result = event.output;
+            call.truncated = event.truncated;
+            call.changes = event.changes;
+          }
+          break;
+        }
         call.done = true;
         call.error = event.error;
         call.result = event.output;

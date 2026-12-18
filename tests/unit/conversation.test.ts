@@ -737,6 +737,38 @@ describe("the order of events that could leave something running", () => {
     fake.emit(id, { type: "state", state: "idle" });
     expect(conversation.interrupting).toBe(false);
   });
+
+  it("is at rest at once when a stop ends a turn the agent has none for, and the waiting message starts the next", () => {
+    const conversation = new Conversation(() => 1_000);
+    const apply = (event: Parameters<Conversation["apply"]>[0]) => conversation.apply(event);
+    apply({ type: "turnStarted", messages: [] });
+    apply({ type: "state", state: "working" });
+    apply({ type: "message", message: M1, state: "queued", error: null, text: "go on", images: [] });
+    conversation.interrupting = true;
+    // What the core tells of the stop, with nothing from the agent.
+    apply({ type: "turnEnded", outcome: "interrupted", error: null, totalCostUsd: null, durationMs: null, usage: null });
+    expect(conversation.interrupting).toBe(false);
+    expect(conversation.current).toBeNull();
+    apply({ type: "turnStarted", messages: [M1] });
+    expect(conversation.messages[M1].state).toBe("taken");
+    expect(conversation.interrupting).toBe(false);
+  });
+
+  it("gives a step its turn's end closed the result that comes later, and keeps one it has", () => {
+    const conversation = new Conversation(() => 1_000);
+    const apply = (event: Parameters<Conversation["apply"]>[0]) => conversation.apply(event);
+    const finished = (output: string, error: boolean) =>
+      apply({ type: "toolFinished", call: "c", parent: null, output, error, truncated: false, changes: [] });
+    apply({ type: "turnStarted", messages: [] });
+    apply({ type: "toolStarted", call: "c", parent: null, name: "commandExecution", kind: "command" });
+    finished("", true);
+    apply({ type: "turnEnded", outcome: "interrupted", error: null, totalCostUsd: null, durationMs: null, usage: null });
+    finished("12 passed", false);
+    expect(agentParts(conversation)[0]).toMatchObject({ done: true, error: false, result: "12 passed" });
+    expect(conversation.current).toBeNull();
+    finished("", true);
+    expect(agentParts(conversation)[0]).toMatchObject({ error: false, result: "12 passed" });
+  });
 });
 
 describe("what a conversation said before, read back", () => {

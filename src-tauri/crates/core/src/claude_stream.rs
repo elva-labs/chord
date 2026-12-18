@@ -4867,6 +4867,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_result_after_a_stopped_turn_goes_to_its_call_and_begins_none() {
+        let mut stream = stream();
+        events(
+            &mut stream,
+            &[
+                json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"swift test"}}]}}),
+                json!({"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"terminal_reason":"aborted_tools"}),
+            ],
+        );
+        let out = events(
+            &mut stream,
+            &[
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}),
+            ],
+        );
+        assert!(
+            matches!(out.as_slice(), [Event::ToolFinished { call, .. }] if call == "t1"),
+            "{out:?}"
+        );
+        assert!(!stream.turn);
+    }
+
+    #[test]
     fn a_tool_call_streams_its_input_and_ends_with_a_patch() {
         let mut stream = stream();
         let out = events(
