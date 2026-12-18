@@ -93,3 +93,4 @@ pub mod relay;
 pub mod relay_client;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;
+pub mod wait_line;

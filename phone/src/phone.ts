@@ -89,9 +89,13 @@ export interface ListedSession {
   running: boolean | null;
   /** A run is up for it. */
   live: boolean;
+  run?: string | null;
+  instance?: string | null;
   unread: boolean;
   terminal: boolean;
   waits: Waits | null;
+  /** What it waits for, in one line; null where its machine does not say. */
+  waitsFor: string | null;
   /** Its machine told it; a synced one comes from the account's records. */
   held: boolean;
 }
@@ -140,6 +144,9 @@ export type ConversationMethod =
   | "integrated_send_now"
   | "integrated_withdraw"
   | "integrated_configure"
+  | "integrated_answer"
+  | "integrated_reply"
+  | "integrated_interrupt"
   | "sessions_held_read"
   | "sessions_held_resume";
 
@@ -149,9 +156,34 @@ export const LOCKED = "Chord is locked.";
 /** What it answers when the session runs no process. */
 export const NOT_RUNNING = "The session is not running.";
 
+/** What it answers when its session's machine is not open. */
+export const AWAY = "The machine is not reachable.";
+
+/** What it answers an answer or a stop that names a run the session
+    left. */
+export const ANOTHER_RUN = "The session has started again since.";
+
+/** Whether what was asked may have been done although the call failed: it
+    was sent, and its answer never came. */
+export function unsure(error: unknown): boolean {
+  return error !== null && typeof error === "object" && (error as { unsure?: unknown }).unsure === true;
+}
+
+/** Whether a call failed because the machine is out of reach, so that
+    nothing was sent. */
+export function outOfReach(error: unknown): boolean {
+  const why = words(error);
+  return why === AWAY || why.startsWith("not connected");
+}
+
 /** What it answers when the session has said nothing yet, and so has no
     history. */
 export const NO_CONVERSATION = "The session has no conversation to read.";
+
+/** An effect finished, but its private answer was suppressed by a lock. */
+export function completed(error: unknown): boolean {
+  return error !== null && typeof error === "object" && "completed" in error && error.completed === true;
+}
 
 /** The words of an error the app answered with. */
 export function words(error: unknown): string {
@@ -162,8 +194,63 @@ export function words(error: unknown): string {
   }
   return "Something went wrong. Try again.";
 }
+/** Why a pairing ended, or why the phone left its account. */
+export type PairingEnded =
+  | "removed"
+  | "cancelled"
+  | "expired"
+  | "refused"
+  | "device-limit"
+  | "too-old"
+  | "broken"
+  | "unfinished"
+  | "failed";
+
+/** Why the phone is stuck: part of what it kept of its account could not
+    be deleted, what it keeps could not be read just now, its record is
+    damaged, or a later Chord wrote it. */
+export type PairingTrouble = "unwiped" | "unreadable" | "damaged" | "newer";
+
+/** Where the pairing with a desktop stands. No code, key or token is in
+    it: only what the page draws. `number` counts the changes, so a view
+    that arrives after a newer one is known as older. */
+export type PairingView = PairingState & { number?: number; account?: number | null };
+
+type PairingState =
+  | { state: "starting" }
+  /** This build talks to no account service. */
+  | { state: "no-service" }
+  /** In no account; `ended` says why the last pairing ended. */
+  | { state: "unpaired"; ended: PairingEnded | null }
+  /** Joined: the six digits and the desktop's name once the desktop has
+      shown them, the name the phone joined with, and whether the account
+      could not be reached at the last try. */
+  | { state: "joined"; digits: string | null; desktop: string | null; phone: string; trouble: boolean }
+  /** Added on the desktop; the account is being told. */
+  | { state: "finishing"; trouble: boolean }
+  /** Cancelled while the desktop's answer may be kept: the phone signs
+      out of the account and wipes what it kept. */
+  | { state: "cancelling" }
+  | { state: "paired"; login: string | null }
+  /** What the phone keeps could not be read or wiped; it waits for the
+      person to try again. */
+  | { state: "stuck"; trouble: PairingTrouble };
+
+/** The event each change of the pairing comes in. */
+export const PAIRING_CHANGED = "chord-pairing";
+
+/** How a scan ended. What the camera read never reaches the page. */
+export type ScanEnd =
+  | { ended: "joined"; view: PairingView }
+  | { ended: "cancelled" }
+  /** The camera was not allowed. */
+  | { ended: "refused" }
+  | { ended: "no-camera" }
+  /** The phone has no Google services, which the scanner needs. */
+  | { ended: "no-services" };
 
 export interface Phone {
+  forAccount?(): Phone;
   gate(): Promise<GateView>;
   /** Calls `heard` with each change of the lock, until the function it
       resolves to is called. It resolves once it is listening. */
@@ -195,12 +282,32 @@ export interface Phone {
       function it resolves to is called. */
   onConversation(heard: (item: ConversationItem) => void): Promise<() => void>;
   /** Asks `machine` `method` of its session `token`. */
+  sessionAction(machine: string, token: string, method: "integrated_interrupt" | "sessions_held_read" | "sessions_held_unread", params: Record<string, unknown>): Promise<unknown>;
   conversationCall<T = unknown>(
     machine: string,
     token: string,
     method: ConversationMethod,
     params?: Record<string, unknown>,
   ): Promise<T>;
+  /** Where the pairing stands. */
+  pairing(): Promise<PairingView>;
+  /** Calls `heard` with each change of the pairing, until the returned
+      function is called. */
+  onPairing(heard: (view: PairingView) => void): Promise<() => void>;
+  /** Looks up and joins a typed code. A code that does not go through
+      rejects with the words saying why. */
+  pairCode(code: string): Promise<PairingView>;
+  /** Opens the camera behind the page, and looks up and joins the code it
+      reads. */
+  pairScan(): Promise<ScanEnd>;
+  /** Puts the camera away; the scan then ends as cancelled. */
+  pairScanCancel(): Promise<void>;
+  /** Ends the pairing under way. */
+  pairCancel(): Promise<PairingView>;
+  /** Tries again what the phone is stuck on. */
+  pairRetry(): Promise<PairingView>;
+  /** Deletes a damaged record and everything the phone keeps with it. */
+  pairReset(): Promise<PairingView>;
   /** The insets as the system reports them now. */
   insets(): Insets;
   /** Calls `heard` each time the insets change, until the returned
@@ -241,7 +348,32 @@ function bridge(): ChordSystem | undefined {
   return window.ChordSystem;
 }
 
+/** The Rust account generation last accepted by the pairing store. */
+let accountGeneration: number | null = null;
+export function setAccountGeneration(generation: number | null) { accountGeneration = generation; }
+
+/** Captures the account of pending work, including work delayed by a lock. */
+export function accountPhone(phone: Phone): Phone { return phone.forAccount?.() ?? phone; }
+
+function scopedPhone(account: number | null): Phone {
+  const ask = <T>(command: string, args: Record<string, unknown>) => {
+    if (account === null || account !== accountGeneration)
+      return Promise.reject({ message: "The account changed. Open the conversation again." });
+    return invoke<T>(command, { ...args, account });
+  };
+  return {
+    ...tauriPhone,
+    forAccount: () => scopedPhone(account),
+    conversationFollow: (machine, token) => ask<number>("conversation_follow", { machine, token }),
+    conversationUnfollow: (machine, token) => ask<void>("conversation_unfollow", { machine, token }),
+    conversationSince: (n) => ask<ConversationItem[] | null>("conversation_since", { n }),
+    sessionAction: (machine, token, method, params) => ask("session_action", { machine, token, method, params }),
+    conversationCall: (machine, token, method, params = {}) => ask("conversation_call", { machine, token, method, params }),
+  };
+}
+
 const tauriPhone: Phone = {
+  forAccount: () => scopedPhone(accountGeneration),
   gate: () => invoke<GateView>("gate"),
   onGate: (heard) => listen<GateView>(GATE_CHANGED, (event) => heard(event.payload)),
   unlock: () => invoke<Unlocked>("unlock"),
@@ -254,7 +386,16 @@ const tauriPhone: Phone = {
   conversationUnfollow: (machine, token) => invoke("conversation_unfollow", { machine, token }),
   conversationSince: (n) => invoke<ConversationItem[] | null>("conversation_since", { n }),
   onConversation: (heard) => listen<ConversationItem>(CONVERSATION_CHANGED, (event) => heard(event.payload)),
+  sessionAction: (machine, token, method, params) => invoke("session_action", { machine, token, method, params }),
   conversationCall: (machine, token, method, params = {}) => invoke("conversation_call", { machine, token, method, params }),
+  pairing: () => invoke<PairingView>("pairing"),
+  onPairing: (heard) => listen<PairingView>(PAIRING_CHANGED, (event) => heard(event.payload)),
+  pairCode: (code) => invoke<PairingView>("pair_code", { code }),
+  pairScan: () => invoke<ScanEnd>("pair_scan"),
+  pairScanCancel: () => invoke<void>("pair_scan_cancel"),
+  pairCancel: () => invoke<PairingView>("pair_cancel"),
+  pairRetry: () => invoke<PairingView>("pair_retry"),
+  pairReset: () => invoke<PairingView>("pair_reset"),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
     const listener = () => heard(tauriPhone.insets());
@@ -292,8 +433,29 @@ const detachedPhone: Phone = {
     return [];
   },
   onConversation: async () => () => {},
+  async sessionAction() { throw { message: AWAY }; },
   async conversationCall() {
     throw { message: "The machine is not reachable." };
+  },
+  async pairing() {
+    return { state: "no-service" };
+  },
+  onPairing: async () => () => {},
+  async pairCode() {
+    throw { message: "This build of Chord talks to no account." };
+  },
+  async pairScan() {
+    return { ended: "no-camera" };
+  },
+  async pairScanCancel() {},
+  async pairCancel() {
+    return { state: "no-service" };
+  },
+  async pairRetry() {
+    return { state: "no-service" };
+  },
+  async pairReset() {
+    return { state: "no-service" };
   },
   insets: () => NO_INSETS,
   onInsets: () => () => {},

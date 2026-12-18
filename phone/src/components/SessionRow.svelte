@@ -6,6 +6,8 @@
    * as tags and says what it waits on. A terminal session is dimmed: it is
    * read on the desktop.
    */
+  import { onDestroy } from "svelte";
+  import SessionMenu from "./SessionMenu.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import type { ListedSession } from "../phone";
   import { dotOf, needsWords, timeWords } from "../sessions.svelte";
@@ -23,22 +25,45 @@
 
   let { session, now, pinned = false, machine, dim = false, onOpen }: Props = $props();
 
+  const id = $props.id();
+  let menu = $state(false);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let suppress = false;
+  let start = { x: 0, y: 0 };
+  function cancel() { if (timer !== null) clearTimeout(timer); timer = null; }
+  function down(event: PointerEvent) {
+    cancel(); suppress = false;
+    start = { x: event.clientX, y: event.clientY };
+    timer = setTimeout(() => { suppress = true; menu = true; }, 500);
+  }
+  onDestroy(cancel);
   const dot = $derived(dotOf(session, now));
   const asks = $derived(needsWords(session));
   const name = $derived(session.title ?? session.harness ?? "Untitled session");
   const strong = $derived(session.unread || session.waits !== null);
 </script>
 
+<div class="session-item">
 <button
   class="row"
   class:muted={session.terminal}
   class:dim
   data-testid="session-row"
   data-token={session.token}
-  onclick={() => onOpen(session)}
+  aria-haspopup="dialog"
+  aria-label={name}
+  aria-describedby={`${id}-status`}
+  onpointerdown={down}
+  onpointermove={(event) => { if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancel(); }}
+  onpointerup={cancel}
+  onpointercancel={cancel}
+  oncontextmenu={(event) => { event.preventDefault(); cancel(); suppress = true; menu = true; }}
+  onkeydown={(event) => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); menu = true; } }}
+  onclick={() => { if (suppress) { suppress = false; return; } onOpen(session); }}
 >
   <span class="dotcol"><i class="dot {dot}" data-testid="session-dot" data-dot={dot}></i></span>
   <span class="txt">
+    <span id={`${id}-status`} class="sr-only">{[session.projectName, machine, asks, session.terminal ? "Read on the desktop" : null].filter(Boolean).join(". ")}</span>
     <span class="first">
       <span class="name" class:strong class:quiet={!session.live && !strong}>{name}</span>
       <time>{timeWords(session, now)}</time>
@@ -57,7 +82,18 @@
   </span>
 </button>
 
+<button class="menu-action" aria-label={`Session menu for ${name}`} onclick={() => (menu = true)}>⋯</button>
+</div>
+
+{#if menu}<SessionMenu {session} onClose={() => (menu = false)} onOpen={() => onOpen(session)} />{/if}
+
 <style>
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .session-item { position: relative; }
+  /* Beside the long press, for a reader of the screen and a keyboard: out
+     of sight until a key reaches it. */
+  .menu-action { position: absolute; right: 4px; top: 4px; width: 40px; height: 40px; border: 0; border-radius: var(--radius); background: var(--surface); color: var(--ink-2); font: inherit; }
+  .menu-action:not(:focus-visible) { width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
   .row {
     display: flex;
     align-items: flex-start;

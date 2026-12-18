@@ -2,7 +2,8 @@
 // a screen lock, unlocks with the phone's PIN, keeps a key across a restart,
 // checks TLS against the system's trust store, locks when the screen goes
 // off, before and after Android makes its activity again and while it is in
-// the background, and leaves everything out of backups.
+// the background, refuses to pair while locked or with no account service,
+// and leaves everything out of backups.
 //
 // It runs a debug build already installed, with no screen lock set, and
 // takes the device from adb. With CHORD_SCREENSHOTS set to a folder it
@@ -137,6 +138,7 @@ async function lockAndUnlock(page) {
   await screen(page, "locked");
   expect("the window is shielded", shielded(), true);
   expect("a command that answers with data", await page.invoke("probe_key"), { refused: "Chord is locked." });
+  expect("a code typed while locked", await page.invoke("pair_code", { code: "HX4F9KQ2" }), { refused: "Chord is locked." });
   await unlockPhone();
   await enterPin();
   await open(page);
@@ -213,6 +215,7 @@ async function main() {
   await screen(page, "no-screen-lock");
   expect("the window is shielded", shielded(), true);
   expect("a command that answers with data", await page.invoke("stage"), { refused: "Chord is locked." });
+  expect("the pairing", await page.invoke("pairing"), { refused: "Chord is locked." });
 
   step("a screen lock set makes the app ask, and the phone's PIN opens it");
   shell(`locksettings set-pin ${PIN}`);
@@ -225,6 +228,15 @@ async function main() {
   await enterPin();
   await open(page);
   expect("the stage once open", (await page.invoke("stage")).production, false);
+
+  step("the pairing starts once the stores open, and a build with no account service pairs with none");
+  await until("the pairing read", async () => (await page.invoke("pairing")).state !== "starting");
+  const pairing = await page.invoke("pairing");
+  expect("the pairing", { state: pairing.state, account: pairing.account }, { state: "no-service", account: null });
+  expect("a code typed", await page.invoke("pair_code", { code: "HX4F9KQ2" }), {
+    refused: "This build of Chord talks to no account.",
+  });
+  expect("Welcome's ways in", await page.eval(`[...document.querySelectorAll('[data-testid="scan"], [data-testid="type-code"]')].map((b) => b.disabled)`), [true, true]);
 
   step("a key is kept in the keystore");
   expect("the key probe", await page.invoke("probe_key"), "made");

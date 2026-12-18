@@ -13,11 +13,13 @@
    * The conversation stays followed while the app is locked over it, and
    * catches up once the screen is back.
    */
+  import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import RequestCard from "$lib/components/conversation/RequestCard.svelte";
   import Thread from "$lib/components/conversation/Thread.svelte";
   import type { Message } from "$lib/conversation.svelte";
   import type { RequestAnswers } from "$lib/requestAsk";
+  import SessionMenu from "../components/SessionMenu.svelte";
   import Composer from "../components/Composer.svelte";
   import { outboxOf } from "../outbox.svelte";
   import { phone } from "../phone";
@@ -42,6 +44,7 @@
   const harness = $derived(session?.harness == null ? null : (HARNESSES[session.harness] ?? { agent: session.harness, product: session.harness }));
   const agent = $derived(harness?.agent ?? "the agent");
 
+  let menu = $state(false);
   let talk = $state<Talk | null>(null);
 
   // The conversation is followed once its machine can tell it, and kept
@@ -79,17 +82,27 @@
     takeChord: "",
   });
 
-  /** What waits on the user, the first of it, shown in the composer's place. */
-  const asked = $derived(conversation?.open[0] ?? null);
-  const onlyThere = $derived(conversation !== null && onlyOnTheMachine(conversation));
-
-  /** Answering is not the phone's yet: the card is shown for what it asks. */
+  let chosen = $state<string | null>(null);
+  const asked = $derived(conversation?.open.find((ask) => ask.request === chosen) ?? conversation?.open.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? conversation?.open[0] ?? null);
+  $effect(() => { chosen = asked?.request ?? null; });
+  const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
+  let settled = $state(false);
+  $effect(() => {
+    void talk?.run;
+    void talk?.instance;
+    void asked?.request;
+    settled = false;
+    const timer = setTimeout(() => { settled = true; }, SETTLE);
+    return () => clearTimeout(timer);
+  });
   const unanswered: RequestAnswers = {
-    answer() {},
+    answer: (request, choice, words) => void talk?.answer(request, choice, words),
     openPage() {},
-    reply() {},
-    draft: () => ({ picked: [], own: [] }),
-    keepDraft() {},
+    reply: (request, answers) => void talk?.reply(request, answers),
+    draft: (request) => outbox.ask(talk!.askKey(request)) ?? { picked: [], own: [] },
+    keepDraft: (request, questions, draft) => outbox.keepAsk(talk!.askKey(request), { picked: draft.picked.map((picked, at) => questions[at]?.secret ? [] : picked), own: draft.own.map((words, at) => questions[at]?.secret ? "" : words), secret: questions.map((question) => question.secret === true) }),
+    denyWords: (request) => outbox.ask(talk!.askKey(request))?.deny ?? "",
+    keepDenyWords: (request, words) => outbox.keepAsk(talk!.askKey(request), { deny: words ?? "" }),
   };
 
   /** Why nothing can be sent now, where nothing can. */
@@ -103,6 +116,7 @@
       <b dir="auto" data-testid="conversation-title">{session?.title ?? harness?.product ?? "Session"}</b>
       <small>{[session?.projectName, place, harness?.product].filter(Boolean).join(" · ")}</small>
     </span>
+    <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (menu = true)}>···</button>
   </header>
 
   {#if session === undefined}
@@ -133,7 +147,8 @@
       {/if}
       {#if !reachable}
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
-      {:else if asked !== null && onlyThere}
+      {/if}
+      {#if asked !== null && onlyThere}
         <div class="dock">
           <div class="ask" data-testid="answer-there">
             <span class="ring"></span>
@@ -142,8 +157,8 @@
         </div>
       {:else if asked !== null}
         <div class="dock" data-testid="conversation-ask">
-          <RequestCard request={asked} {conversation} {agent} who={null} root={session.project} armed={false} id="phone-ask" answers={unanswered} />
-          <p class="there" data-testid="answer-on-desktop">Answer this on {place}.</p>
+          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session.project} armed={settled && reachable && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
+
         </div>
       {:else}
         <Composer
@@ -153,16 +168,21 @@
           {off}
           bind:text={outbox.text}
           bind:images={outbox.images}
+          onStop={() => void talk?.stop()}
           onSend={(said, attached) => void talk?.send(said, attached)}
           onConfigure={(change) => void talk?.configure(change)}
         />
       {/if}
+      {#if talk.answerNotice}<p class="note" role="status">{talk.answerNotice}</p>{/if}
+      {#if talk.stopError}<p class="note error" role="alert">{talk.stopError}</p>{/if}
       {#if talk.configureError !== null}
         <p class="note error" role="alert" data-testid="configure-error">{talk.configureError}</p>
       {/if}
     </div>
   {/if}
 </main>
+
+{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
 
 <style>
   .conversation {
@@ -236,6 +256,8 @@
     unicode-bidi: plaintext;
     text-align: start;
   }
+
+  .more { font-size: 24px; font-weight: 600; }
 
   .ib :global(svg) {
     transform: rotate(-90deg);
@@ -328,17 +350,25 @@
 
   .dock {
     flex: none;
-    max-height: 62%;
+    max-height: 85%;
+    min-height: 0;
+    --ask-size: 14.5px;
+    --ask-what-size: 15px;
     margin: 0 10px 10px;
-    overflow-y: auto;
+    display: flex;
+    overflow: hidden;
   }
 
-  .there {
-    margin: 8px 4px 0;
-    font-size: 13.5px;
-    color: var(--ink-2);
-  }
-
+  .dock :global(.ask-card) { flex: 1; min-height: 0; overflow: hidden; }
+  .dock :global(.what), .dock :global(.actions), .dock :global(.means) { flex-shrink: 0; }
+  .dock :global(.option) { padding: 9px 10px; border-radius: 9px; }
+  .dock :global(.question .ask), .dock :global(.option .label) { font-size: 15px; }
+  .dock :global(.hint) { font-size: 13px; line-height: 1.4; }
+  .dock :global(.chip) { display: inline-block; margin: 0 6px 0 0; }
+  .dock :global(input) { height: 40px; background: transparent; font-size: 14.5px; }
+  .dock :global(.box) { width: 20px; height: 20px; }
+  .dock :global(.choice) { min-height: 40px; height: auto; position: relative; }
+  .dock :global(.choice::after) { content: ""; position: absolute; inset: -4px 0; }
   .ask {
     display: flex;
     gap: 10px;

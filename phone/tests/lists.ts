@@ -38,6 +38,7 @@ export function session(token: string, title: string, over: Partial<ListedSessio
     unread: false,
     terminal: false,
     waits: null,
+    waitsFor: null,
     held: true,
     ...over,
   };
@@ -70,7 +71,7 @@ export function mockupList(): SessionsList {
       }),
     ],
     sessions: [
-      session("relay", "Bound the relay's frame queue", { lastTurn: NOW - 2 * MINUTE, waits: "permission" }),
+      session("relay", "Bound the relay's frame queue", { lastTurn: NOW - 2 * MINUTE, waits: "permission", waitsFor: "Wants to run cargo test" }),
       session("flaky", "Fix the flaky reconnect test", { lastTurn: NOW - 6 * MINUTE, unread: true }),
       session("pairing", "Draft the phone pairing flow", { running: true, lastTurn: NOW - MINUTE }),
       session("review", "Review #668", { lastTurn: NOW - 14 * MINUTE }),

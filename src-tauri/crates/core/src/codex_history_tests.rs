@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
 use super::*;
+use crate::codex_app_server::{OFFERED_INPUT, REFUSED_INPUT};
 use crate::integrated::{ChangeKind, ToolKind};
 
 const THREAD: &str = "019a0000-0000-7000-8000-000000000001";
@@ -1324,6 +1325,38 @@ fn a_command_the_user_ran_comes_back_as_typed_and_its_turn_as_no_turn() {
             r#"sh-2 Done echo it's Some(0) Some("it's\n") None"#,
             "sh-3 Stopped sleep 47 None None None",
             "sh-4 Running sleep 9 None None None",
+        ]
+    );
+}
+
+/// Why a request was refused, told to the agent within a turn, is no message
+/// of the user's once the thread is read back.
+#[test]
+fn the_workbench_s_words_on_a_refusal_read_back_as_nothing() {
+    let refused = format!("{REFUSED_INPUT}r-1");
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![turn(
+                "turn-1",
+                "completed",
+                1_100,
+                vec![
+                    user("u-1", Some("m-1"), "Push it", 1_100_000),
+                    user("u-2", Some(&refused), "Chord refused this", 1_100_200),
+                    agent("msg-1", "The gate holds it", 1_100_300),
+                ],
+            )],
+            None,
+        ),
+    )]);
+    assert_eq!(
+        outline(&history),
+        [
+            "1100000 message m-1",
+            "1100000 turnStarted",
+            "1100300 text msg-1",
+            "1102000 turnEnded",
         ]
     );
 }

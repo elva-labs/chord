@@ -33,8 +33,8 @@ use serde_json::{json, Value};
 
 use crate::adapter::{prepare_process, process, CODEX_HOME_VAR};
 use crate::codex_app_server::{
-    call_of, child_ended, child_working, finished, receivers, run_task, said, spawned, turned_down,
-    OFFERED_INPUT,
+    call_of, child_ended, child_working, finished, is_own_input, receivers, run_task, said,
+    spawned, turned_down,
 };
 use crate::env::find_on_path;
 use crate::integrated::{
@@ -178,7 +178,7 @@ pub(crate) fn marks_of(
                         .or_else(|| item["id"].as_str())
                 })
                 .enumerate()
-                .filter(|(_, message)| !message.starts_with(OFFERED_INPUT))
+                .filter(|(_, message)| !is_own_input(message))
                 .map(|(at, message)| Mark {
                     message: message.to_string(),
                     turn: id.to_string(),
@@ -459,13 +459,11 @@ fn agent_s(item: &Value) -> bool {
         ) || call_of(item).is_some())
 }
 
-/// Whether an item is the input the workbench sent to have the agent go on
-/// from a command it offered, which is no message of the user's.
+/// Whether an item is input the workbench sent itself, to have the agent go
+/// on from a command it offered or to say why a request was refused, which
+/// is no message of the user's.
 fn workbench_s(item: &Value) -> bool {
-    item["type"] == "userMessage"
-        && item["clientId"]
-            .as_str()
-            .is_some_and(|id| id.starts_with(OFFERED_INPUT))
+    item["type"] == "userMessage" && item["clientId"].as_str().is_some_and(is_own_input)
 }
 
 /// Whether an item is a command the user ran themselves.
@@ -765,8 +763,8 @@ impl Children {
 /// open while it has no end. An older turn Codex never ended was
 /// interrupted. A command the user ran is told of as the session tells of
 /// one, and a turn that only ran such commands is no turn of the agent's.
-/// The input the workbench sent to have the agent go on from a command it
-/// offered is told of as nothing, so its turn has no message.
+/// Input the workbench sent itself is told of as nothing, so a turn that
+/// began from a command the agent offered has no message.
 fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Said> {
     let messages = all.iter().any(|item| item["type"] == "userMessage");
     let items: Vec<Value> = all

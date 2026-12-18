@@ -234,23 +234,48 @@ impl Relay for AccountRelay {
     fn stop(&self) {
         self.relay.stop();
     }
+
+    fn stop_waiting(&self, within: std::time::Duration) -> bool {
+        self.relay.quit(within)
+    }
 }
 
 /// The synced records, from the reader.
-pub struct AccountRecords(pub Arc<Reader>);
+pub struct AccountRecords {
+    pub reader: Arc<Reader>,
+    /// Called when a refresh finds the phone removed from the account, or
+    /// left out of a new key, which has deleted its keys.
+    pub gone: Gone,
+}
+
+/// Called when the phone finds itself out of its account.
+pub type Gone = Arc<dyn Fn() + Send + Sync>;
 
 impl Records for AccountRecords {
     fn refresh(&self) -> bool {
-        self.0
-            .refresh()
-            .map(|refreshed| refreshed.devices)
-            .unwrap_or(false)
+        match self.reader.refresh() {
+            Ok(refreshed) => refreshed.devices,
+            Err(error) => {
+                if out_of_the_account(&error) {
+                    (self.gone)();
+                }
+                false
+            }
+        }
     }
 
     /// Nothing while the records do not read.
     fn read(&self) -> Synced {
-        self.0.read().unwrap_or_default()
+        self.reader.read().unwrap_or_default()
     }
+}
+
+/// Whether a refresh failed because the phone is no longer in the account:
+/// removed, left out of a new key, or with nothing left of its pairing.
+pub fn out_of_the_account(error: &chord_link::account_records::Error) -> bool {
+    use chord_link::account_phone::keys::Error as Keys;
+    use chord_link::account_records::Error as Records;
+    matches!(error, Records::Keys(Keys::Removed | Keys::NotPaired))
 }
 
 #[cfg(test)]

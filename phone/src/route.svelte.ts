@@ -1,13 +1,19 @@
 /**
- * The phone's back stack: the sessions list at its root, and what a row
- * pushes over it. Each push is an entry of the page's history, so the
+ * The phone's back stack: the sessions list at its root, or Welcome while
+ * the phone is in no account, and what is pushed over it. Each push is an entry of the page's history, so the
  * system's back gesture, which goes back in the WebView's history, pops
  * it, as the arrow in a pushed screen's top bar does. What covers a
  * screen for a while, as a sheet does, is an entry too, which goes back to
  * the screen it covers.
  */
 
-export type Route = { screen: "sessions" } | { screen: "session"; machine: string; token: string };
+export type Route =
+  | { screen: "sessions" }
+  | { screen: "session"; machine: string; token: string }
+  /** The camera, pushed over Welcome. */
+  | { screen: "scan" }
+  /** The typed pairing code, pushed over Welcome or in place of Scan. */
+  | { screen: "code" };
 
 export const route = $state<{ stack: Route[] }>({ stack: [{ screen: "sessions" }] });
 
@@ -21,8 +27,24 @@ export function push(next: Route) {
   history.pushState({ depth: route.stack.length - 1 }, "");
 }
 
+/** Puts `next` in place of the screen on top. */
+export function replace(next: Route) {
+  route.stack[route.stack.length - 1] = next;
+  history.replaceState({ depth: route.stack.length - 1 }, "");
+}
+
+/** Goes back to the root. The stack drops to it at once, so a second call
+    before the history has moved goes back no further. */
+export function home() {
+  if (route.stack.length === 1) return;
+  const steps = 1 - route.stack.length;
+  route.stack.length = 1;
+  history.go(steps);
+}
+
 /** Goes back one screen, as the system's back does. */
 export function back() {
+  if (leaving) { afterCover = true; return; }
   if (route.stack.length > 1) history.back();
 }
 
@@ -31,6 +53,7 @@ let cover: { close: () => void; pushed: boolean } | null = null;
 /** The entry of a cover put away by the page is being left: the history
     goes back on its own time. */
 let leaving = false;
+let afterCover = false;
 
 function pushCover() {
   if (cover === null || leaving) return;
@@ -59,6 +82,7 @@ export function followHistory(): () => void {
   const popped = (event: PopStateEvent) => {
     if (leaving) {
       leaving = false;
+      if (afterCover) { afterCover = false; back(); return; }
       pushCover();
       return;
     }
@@ -79,5 +103,6 @@ export function followHistory(): () => void {
 export function resetRoute() {
   cover = null;
   leaving = false;
+  afterCover = false;
   route.stack = [{ screen: "sessions" }];
 }

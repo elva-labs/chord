@@ -26,6 +26,7 @@ use std::sync::Mutex;
 use std::thread::ThreadId;
 use std::time::SystemTime;
 
+use chord_link::wait_line::{self, WaitLine};
 use serde::{Deserialize, Serialize};
 
 use crate::session_store::SessionData;
@@ -35,6 +36,9 @@ pub const SESSIONS_HELD: &str = "sessions_held";
 
 /// Sent with `{ token, turn }` when another device marked the session
 /// read as of its turn at `turn`.
+pub const SESSIONS_HELD_UNREAD: &str = "sessions_held_unread";
+
+/// Another device marked a session read.
 pub const SESSIONS_HELD_READ: &str = "sessions_held_read";
 
 /// How often a machine with no window looks whether what it holds
@@ -88,6 +92,15 @@ pub struct HeldRow {
     pub terminal: bool,
     #[serde(default)]
     pub waits: Option<Waits>,
+    /// What it waits for, in words. It may hold a command or a path, so it
+    /// goes to other devices only over the encrypted connection, never
+    /// into a record the account's service keeps, nor into a log.
+    #[serde(
+        default,
+        deserialize_with = "wait_line::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub waits_for: Option<WaitLine>,
     /// The effort it runs at, where it is known.
     #[serde(default)]
     pub effort: Option<String>,
@@ -116,6 +129,7 @@ pub struct RunHere {
     pub started: Option<u64>,
     pub working: bool,
     pub waits: Option<Waits>,
+    pub waits_for: Option<WaitLine>,
     pub effort: Option<String>,
     pub profile: Option<String>,
     pub reads_only: Option<bool>,
@@ -195,6 +209,7 @@ pub fn headless(
                 unread: false,
                 terminal: run.terminal,
                 waits: run.waits,
+                waits_for: run.waits_for,
                 effort: run.effort,
                 profile: run.profile,
                 reads_only: run.reads_only,
@@ -233,6 +248,7 @@ pub fn headless(
                 unread: false,
                 terminal: false,
                 waits: None,
+                waits_for: None,
                 effort: None,
                 profile: None,
                 reads_only: Some(store.reads_only.get(id).copied().unwrap_or(true)),
@@ -337,6 +353,7 @@ type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 /// each with the thread that starts it.
 #[derive(Default)]
 pub struct Kept {
+    unread: Mutex<BTreeMap<String, bool>>,
     window: Mutex<Option<Vec<HeldRow>>>,
     told: Mutex<Option<Vec<HeldRow>>>,
     stored: Mutex<Option<(StoredKey, StoredRead)>>,
@@ -409,6 +426,20 @@ impl Kept {
 
     /// Takes the rows the window holds.
     pub fn window(&self, rows: Vec<HeldRow>) {
+        self.unread
+            .lock()
+            .expect("unread lock")
+            .retain(|token, acknowledged| {
+                let Some(row) = rows.iter().find(|row| row.token == *token) else {
+                    return false;
+                };
+                if row.unread {
+                    *acknowledged = true;
+                    true
+                } else {
+                    !*acknowledged
+                }
+            });
         *self.window.lock().expect("held lock") = Some(rows);
     }
 
@@ -422,6 +453,7 @@ impl Kept {
     /// of its turn at `turn`: a row whose last turn came after stays
     /// unread. With no `turn`, whatever its last turn.
     pub fn mark_read(&self, token: &str, turn: Option<u64>) {
+        self.unread.lock().expect("unread lock").remove(token);
         if let Some(rows) = self.window.lock().expect("held lock").as_mut() {
             for row in rows.iter_mut().filter(|row| row.token == token) {
                 if covers(turn, row.last_turn) {
@@ -429,6 +461,24 @@ impl Kept {
                 }
             }
         }
+    }
+
+    /// Keeps unread marks even on a machine without a window.
+    pub fn mark_unread(&self, token: &str) {
+        self.unread
+            .lock()
+            .expect("unread lock")
+            .insert(token.to_string(), false);
+    }
+
+    pub fn with_marks(&self, mut rows: Vec<HeldRow>) -> Vec<HeldRow> {
+        let unread = self.unread.lock().expect("unread lock");
+        for row in &mut rows {
+            if unread.contains_key(&row.token) {
+                row.unread = true;
+            }
+        }
+        rows
     }
 
     /// Builds the rows held with `build`, and has `send` send what changed
@@ -478,6 +528,7 @@ mod tests {
             unread: false,
             terminal: false,
             waits: None,
+            waits_for: None,
             effort: None,
             profile: None,
             reads_only: None,
@@ -509,11 +560,14 @@ mod tests {
         .unwrap();
         assert_eq!(read.run, None);
         assert!(!read.unread && !read.terminal);
-        assert_eq!(read.waits, None);
+        assert_eq!((read.waits, &read.waits_for), (None, &None));
+        assert!(!serde_json::to_string(&read).unwrap().contains("waitsFor"));
         let mut both = row("t", "/p");
         both.waits = Some(Waits::Permission);
+        both.waits_for = WaitLine::of("Wants to run cargo test");
         let written = serde_json::to_value(&both).unwrap();
         assert_eq!(written["waits"], "permission");
+        assert_eq!(written["waitsFor"], "Wants to run cargo test");
         assert_eq!(written["harnessAccount"], serde_json::Value::Null);
     }
 
@@ -534,6 +588,7 @@ mod tests {
                 harness: Some("claude".into()),
                 working: true,
                 waits: Some(Waits::Question),
+                waits_for: WaitLine::of("Go on?"),
                 ..Default::default()
             },
             RunHere {
@@ -560,6 +615,7 @@ mod tests {
         assert_eq!(integrated.running, Some(true));
         assert!(!integrated.terminal);
         assert_eq!(integrated.waits, Some(Waits::Question));
+        assert_eq!(integrated.waits_for, WaitLine::of("Go on?"));
         let terminal = rows
             .iter()
             .find(|r| r.run.as_deref() == Some("pty-1"))
@@ -785,5 +841,26 @@ mod tests {
         let changes = told(&kept).unwrap();
         assert!(changes.rows.is_empty());
         assert_eq!(changes.gone, vec!["a".to_string()]);
+    }
+    #[test]
+    fn unread_marks_survive_headless_rebuilds_and_clear_on_read() {
+        let kept = Kept::default();
+        kept.mark_unread("a");
+        assert!(kept.with_marks(vec![row("a", "/p")])[0].unread);
+        assert!(!kept.with_marks(vec![row("b", "/p")])[0].unread);
+        kept.mark_read("a", None);
+        assert!(!kept.with_marks(vec![row("a", "/p")])[0].unread);
+    }
+    #[test]
+    fn a_window_can_read_a_shared_unread_mark_after_showing_it() {
+        let kept = Kept::default();
+        kept.mark_unread("a");
+        kept.window(vec![row("a", "/p")]);
+        assert!(kept.with_marks(kept.told_by_window().unwrap())[0].unread);
+        let mut unread = row("a", "/p");
+        unread.unread = true;
+        kept.window(vec![unread]);
+        kept.window(vec![row("a", "/p")]);
+        assert!(!kept.with_marks(kept.told_by_window().unwrap())[0].unread);
     }
 }
