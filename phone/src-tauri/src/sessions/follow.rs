@@ -12,7 +12,8 @@
 //! online has its connection closed.
 //!
 //! The synced records are read again on a thread of their own when
-//! following starts and every [`RECORDS_EVERY`] after.
+//! following starts and every [`RECORDS_EVERY`] after, and kept as read
+//! until the next time. Once stopped, following tells no list more.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,6 +86,10 @@ struct Inner {
     /// the network to list.
     rows: Mutex<Vec<Row>>,
     last: Mutex<Option<List>>,
+    /// Set under `last`, so no list is told once it is.
+    stopped: AtomicBool,
+    /// The records as last read, none before the first read.
+    synced: Mutex<Option<Arc<Synced>>>,
     reading: AtomicBool,
     wake: Mutex<mpsc::Sender<Wake>>,
 }
@@ -127,6 +132,8 @@ impl Following {
             slots: Mutex::default(),
             rows: Mutex::default(),
             last: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            synced: Mutex::default(),
             reading: AtomicBool::new(false),
             wake: Mutex::new(wake),
         });
@@ -157,6 +164,10 @@ impl Following {
     }
 
     pub fn stop(&self) {
+        {
+            let _last = lock(&self.inner.last);
+            self.inner.stopped.store(true, Ordering::SeqCst);
+        }
         self.inner.send(Wake::Stop);
     }
 }
@@ -291,13 +302,23 @@ impl Inner {
         }
         let inner = Arc::clone(self);
         thread::spawn(move || {
+            if lock(&inner.synced).is_none() {
+                inner.keep_synced();
+                inner.send(Wake::Changed);
+            }
             let devices = inner.records.refresh();
+            inner.keep_synced();
             inner.reading.store(false, Ordering::SeqCst);
             if devices {
                 inner.relay.look();
             }
             inner.send(Wake::Changed);
         });
+    }
+
+    fn keep_synced(&self) {
+        let synced = Arc::new(self.records.read());
+        *lock(&self.synced) = Some(synced);
     }
 
     fn made(&self) -> List {
@@ -308,17 +329,16 @@ impl Inner {
                 _ => None,
             })
             .collect();
-        list(
-            &self.relay.standing(),
-            &lock(&self.rows),
-            &links,
-            &self.records.read(),
-        )
+        let synced = lock(&self.synced).clone().unwrap_or_default();
+        list(&self.relay.standing(), &lock(&self.rows), &links, &synced)
     }
 
     fn publish(&self) {
         let made = self.made();
         let mut last = lock(&self.last);
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         if last.as_ref() != Some(&made) {
             (self.emit)(&made);
             *last = Some(made);
@@ -343,6 +363,8 @@ pub(crate) mod tests {
         opened: Mutex<Vec<String>>,
         ends: Mutex<Vec<FarEnd>>,
         looked: Mutex<usize>,
+        /// How long a look takes.
+        pub(crate) look_takes: Mutex<Duration>,
         pub(crate) reconnected: Mutex<usize>,
         pub(crate) stopped: AtomicBool,
         changed: Mutex<Option<Changed>>,
@@ -356,6 +378,7 @@ pub(crate) mod tests {
                 opened: Mutex::default(),
                 ends: Mutex::default(),
                 looked: Mutex::default(),
+                look_takes: Mutex::default(),
                 reconnected: Mutex::default(),
                 stopped: AtomicBool::new(false),
                 changed: Mutex::default(),
@@ -390,6 +413,7 @@ pub(crate) mod tests {
             Ok(carried)
         }
         fn look(&self) {
+            thread::sleep(*lock(&self.look_takes));
             *lock(&self.looked) += 1;
         }
         fn reconnect(&self) {
@@ -397,6 +421,24 @@ pub(crate) mod tests {
         }
         fn stop(&self) {
             self.stopped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Records that count how often they are refreshed and read.
+    #[derive(Default)]
+    struct CountedRecords {
+        refreshed: Mutex<usize>,
+        read: Mutex<usize>,
+    }
+
+    impl Records for CountedRecords {
+        fn refresh(&self) -> bool {
+            *lock(&self.refreshed) += 1;
+            false
+        }
+        fn read(&self) -> Synced {
+            *lock(&self.read) += 1;
+            Synced::default()
         }
     }
 
@@ -583,6 +625,55 @@ pub(crate) mod tests {
         until("the machine is opened on the new network", || {
             heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
         });
+    }
+
+    #[test]
+    fn the_records_are_read_once_a_refresh_however_often_the_list_is_made() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        relay.set(vec![machine("studio", "online")]);
+        let records = Arc::new(CountedRecords::default());
+        let given = Arc::clone(&relay);
+        let following = Following::start(
+            move |changed| {
+                *lock(&given.changed) = Some(changed);
+                given
+            },
+            Arc::clone(&records) as Arc<dyn Records>,
+            "Pixel 9".into(),
+            Arc::new(|_| {}),
+        );
+        until("the records were refreshed", || {
+            *lock(&records.refreshed) == 1
+        });
+        until("and read after", || *lock(&records.read) == 2);
+        for _ in 0..20 {
+            let _ = following.list();
+        }
+        relay.set(vec![machine("studio", "asleep")]);
+        relay.set(vec![machine("studio", "online")]);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(*lock(&records.read), 2);
+        following.try_now();
+        until("Try now reads them again", || *lock(&records.read) == 3);
+    }
+
+    #[test]
+    fn once_stopped_no_list_is_told() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), serving(&["a"]));
+        relay.set(vec![machine("studio", "online")]);
+        let (following, heard) = follow(&relay);
+        until("the machine told its sessions", || {
+            heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
+        });
+        following.stop();
+        let told = lock(&heard.lists).len();
+        relay.set(vec![machine("studio", "asleep")]);
+        following.inner.reconcile();
+        following.inner.publish();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(lock(&heard.lists).len(), told);
     }
 
     #[test]

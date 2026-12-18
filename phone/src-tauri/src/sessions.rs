@@ -35,6 +35,7 @@ use chord_link::relay_client::{Row, Standing};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::platform::Network;
 use held::{HeldRow, Waits};
 
 /// The event the page hears the list in, each time it changes.
@@ -131,7 +132,7 @@ pub type Start = Arc<dyn Fn() -> follow::Following + Send + Sync>;
 struct State {
     /// How to follow the account, once the phone is in one.
     start: Option<Start>,
-    following: Option<follow::Following>,
+    following: Option<Arc<follow::Following>>,
     /// The list as it stood when following closed in the background.
     kept: Option<List>,
     /// Counts each move between the foreground and the background, so a
@@ -148,6 +149,7 @@ struct State {
 pub struct Sessions {
     state: Arc<Mutex<State>>,
     close_after: Duration,
+    network: NetworkWatch,
 }
 
 impl Default for Sessions {
@@ -162,6 +164,7 @@ impl Sessions {
         Sessions {
             state: Arc::default(),
             close_after,
+            network: NetworkWatch::default(),
         }
     }
 
@@ -172,18 +175,25 @@ impl Sessions {
     /// Follows the machines of the account `client` is in, keeping what
     /// the relay client keeps in `folder`, and saying hello to each machine
     /// as `label`. `emit` is given the list each time it changes. Following
-    /// that was under way stops.
+    /// that was under way stops. The records and the account's machines as
+    /// last listed are kept across the closes in the background.
     pub fn follow(&self, client: Client, folder: &Path, label: String, emit: follow::Emit) {
         let reader = Arc::new(Reader::new(client.clone()));
         let records: Arc<dyn follow::Records> =
             Arc::new(account::AccountRecords(Arc::clone(&reader)));
+        let listing = Arc::new(account::Listing::default());
         let folder = folder.to_path_buf();
         self.follow_with(Arc::new(move || {
-            let (client, reader, folder) = (client.clone(), Arc::clone(&reader), folder.clone());
+            let (client, reader, listing, folder) = (
+                client.clone(),
+                Arc::clone(&reader),
+                Arc::clone(&listing),
+                folder.clone(),
+            );
             follow::Following::start(
                 move |changed| {
                     Arc::new(account::AccountRelay::start(
-                        client, reader, &folder, changed,
+                        client, reader, listing, &folder, changed,
                     ))
                 },
                 Arc::clone(&records),
@@ -195,17 +205,43 @@ impl Sessions {
 
     /// Follows as `start` does, now and each time the app comes back.
     pub fn follow_with(&self, start: Start) {
+        let moved = {
+            let mut state = self.state();
+            if let Some(following) = state.following.take() {
+                following.stop();
+            }
+            state.start = Some(Arc::clone(&start));
+            state.kept = None;
+            state.moved += 1;
+            state.moved
+        };
+        self.start(moved, &start);
+    }
+
+    /// Starts following with `start`, outside the lock, and keeps it while
+    /// nothing moved since `moved`.
+    fn start(&self, moved: u64, start: &Start) {
+        let following = Arc::new(start());
         let mut state = self.state();
-        state.following = None;
-        state.following = Some(start());
-        state.start = Some(start);
-        state.kept = None;
-        state.moved += 1;
+        if state.moved == moved && state.following.is_none() {
+            state.following = Some(following);
+            state.kept = None;
+        } else {
+            following.stop();
+        }
+    }
+
+    /// The following under way, taken out of the lock to be called.
+    fn following(&self) -> Option<Arc<follow::Following>> {
+        self.state().following.clone()
     }
 
     /// Stops following, as when the phone leaves the account.
     pub fn stop(&self) {
         let mut state = self.state();
+        if let Some(following) = state.following.take() {
+            following.stop();
+        }
         *state = State {
             moved: state.moved + 1,
             ..State::default()
@@ -215,17 +251,20 @@ impl Sessions {
     /// The list as it stands, or as it stood when following closed in the
     /// background; an empty one while nothing is followed.
     pub fn list(&self) -> List {
-        let state = self.state();
-        match (&state.following, &state.kept) {
+        let (following, kept) = {
+            let state = self.state();
+            (state.following.clone(), state.kept.clone())
+        };
+        match (following, kept) {
             (Some(following), _) => following.list(),
-            (None, Some(kept)) => kept.clone(),
+            (None, Some(kept)) => kept,
             (None, None) => List::signed_out(),
         }
     }
 
     /// Tries every machine again now. Nothing while nothing is followed.
     pub fn try_now(&self) {
-        if let Some(following) = &self.state().following {
+        if let Some(following) = self.following() {
             following.try_now();
         }
     }
@@ -233,8 +272,16 @@ impl Sessions {
     /// The phone moved to another network. Nothing while nothing is
     /// followed, as in the background once the connections closed.
     pub fn network_changed(&self) {
-        if let Some(following) = &self.state().following {
+        if let Some(following) = self.following() {
             following.network_changed();
+        }
+    }
+
+    /// The platform reports the network the phone is on: a move onto a
+    /// network from another, or from none, connects again.
+    pub fn network(&self, network: Network) {
+        if self.network.moved(network) {
+            self.network_changed();
         }
     }
 
@@ -258,6 +305,7 @@ impl Sessions {
                 return;
             }
             if let Some(following) = state.following.take() {
+                following.stop();
                 state.kept = Some(following.list());
             }
         });
@@ -266,15 +314,33 @@ impl Sessions {
     /// The app came back: following goes on, or starts anew where it
     /// closed in the background.
     pub fn foreground(&self) {
-        let mut state = self.state();
-        state.moved += 1;
-        if state.following.is_some() {
-            return;
-        }
-        if let Some(start) = state.start.clone() {
-            state.following = Some(start());
-            state.kept = None;
-        }
+        let (moved, start) = {
+            let mut state = self.state();
+            state.moved += 1;
+            match (&state.following, &state.start) {
+                (None, Some(start)) => (state.moved, Arc::clone(start)),
+                _ => return,
+            }
+        };
+        self.start(moved, &start);
+    }
+}
+
+/// The network the platform last reported, to tell a move from a report of
+/// the same network.
+#[derive(Default)]
+pub struct NetworkWatch(Mutex<Option<Network>>);
+
+impl NetworkWatch {
+    /// Whether `network` is a move onto a network: online now, and not on
+    /// this same one before. The first report says only where the phone is.
+    pub fn moved(&self, network: Network) -> bool {
+        let last = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(network);
+        matches!(network, Network::Online { .. }) && last.is_some_and(|last| last != network)
     }
 }
 
@@ -287,7 +353,9 @@ pub enum Link {
 }
 
 /// The list from where the relay stands, the machines it lists, what each
-/// machine's connection told, and the synced records.
+/// machine's connection told, and the synced records. While no machine is
+/// listed, as offline before the account was ever listed, each machine
+/// the synced sessions name as their home is listed as offline, unnamed.
 pub fn list(
     standing: &Standing,
     rows: &[Row],
@@ -304,8 +372,54 @@ pub fn list(
                 .map(move |id| (id.as_str(), project.name.as_str()))
         })
         .collect();
+    let synced_of = |device: &str| -> Vec<SessionView> {
+        synced
+            .sessions
+            .iter()
+            .filter(|session| session.home.to_string() == device)
+            .filter_map(|session| {
+                let name = projects.get(session.project.as_str())?;
+                Some(SessionView {
+                    token: session.token.clone(),
+                    machine: device.to_string(),
+                    project: format!("#{}", session.project),
+                    project_name: name.to_string(),
+                    title: session.title.clone(),
+                    harness: session.harness.clone(),
+                    started: session.started,
+                    last_turn: session.last_turn,
+                    running: Some(session.running),
+                    live: false,
+                    unread: false,
+                    terminal: false,
+                    waits: None,
+                    held: false,
+                })
+            })
+            .collect()
+    };
     let mut machines = Vec::new();
     let mut sessions = Vec::new();
+    if rows.is_empty() {
+        let mut homes: Vec<String> = synced
+            .sessions
+            .iter()
+            .map(|session| session.home.to_string())
+            .collect();
+        homes.sort();
+        homes.dedup();
+        for home in homes {
+            sessions.extend(synced_of(&home));
+            machines.push(MachineView {
+                device: home,
+                name: None,
+                platform: "unknown".into(),
+                state: "offline",
+                last_seen: 0,
+                follows: Follows::Synced,
+            });
+        }
+    }
     for row in rows {
         let follows = match (row.state, links.get(&row.device)) {
             ("update" | "app_update", _) | ("online", Some(Link::Update)) => Follows::Update,
@@ -317,31 +431,7 @@ pub fn list(
             (Follows::Held, Some(Link::Held(held))) => {
                 sessions.extend(held.iter().map(|session| told(&row.device, session)));
             }
-            _ => sessions.extend(
-                synced
-                    .sessions
-                    .iter()
-                    .filter(|session| session.home.to_string() == row.device)
-                    .filter_map(|session| {
-                        let name = projects.get(session.project.as_str())?;
-                        Some(SessionView {
-                            token: session.token.clone(),
-                            machine: row.device.clone(),
-                            project: format!("#{}", session.project),
-                            project_name: name.to_string(),
-                            title: session.title.clone(),
-                            harness: session.harness.clone(),
-                            started: session.started,
-                            last_turn: session.last_turn,
-                            running: Some(session.running),
-                            live: false,
-                            unread: false,
-                            terminal: false,
-                            waits: None,
-                            held: false,
-                        })
-                    }),
-            ),
+            _ => sessions.extend(synced_of(&row.device)),
         }
         machines.push(MachineView {
             device: row.device.clone(),
@@ -501,6 +591,38 @@ mod tests {
     }
 
     #[test]
+    fn with_no_machine_listed_the_homes_of_the_synced_sessions_are_listed_offline() {
+        let waiting = Standing::Waiting("offline".into());
+        let list = list(&waiting, &[], &HashMap::new(), &synced());
+        let machines: Vec<_> = list
+            .machines
+            .iter()
+            .map(|m| (m.device.clone(), m.name.clone(), m.state, m.follows))
+            .collect();
+        assert_eq!(
+            machines,
+            [
+                (device(1).to_string(), None, "offline", Follows::Synced),
+                (device(2).to_string(), None, "offline", Follows::Synced),
+            ]
+        );
+        let tokens: Vec<_> = list.sessions.iter().map(|s| s.token.as_str()).collect();
+        assert_eq!(tokens, ["s-1", "s-2"]);
+    }
+
+    #[test]
+    fn a_network_report_moves_only_onto_another_network() {
+        let watch = NetworkWatch::default();
+        let wifi = Network::Online { metered: false };
+        let cell = Network::Online { metered: true };
+        assert!(!watch.moved(wifi), "the first report says where it is");
+        assert!(!watch.moved(wifi));
+        assert!(watch.moved(cell));
+        assert!(!watch.moved(Network::Offline));
+        assert!(watch.moved(cell));
+    }
+
+    #[test]
     fn a_machine_too_old_for_the_relay_needs_an_update() {
         let rows = [machine(1, "studio", "update")];
         let list = list(&Standing::Connected, &rows, &HashMap::new(), &synced());
@@ -618,6 +740,27 @@ mod tests {
             let (sessions, relays) = sessions(CLOSE_IN_BACKGROUND);
             sessions.network_changed();
             assert_eq!(*relays.lock().unwrap()[0].reconnected.lock().unwrap(), 1);
+        }
+
+        #[test]
+        fn a_slow_look_holds_up_no_other_call() {
+            let (sessions, relays) = sessions(CLOSE_IN_BACKGROUND);
+            *relays.lock().unwrap()[0].look_takes.lock().unwrap() = Duration::from_millis(600);
+            let sessions = Arc::new(sessions);
+            let trying = Arc::clone(&sessions);
+            let tried = std::thread::spawn(move || trying.try_now());
+            std::thread::sleep(Duration::from_millis(50));
+            let at = std::time::Instant::now();
+            sessions.background();
+            sessions.foreground();
+            sessions.network(Network::Offline);
+            let _ = sessions.list();
+            assert!(
+                at.elapsed() < Duration::from_millis(300),
+                "{:?}",
+                at.elapsed()
+            );
+            tried.join().unwrap();
         }
 
         #[test]
