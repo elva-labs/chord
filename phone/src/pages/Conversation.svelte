@@ -269,6 +269,7 @@
   .card {
     --conv-gutter: 16px;
     --conv-wide: 16px;
+    --conv-measure: 140ch;
     flex: 1;
     min-height: 0;
     margin: 0 6px;

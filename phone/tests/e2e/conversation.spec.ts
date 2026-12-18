@@ -357,6 +357,24 @@ for (const width of [320, 360, 412])
       expect(await sent(page)).toHaveLength(1);
     });
 
+for (const width of [320, 360, 412])
+  test(`the line of what the agent did ends within the thread at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+    const lines = page.getByTestId("work-line");
+    await expect(lines.first()).toBeVisible();
+    await shoot(page, `worked-${width}`);
+    const card = await box(page, "conversation-card");
+    for (const line of await lines.all()) {
+      const drawn = (await line.boundingBox())!;
+      expect(drawn.x).toBeGreaterThanOrEqual(card.x + 16);
+      expect(drawn.x + drawn.width).toBeLessThanOrEqual(card.x + card.width - 16);
+      // What does not fit ends in an ellipsis of its own.
+      const detail = (await line.locator(".detail").boundingBox())!;
+      expect(detail.x + detail.width).toBeLessThanOrEqual(drawn.x + drawn.width);
+    }
+  });
+
 test("a short model and effort stand beside each other at their own widths", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   const model = await box(page, "model-pill");
