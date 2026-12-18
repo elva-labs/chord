@@ -2939,10 +2939,14 @@ fn model_effort_and_mode_are_settled_here_and_go_with_the_next_turn() {
         &[json!({"id": line["id"], "result": {"turn": {"id": "turn-1"}}})],
     );
     events(&mut driver, &[completed("completed")]);
-    // Taken: the next turn carries nothing.
+    // Model changes are taken; Full access reasserts its policy each turn.
     let line: Value = serde_json::from_str(&driver.message(M2, "go", &[]).unwrap()).unwrap();
     assert!(line["params"].get("model").is_none());
-    assert!(line["params"].get("sandboxPolicy").is_none());
+    assert_eq!(
+        line["params"]["sandboxPolicy"],
+        json!({"type": "dangerFullAccess"})
+    );
+    assert_eq!(line["params"]["approvalPolicy"], "never");
 
     // What the agent says it runs on is told as it changes.
     let out = events(
@@ -4754,9 +4758,19 @@ fn reading_only_holds_each_turn_to_a_read_only_sandbox_and_lets_it_go() {
             json!({"threadId": THREAD, "turnId": "turn-2", "itemId": "f1"}),
         ),
     );
-    assert!(reading.events.is_empty());
-    let answer: Value = serde_json::from_str(&reading.writes[0]).unwrap();
-    assert_eq!(answer, json!({"id": 20, "result": {"decision": "decline"}}));
+    assert!(
+        matches!(&reading.events[..], [Event::Notice { message, .. }] if message.contains("reads only"))
+    );
+    let writes = written(&reading.writes);
+    assert_eq!(
+        writes[0],
+        json!({"id": 20, "result": {"decision": "decline"}})
+    );
+    assert_eq!(writes[1]["method"], "turn/steer");
+    assert!(writes[1]["params"]["input"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("reads only"));
 
     // A command to run outside the sandbox is the mode's to ask about,
     // saying nothing of reading only; an ask to widen the sandbox, or a
@@ -6525,7 +6539,9 @@ fn a_held_lead_goes_on_only_where_something_the_gate_is_for_was_done() {
             json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "call_0",
                    "command": "git push origin main", "cwd": "/work/demo"}),
         );
-        assert_eq!(read(driver, push).writes.len(), 1, "it is declined");
+        let writes = written(&read(driver, push).writes);
+        assert_eq!(writes[0]["result"]["decision"], "decline");
+        assert_eq!(writes[1]["method"], "turn/steer");
     }));
     assert!(!held(&|_| ()));
 
@@ -6990,8 +7006,8 @@ fn a_team_developers_local_git_approval_cannot_cover_a_hand_over() {
                 ));
             } else {
                 assert_eq!(
-                    written(&reading.writes),
-                    [json!({"id": 1, "result": {"decision": "decline"}})]
+                    written(&reading.writes)[0],
+                    json!({"id": 1, "result": {"decision": "decline"}})
                 );
             }
         }
@@ -8968,4 +8984,111 @@ fn a_web_search_changed_mid_session_waits_for_the_next_start() {
     assert!(search.later.is_some());
     let params = message_params(&mut driver);
     assert!(params.get("config").is_none() && params.get("webSearch").is_none());
+}
+
+#[test]
+fn full_access_reading_only_asks_the_user_and_keeps_the_selected_mode() {
+    let (mut driver, start, out) =
+        ready_in("full-access", "user", |launch| launch.reads_only = true);
+    assert_eq!(start["approvalPolicy"], "on-request");
+    assert_eq!(start["sandbox"], "read-only");
+    assert_eq!(start["approvalsReviewer"], "user");
+    assert_eq!(ready_mode(&out).as_deref(), Some("full-access"));
+    let first = sent_turn(&mut driver, M1);
+    assert_eq!(first["sandboxPolicy"]["type"], "readOnly");
+    assert_eq!(first["approvalPolicy"], "on-request");
+    assert_eq!(first["approvalsReviewer"], "user");
+    read(
+        &mut driver,
+        notification(
+            "thread/settings/updated",
+            json!({
+                "threadId": THREAD, "threadSettings": {
+                    "approvalPolicy": "on-request", "sandboxPolicy": first["sandboxPolicy"], "approvalsReviewer": "user",
+                }
+            }),
+        ),
+    );
+    assert_eq!(driver.mode.as_deref(), Some("full-access"));
+    driver.control(&Control::SetReadsOnly(false)).unwrap();
+    let editing = sent_turn(&mut driver, M2);
+    assert_eq!(editing["approvalPolicy"], "never");
+    assert_eq!(editing["sandboxPolicy"]["type"], "dangerFullAccess");
+    driver.control(&Control::SetReadsOnly(true)).unwrap();
+    let reads = sent_turn(&mut driver, M1);
+    assert_eq!(reads["approvalPolicy"], "on-request");
+    assert_eq!(reads["sandboxPolicy"]["type"], "readOnly");
+    assert_eq!(reads["approvalsReviewer"], "user");
+}
+
+#[test]
+fn a_refusal_explanation_codex_cannot_take_is_visible_without_a_phantom_message() {
+    let mut driver = ready();
+    driver.control(&Control::SetReadsOnly(true)).unwrap();
+    turn(&mut driver, M1);
+    let refused = read(
+        &mut driver,
+        server_request(
+            81,
+            "item/fileChange/requestApproval",
+            json!({
+                "threadId": THREAD, "turnId": "turn-1", "itemId": "f1",
+            }),
+        ),
+    );
+    let writes = written(&refused.writes);
+    let explanation = &writes[1];
+    let failed = read(
+        &mut driver,
+        json!({
+            "id": explanation["id"], "error": {"code": -32600, "message": "turn ended"},
+        }),
+    );
+    assert!(matches!(&failed.events[..], [Event::Notice { message, .. }]
+        if message.contains("did not take Chord's permission explanation: turn ended")));
+    assert!(failed.unsteered.is_empty());
+    assert!(failed.writes.is_empty());
+}
+
+#[test]
+fn full_access_picked_while_a_turn_is_on_its_way_keeps_the_reading_role() {
+    for reads_only in [false, true] {
+        let (mut driver, _, _) = ready_in(
+            "auto-review",
+            if reads_only { "user" } else { "auto_review" },
+            |launch| launch.reads_only = reads_only,
+        );
+        let first: Value = serde_json::from_str(&driver.message(M1, "go", &[]).unwrap()).unwrap();
+        driver
+            .control(&Control::SetMode("full-access".into()))
+            .unwrap();
+        read(
+            &mut driver,
+            notification(
+                "thread/settings/updated",
+                json!({
+                    "threadId": THREAD, "threadSettings": {"approvalPolicy":"on-request", "sandboxPolicy":{"type":"workspaceWrite"}, "approvalsReviewer":"user"},
+                }),
+            ),
+        );
+        assert_eq!(driver.mode.as_deref(), Some("full-access"));
+        events(
+            &mut driver,
+            &[named(&first, "turn-1"), completed("completed")],
+        );
+        let next = sent_turn(&mut driver, M2);
+        assert_eq!(
+            next["approvalPolicy"],
+            if reads_only { "on-request" } else { "never" }
+        );
+        assert_eq!(
+            next["sandboxPolicy"]["type"],
+            if reads_only {
+                "readOnly"
+            } else {
+                "dangerFullAccess"
+            }
+        );
+        assert_eq!(next["approvalsReviewer"], "user");
+    }
 }

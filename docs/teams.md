@@ -793,6 +793,13 @@ refuses to start one as a lead with a team, as a member, or under a run's
 token, since a push it runs in Auto would go past the gate. Start it in a
 terminal for the team, or choose another agent.
 
+A Codex lead or member in Chord that reads only keeps its read-only
+sandbox in Full access, and a command that needs more permission asks the user.
+File changes are refused. An open gate still refuses a push or pull
+request when Codex asks, with its reason sent to the agent and the thread;
+an approved or waived gate lets that request reach the user. See
+[permissions](integrated.md#permissions).
+
 A Codex session in Auto review sends its approvals to the user rather than
 to Codex's reviewer while it is in a run, so the reviewer never allows a
 push the run holds (see [permissions](integrated.md#permissions)).
@@ -822,10 +829,9 @@ permission. A gate that waits for the user still asks before
 
 A Codex lead in Chord is not asked by Codex before a start, or before a
 send or a stop where the session it names is a member of its run, while
-agents are switched on. A lead that reads only in Full access is the
-exception: Codex turns these calls down itself, without asking. Where the
-user's own Codex configuration gives one of these tools an approval of its
-own, or gives one to Chord's server as a whole, that approval
+agents are switched on, including while it reads only in Full access.
+Where the user's own Codex configuration gives one of these tools an
+approval of its own, or gives one to Chord's server as a whole, that approval
 decides instead. Until Codex gives Chord its configuration, or
 where it gives none, these calls are asked as well. Any other call of them, and a Codex lead in a terminal, is asked as the
 [approval policy](hooks.md#the-agents-tools) says, and the window's own
@@ -932,8 +938,8 @@ What the holds do not see:
   `createCommitOnBranch` or `updateRef`, or `gh repo sync`;
 - a push or a pull request by a tool other than the shell;
 - on Codex, any command Codex runs without asking, whatever the reason:
-  with no approvals, with full access, once the user has allowed it for
-  the session, or when its sandbox allows network access;
+  with no approvals, with Full access while allowed to edit, once the user
+  has allowed it for the session, or when its sandbox allows network access;
 - the lead's own edits, when the team lets it change files;
 - a push or a pull request in a terminal session of Claude Code or Codex,
   and the stop of a lead in one;

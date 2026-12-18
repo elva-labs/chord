@@ -172,7 +172,7 @@ import { kindFor } from "$lib/sessionKind.svelte";
 import { startAsk } from "$lib/startAsk.svelte";
 import { switches } from "$lib/switches.svelte";
 import { forgetTeamNews, loadTeamNews, resetTeamNews, teamNews, toldTeamNews, watchTeamNews, type TeamNews } from "$lib/teamNews.svelte";
-import { firstMode, fitMode, fitsBetween, modeName, narrowerOf, narrowestMode } from "$lib/modeFit";
+import { asksUserInSandbox, firstMode, fitMode, fitsBetween, modeName, narrowerOf, narrowestMode } from "$lib/modeFit";
 
 /** How many sessions one caller may have running at a time. */
 export const CAP = 8;
@@ -3158,7 +3158,8 @@ async function startFitted(
   session.modeGiven =
     narrowerOf(agent, given, givenMode(callingSession(request), agent)) ??
     (startModeStands(agent) ? null : firstMode(agent));
-  const begins = session.modeGiven === null ? "" : ` It begins in ${modeName(agent, session.modeGiven)} mode.`;
+  const sandboxAsks = session.kind === "integrated" && role?.readsOnly === true && session.modeGiven !== null && asksUserInSandbox(agent, session.modeGiven);
+  const begins = session.modeGiven === null ? "" : ` It begins in ${modeName(agent, session.modeGiven)} mode.${sandboxAsks ? " File edits are refused; commands that need more permission ask the user." : ""}`;
   conductor.startedBy[session.key] = caller;
   if (fit !== null) {
     conductor.places[session.key] = fit.place;

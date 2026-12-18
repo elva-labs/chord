@@ -3236,6 +3236,20 @@ fn real_codex_lead(
         "brief",
     )
     .unwrap();
+    let h = reopen_real_codex_lead(base, &run, mode, reads_only, None);
+    (h, run, folder)
+}
+
+fn reopen_real_codex_lead(
+    base: Arc<Scratch>,
+    run: &std::path::Path,
+    mode: &str,
+    reads_only: bool,
+    resume: Option<&str>,
+) -> Harness {
+    let home = base.join("home");
+    let work = base.join("work");
+    let server = base.join("lead-server");
     let environment = crate::env::environment();
     let sessions = Arc::new(Sessions::default());
     let recorder = Arc::new(Recorder::default());
@@ -3243,9 +3257,9 @@ fn real_codex_lead(
         registry: crate::adapter::test_registry(),
         project: &work,
         env: &environment.vars,
-        session: None,
+        session: resume,
         token: Some("lead"),
-        resume: false,
+        resume: resume.is_some(),
         model: None,
         mode: Some(mode),
         effort: None,
@@ -3257,7 +3271,7 @@ fn real_codex_lead(
         resume_at: None,
         fork: None,
         reads_only,
-        home: Some(&run),
+        home: Some(run),
         start: &crate::adapter::NO_START,
         agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
@@ -3279,7 +3293,7 @@ fn real_codex_lead(
     };
     let ready = h.until(|e| e["type"] == "ready" || e["type"] == "ended");
     assert_eq!(ready.last().unwrap()["type"], "ready", "{:#?}", h.events());
-    (h, run, folder)
+    h
 }
 
 /// The member the run of [`real_codex_lead`] holds.
@@ -3315,9 +3329,8 @@ fn lead_turn(h: &Harness, prompt: &str) -> Option<(Value, Value)> {
 /// A team's lead as a Codex conversation, on the real `codex app-server`
 /// against the stand-in for the model: its start, and its send and stop to
 /// its member, run without Codex's question reaching the user, while a
-/// send or a stop to a session outside its run still asks. A lead that
-/// reads only in Full access, which Codex runs with approval policy `never`
-/// and a read-only sandbox, is refused its start. Run by hand:
+/// send or a stop to a session outside its run still asks, including while
+/// the lead reads only in Full access. Run by hand:
 /// `cargo test -p chord-core real_codex_lead -- --ignored --nocapture`.
 #[test]
 #[ignore = "runs the real codex app-server on PATH"]
@@ -3333,17 +3346,8 @@ fn real_codex_lead_delegates_to_its_run_unasked() {
     assert_eq!(h.stop()["clean"], true);
 
     let (h, _run, _folder) = real_codex_lead("real-codex-lead-full", "full-access", true);
-    // Codex turns the call down itself and never asks, so there is no
-    // question for the workbench to answer.
-    let (output, error) = lead_turn(&h, "LEAD start").unwrap();
-    assert_eq!(error, true);
-    assert!(
-        output
-            .as_str()
-            .unwrap()
-            .contains("approval policy is never"),
-        "{output}"
-    );
+    assert_eq!(lead_turn(&h, "LEAD start"), ran);
+    assert_eq!(lead_turn(&h, &format!("LEAD send {outsider}")), None);
     assert_eq!(h.stop()["clean"], true);
 }
 
@@ -6053,4 +6057,422 @@ fn a_fork_codex_refuses_ends_the_session_saying_why() {
             && why.contains("turn not found: turn-9"),
         "{why}"
     );
+}
+
+/// The exact settings sent on start, resume, mode switch and gate clearance.
+#[test]
+fn full_access_team_permission_lifecycle() {
+    for (token, reads_only, team) in [
+        ("lead", true, crate::team::QUICK_FIX),
+        ("lead", false, "Solo with a review"),
+        ("dev", false, crate::team::QUICK_FIX),
+        ("rev", true, crate::team::QUICK_FIX),
+    ] {
+        for resumed in [false, true] {
+            for mid_session in [false, true] {
+                for waive in [false, true] {
+                    let (home, folder) = crate::run::tests::started(
+                        "codex-full-lifecycle",
+                        team,
+                        if team == crate::team::QUICK_FIX {
+                            &[("dev", "Developer", false), ("rev", "Reviewer", true)]
+                        } else {
+                            &[("rev", "Reviewer", true)]
+                        },
+                    );
+                    let run_home: &'static std::path::Path =
+                        Box::leak(home.path().to_path_buf().into_boxed_path());
+                    let opened = if mid_session {
+                        ready_scenario()
+                    } else if reads_only {
+                        ready_scenario().replace(
+                            r#""sandbox":{"type":"workspaceWrite"}"#,
+                            r#""sandbox":{"type":"readOnly"}"#,
+                        )
+                    } else {
+                        ready_scenario()
+                            .replace(
+                                r#""approvalPolicy":"on-request""#,
+                                r#""approvalPolicy":"never""#,
+                            )
+                            .replace(
+                                r#""sandbox":{"type":"workspaceWrite"}"#,
+                                r#""sandbox":{"type":"dangerFullAccess"}"#,
+                            )
+                    };
+                    let before = if mid_session {
+                        [take("before-switch"), done("before-switch", "completed")].join("\n")
+                    } else {
+                        String::new()
+                    };
+                    let scenario = [
+                        opened,
+                        before,
+                        take("turn-1"),
+                        done("turn-1", "completed"),
+                        take("turn-2"),
+                        done("turn-2", "completed"),
+                        "drain".into(),
+                    ]
+                    .join("\n");
+                    let h = start_with("full-lifecycle", &scenario, |launch| {
+                        launch.mode = Some(if mid_session { "auto" } else { "full-access" });
+                        launch.home = Some(run_home);
+                        launch.token = Some(token);
+                        launch.reads_only = reads_only;
+                        launch.resume = resumed;
+                        launch.session = resumed.then_some(THREAD);
+                    });
+                    let ready = h.until_type("ready");
+                    assert_eq!(
+                        ready.last().unwrap()["mode"],
+                        if mid_session { "auto" } else { "full-access" }
+                    );
+                    if mid_session {
+                        h.send("read before switching mode");
+                        h.until_type("turnEnded");
+                        let before = &h.sent("turn/start")[0]["params"];
+                        assert!(before.get("approvalPolicy").is_none());
+                        if reads_only {
+                            assert_eq!(before["sandboxPolicy"]["type"], "readOnly");
+                        }
+                        configure(
+                            &h.sessions,
+                            &h.id,
+                            None,
+                            Some("full-access"),
+                            None,
+                            None,
+                            &Default::default(),
+                        )
+                        .unwrap();
+                    }
+                    h.send("publish");
+                    let events = h.until_type("turnEnded");
+                    let method = if resumed {
+                        "thread/resume"
+                    } else {
+                        "thread/start"
+                    };
+                    let start = &h.sent(method)[0]["params"];
+                    let turn_index = usize::from(mid_session);
+                    let turn = &h.sent("turn/start")[turn_index]["params"];
+                    assert_eq!(
+                        start["approvalPolicy"],
+                        if mid_session || reads_only {
+                            "on-request"
+                        } else {
+                            "never"
+                        }
+                    );
+                    assert_eq!(
+                        start["sandbox"],
+                        if mid_session {
+                            "workspace-write"
+                        } else if reads_only {
+                            "read-only"
+                        } else {
+                            "danger-full-access"
+                        }
+                    );
+                    assert_eq!(
+                        turn["approvalPolicy"],
+                        if reads_only { "on-request" } else { "never" }
+                    );
+                    assert_eq!(
+                        turn["sandboxPolicy"]["type"],
+                        if reads_only {
+                            "readOnly"
+                        } else {
+                            "dangerFullAccess"
+                        }
+                    );
+                    assert_eq!(turn["approvalsReviewer"], "user");
+                    assert_eq!(turn["input"].as_array().unwrap().len(), 1);
+                    assert!(!events.iter().any(|e| e["type"] == "notice"));
+                    let state = crate::run::state(&home, "lead").unwrap().unwrap();
+                    if waive {
+                        crate::run::waive(
+                            &home,
+                            "lead",
+                            state.gates[0].gate.id,
+                            "Proceed",
+                            &state.seen(),
+                        )
+                        .unwrap();
+                    } else {
+                        crate::run::verdict(
+                            &home,
+                            "rev",
+                            crate::run::Read::Change {
+                                folder: Some(&folder),
+                                change: state.places[0].change.as_ref().unwrap(),
+                            },
+                            true,
+                            "Approved",
+                            "",
+                            None,
+                        )
+                        .unwrap();
+                    }
+                    h.send("publish after clearance");
+                    h.until_type("turnEnded");
+                    let after = &h.sent("turn/start")[turn_index + 1]["params"];
+                    assert_eq!(
+                        after["approvalPolicy"],
+                        if reads_only { "on-request" } else { "never" }
+                    );
+                    assert_eq!(after["approvalsReviewer"], "user");
+                    assert_eq!(
+                        after["sandboxPolicy"]["type"],
+                        if reads_only {
+                            "readOnly"
+                        } else {
+                            "dangerFullAccess"
+                        }
+                    );
+                    assert_eq!(
+                        snapshot(&h.sessions, &h.id)
+                            .unwrap()
+                            .settings
+                            .mode
+                            .as_deref(),
+                        Some("full-access")
+                    );
+                    h.stop();
+                }
+            }
+        }
+    }
+}
+
+/// Refusals reach both readers, while GitHub writes and cleared pushes
+/// wait for the user in a session that reads only, in Full access too.
+#[test]
+fn team_permission_refusals_and_github_approvals_reach_their_readers() {
+    let ask = |id: i64, method: &str, fields: Value| {
+        let mut params = fields;
+        params["threadId"] = json!(THREAD);
+        params["turnId"] = json!(if id < 90 { "turn-1" } else { "turn-2" });
+        params["itemId"] = json!(format!("c{id}"));
+        format!(r#"say {{"id":{id},"method":"{method}","params":{params}}}"#)
+    };
+    for mode in ["auto", "auto-review", "full-access"] {
+        for waive in [false, true] {
+            let (home, _folder) = crate::run::tests::started(
+                "codex-team-asks",
+                crate::team::QUICK_FIX,
+                &[("rev", "Reviewer", true)],
+            );
+            let run_home: &'static std::path::Path =
+                Box::leak(home.path().to_path_buf().into_boxed_path());
+            let opened = if mode == "full-access" {
+                ready_scenario().replace(
+                    r#""sandbox":{"type":"workspaceWrite"}"#,
+                    r#""sandbox":{"type":"readOnly"}"#,
+                )
+            } else {
+                ready_scenario()
+            };
+            let mut steps = vec![opened, take("turn-1")];
+            for (id, method, fields) in [
+                (
+                    81,
+                    "item/commandExecution/requestApproval",
+                    json!({"command":"git push origin main"}),
+                ),
+                (
+                    82,
+                    "item/commandExecution/requestApproval",
+                    json!({"command":"gh pr create --fill"}),
+                ),
+                (
+                    83,
+                    "item/fileChange/requestApproval",
+                    json!({"reason":"edit"}),
+                ),
+            ] {
+                steps.extend([
+                    ask(id, method, fields),
+                    format!(r#"expect "id":{id},"result":{{"decision":"decline"}}"#),
+                    r#"expect "method":"turn/steer""#.into(),
+                    r#"has Chord refused this request:"#.into(),
+                    r#"reply {"id":@ID@,"result":{"turnId":"turn-1"}}"#.into(),
+                ]);
+            }
+            for (id, command) in [
+                (84, "gh issue create --title bug --body details"),
+                (85, "git add . && git commit -m fix"),
+            ] {
+                steps.extend([
+                    ask(
+                        id,
+                        "item/commandExecution/requestApproval",
+                        json!({"command":command}),
+                    ),
+                    format!(r#"expect "id":{id},"result":{{"decision":"accept"}}"#),
+                ]);
+            }
+            steps.extend([done("turn-1", "interrupted"), take("turn-2")]);
+            for (id, command) in [
+                (91, "git push origin main"),
+                (92, "gh pr create --fill"),
+                (93, "gh issue create --title bug --body details"),
+            ] {
+                steps.extend([
+                    ask(
+                        id,
+                        "item/commandExecution/requestApproval",
+                        json!({"command":command}),
+                    ),
+                    format!(r#"expect "id":{id},"result":{{"decision":"accept"}}"#),
+                ]);
+            }
+            steps.extend([done("turn-2", "completed"), "drain".into()]);
+            let h = start_with("team-asks", &steps.join("\n"), |launch| {
+                launch.mode = Some(mode);
+                launch.home = Some(run_home);
+                launch.token = Some("lead");
+                launch.reads_only = true;
+            });
+            h.until_type("ready");
+            h.send("work");
+            for id in [84, 85] {
+                let request = h.request(&id.to_string());
+                answer(&h.sessions, &h.id, &request, Choice::Allow, None).unwrap();
+            }
+            h.until_type("turnEnded");
+            if waive {
+                crate::run::tests::waived(&home, 1, "Proceed").unwrap();
+            } else {
+                let state = crate::run::state(&home, "lead").unwrap().unwrap();
+                crate::run::verdict(
+                    &home,
+                    "rev",
+                    crate::run::Read::Change {
+                        folder: None,
+                        change: state.places[0].change.as_ref().unwrap(),
+                    },
+                    true,
+                    "Approved",
+                    "",
+                    None,
+                )
+                .unwrap();
+            }
+            h.send("publish");
+            for id in [91, 92, 93] {
+                let request = h.request(&id.to_string());
+                answer(&h.sessions, &h.id, &request, Choice::Allow, None).unwrap();
+            }
+            let events = h.until_type("turnEnded");
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e["type"] == "permissionAsked")
+                    .count(),
+                5
+            );
+            for id in [81, 82, 83] {
+                assert_eq!(h.answers()[&id]["result"]["decision"], "decline");
+            }
+            for line in h.sent("turn/steer") {
+                let text = line["params"]["input"][0]["text"].as_str().unwrap();
+                let why = text.strip_prefix("Chord refused this request: ").unwrap();
+                assert!(events
+                    .iter()
+                    .any(|e| e["type"] == "notice" && e["message"] == why));
+            }
+            h.stop();
+        }
+    }
+}
+
+#[test]
+fn full_access_reading_only_approval_belongs_to_the_asking_session() {
+    let ask = format!(
+        r#"say {{"id":7,"method":"item/commandExecution/requestApproval","params":{{"threadId":"{THREAD}","turnId":"turn-1","itemId":"c7","command":"touch out"}}}}"#
+    );
+    for (index, decision) in [(0, "acceptForSession"), (1, "accept")] {
+        let opened = ready_scenario().replace(
+            r#""sandbox":{"type":"workspaceWrite"}"#,
+            r#""sandbox":{"type":"readOnly"}"#,
+        );
+        let scenario = [
+            opened,
+            take("turn-1"),
+            ask.clone(),
+            format!(r#"expect "id":7,"result":{{"decision":"{decision}"}}"#),
+            done("turn-1", "completed"),
+            "drain".into(),
+        ]
+        .join("\n");
+        let h = start_with("full-approval-session", &scenario, |launch| {
+            launch.mode = Some("full-access");
+            launch.reads_only = true;
+        });
+        h.until_type("ready");
+        h.send("work");
+        let request = h.request("7");
+        assert!(!h.answers().contains_key(&7));
+        answer(
+            &h.sessions,
+            &h.id,
+            &request,
+            if index == 0 {
+                Choice::AllowSession
+            } else {
+                Choice::Allow
+            },
+            None,
+        )
+        .unwrap();
+        h.until_type("turnEnded");
+        assert_eq!(h.answers()[&7]["result"]["decision"], decision);
+        h.stop();
+    }
+}
+
+/// Session approvals stay in the app-server that the user answered.
+#[test]
+#[ignore = "runs the real codex app-server on PATH against a local model stand-in"]
+fn real_codex_full_access_reading_only_keeps_approval_in_its_session() {
+    let (h, run, _folder) = real_codex_lead("real-full-readonly-session", "full-access", true);
+    h.send("ESCALATE");
+    let events = h.until(|e| e["type"] == "permissionAsked" || e["type"] == "turnEnded");
+    let asked = events.last().unwrap();
+    assert_eq!(asked["type"], "permissionAsked", "{events:#?}");
+    answer(
+        &h.sessions,
+        &h.id,
+        asked["request"].as_str().unwrap(),
+        Choice::AllowSession,
+        None,
+    )
+    .unwrap();
+    h.until_type("turnEnded");
+    assert!(h.dir.join("work/made.txt").exists());
+    let thread = h.events().iter().find(|e| e["type"] == "ready").unwrap()["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.stop();
+    for resume in [None, Some(thread.as_str())] {
+        let next = reopen_real_codex_lead(Arc::clone(&h.dir), &run, "full-access", true, resume);
+        next.send("ESCALATE");
+        let events = next.until(|e| e["type"] == "permissionAsked" || e["type"] == "turnEnded");
+        let asked = events.last().unwrap();
+        assert_eq!(asked["type"], "permissionAsked", "{events:#?}");
+        assert_eq!(asked["tool"], "commandExecution");
+        answer(
+            &next.sessions,
+            &next.id,
+            asked["request"].as_str().unwrap(),
+            Choice::Deny,
+            None,
+        )
+        .unwrap();
+        next.until_type("turnEnded");
+        next.stop();
+    }
 }
