@@ -394,20 +394,28 @@ branch as it is here when the remote's is the same or comes after it. What was
 taken is kept with the run and needs no asking again, so a remote that is out
 of reach later changes nothing already known.
 
-The remote is asked once about each commit the branch moves to, whatever comes
-of it, and again only after a fetch in a folder of the run or once Chord was
-started again. It is asked with no prompt of git's own, but an SSH agent that
-asks the user about each use of a key asks for this one too. The window and
-the gates tool wait for the answer, for 10 seconds at most. A hook, such as
-the one that holds the lead's stop, waits 2 seconds and then holds while the
-asking goes on.
+Where others merge to the branch all the time, the remote is mostly at a
+commit not fetched here yet. Chord then fetches that branch's objects from
+the recorded address, to see whether the commit known here is on it. This
+moves no branch or tag, leaves `FETCH_HEAD` and where a shallow clone is cut
+off as they are, and needs git 2.29 or later. It may take up to two minutes,
+which no reading waits for: the gate holds, says that Chord still waits for
+the answer, and the next reading once it is done has it.
+
+The remote is asked once about each commit the branch moves to, whatever
+comes of it, and again only after a fetch in a folder of the run or once
+Chord was started again. It is asked with no prompt of git's own, but an SSH
+agent that asks the user about each use of a key asks for this one too, and
+once more for a fetch. The window and the gates tool wait for the answer, for
+15 seconds at most. A hook, such as the one that holds the lead's stop, waits
+2 seconds and then holds while the asking goes on.
 
 What is new on the branch counts as the run's, and is held by the gate, where:
 
 - the remote does not answer within 10 seconds, cannot be reached, or has no
   such branch. `git fetch` once it can be reached has Chord ask again;
 - the branch here is not what the remote holds, or the remote has moved on
-  to a commit not fetched yet, which a fetch sets right;
+  to a commit that Chord could not fetch, which a fetch sets right;
 - git's settings for reaching the remote, such as `url.<base>.insteadOf`,
   `core.sshCommand` or a credential helper, are not those it had when the
   run began;
@@ -453,15 +461,15 @@ measured by its own remote and never by the lead's:
 
 The run's sessions were at work before that member joined, so nothing the
 repository says of itself by then is taken on its word: not where its
-remote's branch is, nor when it got there. The remote, its address and
-its settings are recorded when the first member joins there, and hold for
-every member that joins there later. The branch counts once the remote at
-that address has the commit the branch is at here, and git's log shows no
-push to it from a repository of the run since the run began. The joining waits for none of
-this. The next reading of the run asks the remote, with the same limits as
-for [the lead's](#the-remote-a-run-follows), and once it has confirmed the
-branch that is kept, and the branch is followed on from there as the lead's
-is.
+remote's branch is, nor when it got there. The remote, its address and its
+settings are recorded when the first member joins there, and hold for every
+member that joins there later. The branch counts once the remote at that
+address has the commit the branch is at here, and git's log shows no push to
+it from a repository of the run since the run began. The joining waits for
+none of this. The next reading of the run asks the remote, with the same
+limits as for [the lead's](#the-remote-a-run-follows), and once it has
+confirmed the branch that is kept, and the branch is followed on from there
+as the lead's is.
 
 Until then, or where the remote cannot confirm it, every file in the folder
 counts as new, and `gates` says why and what clears it. These hold until
@@ -998,13 +1006,13 @@ What the holds do not see:
 - a push to the followed remote's default branch that git does not record in
   a repository of the run. Git records one only when it is made to a remote
   by its name, such as `git push origin main`. One to the remote's address,
-  such as `git push https://example.com/p.git HEAD:main`, one from a clone no
-  session of the run works in, one made through the host's API, and one whose
-  record was edited out before Chord next read the run leave none. In
+  such as `git push https://example.com/p.git HEAD:main`, one from a clone
+  no session of the run works in, one made through the host's API, and one
+  whose record was edited out before Chord next read the run leave none. In
   another repository than the lead's, one recorded under a forged date from
-  before the run does the same as a record edited out. The work is
-  then on the remote's default branch as if merged there, and is left out of
-  the change once fetched. Neither does one made after the remote-tracking
+  before the run does the same as a record edited out. The work is then on
+  the remote's default branch as if merged there, and is left out of the
+  change once fetched. Neither does one made after the remote-tracking
   branch was moved by hand to the commit pushed;
 - commits made in another repository with no remote before the first member
   joins there. A session can take the remote away first. The change counts

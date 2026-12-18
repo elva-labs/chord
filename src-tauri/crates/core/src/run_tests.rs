@@ -6715,7 +6715,7 @@ fn a_remote_pointed_elsewhere_or_reached_another_way_is_not_believed() {
 }
 
 #[test]
-fn main_moving_on_unfetched_leaves_what_was_confirmed_left_out() {
+fn main_moving_on_unfetched_still_confirms_what_was_fetched() {
     let (home, dir, _, tree_dir, bare) = following_a_remote("moved-on");
     squash_merged(&dir, &bare);
     at_remote(&dir, &bare, &["fetch", "-q", "origin", "mine:mine"]);
@@ -6728,13 +6728,6 @@ fn main_moving_on_unfetched_leaves_what_was_confirmed_left_out() {
     at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
     main_gains(&dir, &bare, "src/later.rs");
     git(&dir, &["reset", "-q", "--hard", "origin/main"]);
-    assert!(holds(home.path()));
-    let said = refusal(home.path());
-    assert!(
-        said.contains("has newer commits there that are not fetched"),
-        "{said}"
-    );
-    at_remote(&dir, &bare, &["fetch", "-q", "origin"]);
     assert_eq!(change_standing(home.path()), Standing::Approved);
     let _ = std::fs::remove_dir_all(&tree_dir);
     let _ = std::fs::remove_dir_all(&bare);
@@ -7472,6 +7465,88 @@ fn a_push_since_the_run_began_or_with_no_readable_date_holds() {
                 std::fs::write(&log, undated).unwrap();
             });
         }
+    }
+}
+
+/// Every reference of the repository with what it is at, what its last
+/// fetch said and where its history is cut off.
+fn as_it_stands(dir: &Path) -> (String, Option<Vec<u8>>, Option<Vec<u8>>) {
+    let own = PathBuf::from(git(dir, &["rev-parse", "--absolute-git-dir"]));
+    let shared = git::common_dir(dir).unwrap();
+    (
+        git(dir, &["for-each-ref"]),
+        std::fs::read(own.join("FETCH_HEAD")).ok(),
+        std::fs::read(shared.join("shallow")).ok(),
+    )
+}
+
+#[test]
+fn a_remote_ahead_of_what_was_fetched_confirms_the_branch() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-ahead");
+    let tree_dir = worktree(&other, "work");
+    builds_in(home.path(), &tree_dir);
+    main_gains(&other, &bare, "lib/theirs.txt");
+    let theirs = elsewhere(&other, &bare, "tags");
+    git(&theirs, &["tag", "theirs"]);
+    git(&theirs, &["push", "-q", "origin", "theirs"]);
+    main_gains(&other, &bare, "lib/more.txt");
+    let before = [&other as &Path, &tree_dir].map(as_it_stands);
+    let place = now_in(home.path(), &tree_dir);
+    assert_eq!(
+        place.base,
+        Some(git(&other, &["rev-parse", "main"])),
+        "{:?}",
+        place.unsure
+    );
+    assert_eq!(place.changed, Ok(vec![]));
+    assert!(!held_there(home.path(), &tree_dir));
+    assert_eq!([&other as &Path, &tree_dir].map(as_it_stands), before);
+    let _ = std::fs::remove_dir_all(&theirs);
+}
+
+#[test]
+fn a_remote_ahead_of_a_shallow_clone_leaves_its_history_cut_off_where_it_was() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-shallow");
+    main_gains(&other, &bare, "lib/first.txt");
+    let clone = beside(&other, "shallow");
+    let _ = std::fs::remove_dir_all(&clone);
+    let from = format!("file://{}", bare.display());
+    let to = clone.to_string_lossy().into_owned();
+    git(&other, &["clone", "-q", "--depth", "1", &from, &to]);
+    git(
+        &clone,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/p.git",
+        ],
+    );
+    git(&clone, &["config", default_branch::STANDS_IN, &from]);
+    builds_in(home.path(), &clone);
+    main_gains(&other, &bare, "lib/theirs.txt");
+    let before = as_it_stands(&clone);
+    assert!(before.2.is_some());
+    let place = now_in(home.path(), &clone);
+    assert_eq!(place.changed, Ok(vec![]), "{:?}", place.unsure);
+    assert_eq!(place.base, Some(git(&clone, &["rev-parse", "HEAD"])));
+    assert!(!held_there(home.path(), &clone));
+    assert_eq!(as_it_stands(&clone), before);
+    let _ = std::fs::remove_dir_all(&clone);
+}
+
+#[test]
+fn a_remote_ahead_on_another_history_confirms_nothing() {
+    for older in [false, true] {
+        hidden_work(
+            "apart-diverged",
+            older,
+            "is not what the remote origin has",
+            |dir, bare| {
+                git(dir, &["update-ref", "refs/remotes/origin/main", "work"]);
+                main_gains(dir, bare, "lib/theirs.txt");
+            },
+        );
     }
 }
 

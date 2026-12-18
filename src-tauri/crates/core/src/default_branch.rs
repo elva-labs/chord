@@ -49,6 +49,11 @@ use crate::run::{Member, Run};
 /// How long the remote may take to answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
+/// How long fetching what the remote's branch has and the repository has
+/// not may take after that. No reading waits that long: the fetch goes on,
+/// and a later one has the answer.
+const FETCHED_WITHIN: Duration = Duration::from_secs(120);
+
 /// How long a reading waits for the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Patience {
@@ -62,7 +67,8 @@ pub(crate) enum Patience {
 impl Patience {
     fn most(self) -> Duration {
         match self {
-            // Longer than the asking takes, so it ends with an answer.
+            // Longer than the asking takes, so it ends with an answer where
+            // nothing large is to be fetched for it.
             Patience::Answer => ANSWER_WITHIN + Duration::from_secs(5),
             Patience::Hook => Duration::from_secs(2),
         }
@@ -401,7 +407,7 @@ enum Untaken {
     Asking,
     /// The remote's branch does not hold the commit.
     Elsewhere,
-    /// The remote's branch is at a commit not fetched.
+    /// The remote's branch is at a commit that could not be fetched.
     Behind,
     /// The remote, or its branch here, is not in the repository any more.
     Gone,
@@ -461,7 +467,9 @@ impl Untaken {
                 None,
             ),
             Untaken::Asking => (
-                format!("Chord is asking the remote {remote} where its {branch} is."),
+                format!(
+                    "Chord is asking the remote {remote} where its {branch} is and whether it has the commit here, and still waits for the answer."
+                ),
                 Some("call the gates tool, which waits for the answer".into()),
             ),
             Untaken::Elsewhere => (
@@ -469,7 +477,7 @@ impl Untaken {
                 Some(fetch),
             ),
             Untaken::Behind => (
-                format!("The remote {remote} has newer commits there that are not fetched."),
+                format!("The remote {remote} has newer commits there that Chord could not fetch."),
                 Some(fetch),
             ),
             Untaken::Gone => (
@@ -778,8 +786,44 @@ fn asked(
         .map_err(Untaken::Silent)
 }
 
-/// Asks the remote for the branch's commit, with no prompt of any kind.
+/// Asks the remote for the branch's commit, and fetches it where the
+/// repository has not got it, so its history says what it comes after. A
+/// remote that others merge to is ahead of any fetch most of the time. Where
+/// it cannot be fetched the commit is answered all the same.
 fn ask(dir: &Path, followed: &Followed) -> Answer {
+    let name = format!("refs/heads/{}", followed.branch);
+    let mut command = reaching(dir, followed)?;
+    command.args(["ls-remote", "--", &followed.url, &name]);
+    let there = within(&mut command, ANSWER_WITHIN, |line| {
+        let (commit, found) = line.split_once('\t')?;
+        (found == name).then(|| Oid::from_str(commit).ok())?
+    })?
+    .ok_or(Silent::NoBranch)?;
+    let here = git::open(dir).is_ok_and(|repo| repo.find_commit(there).is_ok());
+    if !here {
+        let _ = fetch(dir, followed, &name);
+    }
+    Ok(there)
+}
+
+/// Fetches the objects of the branch `name` from the address recorded, and
+/// nothing else: no reference is moved, no tag taken or pruned, `FETCH_HEAD`
+/// and where a shallow clone is cut off stay as they are, and no hook or
+/// clearing up of the repository is run.
+fn fetch(dir: &Path, followed: &Followed, name: &str) -> Result<(), Silent> {
+    let mut command = reaching(dir, followed)?;
+    command
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
+        .args(["-c", "fetch.writeCommitGraph=false"])
+        .args(["fetch", "--quiet", "--no-write-fetch-head", "--refmap="])
+        .args(["--no-tags", "--no-prune", "--no-recurse-submodules"])
+        .args(["--", &followed.url, name]);
+    within(&mut command, FETCHED_WITHIN, |_| None::<()>).map(|_| ())
+}
+
+/// Git in the folder, to reach the remote with no prompt of any kind.
+fn reaching(dir: &Path, followed: &Followed) -> Result<std::process::Command, Silent> {
     let mut command = git::command(dir);
     #[cfg(test)]
     {
@@ -789,18 +833,14 @@ fn ask(dir: &Path, followed: &Followed) -> Answer {
             .map_err(|_| Silent::Refused)?;
         command.args(["-c", &format!("url.{there}.insteadOf={}", followed.url)]);
     }
-    let name = format!("refs/heads/{}", followed.branch);
+    #[cfg(not(test))]
+    let _ = followed;
     command
-        .args(["ls-remote", "--", &followed.url, &name])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GCM_INTERACTIVE", "never");
-    within(&mut command, ANSWER_WITHIN, |line| {
-        let (commit, found) = line.split_once('\t')?;
-        (found == name).then(|| Oid::from_str(commit).ok())?
-    })?
-    .ok_or(Silent::NoBranch)
+    Ok(command)
 }
 
 /// The first line a command printed that `wanted` takes, once it ended
