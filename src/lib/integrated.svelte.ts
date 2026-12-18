@@ -61,7 +61,7 @@ import { capsOf, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 import { heardCatalog } from "$lib/modelCatalog.svelte";
 import { goesAsCommand, readsAsCommand } from "$lib/slash";
 import { aroundSnapshot, seqOf } from "$lib/snapshotPlace";
-import { offeredModel, thoughtAnswers } from "$lib/thread";
+import { offeredModel, thoughtAnswers, waitLine } from "$lib/thread";
 import { heardLimits } from "$lib/limits.svelte";
 import { hostOf, pathOn } from "$lib/remote.svelte";
 import { theOtherOn } from "$lib/computers.svelte";
@@ -82,7 +82,7 @@ import {
   type ReviewTarget,
   type SignInOutcome,
 } from "$lib/core";
-import { Conversation, type Command, type Message, type Part, type Ready, type Task } from "$lib/conversation.svelte";
+import { Conversation, type Command, type Message, type Part, type Ready, type Request, type Task } from "$lib/conversation.svelte";
 import { earlierAtStart, earlierOfFork, layEarlier, runFrom } from "$lib/earlier";
 import {
   keepTeamLine,
@@ -502,9 +502,34 @@ export function readsOnlyNext(session: Session): boolean | null {
     hooks say it is blocked on. */
 export function waitsOn(session: Session): "question" | "permission" | null {
   if (session.kind !== "integrated") return session.needs;
+  const first = waitingRequest(session);
+  return first === null ? null : first.asked.type === "questionAsked" ? "question" : "permission";
+}
+
+/** What an integrated session waits for, in one line, or null where it
+    waits on nothing. Null for a terminal, whose hooks say only that it is
+    blocked. */
+export function waitsFor(session: Session): string | null {
+  const first = session.kind === "integrated" ? waitingRequest(session) : null;
+  if (first === null) return null;
+  const call = first.asked.type === "permissionAsked" ? first.asked.call : null;
+  const conversation = linkOf(session.key)?.conversation;
+  return waitLine(
+    first.asked,
+    call === null ? null : (conversation?.call(call) ?? null),
+    session.startIn ?? session.cwd ?? session.project,
+  );
+}
+
+/** The first question an integrated session waits on, or where there is
+    none the first permission request. */
+function waitingRequest(session: Session): Request | null {
   const open = linkOf(session.key)?.conversation.open ?? [];
-  if (open.some((request) => request.asked.type === "questionAsked")) return "question";
-  return open.some((request) => request.asked.type === "permissionAsked") ? "permission" : null;
+  return (
+    open.find((request) => request.asked.type === "questionAsked") ??
+    open.find((request) => request.asked.type === "permissionAsked") ??
+    null
+  );
 }
 
 /** The id of a session's run while one is up: the pty's for a terminal,

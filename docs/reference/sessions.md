@@ -1442,6 +1442,12 @@ on in a mode where the harness would not hold it. See
 [sessions in Chord](../integrated.md#the-mode-a-session-starts-in) for what
 reading only refuses and what it asks.
 
+In Codex's Full access, reading only keeps the read-only sandbox and asks
+the user before a command goes outside it. The chip and its menu describe
+that combination; the thread adds no notice that repeats them. A refused
+file change or a push held by a gate is explained to the agent and in the
+thread. See [permissions](../integrated.md#permissions).
+
 While the session reads only, the mode chip has a lock and says Reads only
 with the mode after it, such as Reads only · Auto, or Reads only alone in
 the mode that asks first. On Antigravity CLI it names Plan, which the

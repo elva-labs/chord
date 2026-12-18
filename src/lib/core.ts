@@ -655,6 +655,7 @@ const tauriCore: Core = {
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
   sessionsHeldRead: (project, token, turn) => invoke<void>("sessions_held_read", { project, token, turn }),
+  async onSessionsHeldUnread(handler) { return listen<{ token: string; host?: string }>("sessions_held_unread", (event) => handler(event.payload)); },
   async onSessionsHeldRead(handler) {
     return listen<SessionsHeldRead>("sessions_held_read", (event) => handler(event.payload));
   },
@@ -1406,6 +1407,7 @@ const detachedCore: Core = {
   async accountSessionsHere() {},
   async accountSessionsGone() {},
   async sessionsHeldRead() {},
+  async onSessionsHeldUnread() { return () => {}; },
   async onSessionsHeldRead() {
     return () => {};
   },

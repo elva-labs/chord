@@ -193,6 +193,11 @@ impl Machine {
         self.announced.notify_all();
     }
 
+    /// The daemon lifetime named by its greeting, absent on older daemons.
+    pub fn instance(&self) -> Option<String> {
+        self.connection.instance()
+    }
+
     /// The connection that is up and the rows it told, once it was
     /// announced: until then the rows have not said which run each session
     /// has, and a run known from before may be another session's. None
@@ -288,7 +293,15 @@ impl Machine {
     pub fn link(&self) -> Link {
         match &lock(&self.told).told {
             Told::Asking(_) => Link::Connecting,
-            Told::Held(rows) => Link::Held(rows.clone()),
+            Told::Held(rows) => Link::Held(
+                rows.iter()
+                    .cloned()
+                    .map(|mut row| {
+                        row.instance = self.instance();
+                        row
+                    })
+                    .collect(),
+            ),
             Told::Update => Link::Update,
         }
     }

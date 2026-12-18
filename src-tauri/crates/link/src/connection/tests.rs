@@ -488,3 +488,31 @@ fn an_answer_after_its_call_gave_up_is_ignored_and_the_next_call_gets_its_own() 
     assert!(connection.is_alive());
     connection.close();
 }
+
+#[test]
+fn a_closed_stream_leaves_a_sent_answer_unsettled() {
+    let (connection, _events) = connection();
+    let (carried, mut far) = stream("");
+    connection.reopen_carried(carried);
+    let (answer, _) = meanwhile(
+        || connection.call_within("integrated_reply", json!({}), PATIENCE),
+        || {
+            far.asked();
+            far.goes();
+        },
+    );
+    assert!(unanswered(&answer.unwrap_err()));
+}
+
+#[test]
+fn a_timeout_leaves_a_sent_answer_unsettled() {
+    let (connection, _events) = connection();
+    let (carried, mut far) = stream("");
+    connection.reopen_carried(carried);
+    let error = connection
+        .call_within("integrated_reply", json!({}), Duration::ZERO)
+        .unwrap_err();
+    assert_eq!(far.asked()["method"], "integrated_reply");
+    assert!(unanswered(&error));
+    connection.close();
+}

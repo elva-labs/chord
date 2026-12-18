@@ -1,4 +1,5 @@
 use super::*;
+use crate::codex_app_server::{OFFERED_INPUT, REFUSED_INPUT};
 use crate::scratch::Scratch;
 use serde_json::{json, Value};
 
@@ -329,6 +330,7 @@ fn the_workbench_s_input_for_an_offered_command_is_not_something_the_user_said()
                 "chord-offered: second ask",
             ),
             agent(5, "second answer"),
+            offered(6, &format!("{REFUSED_INPUT}r-1"), "Chord refused this"),
             offered(6, &input, "From Chord, not the user: go on"),
             agent(7, "went on"),
         ],

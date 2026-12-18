@@ -20,6 +20,7 @@ pub(crate) struct Told {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reported {
+    Foreground { foreground: bool },
     Lock { locked: bool },
     Secured { secured: bool },
     Network { online: bool, metered: bool },
@@ -39,6 +40,7 @@ pub(crate) enum Report {
 impl From<Reported> for Report {
     fn from(reported: Reported) -> Self {
         Report::Change(match reported {
+            Reported::Foreground { foreground } => Change::Foreground(foreground),
             Reported::Lock { locked } => Change::Lock(lock(locked)),
             Reported::Secured { secured } => Change::Secured(secured),
             Reported::Network { online, metered } => Change::Network(network(online, metered)),
