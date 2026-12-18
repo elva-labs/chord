@@ -8602,6 +8602,30 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn takeover_waits_until_the_old_process_and_ending_callback_are_done() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let sessions = Arc::new(Sessions::default());
+        let ended = Arc::new(AtomicBool::new(false));
+        let mark = ended.clone();
+        let vars = HashMap::new();
+        let started = start(
+            Arc::new(crate::events::testing::Recorder::default()),
+            sessions.clone(),
+            &Minting,
+            &bare(&vars),
+            Box::new(|_| {}),
+            Box::new(move |_| {
+                mark.store(true, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+        stop_for_takeover(&sessions, &started.id).unwrap();
+        assert!(ended.load(Ordering::SeqCst));
+        assert!(!sessions.holds(&started.id));
+    }
+
     /// A sink that takes nothing until it is opened.
     #[derive(Default)]
     struct Gate {

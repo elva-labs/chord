@@ -536,6 +536,8 @@ struct ReviewParams {
     token: String,
     #[serde(default)]
     held: bool,
+    #[serde(default)]
+    retry: bool,
 }
 
 #[derive(Deserialize)]
@@ -1740,7 +1742,11 @@ fn run(
                 core.review_hold(&p.token)?;
                 None
             } else {
-                core.review_next(&p.token)?
+                if p.retry {
+                    core.review_retry(&p.token)?
+                } else {
+                    core.review_next(&p.token)?
+                }
             })
         }
         "run_state" => {

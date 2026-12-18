@@ -1737,9 +1737,10 @@ export async function handle(request: ConductRequest): Promise<void> {
     if (oldest !== undefined) seen.delete(oldest);
   }
   if (request.tool === "review_takeover") {
-    const work = Promise.resolve(run(request));
+    calling.set(request.id, request);
+    const work = Promise.resolve().then(() => run(request)).catch((error: unknown) => refused(String(error)));
     later(request, { caller: request.session ?? outsideCaller(request.cwd), same: request.id, what: "review takeover", work });
-    await work;
+    try { await work; } finally { calling.delete(request.id); callEnded(request); }
     return;
   }
   let answered: Answered;
@@ -2933,15 +2934,16 @@ export function stateOf(session: Session): string {
 /** Starts a session for the caller, once the user allows it. With a
     session named, resumes one of the caller's own instead. */
 export function retryReview(project: string, lead: string, token: string): Promise<void> {
-  return handle({ id: crypto.randomUUID(), tool:"review_takeover", session:lead, cwd:project, arguments:{ project, token } });
+  return handle({ id: crypto.randomUUID(), tool:"review_takeover", session:lead, cwd:project, arguments:{ project, token, retry:true } });
 }
 
 /** Dispatches the replacement reserved by the core, without transferring a transcript. */
 async function continueReview(request: Placed): Promise<Answered> {
-  const project = text(request, "project");
+  const givenProject = text(request, "project");
+  const project = givenProject === null ? null : besideProject(request.cwd, givenProject);
   const token = text(request, "token");
   if (!project || !token) return refused("The review has no saved start.");
-  const attempt = await core().reviewNext(project, token);
+  const attempt = await core().reviewNext(project, token, false, flag(request,"retry"));
   if (!attempt?.launch) return said("The review stays pending until a saved choice is available.");
   const launch = attempt.launch;
   const signature = attempt.signature;
@@ -2954,12 +2956,14 @@ async function continueReview(request: Placed): Promise<Answered> {
   if (mode === null) return refused("No permission mode preserves this review's hold.");
   const start = { ...request, arguments: { project, prompt, harness: agent, model: signature.model, role: attempt.role, ...(signature.account ? { account: account } : {}) } };
   if (startAsk.every || launch.askEveryStart) {
-    const answer = await askUser(start, project, prompt, false, { account: account, bare: null }, { label: accountLabel(account), projects: false, bare: null }, null);
+    const answer = await askUser(start, project, prompt, false, { account: account, bare: null }, { label: accountLabel(account), projects: false, bare: null }, null, true);
     if (answer === "no") { await core().reviewNext(project, attempt.token, true); return refused("The user did not allow the review to continue."); }
   }
+  const worktree = besideProject(project, attempt.worktree);
   const looking = sessions.active;
-  const session = create(project, null, agent, attempt.worktree, `${agentNote(attempt.role, launch.instructions, true)}\n\n${prompt}`, signature.model, account, null);
+  const session = create(project, null, agent, worktree, `${agentNote(attempt.role, launch.instructions, true)}\n\n${prompt}`, signature.model, account, null);
   session.token = attempt.token;
+  accountSettled(session.key);
   session.modeGiven = mode;
   session.title = `Review ${attempt.role}`;
   startAs(session.key, { ...role, readsOnly: true }, signature.effort);
@@ -2967,7 +2971,7 @@ async function continueReview(request: Placed): Promise<Answered> {
   sessions.active = looking;
   const id = await idFor(session.key);
   if (id === null) { await core().reviewNext(project, attempt.token, true); return refused("The replacement review could not start."); }
-  remember(request.caller, { id, project, worktree: attempt.worktree, agent, name: session.title, account: account, ...(!startAsk.every && !launch.askEveryStart ? { unasked: true as const } : {}) });
+  remember(request.caller, { id, project, worktree: worktree, agent, name: session.title, account: account, ...(!startAsk.every && !launch.askEveryStart ? { unasked: true as const } : {}) });
   return said(`${attempt.role} continues the same review on ${signature.harness} · ${signature.model}${signature.effort ? ` · ${signature.effort}` : ""}. ${attempt.reason ?? "The previous choice reached its usage limit."} Round ${attempt.scope.round} is unchanged. Account: ${signature.account ?? "Default"}.`);
 }
 
@@ -5336,11 +5340,12 @@ function askUser(
   login: Login | null,
   named: Named | null,
   round: Beyond | null = null,
+  every = false,
 ): Promise<Choice> {
   // Handed to another computer before it came to asking: that one asks.
   if (handed.has(request.id)) return Promise.resolve("no");
   const outside = outsideFolder(callerOf(request));
-  const once = outside !== null || startAsk.every;
+  const once = outside !== null || startAsk.every || every;
   if (
     !once &&
     round === null &&

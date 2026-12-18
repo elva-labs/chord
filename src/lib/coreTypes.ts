@@ -4626,7 +4626,7 @@ export interface Core {
   /** The team's run the session with this token is in, as its lead or a
       member, read where its project is; null when it is in none. */
   runState(project: string, token: string): Promise<RunState | null>;
-  reviewNext(project: string, token: string, held?: boolean): Promise<ReviewAttempt | null>;
+  reviewNext(project: string, token: string, held?: boolean, retry?: boolean): Promise<ReviewAttempt | null>;
   /** The user's waiver of a gate of the run the session with this token
       is in, with why, for the plan or the change as it stands now. A
       reason is required; a gate already waived takes the new one. `seen`

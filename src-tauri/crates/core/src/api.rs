@@ -219,6 +219,7 @@ pub struct LastChosen {
 /// was given, its conversation's id where the workbench knows it, and what
 /// undoing the going back that started it goes back to.
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Default))]
 struct Run {
     agent: String,
     project: PathBuf,
@@ -2787,6 +2788,7 @@ impl Core {
         mut run: Run,
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
+        self.review_start_context(&mut run)?;
         self.tell_lead(&mut run)?;
         let agent = run.agent.as_str();
         let project = run.project.as_path();
@@ -2942,9 +2944,9 @@ impl Core {
             &environment.vars,
             project,
         );
-        self.review_start_check(&run)?;
         let joining = self.engage(&run, project, session.as_deref())?;
         self.review_register(&run)?;
+        self.review_start_check(&run)?;
         let compaction = start.compaction(run.compact_at);
         if let Some(session) = session.as_deref().filter(|_| resume && at.is_none()) {
             self.settle_kept_asks(&run, session);
@@ -2991,7 +2993,7 @@ impl Core {
             None => Arc::clone(&self.sink),
         };
         let sink = self.goals_tap(sink, agent, session.clone());
-        let sink = self.review_tap(sink, token);
+        let sink = self.review_tap(sink, &run);
         // A run started again goes on with the fork's own conversation.
         let kept = Run {
             session: session.clone(),

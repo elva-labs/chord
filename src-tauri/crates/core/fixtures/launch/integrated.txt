@@ -88,6 +88,7 @@ arg mcp__chord__gate_add
 arg mcp__chord__keep
 arg mcp__chord__hand_over
 arg mcp__chord__verdict
+arg mcp__chord__review_notes
 arg mcp__chord__gates
 arg --disallowedTools
 arg Agent
@@ -165,6 +166,7 @@ arg mcp__chord__gate_add
 arg mcp__chord__keep
 arg mcp__chord__hand_over
 arg mcp__chord__verdict
+arg mcp__chord__review_notes
 arg mcp__chord__gates
 arg --disallowedTools
 arg Agent

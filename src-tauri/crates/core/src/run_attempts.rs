@@ -33,6 +33,8 @@ pub struct Signature {
 #[serde(rename_all = "camelCase")]
 pub struct Attempt {
     #[serde(default)]
+    pub limited_at: Option<u64>,
+    #[serde(default)]
     pub launch: Option<Launch>,
     pub token: String,
     pub lead: String,
@@ -136,7 +138,12 @@ pub fn list(home: &Path, lead: &str) -> Result<Vec<Attempt>, String> {
 pub fn begin(home: &Path, attempt: &Attempt) -> Result<(), String> {
     let runs = Runs::open(home)?;
     runs.at_once(|runs| {
-        if get(runs, &attempt.token)?.is_some() { return Ok(()) }
+        if let Some(mut old)=get(runs,&attempt.token)? {
+            if old.review == attempt.review { return Ok(()) }
+            if old.state!="completed" && old.state!="active" { return Err("This attempt no longer owns its review.".into()) }
+            if old.state=="active" { old.state="superseded".into(); put(runs,&old)?; }
+            runs.conn.execute("UPDATE review_attempts SET token=?1 WHERE token=?2",params![uuid::Uuid::new_v4().to_string(),attempt.token]).map_err(failed)?;
+        }
         if !attempt.state.eq("active") { return Err("A review begins with an active attempt.".into()) }
         if !runs.member(&attempt.token)?.is_some_and(|m| m.reads_only && m.lead == attempt.lead && m.agent == attempt.role) {
             return Err("Only a read-only member of this run may review.".into());
@@ -159,6 +166,12 @@ pub fn limited(home: &Path, token: &str, resets_at: Option<u64>) -> Result<bool,
         }
         old.state = "limited".into();
         old.resets_at = resets_at;
+        old.limited_at = Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        );
         old.reason = Some(format!("{} reached its usage limit", old.signature.model));
         put(runs, &old)?;
         Ok(true)
@@ -190,6 +203,7 @@ pub fn replace(
             choice,
             state: "active".into(),
             resets_at: None,
+            limited_at: None,
             ..old
         };
         put(runs, &next)?;
@@ -289,6 +303,7 @@ mod tests {
             choice: 0,
             state: "active".into(),
             resets_at: None,
+            limited_at: None,
             reason: None,
         }
     }
@@ -331,6 +346,34 @@ mod tests {
             .unwrap();
         assert!(!limited(&home, "review-b", None).unwrap());
         assert!(replace(&home, "review-b", "review-c", signature, 2).is_err());
+    }
+
+    #[test]
+    fn another_changed_scope_archives_the_signature_of_a_finished_review() {
+        let (home, dir) = crate::run::tests::started(
+            "review-another-scope",
+            crate::team::QUICK_FIX,
+            &[("review-a", "Reviewer", true)],
+        );
+        let mut first = attempt();
+        first.worktree = dir.to_path_buf();
+        begin(&home, &first).unwrap();
+        let runs = Runs::open(&home).unwrap();
+        runs.at_once(|r| accept(r, &first.token, "change", &[1]))
+            .unwrap();
+        let mut next = first.clone();
+        next.review = "scope-2".into();
+        next.scope.on = "another-change".into();
+        next.signature.model = "sonnet".into();
+        begin(&home, &next).unwrap();
+        let history = list(&home, "lead").unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].state, "completed");
+        assert_eq!(history[0].signature.model, "opus");
+        assert_eq!(
+            read(&home, &next.token).unwrap().unwrap().signature.model,
+            "sonnet"
+        );
     }
 
     #[test]
