@@ -2615,7 +2615,15 @@ export type InactiveAfter = "day" | "week" | "month" | "never";
 /** One of the user's own agents: a title, a description whose first line
     says what it does, and what it runs on. A model or an effort that is
     null leaves the session's own. */
+export interface AgentFallback {
+  harness: HarnessId;
+  model: string;
+  effort?: string | null;
+  account?: string | null;
+}
+
 export interface OwnAgent {
+  fallbacks?: AgentFallback[];
   /** The title a shipped agent the user changed ships under. */
   shipped?: string;
   title: string;

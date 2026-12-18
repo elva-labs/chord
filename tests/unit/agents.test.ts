@@ -199,6 +199,17 @@ describe("the user's own agents", () => {
     expect(agents.own[0]).toEqual({ ...mine("Migrations"), effort: "max", colour: "red" });
   });
 
+  it("saves fallback order and distinguishes accounts, ignoring effort", () => {
+    const first = { harness: "codex" as const, model: "gpt-5.4", effort: "high", account: "Review" };
+    const second = { ...first, account: "Audit" };
+    const draft = { ...mine("Audit"), fallbacks: [first, second] };
+    expect(saveAgent(draft, null)).toBeNull();
+    expect(agents.own[0].fallbacks).toEqual([first, second]);
+    expect(agentProblem({ ...draft, fallbacks: [first, { ...first, effort: "low" }] }, "Audit")).toMatch(/repeats/);
+    expect(saveAgent({ ...draft, fallbacks: [] }, "Audit")).toBeNull();
+    expect(agents.own[0].fallbacks).toEqual([]);
+  });
+
   it("are trimmed when kept", () => {
     saveAgent({ ...mine("  Migrations "), description: "\n Checks.\n" }, null);
     expect(agents.own[0].title).toBe("Migrations");

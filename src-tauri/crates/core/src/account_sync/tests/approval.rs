@@ -434,3 +434,24 @@ fn with_four_machines_a_second_pull_sees_an_agent_pushed_just_before() {
         world.named("agent", &scout.id).unwrap().version
     );
 }
+
+#[test]
+fn a_fallback_list_change_waits_for_local_approval() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    let mut role = agent("Audit", "Reads.");
+    a.send(json!({"agents":[role.clone()]}), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    approve_all(&b, T0 + 6_100);
+    role["fallbacks"] =
+        json!([{"harness":"codex", "model":"gpt-5.4", "effort":"high", "account":"Review"}]);
+    a.send(json!({"agents":[role.clone()]}), T0 + 7_000);
+    b.engine.pull(T0 + 13_000).unwrap();
+    assert!(b.settings().agents[0].fallbacks().unwrap().is_empty());
+    let pending = b.engine.waiting().unwrap().remove(0);
+    assert_eq!(pending.changed, ["fallbacks"]);
+    b.engine
+        .approve("agent", &pending.id, &pending.digest, T0 + 13_100)
+        .unwrap();
+    assert_eq!(b.settings().agents[0].later["fallbacks"], role["fallbacks"]);
+}

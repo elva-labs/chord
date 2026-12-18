@@ -1,0 +1,30 @@
+/// A model on one harness. A field this version does not know is kept as
+/// written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentModel {
+    pub harness: String,
+    pub model: String,
+    #[serde(flatten)]
+    pub later: Map<String, Value>,
+}
+
+/// One of the user's own agents, or a shipped one the user changed, which
+/// names the title it ships under in `shipped`. A field this version does
+/// not know is kept as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Agent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shipped: Option<String>,
+    pub title: String,
+    pub description: String,
+    #[serde(default)]
+    pub model: Option<AgentModel>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub reads_only: bool,
+    #[serde(flatten)]
+    pub later: Map<String, Value>,
+}
+

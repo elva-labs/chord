@@ -327,6 +327,14 @@ export function agentProblem(draft: OwnAgent, editing: string | null): string | 
   if (draft.shipped === undefined && editing === null && ownCount() >= MOST_AGENTS) {
     return `The settings hold ${MOST_AGENTS} agents of your own at most.`;
   }
+  const identities = new Set<string>();
+  const identity = (harness: string, model: string, account?: string | null) => JSON.stringify([harness, model, account ?? null]);
+  if (draft.model) identities.add(identity(draft.model.harness, draft.model.model));
+  for (const choice of draft.fallbacks ?? []) {
+    const key = identity(choice.harness, choice.model, choice.account);
+    if (identities.has(key)) return "A choice repeats the same harness, model and account.";
+    identities.add(key);
+  }
   return null;
 }
 
@@ -350,6 +358,7 @@ export function saveAgent(draft: OwnAgent, editing: string | null): string | nul
     model: draft.model === null ? null : { ...draft.model },
     effort: draft.effort,
     readsOnly: draft.readsOnly,
+    ...(draft.fallbacks === undefined ? {} : { fallbacks: clone(draft.fallbacks) }),
   };
   const original = SHIPPED.find((agent) => agent.title === shipped);
   if (original !== undefined && same(kept, { shipped, ...original })) {
