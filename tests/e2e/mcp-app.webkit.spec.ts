@@ -66,6 +66,20 @@ for (const agent of ["codex", "claude-code", "antigravity"]) {
     await expect(prompt).toContainText("again");
     await expect(page.getByRole("alertdialog")).toHaveAccessibleName("Run echo on demo?");
     await expect(prompt.getByTestId("app-deny")).toBeFocused();
+    if (process.env.CHORD_APP_SHOTS && agent === "codex" && test.info().project.name === "chromium") {
+      for (const look of ["modern", "terminal"]) for (const theme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
+        await page.evaluate(async ({ look, choice }) => {
+          const module = "/src/lib/themePaint.svelte.ts";
+          const { theme, paintTheme } = await import(module);
+          theme.look = look;
+          theme.choice = choice;
+          paintTheme();
+        }, { look, choice: theme });
+        await page.getByTestId("mcp-app").screenshot({ path: `${process.env.CHORD_APP_SHOTS}/${look}-${theme}.png` });
+      }
+    }
+
     await page.keyboard.press("End");
     await expect(prompt.getByTestId("app-allow")).toBeFocused();
     await page.keyboard.press("Home");

@@ -135,8 +135,10 @@
 {/if}
 
 <style>
-  section { border: 1px solid currentColor; padding: 8px; border-radius: 6px; overflow-wrap: anywhere; }
-  iframe { width: 100%; background: white; border: 0; margin-top: 8px; max-height: 60vh; }
-  button { border: 1px solid currentColor; border-radius: 4px; padding: 3px 8px; margin: 4px; cursor: pointer; }
-  pre { max-height: 12em; overflow: auto; white-space: pre-wrap; }
+  section { border: 1px solid var(--rule); padding: 10px; border-radius: var(--radius); overflow-wrap: anywhere; background: var(--surface); color: var(--ink); font-family: var(--chrome); }
+  strong { font-size: 12px; font-weight: 500; }
+  iframe { display: block; width: 100%; background: var(--surface-2); border: 1px solid var(--rule); border-radius: var(--radius); margin: 8px 0; max-height: 60vh; }
+  button { border: 0; box-shadow: inset 0 0 0 1px var(--rule-strong); border-radius: var(--radius); padding: 4px 10px; margin: 4px; cursor: pointer; font: inherit; font-size: 12px; color: var(--ink); background: var(--surface); }
+  button:hover { background: var(--surface-2); }
+  pre { margin: 0; max-height: 12em; overflow: auto; white-space: pre-wrap; font-family: var(--mono); }
 </style>

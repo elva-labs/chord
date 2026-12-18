@@ -108,7 +108,8 @@ export function bridge(view: View, send: (message: object) => void, ready: () =>
         phase = "initializing";
         reply(id, { protocolVersion: "2026-01-26", hostInfo: { name: "Chord", version: "1" },
           hostCapabilities: view.tools.length ? { serverTools: {} } : {},
-          hostContext: { displayMode: "inline", availableDisplayModes: ["inline"] } });
+          hostContext: { displayMode: "inline", availableDisplayModes: ["inline"],
+            theme: document.documentElement.dataset.theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") } });
       } else if (phase === "ready" && method === "tools/call" && !waiting && record(params) &&
         typeof params.name === "string" && view.tools.includes(params.name) &&
         (params.arguments === undefined || record(params.arguments))) {
@@ -144,7 +145,7 @@ export function appDocument(html: string): string {
     "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; " +
     "frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
   const attribute = (text: string) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-  const head = `<meta http-equiv="Content-Security-Policy" content="${attribute(policy)}"><meta name="referrer" content="no-referrer">`;
+  const head = `<meta name="color-scheme" content="light dark"><meta http-equiv="Content-Security-Policy" content="${attribute(policy)}"><meta name="referrer" content="no-referrer">`;
   const relay = `const valid = ${appMessage.toString()};
   addEventListener("securitypolicyviolation", e=>{
     if(e.effectiveDirective==="frame-src")parent.postMessage("navigation-blocked","*");
