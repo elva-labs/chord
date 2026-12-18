@@ -590,6 +590,46 @@ fn percent(event: Option<Event>) -> Option<f64> {
 
 const DIR: &str = "/home/ada/.claude-work";
 
+#[test]
+fn equal_login_directories_share_one_read_and_refresh_state() {
+    let home = Scratch::new("equal-login-limits");
+    let dir = home.join("login");
+    std::fs::create_dir_all(&dir).unwrap();
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let at = clock.now();
+    assert_eq!(
+        percent(limits.poll("codex", &dir, true, || Ok(read_at(at, 21.0)))),
+        Some(21.0)
+    );
+    assert_eq!(
+        percent(limits.poll("codex", &dir.join("."), true, || panic!(
+            "shared login read twice"
+        ))),
+        Some(21.0)
+    );
+    assert_eq!(limits.state().accounts.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_login_shares_its_figures() {
+    let home = Scratch::new("symlink-login-limits");
+    let dir = home.join("login");
+    let alias = home.join("alias");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let at = clock.now();
+    limits.poll("codex", &dir, true, || Ok(read_at(at, 37.0)));
+    assert_eq!(
+        percent(limits.poll("codex", &alias, true, || panic!("alias read twice"))),
+        Some(37.0)
+    );
+    assert_eq!(limits.state().accounts.len(), 1);
+}
+
 /// Polls the account at the clock's time, counting the reads made.
 fn poll(limits: &Limits, clock: &Clock, reads: &AtomicUsize, percent: f64) -> Option<Event> {
     let at = clock.now();

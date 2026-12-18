@@ -1191,7 +1191,7 @@ impl Limits {
 }
 
 fn key(agent: &str, dir: &Path) -> Key {
-    (agent.to_string(), dir.to_path_buf())
+    (agent.to_string(), crate::account::directory_identity(dir))
 }
 
 /// Makes `folder` where it is not there, and leaves it to the user alone.
