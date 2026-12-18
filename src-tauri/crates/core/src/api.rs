@@ -4496,6 +4496,27 @@ impl Core {
         Ok(())
     }
 
+    /// The directories the named account keeps each harness's files in; an
+    /// account no settings name is an error.
+    fn account_directories(&self, account: &str) -> Result<crate::account::Dirs, String> {
+        self.settings_get()?
+            .settings
+            .accounts
+            .list
+            .get(account)
+            .map(|account| account.directories.clone())
+            .ok_or_else(|| format!("no account here is named {account}"))
+    }
+
+    /// The directory the named account keeps the harness's files in, none
+    /// when the account gives that harness no directory of its own.
+    pub fn account_dir(&self, account: &str, agent: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .account_directories(account)?
+            .of(agent)
+            .map(str::to_string))
+    }
+
     /// Starts the held session `token` again from its conversation, where
     /// it no longer runs: its harness takes the conversation up under the
     /// account the row names, in that account's directory for the harness,
@@ -4542,15 +4563,7 @@ impl Core {
             .clone()
             .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
         let account = match row.harness_account.as_deref() {
-            Some(name) => Some(
-                self.settings_get()?
-                    .settings
-                    .accounts
-                    .list
-                    .get(name)
-                    .map(|account| account.directories.clone())
-                    .ok_or_else(|| format!("no account here is named {name}"))?,
-            ),
+            Some(name) => Some(self.account_directories(name)?),
             None => None,
         };
         let config_dir = account

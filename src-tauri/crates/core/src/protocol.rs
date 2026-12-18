@@ -282,6 +282,10 @@ struct IntegratedHistoryParams {
     session: String,
     #[serde(default)]
     config_dir: Option<String>,
+    /// The name of the account whose directory holds the history, for a
+    /// client that knows the session only by its row; a `configDir` wins.
+    #[serde(default)]
+    account: Option<String>,
     /// The images are sent apart, each with a ref `history_images` takes.
     #[serde(default)]
     images_apart: bool,
@@ -297,6 +301,10 @@ struct HistoryImagesParams {
     session: String,
     #[serde(default)]
     config_dir: Option<String>,
+    /// The name of the account whose directory holds the history; a
+    /// `configDir` wins.
+    #[serde(default)]
+    account: Option<String>,
     refs: Vec<String>,
 }
 
@@ -964,6 +972,20 @@ struct DirsParams {
     path: String,
 }
 
+/// The directory a history is read from: the one given, else the named
+/// account's for the harness.
+fn history_dir(
+    core: &Core,
+    agent: &str,
+    config_dir: Option<String>,
+    account: Option<&str>,
+) -> Result<Option<String>, String> {
+    match (config_dir, account) {
+        (None, Some(account)) => core.account_dir(account, agent),
+        (given, _) => Ok(given),
+    }
+}
+
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, String> {
     serde_json::from_value(params).map_err(|e| format!("bad parameters: {e}"))
 }
@@ -1273,6 +1295,7 @@ fn run(
         }
         "integrated_history" => {
             let p: IntegratedHistoryParams = parse(params)?;
+            let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             let read = if p.images_apart {
                 Core::integrated_history_apart
             } else {
@@ -1284,17 +1307,18 @@ fn run(
                 &p.project,
                 p.cwd.as_deref(),
                 &p.session,
-                p.config_dir.as_deref(),
+                config_dir.as_deref(),
             )?)
         }
         "history_images" => {
             let p: HistoryImagesParams = parse(params)?;
+            let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
             value(core.history_images(
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
                 &p.session,
-                p.config_dir.as_deref(),
+                config_dir.as_deref(),
                 &p.refs,
             )?)
         }
@@ -2246,6 +2270,68 @@ mod tests {
         let none = dispatch(&core(), "integrated_history", params("nobody"), no_output).unwrap();
         assert_eq!(none, Value::Null);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // A history is read from the directory a named account keeps the
+    // harness's files in when no `configDir` is given; a given one wins, and
+    // an account no settings name is an error.
+    #[test]
+    fn a_history_is_read_from_a_named_accounts_directory() {
+        crate::scratch::isolate();
+        let home = Scratch::new("protocol-history-account");
+        let work = home.join("work");
+        let other = home.join("other");
+        let project = std::path::Path::new("/projects/demo");
+        let folder = crate::claude_records::directory_for(&work, project);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"user","uuid":"u-1","parentUuid":null,"timestamp":"2026-03-04T10:00:00Z","message":{"role":"user","content":"hello"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        core.settings_set(&json!({ "accounts": { "list": { "Work": { "directories": {
+            "claude-code": work.to_string_lossy()
+        } } } } }))
+        .unwrap();
+        let ask = |extra: Value| {
+            let mut params = json!({
+                "agent": "claude-code",
+                "project": "/projects/demo",
+                "session": "s1",
+            });
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            dispatch(&core, "integrated_history", params, no_output)
+        };
+        let named = ask(json!({ "account": "Work" })).unwrap();
+        assert_eq!(named["items"][0]["event"]["text"], "hello");
+        let both = ask(json!({ "account": "Work", "configDir": other.to_string_lossy() }));
+        assert!(both
+            .unwrap_err()
+            .starts_with("Claude Code has no transcript of it in "));
+        let error = ask(json!({ "account": "Nobody" })).unwrap_err();
+        assert_eq!(error, "no account here is named Nobody");
+        let images = dispatch(
+            &core,
+            "history_images",
+            json!({
+                "agent": "claude-code", "project": "/projects/demo",
+                "session": "s1", "account": "Work", "refs": []
+            }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(images, json!([]));
     }
 
     // A history asked for with its images apart carries none of their
