@@ -4496,6 +4496,27 @@ impl Core {
         Ok(())
     }
 
+    /// The directories the named account keeps each harness's files in; an
+    /// account no settings name is an error.
+    fn account_directories(&self, account: &str) -> Result<crate::account::Dirs, String> {
+        self.settings_get()?
+            .settings
+            .accounts
+            .list
+            .get(account)
+            .map(|account| account.directories.clone())
+            .ok_or_else(|| format!("no account here is named {account}"))
+    }
+
+    /// The directory the named account keeps the harness's files in, none
+    /// when the account gives that harness no directory of its own.
+    pub fn account_dir(&self, account: &str, agent: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .account_directories(account)?
+            .of(agent)
+            .map(str::to_string))
+    }
+
     /// Starts the held session `token` again from its conversation, where
     /// it no longer runs: its harness takes the conversation up under the
     /// account the row names, in that account's directory for the harness,
@@ -4542,15 +4563,7 @@ impl Core {
             .clone()
             .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
         let account = match row.harness_account.as_deref() {
-            Some(name) => Some(
-                self.settings_get()?
-                    .settings
-                    .accounts
-                    .list
-                    .get(name)
-                    .map(|account| account.directories.clone())
-                    .ok_or_else(|| format!("no account here is named {name}"))?,
-            ),
+            Some(name) => Some(self.account_directories(name)?),
             None => None,
         };
         let config_dir = account
@@ -10264,6 +10277,99 @@ pub(crate) mod tests {
         };
         assert_eq!(sent["id"], id);
         assert_eq!(sent["by"]["client"], "c-phone");
+        crate::integrated::stop(&core.integrated, &id).unwrap();
+    }
+
+    /// The phone's calls, as its app shapes them from the row it follows,
+    /// in the order its conversation makes them when written to with no
+    /// process running: the start by the token alone, the new run's
+    /// snapshot, the message to the run with no images, a second start,
+    /// and the read mark. The core starts the session once, the window is
+    /// told the start and the message as the phone's, and the mark is
+    /// shared with the window.
+    #[cfg(unix)]
+    #[test]
+    fn a_phone_writing_to_a_held_session_starts_it_once_and_its_window_follows() {
+        let (core, recorder, _home, project) = held_by_a_window("api-held-phone-calls");
+        let no_output = |_: &str| -> Output { Box::new(|_: &[u8]| true) };
+        let call = |method: &str, params: serde_json::Value| {
+            crate::protocol::dispatch_by(&core, method, params, Some(phone()), no_output)
+        };
+        let told = |name: &str| -> Vec<serde_json::Value> {
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(told, _)| told == name)
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        };
+
+        let started = call(
+            "sessions_held_resume",
+            serde_json::json!({ "token": "t-held" }),
+        )
+        .unwrap();
+        let id = started["id"].as_str().unwrap().to_string();
+        let starts = told(crate::running::STARTED);
+        assert_eq!(starts.len(), 1, "{starts:?}");
+        assert_eq!(starts[0]["about"]["token"], "t-held");
+        assert_eq!(starts[0]["startedBy"]["client"], "c-phone");
+
+        let snapshot = call("integrated_snapshot", serde_json::json!({ "id": id })).unwrap();
+        assert!(snapshot["state"].is_string(), "{snapshot}");
+
+        core.sessions_held_here(vec![held_row(&project, Some(&id))]);
+        crate::integrated::tests::ready(&core.integrated, &id, "c-1");
+        call(
+            "integrated_send",
+            serde_json::json!({
+                "id": id,
+                "message": "00000000-0000-4000-8000-000000000002",
+                "text": "Go on from the phone",
+                "images": [],
+            }),
+        )
+        .unwrap();
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let sent = loop {
+            let found = told(crate::integrated::INTEGRATED_EVENT)
+                .into_iter()
+                .find(|event| {
+                    event["type"] == "message" && event["text"] == "Go on from the phone"
+                });
+            if let Some(sent) = found {
+                break sent;
+            }
+            assert!(
+                std::time::Instant::now() < by,
+                "the window is told of the phone's message"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(sent["id"], id);
+        assert_eq!(sent["by"]["client"], "c-phone");
+
+        let again = call(
+            "sessions_held_resume",
+            serde_json::json!({ "token": "t-held" }),
+        )
+        .unwrap_err();
+        assert!(again.contains("runs already"), "{again}");
+        assert_eq!(told(crate::running::STARTED).len(), 1);
+        assert_eq!(runs_of_held(&core), vec![id.clone()]);
+
+        call(
+            "sessions_held_read",
+            serde_json::json!({ "token": "t-held", "turn": 1_700_000_000_000u64 }),
+        )
+        .unwrap();
+        let read = told(crate::sessions_held::SESSIONS_HELD_READ);
+        assert_eq!(
+            read,
+            vec![serde_json::json!({ "token": "t-held", "turn": 1_700_000_000_000u64 })]
+        );
         crate::integrated::stop(&core.integrated, &id).unwrap();
     }
 

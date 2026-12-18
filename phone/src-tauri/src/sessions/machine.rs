@@ -13,19 +13,39 @@
 //! An event may come while the answer to `sessions_held` is on its way, and
 //! the two cannot be ordered. Rows are taken from an answer only when no
 //! event came while it was asked; otherwise it is asked again.
+//!
+//! The machine's conversation events, `integrated_event`, go to [`OnSaid`]
+//! as they come. A connection that drops is opened again over a new stream
+//! with [`Machine::reopen`], naming where it was in the machine's events: a
+//! machine that still has what came after sends it, and nothing is lost.
+//!
+//! Whoever opened the machine says with [`Machine::announce`] when it can
+//! be asked. [`Said::Opened`] then tells its rows, and whether everything
+//! since the last connection was sent, which a first connection cannot
+//! say. What changes of the rows is told from there on.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chord_link::connection::{Carried, Connection, Peer, CLOSED};
-use chord_link::protocol::{pick, unknown_method, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST};
+use chord_link::protocol::{
+    can, pick, unknown_method, HISTORY_BY_ACCOUNT, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
+};
 use serde_json::{json, Value};
 
 use super::held::{answered, Changes, HeldRow, SESSIONS_HELD};
+
+/// The event a machine's core sends each conversation event in.
+pub const INTEGRATED_EVENT: &str = "integrated_event";
 use super::Link;
 
 /// How long the hello may take over a stream that is already up.
 pub const HELLO_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a call waits for a connection that opened to be announced,
+/// which comes as soon as its rows are told.
+const ANNOUNCE_WAIT: Duration = Duration::from_secs(5);
 
 /// How often `sessions_held` is asked before an answer is taken with
 /// events beside it.
@@ -42,6 +62,32 @@ pub enum Heard {
 
 pub type OnHeard = Arc<dyn Fn(Heard) + Send + Sync>;
 
+/// What a machine says that a followed conversation needs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    /// One of its conversation events, `{ id, type, ... }`.
+    Event(Value),
+    /// Its rows as they now stand.
+    Rows(Vec<HeldRow>),
+    /// It can be asked over a connection that opened, with its rows as they
+    /// stand: whether it sent all that came since the last connection.
+    Opened { resumed: bool, rows: Vec<HeldRow> },
+}
+
+pub type OnSaid = Arc<dyn Fn(Said) + Send + Sync>;
+
+/// Nothing is listening for what a machine says.
+pub fn unheard() -> OnSaid {
+    Arc::new(|_| {})
+}
+
+/// What a machine told of its sessions, and whether what changes of it is
+/// said on.
+struct Standing {
+    told: Told,
+    announced: bool,
+}
+
 enum Told {
     /// Not answered yet, with how many events came since it was last asked.
     Asking(usize),
@@ -52,7 +98,15 @@ enum Told {
 /// An open connection to a machine, and what it told.
 pub struct Machine {
     connection: Arc<Connection>,
-    told: Arc<Mutex<Told>>,
+    told: Arc<Mutex<Standing>>,
+    /// The connection was announced.
+    announced: Condvar,
+    said: OnSaid,
+    /// Every connection since it was last announced sent all that came
+    /// since the one before.
+    resumed: AtomicBool,
+    /// The machine reads a history by its account's name.
+    by_account: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -62,72 +116,177 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Machine {
     /// Opens the machine over `carried`, says hello as `label`, and asks
     /// its sessions. It blocks until they are told, or until the machine
-    /// turns out to need an update. `heard` is told of each change after.
-    pub fn open(carried: Carried, label: &str, heard: OnHeard) -> Result<Arc<Machine>, String> {
-        let told = Arc::new(Mutex::new(Told::Asking(0)));
+    /// turns out to need an update. `heard` is told of each change after,
+    /// and `said` of what a followed conversation needs.
+    pub fn open(
+        carried: Carried,
+        label: &str,
+        heard: OnHeard,
+        said: OnSaid,
+    ) -> Result<Arc<Machine>, String> {
+        let told = Arc::new(Mutex::new(Standing {
+            told: Told::Asking(0),
+            announced: false,
+        }));
         let events = Arc::clone(&told);
+        let to_said = Arc::clone(&said);
         let connection = Connection::unopened(Box::new(move |event, payload| match event {
             SESSIONS_HELD => {
-                let mut told = lock(&events);
-                match &mut *told {
-                    Told::Held(rows) => Changes::read(&payload).apply(rows),
+                let mut standing = lock(&events);
+                let announced = standing.announced;
+                match &mut standing.told {
+                    Told::Held(rows) => {
+                        Changes::read(&payload).apply(rows);
+                        // Said under the lock, so rows are said in the
+                        // order they changed.
+                        if announced {
+                            to_said(Said::Rows(rows.clone()));
+                        }
+                    }
                     Told::Asking(count) => *count += 1,
                     Told::Update => return,
                 }
-                drop(told);
+                drop(standing);
                 heard(Heard::Changed);
             }
+            INTEGRATED_EVENT => to_said(Said::Event(payload)),
             CLOSED => heard(Heard::Closed),
             _ => {}
         }));
-        connection.reopen_carried(carried);
-        let machine = Arc::new(Machine { connection, told });
-        let hello = machine.connection.hello(
+        let machine = Arc::new(Machine {
+            connection,
+            told,
+            announced: Condvar::new(),
+            said,
+            resumed: AtomicBool::new(false),
+            by_account: AtomicBool::new(false),
+        });
+        machine.start(carried, label)?;
+        Ok(machine)
+    }
+
+    /// Opens the machine again over a new stream, after its connection
+    /// dropped, naming where it was in the machine's events. It blocks as
+    /// [`Machine::open`] does.
+    pub fn reopen(&self, carried: Carried, label: &str) -> Result<(), String> {
+        {
+            let mut standing = lock(&self.told);
+            standing.told = Told::Asking(0);
+            standing.announced = false;
+        }
+        self.start(carried, label)
+    }
+
+    /// Says that the machine can be asked, with its rows as they stand and
+    /// what its connection sent. Called once whoever opened it answers for
+    /// it, and nothing for a machine that told no rows.
+    pub fn announce(&self) {
+        let mut standing = lock(&self.told);
+        let Told::Held(rows) = &standing.told else {
+            return;
+        };
+        (self.said)(Said::Opened {
+            resumed: self.resumed.swap(true, Ordering::SeqCst),
+            rows: rows.clone(),
+        });
+        standing.announced = true;
+        self.announced.notify_all();
+    }
+
+    /// The connection that is up and the rows it told, once it was
+    /// announced: until then the rows have not said which run each session
+    /// has, and a run known from before may be another session's. None
+    /// where the connection is down or is not announced in time.
+    pub fn told(&self) -> Option<(u64, Vec<HeldRow>)> {
+        let standing = lock(&self.told);
+        let (standing, _) = self
+            .announced
+            .wait_timeout_while(standing, ANNOUNCE_WAIT, |standing| {
+                !standing.announced && self.connection.is_alive()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        match &standing.told {
+            Told::Held(rows) if standing.announced => {
+                Some((self.connection.opening(), rows.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the machine reads a history by its account's name.
+    pub fn reads_by_account(&self) -> bool {
+        self.by_account.load(Ordering::SeqCst)
+    }
+
+    /// Says hello over `carried` and asks the sessions.
+    fn start(&self, carried: Carried, label: &str) -> Result<(), String> {
+        self.connection.reopen_carried(carried);
+        let hello = self.connection.hello(
             json!({ "label": label, "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             HELLO_WAIT,
         );
+        if let Ok(answer) = &hello {
+            if answer["resumed"] != true {
+                self.resumed.store(false, Ordering::SeqCst);
+            }
+            self.by_account
+                .store(can(answer, HISTORY_BY_ACCOUNT), Ordering::SeqCst);
+        }
         match greeting(hello) {
-            Greeting::Speaks(peer) => machine.connection.agree(peer),
+            Greeting::Speaks(peer) => self.connection.agree(peer),
             Greeting::Update => {
-                machine.needs_update();
-                return Ok(machine);
+                self.needs_update();
+                return Ok(());
             }
             Greeting::Failed(why) => {
-                machine.connection.close();
+                self.connection.close();
                 return Err(why);
             }
         }
         for ask in 1..=ASKS {
-            *lock(&machine.told) = Told::Asking(0);
-            match machine.call("sessions_held", Value::Null) {
+            lock(&self.told).told = Told::Asking(0);
+            match self.call("sessions_held", Value::Null) {
                 Ok(answer) => {
-                    let mut told = lock(&machine.told);
-                    if matches!(*told, Told::Asking(0)) || ask == ASKS {
-                        *told = Told::Held(answered(&answer));
+                    let mut standing = lock(&self.told);
+                    if matches!(standing.told, Told::Asking(0)) || ask == ASKS {
+                        standing.told = Told::Held(answered(&answer));
                         break;
                     }
                 }
                 Err(error) if unknown_method(&error) => {
-                    machine.needs_update();
+                    self.needs_update();
                     break;
                 }
                 Err(error) => {
-                    machine.connection.close();
+                    self.connection.close();
                     return Err(error);
                 }
             }
         }
-        Ok(machine)
+        Ok(())
+    }
+
+    /// Whether the machine needs an update, and so is not opened again.
+    pub fn outdated(&self) -> bool {
+        matches!(lock(&self.told).told, Told::Update)
     }
 
     fn needs_update(&self) {
-        *lock(&self.told) = Told::Update;
+        lock(&self.told).told = Told::Update;
         self.connection.close();
+    }
+
+    /// The rows the machine told, none before it told them.
+    pub fn rows(&self) -> Option<Vec<HeldRow>> {
+        match &lock(&self.told).told {
+            Told::Held(rows) => Some(rows.clone()),
+            _ => None,
+        }
     }
 
     /// What the machine told of its sessions.
     pub fn link(&self) -> Link {
-        match &*lock(&self.told) {
+        match &lock(&self.told).told {
             Told::Asking(_) => Link::Connecting,
             Told::Held(rows) => Link::Held(rows.clone()),
             Told::Update => Link::Update,
@@ -137,7 +296,7 @@ impl Machine {
     /// Whether the connection is up, or the machine needs an update and so
     /// is not asked again.
     pub fn standing(&self) -> bool {
-        self.connection.is_alive() || matches!(*lock(&self.told), Told::Update)
+        self.connection.is_alive() || matches!(lock(&self.told).told, Told::Update)
     }
 
     /// Calls `method` on the machine, one of [`PHONE_METHODS`] only.
@@ -146,6 +305,14 @@ impl Machine {
             return Err(format!("the phone does not call {method}"));
         }
         self.connection.call(method, params)
+    }
+
+    /// The same, over the connection [`Machine::told`] named only.
+    pub fn call_on(&self, opening: u64, method: &str, params: Value) -> Result<Value, String> {
+        if !PHONE_METHODS.contains(&method) {
+            return Err(format!("the phone does not call {method}"));
+        }
+        self.connection.call_on(opening, method, params)
     }
 
     pub fn close(&self) {
@@ -308,11 +475,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn hello_ok() -> Result<Value, String> {
-        Ok(json!({ "protocol": PROTOCOL, "version": "1.0.0", "machine": "m-1" }))
+        Ok(
+            json!({ "protocol": PROTOCOL, "version": "1.0.0", "machine": "m-1",
+            "can": [HISTORY_BY_ACCOUNT] }),
+        )
     }
 
     pub(crate) fn row(token: &str) -> Value {
-        json!({ "token": token, "project": "/work/chord", "harness": "claude", "unread": false })
+        json!({ "token": token, "project": "/work/chord", "harness": "claude-code", "unread": false })
     }
 
     pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
@@ -333,6 +503,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// A row changes at the far end, and then the machine can be asked.
+    fn far_rows_then_announce(machine: &Machine, far: &FarEnd) {
+        far.event(json!({ "rows": [row("b")], "gone": [] }));
+        until("the row is held", || tokens(machine).len() == 2);
+        machine.announce();
+    }
+
     fn quiet() -> OnHeard {
         Arc::new(|_| {})
     }
@@ -350,6 +527,7 @@ pub(crate) mod tests {
             carried,
             "Pixel 9",
             Arc::new(move |heard| lock(&heard_tx).send(heard).unwrap()),
+            unheard(),
         )
         .unwrap();
         assert_eq!(tokens(&machine), ["a", "b"]);
@@ -372,12 +550,128 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tells_conversation_events_and_rows_and_picks_up_where_it_was_after_a_drop() {
+        let hello = |far: &FarEnd| {
+            let asked = lock(&far.params).last().cloned().unwrap_or_default();
+            let resumed = asked["resume"] == json!({ "instance": "run-1", "seq": 5 });
+            Ok(
+                json!({ "protocol": PROTOCOL, "version": "1.0.0", "instance": "run-1",
+                       "seq": if resumed { 5 } else { 0 }, "resumed": resumed }),
+            )
+        };
+        let serve = move |method: &str, far: &FarEnd| match method {
+            "hello" => hello(far),
+            "sessions_held" => Ok(json!({ "rows": [row("a")] })),
+            _ => Err("no".into()),
+        };
+        let (carried, far) = FarEnd::start(Box::new(serve));
+        let (said_tx, said_rx) = mpsc::channel();
+        let said_tx = Mutex::new(said_tx);
+        let machine = Machine::open(
+            carried,
+            "Pixel 9",
+            quiet(),
+            Arc::new(move |said| lock(&said_tx).send(said).unwrap()),
+        )
+        .unwrap();
+        let next = || said_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        machine.announce();
+        assert!(
+            matches!(next(), Said::Opened { resumed: false, rows } if rows.len() == 1),
+            "a first connection cannot say that nothing was missed"
+        );
+        let event = json!({ "id": "int-1", "type": "text", "text": "hi" });
+        far.send(&json!({ "event": INTEGRATED_EVENT, "payload": event, "seq": 5 }));
+        assert_eq!(next(), Said::Event(event));
+
+        far.hang_up();
+        until("the connection is down", || !machine.standing());
+        let (carried, again) = FarEnd::start(Box::new(serve));
+        machine.reopen(carried, "Pixel 9").unwrap();
+        assert_eq!(
+            lock(&again.params)[0]["resume"],
+            json!({ "instance": "run-1", "seq": 5 })
+        );
+        far_rows_then_announce(&machine, &again);
+        assert!(
+            matches!(next(), Said::Opened { resumed: true, rows } if rows.len() == 2),
+            "rows that change before it can be asked are told once it can"
+        );
+        again.event(json!({ "rows": [], "gone": ["b"] }));
+        assert!(matches!(next(), Said::Rows(rows) if rows.len() == 1));
+        assert!(machine.standing());
+        assert_eq!(tokens(&machine), ["a"]);
+    }
+
+    #[test]
+    fn a_call_for_one_connection_does_not_go_over_the_next() {
+        let serve = || -> Answer {
+            Box::new(|method, _| match method {
+                "hello" => hello_ok(),
+                "sessions_held" => Ok(json!({ "rows": [row("a")] })),
+                _ => Ok(Value::Null),
+            })
+        };
+        let (carried, _first) = FarEnd::start(serve());
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
+        machine.announce();
+        let (before, _) = machine.told().unwrap();
+        let (carried, next) = FarEnd::start(serve());
+        machine.reopen(carried, "Pixel 9").unwrap();
+        machine.announce();
+        assert!(machine
+            .call_on(before, "integrated_send", json!({ "id": "int-1" }))
+            .is_err());
+        assert_eq!(*lock(&next.calls), ["hello", "sessions_held"]);
+        let (now, _) = machine.told().unwrap();
+        machine
+            .call_on(now, "integrated_send", json!({ "id": "int-9" }))
+            .unwrap();
+        assert_eq!(lock(&next.calls).last().unwrap(), "integrated_send");
+    }
+
+    #[test]
+    fn what_a_connection_that_failed_did_not_send_is_told_by_the_next() {
+        let serve = |resumed: bool, holds: bool| -> Answer {
+            Box::new(move |method, _| match method {
+                "hello" => Ok(json!({ "protocol": PROTOCOL, "version": "1.0.0",
+                    "instance": "run-1", "seq": 0, "resumed": resumed })),
+                "sessions_held" if holds => Ok(json!({ "rows": [row("a")] })),
+                _ => Err("no".into()),
+            })
+        };
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&told);
+        let (carried, _first) = FarEnd::start(serve(false, true));
+        let machine = Machine::open(
+            carried,
+            "Pixel 9",
+            quiet(),
+            Arc::new(move |said| {
+                if let Said::Opened { resumed, .. } = said {
+                    lock(&into).push(resumed);
+                }
+            }),
+        )
+        .unwrap();
+        machine.announce();
+        let (carried, _second) = FarEnd::start(serve(false, false));
+        assert!(machine.reopen(carried, "Pixel 9").is_err());
+        for _ in 0..2 {
+            let (carried, _next) = FarEnd::start(serve(true, true));
+            machine.reopen(carried, "Pixel 9").unwrap();
+            machine.announce();
+        }
+        assert_eq!(*lock(&told), [false, false, true]);
+    }
+
+    #[test]
     fn the_hello_names_the_phone_and_the_protocols_it_speaks_and_no_client() {
         let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
             "hello" => hello_ok(),
             _ => Ok(json!({ "rows": [] })),
         }));
-        let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
         assert_eq!(machine.link(), Link::Held(vec![]));
         assert_eq!(
             lock(&far.params)[0],
@@ -403,7 +697,7 @@ pub(crate) mod tests {
             }
             _ => Err("no".into()),
         }));
-        let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
         assert_eq!(tokens(&machine), ["new"]);
         assert_eq!(*lock(&asked), 2);
     }
@@ -414,7 +708,7 @@ pub(crate) mod tests {
             "hello" => hello_ok(),
             _ => Err("no such method: sessions_held".into()),
         }));
-        let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
         assert_eq!(machine.link(), Link::Update);
         assert!(machine.standing(), "a machine to update is not asked again");
         until("the stream is ended", || far.ended.load(Ordering::SeqCst));
@@ -437,7 +731,7 @@ pub(crate) mod tests {
                 "hello" => hello.clone(),
                 _ => Ok(json!({ "rows": [] })),
             }));
-            let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+            let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
             assert_eq!(machine.link(), Link::Update);
             assert_eq!(*lock(&far.calls), ["hello"]);
         }
@@ -447,7 +741,7 @@ pub(crate) mod tests {
     fn a_machine_that_refuses_is_a_failure_and_its_stream_ends() {
         let (carried, far) = FarEnd::start(Box::new(|_, _| Err("not allowed".into())));
         assert_eq!(
-            Machine::open(carried, "Pixel 9", quiet()).err(),
+            Machine::open(carried, "Pixel 9", quiet(), unheard()).err(),
             Some("not allowed".to_string())
         );
         until("the stream is ended", || far.ended.load(Ordering::SeqCst));
@@ -459,7 +753,7 @@ pub(crate) mod tests {
             "hello" => hello_ok(),
             _ => Ok(json!({ "rows": [] })),
         }));
-        let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
         for method in ["start", "pty_write", "read_file", "integrated_start"] {
             assert!(machine.call(method, Value::Null).is_err());
         }

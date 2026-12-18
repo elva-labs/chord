@@ -11,6 +11,9 @@
 //! [`LONGEST_WAIT`]; Try now tries it at once. A machine that is no longer
 //! online has its connection closed.
 //!
+//! A machine whose connection dropped is kept while it is tried again, so
+//! the next connection to it picks up where the last one was.
+//!
 //! The synced records are read again on a thread of their own when
 //! following starts and every [`RECORDS_EVERY`] after, and kept as read
 //! until the next time. What was read last is handed in and outlives one
@@ -27,7 +30,7 @@ use chord_link::account_records::Synced;
 use chord_link::connection::Carried;
 use chord_link::relay_client::{Row, Standing};
 
-use super::machine::{Heard, Machine};
+use super::machine::{Heard, Machine, Said};
 use super::{list, Link, List};
 
 /// How often the synced records are read again.
@@ -70,6 +73,10 @@ pub type Emit = Arc<dyn Fn(&List) + Send + Sync>;
 /// Called when what the relay heard changes.
 pub type Changed = Arc<dyn Fn() + Send + Sync>;
 
+/// Told what each machine says that a followed conversation needs, with
+/// the machine's device.
+pub type Tell = Arc<dyn Fn(&str, Said) + Send + Sync>;
+
 enum Wake {
     Changed,
     TryNow,
@@ -79,7 +86,13 @@ enum Wake {
 enum Slot {
     Opening,
     Open(Arc<Machine>),
-    Waiting { until: Instant, tries: u32 },
+    /// Tried again at `until`; `kept` is the machine whose connection
+    /// dropped, opened again when it is.
+    Waiting {
+        until: Instant,
+        tries: u32,
+        kept: Option<Arc<Machine>>,
+    },
 }
 
 struct Inner {
@@ -87,6 +100,7 @@ struct Inner {
     records: Arc<dyn Records>,
     label: String,
     emit: Emit,
+    tell: Tell,
     slots: Mutex<HashMap<String, Slot>>,
     /// The machines as the relay last listed them, which may have taken
     /// the network to list.
@@ -123,6 +137,7 @@ impl Following {
         synced: LastSynced,
         label: String,
         emit: Emit,
+        tell: Tell,
     ) -> Self {
         let (wake, woken) = mpsc::channel();
         let changed = {
@@ -138,6 +153,7 @@ impl Following {
             records,
             label,
             emit,
+            tell,
             slots: Mutex::default(),
             rows: Mutex::new(rows),
             last: Mutex::default(),
@@ -155,6 +171,14 @@ impl Following {
     /// The list as it stands.
     pub fn list(&self) -> List {
         self.inner.made()
+    }
+
+    /// The machine `device`, while its connection is open.
+    pub fn machine(&self, device: &str) -> Option<Arc<Machine>> {
+        match lock(&self.inner.slots).get(device) {
+            Some(Slot::Open(machine)) if machine.standing() => Some(Arc::clone(machine)),
+            _ => None,
+        }
     }
 
     /// Asks the account who is there, reads the records again, and tries
@@ -253,42 +277,58 @@ impl Inner {
         });
         let now = Instant::now();
         for device in online {
-            let tries = match slots.get(&device) {
-                None => 0,
+            let (tries, kept) = match slots.remove(&device) {
+                None => (0, None),
                 Some(Slot::Open(machine)) if !machine.standing() => {
                     slots.insert(
                         device.clone(),
                         Slot::Waiting {
                             until: now + wait_after(0),
                             tries: 1,
+                            kept: Some(machine),
                         },
                     );
                     continue;
                 }
-                Some(Slot::Waiting { until, tries }) if *until <= now => *tries,
-                Some(_) => continue,
+                Some(Slot::Waiting { until, tries, kept }) if until <= now => (tries, kept),
+                Some(slot) => {
+                    slots.insert(device, slot);
+                    continue;
+                }
             };
             slots.insert(device.clone(), Slot::Opening);
             let inner = Arc::clone(self);
-            thread::spawn(move || inner.open(device, tries));
+            thread::spawn(move || inner.open(device, tries, kept));
         }
     }
 
-    fn open(self: Arc<Self>, device: String, tries: u32) {
+    /// Opens a connection to `device`, or opens `kept` again where its
+    /// connection dropped.
+    fn open(self: Arc<Self>, device: String, tries: u32, kept: Option<Arc<Machine>>) {
         let wake = Mutex::new(lock(&self.wake).clone());
         let heard = Arc::new(move |_: Heard| {
             let _ = lock(&wake).send(Wake::Changed);
         });
-        let opened = self
-            .relay
-            .open(&device)
-            .and_then(|carried| Machine::open(carried, &self.label, heard));
+        let tell = Arc::clone(&self.tell);
+        let of = device.clone();
+        let said = Arc::new(move |said: Said| tell(&of, said));
+        let opened = self.relay.open(&device).and_then(|carried| match &kept {
+            Some(machine) => machine
+                .reopen(carried, &self.label)
+                .map(|()| Arc::clone(machine)),
+            None => Machine::open(carried, &self.label, heard, said),
+        });
         let mut slots = lock(&self.slots);
         match opened {
             // A machine that went while it was opened is let go.
             Ok(machine) if !matches!(slots.get(&device), Some(Slot::Opening)) => machine.close(),
             Ok(machine) => {
-                slots.insert(device, Slot::Open(machine));
+                slots.insert(device, Slot::Open(Arc::clone(&machine)));
+                drop(slots);
+                // Once the slot answers for it, so who is told may ask it.
+                machine.announce();
+                self.send(Wake::Changed);
+                return;
             }
             Err(_) if !matches!(slots.get(&device), Some(Slot::Opening)) => {}
             Err(_) => {
@@ -297,6 +337,7 @@ impl Inner {
                     Slot::Waiting {
                         until: Instant::now() + wait_after(tries),
                         tries: tries + 1,
+                        kept,
                     },
                 );
             }
@@ -359,6 +400,7 @@ impl Inner {
 pub(crate) mod tests {
     use super::*;
     use crate::sessions::machine::tests::{hello_ok, row, until, FarEnd};
+    use crate::sessions::watch::{Again, Watch};
     use crate::sessions::Follows;
     use serde_json::json;
 
@@ -496,6 +538,11 @@ pub(crate) mod tests {
 
     /// Starts following `relay` with no records, as `Pixel 9`.
     pub(crate) fn following(relay: &Arc<FakeRelay>, emit: Emit) -> Following {
+        telling(relay, emit, Arc::new(|_, _| {}))
+    }
+
+    /// The same, telling `tell` what the machines say.
+    fn telling(relay: &Arc<FakeRelay>, emit: Emit, tell: Tell) -> Following {
         let given = Arc::clone(relay);
         Following::start(
             move |changed| {
@@ -506,6 +553,7 @@ pub(crate) mod tests {
             LastSynced::default(),
             "Pixel 9".into(),
             emit,
+            tell,
         )
     }
 
@@ -602,6 +650,95 @@ pub(crate) mod tests {
         until("it is opened again", || relay.opens().len() == 2);
     }
 
+    /// A conversation of `studio` followed over each following of `relay`
+    /// in turn, and whether the machine could be asked each time the page
+    /// was told something.
+    struct Told {
+        watch: Arc<Watch>,
+        from: u64,
+        relay: Arc<FakeRelay>,
+        following: Arc<Mutex<Option<Following>>>,
+        reachable: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Told {
+        fn new() -> Self {
+            let relay = FakeRelay::new();
+            lock(&relay.far).insert("studio".into(), serving(&["a"]));
+            relay.set(vec![machine("studio", "online")]);
+            let watch = Arc::new(Watch::default());
+            let following: Arc<Mutex<Option<Following>>> = Arc::default();
+            let reachable: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let (asked, into) = (Arc::clone(&following), Arc::clone(&reachable));
+            watch.emit_with(Arc::new(move |_| {
+                let open = lock(&asked)
+                    .as_ref()
+                    .is_some_and(|following| following.machine("studio").is_some());
+                lock(&into).push(open);
+            }));
+            let told = Told {
+                from: 0,
+                watch,
+                relay,
+                following,
+                reachable,
+            };
+            told.start();
+            told
+        }
+
+        /// Follows the machines anew, as the app does when it comes back.
+        fn start(&self) {
+            let watch = Arc::clone(&self.watch);
+            let mut following = lock(&self.following);
+            *following = None;
+            *following = Some(telling(
+                &self.relay,
+                Arc::new(|_| {}),
+                Arc::new(move |device, said| watch.heard(device, said)),
+            ));
+        }
+
+        fn open(&self) -> bool {
+            lock(&self.following)
+                .as_ref()
+                .is_some_and(|following| following.machine("studio").is_some())
+        }
+
+        /// Waits until the page is told to read again, `times` in all, and
+        /// holds that the machine could be asked each time.
+        fn reads_again(&self, times: usize) {
+            until("the page is told to read again", || {
+                lock(&self.reachable).len() >= times
+            });
+            assert_eq!(*lock(&self.reachable), vec![true; times]);
+            let items = self.watch.since(self.from).unwrap();
+            assert_eq!(items.len(), times);
+            assert!(items.iter().all(|item| item.again == Some(Again::Missed)));
+        }
+    }
+
+    #[test]
+    fn every_fresh_connection_has_the_page_read_again_once_the_machine_can_be_asked() {
+        let told = Told::new();
+        until("the machine is open", || told.open());
+        told.watch.follow("studio", "a", None);
+
+        // The app came back after its connections were closed.
+        told.start();
+        told.reads_again(1);
+
+        // The machine went offline and came back.
+        told.relay.set(vec![machine("studio", "offline")]);
+        until("the machine is let go", || !told.open());
+        told.relay.set(vec![machine("studio", "online")]);
+        told.reads_again(2);
+
+        // Its connection dropped, and it could not send what came since.
+        lock(&told.relay.ends).last().unwrap().hang_up();
+        told.reads_again(3);
+    }
+
     #[test]
     fn a_machine_that_fails_is_tried_again_and_try_now_asks_who_is_there() {
         let relay = FakeRelay::new();
@@ -653,6 +790,7 @@ pub(crate) mod tests {
             LastSynced::default(),
             "Pixel 9".into(),
             Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
         );
         until("the records were refreshed", || {
             *lock(&records.refreshed) == 1

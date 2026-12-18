@@ -23,6 +23,7 @@ pub mod account;
 pub mod follow;
 pub mod held;
 pub mod machine;
+pub mod watch;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -154,6 +155,8 @@ pub struct Sessions {
     state: Arc<Mutex<State>>,
     close_after: Duration,
     network: NetworkWatch,
+    /// The conversation the page follows, over every following.
+    watch: Arc<watch::Watch>,
 }
 
 impl Default for Sessions {
@@ -169,6 +172,7 @@ impl Sessions {
             state: Arc::default(),
             close_after,
             network: NetworkWatch::default(),
+            watch: Arc::default(),
         }
     }
 
@@ -215,6 +219,8 @@ impl Sessions {
         emit: follow::Emit,
     ) {
         let synced = follow::LastSynced::default();
+        let watch = Arc::clone(&self.watch);
+        let tell: follow::Tell = Arc::new(move |device, said| watch.heard(device, said));
         self.follow_with(Arc::new(move || {
             follow::Following::start(
                 &relay,
@@ -222,12 +228,15 @@ impl Sessions {
                 Arc::clone(&synced),
                 label.clone(),
                 Arc::clone(&emit),
+                Arc::clone(&tell),
             )
         }));
     }
 
-    /// Follows as `start` does, now and each time the app comes back.
+    /// Follows as `start` does, now and each time the app comes back. No
+    /// conversation of the account before is followed on.
     pub fn follow_with(&self, start: Start) {
+        self.watch.forget();
         let moved = {
             let mut state = self.state();
             if let Some(following) = state.following.take() {
@@ -259,8 +268,10 @@ impl Sessions {
         self.state().following.clone()
     }
 
-    /// Stops following, as when the phone leaves the account.
+    /// Stops following, as when the phone leaves the account, and lets the
+    /// conversation the page follows go with what was kept of it.
     pub fn stop(&self) {
+        self.watch.forget();
         let mut state = self.state();
         if let Some(following) = state.following.take() {
             following.stop();
@@ -283,6 +294,17 @@ impl Sessions {
             (None, Some(kept)) => kept,
             (None, None) => List::signed_out(),
         }
+    }
+
+    /// The conversation the page follows.
+    pub fn watch(&self) -> &Arc<watch::Watch> {
+        &self.watch
+    }
+
+    /// The machine `device`, while the phone follows it over an open
+    /// connection.
+    pub fn machine(&self, device: &str) -> Option<Arc<machine::Machine>> {
+        self.following()?.machine(device)
     }
 
     /// Tries every machine again now. Nothing while nothing is followed.
@@ -551,7 +573,7 @@ mod tests {
             token: token.into(),
             project: project.into(),
             title: Some(format!("{token} title")),
-            harness: Some("claude".into()),
+            harness: Some("claude-code".into()),
             harness_account: None,
             conversation: None,
             started: Some(1),
@@ -582,7 +604,7 @@ mod tests {
 
     fn held(token: &str) -> HeldRow {
         serde_json::from_value(json!({
-            "token": token, "project": "/Users/me/work/chord/", "harness": "claude",
+            "token": token, "project": "/Users/me/work/chord/", "harness": "claude-code",
             "run": "r", "running": true, "unread": true, "waits": "question"
         }))
         .unwrap()
@@ -927,6 +949,24 @@ mod tests {
             sessions.foreground();
             sessions.network_changed();
             assert_eq!(sessions.list(), List::signed_out());
+        }
+
+        #[test]
+        fn leaving_the_account_lets_the_conversation_go() {
+            let sessions = Sessions::default();
+            let from = sessions.watch().follow("studio", "a", Some("int-1".into()));
+            let event = json!({ "id": "int-1", "type": "text", "text": "secret" });
+            sessions
+                .watch()
+                .heard("studio", machine::Said::Event(event.clone()));
+            assert_eq!(sessions.watch().since(from).unwrap().len(), 1);
+            sessions.stop();
+            assert_eq!(sessions.watch().followed(), None);
+            assert_eq!(sessions.watch().since(from), None, "nothing is kept");
+            sessions
+                .watch()
+                .heard("studio", machine::Said::Event(event));
+            assert_eq!(sessions.watch().since(from + 1), Some(vec![]));
         }
 
         #[test]

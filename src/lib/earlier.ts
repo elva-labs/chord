@@ -2,6 +2,7 @@ import { dirFor } from "$lib/accounts.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
 import { core, type HarnessId, type HistoryOf, type IntegratedSnapshot, type SessionFork } from "$lib/core";
 import { withImagesOf } from "$lib/historyImages";
+import { runOf } from "$lib/snapshotPlace";
 import type { Conversation, Earlier, Run } from "$lib/conversation.svelte";
 import type { Session } from "$lib/sessions.svelte";
 import { workflowsKnown } from "$lib/workflows.svelte";
@@ -152,12 +153,6 @@ export function earlierOfFork(session: Session, conversation: Conversation, fork
   const now = Date.now();
   conversation.beganAbove(now);
   void layEarlier({ ...session, resumedFrom: fork.from }, conversation, { at: now, since: null }, EARLIER_WAIT, true, fork);
-}
-
-/** Where the run a snapshot is of began, for a conversation it resumed. */
-export function runOf(snapshot: IntegratedSnapshot): Run | null {
-  const at = snapshot.resumedAt;
-  return typeof at === "number" ? { at, since: at } : null;
 }
 
 /** Where the run of a session being taken up began, by its snapshot. A

@@ -1,0 +1,767 @@
+import { flushSync } from "svelte";
+import type { IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
+import { followGate, lock } from "../../src/gate.svelte";
+import { clearOutboxes, outboxOf } from "../../src/outbox.svelte";
+import { LOCKED, NOT_RUNNING } from "../../src/phone";
+import { closeTalk, onlyOnTheMachine, Talk, talkFor } from "../../src/talk.svelte";
+import { fakePhone } from "./fakePhone";
+
+const MACHINE = "studio";
+const TOKEN = "tok-1";
+
+function snapshot(over: Partial<IntegratedSnapshot> & { seq?: number } = {}): IntegratedSnapshot {
+  return {
+    state: "idle",
+    turn: false,
+    settings: { model: "opus", mode: null, effort: "high" },
+    efforts: ["low", "high"],
+    ready: null,
+    requests: [],
+    messages: [],
+    limits: null,
+    ...over,
+  };
+}
+
+function said(message: string, text: string, state: "sent" | "queued" = "sent"): IntegratedEventBody {
+  return { type: "message", message, state, error: null, text, images: [] };
+}
+
+function reply(block: string, text: string): IntegratedEventBody {
+  return { type: "text", block, parent: null, text, done: true };
+}
+
+const HISTORY: IntegratedHistory = {
+  items: [
+    { at: 1_000, event: said("m1", "What is in the folder?") },
+    { at: 1_001, event: { type: "turnStarted", messages: ["m1"] } },
+    { at: 1_002, event: reply("b1", "Three files.") },
+    {
+      at: 1_003,
+      event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 3, usage: null },
+    },
+  ],
+  cut: false,
+};
+
+/** Every word of the thread, in order: the user's and the agent's, then
+    the messages that stand under it. */
+function words(talk: Talk): string[] {
+  const conversation = talk.conversation;
+  const thread = conversation.entries.flatMap((entry) => {
+    if (entry.kind === "user") return [conversation.messages[entry.message]?.text ?? "?"];
+    if (entry.kind === "agent") return entry.parts.flatMap((part) => (part.kind === "text" ? [part.text] : []));
+    return [];
+  });
+  const below = conversation.below.flatMap((item) => (item.kind === "message" ? [item.message.text] : []));
+  return [...thread, ...below];
+}
+
+async function settle() {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  await new Promise((done) => setTimeout(done, 0));
+  flushSync();
+}
+
+function machine(running: IntegratedSnapshot | null = snapshot()) {
+  const fake = fakePhone();
+  let run = running;
+  fake.answerCall("integrated_snapshot", () => {
+    if (run === null) throw { message: NOT_RUNNING };
+    return run;
+  });
+  fake.answerCall("integrated_history", () => HISTORY);
+  fake.answerCall("integrated_send", (params) => {
+    if (run === null) throw { message: NOT_RUNNING };
+    fake.tellItem({ event: { ...said(params.message as string, params.text as string), id: "run-2" } });
+    return null;
+  });
+  fake.answerCall("sessions_held_resume", () => {
+    run = snapshot();
+    return { id: "run-2", machine: MACHINE, token: TOKEN };
+  });
+  return {
+    ...fake,
+    setRun(next: IntegratedSnapshot | null) {
+      run = next;
+    },
+  };
+}
+
+/** A start the test ends, of a machine whose sessions run once started. */
+function slowStart(fake: ReturnType<typeof fakePhone>) {
+  const running = new Set<string>();
+  const sends: { token: string; text: unknown }[] = [];
+  let end: () => void = () => {};
+  const up = (token: string) => {
+    if (!running.has(token)) throw { message: NOT_RUNNING };
+  };
+  fake.answerCall("integrated_snapshot", (_, { token }) => {
+    up(token);
+    return snapshot();
+  });
+  fake.answerCall("integrated_history", () => ({ items: [], cut: false }));
+  fake.answerCall("integrated_send", (params, { token }) => {
+    up(token);
+    sends.push({ token, text: params.text });
+    return null;
+  });
+  fake.answerCall("sessions_held_resume", (_, of) =>
+    new Promise((done) => {
+      end = () => {
+        running.add(of.token);
+        done({ id: `run-${of.token}`, ...of });
+      };
+    }),
+  );
+  return { running, sends, end: () => end() };
+}
+
+const standing = (talk: Talk) => Object.values(talk.conversation.messages).map((message) => [message.text, message.state]);
+
+afterEach(() => {
+  closeTalk();
+  clearOutboxes();
+  lock.state = "starting";
+});
+
+test("opening follows the session first, then lays its history and its run", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  expect(fake.followed()).toEqual({ machine: MACHINE, token: TOKEN });
+  expect(fake.calls.map((call) => call.method).sort()).toEqual(["integrated_history", "integrated_snapshot"]);
+  expect(talk.phase).toBe("open");
+  expect(words(talk)).toEqual(["What is in the folder?", "Three files."]);
+  expect(talk.conversation.settings?.model).toBe("opus");
+});
+
+test("the events heard while it is read lie on either side of the snapshot by their place", async () => {
+  const fake = machine(snapshot({ seq: 7 } as Partial<IntegratedSnapshot>));
+  let release: () => void = () => {};
+  fake.answerCall("integrated_history", () => new Promise((done) => (release = () => done(HISTORY))));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  const opening = talk.open();
+  await settle();
+  // Sent before the snapshot was taken: the snapshot holds it already.
+  fake.tellItem({ event: { ...said("m2", "Before", "sent"), id: "run", seq: 7 } as never });
+  // Sent after: played over the snapshot.
+  fake.tellItem({ event: { ...said("m3", "After", "sent"), id: "run", seq: 8 } as never });
+  release();
+  await opening;
+  expect(words(talk)).toEqual(["What is in the folder?", "Three files.", "Before", "After"]);
+});
+
+test("an item past a gap has the missed ones asked for and taken in order", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  fake.tellItem({ event: { ...said("m2", "One"), id: "run" } }, true);
+  fake.tellItem({ event: { ...said("m3", "Two"), id: "run" } });
+  await settle();
+  expect(fake.phone.conversationSince).toHaveBeenCalledWith(0);
+  expect(words(talk).slice(-2)).toEqual(["One", "Two"]);
+});
+
+test("where the missed items are no longer kept, the conversation is read again", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  fake.tellItem({ event: { ...said("m2", "Lost"), id: "run" } }, true);
+  fake.forgetItems();
+  fake.tellItem({ event: { ...said("m3", "After"), id: "run" } });
+  await settle();
+  expect(fake.phone.conversationFollow).toHaveBeenCalledTimes(2);
+  expect(talk.phase).toBe("open");
+});
+
+test("items missed that say to read again have the conversation read whole once", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  fake.tellItem({ again: "missed" }, true);
+  fake.tellItem({ again: "run" });
+  await settle();
+  expect(fake.calls.filter((call) => call.method === "integrated_history")).toHaveLength(2);
+  expect(words(talk)).toEqual(["What is in the folder?", "Three files."]);
+});
+
+test("a session with no process is started once when written to, and the message goes to its new run", async () => {
+  const fake = machine(null);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  expect(talk.phase).toBe("open");
+  await Promise.all([talk.send("Go on"), talk.send("And this")]);
+  await settle();
+  const methods = fake.calls.map((call) => call.method);
+  expect(methods.filter((method) => method === "sessions_held_resume")).toHaveLength(1);
+  expect(words(talk).slice(-2)).toEqual(["Go on", "And this"]);
+  expect(talk.starting).toBe(false);
+});
+
+test("a refused start leaves the message failed, to be sent again", async () => {
+  const fake = machine(null);
+  fake.answerCall("sessions_held_resume", () => {
+    throw { message: "The machine is not reachable." };
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("Go on");
+  const [failed] = Object.values(talk.conversation.messages).filter((message) => message.text === "Go on");
+  expect(failed?.error).toBe("The machine is not reachable.");
+});
+
+test("a turn is marked read once", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  talk.markRead(5);
+  talk.markRead(5);
+  talk.markRead(6);
+  await settle();
+  expect(fake.calls.filter((call) => call.method === "sessions_held_read").map((call) => call.params)).toEqual([
+    { turn: 5 },
+    { turn: 6 },
+  ]);
+});
+
+test("a refused change of model leaves its reason", async () => {
+  const fake = machine();
+  fake.answerCall("integrated_configure", () => {
+    throw { message: "That model is not offered." };
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.configure({ model: "nope" });
+  expect(talk.configureError).toBe("That model is not offered.");
+});
+
+test("coming back to the same session catches up from where it was", async () => {
+  const fake = machine();
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  fake.tellItem({ event: { ...said("m2", "While locked"), id: "run" } }, true);
+  expect(talkFor(fake.phone, MACHINE, TOKEN)).toBe(talk);
+  await settle();
+  expect(words(talk).at(-1)).toBe("While locked");
+  expect(fake.phone.conversationFollow).toHaveBeenCalledTimes(1);
+});
+
+test("another session lets the last one go", async () => {
+  const fake = machine();
+  const first = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  const second = talkFor(fake.phone, MACHINE, "tok-2");
+  expect(first.closed).toBe(true);
+  expect(second).not.toBe(first);
+});
+
+test("a page waiting to open in the machine's browser can be answered only there", async () => {
+  const fake = machine(
+    snapshot({
+      state: "asking",
+      turn: true,
+      requests: [
+        {
+          type: "permissionAsked",
+          request: "r1",
+          call: null,
+          parent: null,
+          tool: "browser_open",
+          page: "https://example.com",
+        } as never,
+      ],
+    }),
+  );
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  expect(onlyOnTheMachine(talk.conversation)).toBe(true);
+});
+
+test("a message goes to the session it was written to, also once another is open", async () => {
+  const fake = fakePhone();
+  const { sends, running, end } = slowStart(fake);
+  running.add("tok-2");
+  const first = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  void first.send("Delete the old branch");
+  await settle();
+  const second = talkFor(fake.phone, MACHINE, "tok-2");
+  await settle();
+  end();
+  await settle();
+  expect(sends).toEqual([{ token: TOKEN, text: "Delete the old branch" }]);
+  expect(standing(second)).toEqual([]);
+  expect(fake.calls.filter((call) => call.method === "integrated_snapshot").at(-1)?.token).toBe("tok-2");
+});
+
+test("a start that answers for another session sends nothing", async () => {
+  const fake = machine(null);
+  fake.answerCall("sessions_held_resume", () => ({ id: "run-2", machine: "laptop", token: TOKEN }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("Go on");
+  expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
+  expect(standing(talk).at(-1)).toEqual(["Go on", "failed"]);
+});
+
+test("an item of the same token on another machine is passed over", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  fake.tellItem({ machine: "laptop", event: { ...said("m2", "Elsewhere"), id: "run" } });
+  await settle();
+  expect(words(talk)).not.toContain("Elsewhere");
+});
+
+test("a message written before going back to the list is sent once the session has started", async () => {
+  const fake = fakePhone();
+  const { sends, end } = slowStart(fake);
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  void talk.send("Go on");
+  await settle();
+  closeTalk();
+  end();
+  await settle();
+  expect(sends).toEqual([{ token: TOKEN, text: "Go on" }]);
+});
+
+test("a message that waits for a start is there when the session is opened again meanwhile", async () => {
+  const fake = fakePhone();
+  const { end } = slowStart(fake);
+  void talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  void talkFor(fake.phone, MACHINE, TOKEN).send("Go on");
+  await settle();
+  closeTalk();
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  expect(standing(talk)).toEqual([["Go on", "sending"]]);
+  expect(talk.starting).toBe(true);
+  end();
+  await settle();
+  expect(talk.starting).toBe(false);
+  expect(talk.running).toBe(true);
+});
+
+test("a message that failed is there, marked, after the conversation is read again and after leaving it", async () => {
+  const fake = machine();
+  fake.answerCall("integrated_send", () => {
+    throw { message: "connection closed" };
+  });
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  await talk.send("A long text I typed");
+  fake.tellItem({ again: "missed" });
+  await settle();
+  expect(standing(talk).at(-1)).toEqual(["A long text I typed", "failed"]);
+  closeTalk();
+  const again = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  const message = Object.values(again.conversation.messages).at(-1)!;
+  expect([message.text, message.state, message.error]).toEqual(["A long text I typed", "failed", "connection closed"]);
+
+  again.putBack(message);
+  expect(outboxOf(MACHINE, TOKEN).text).toBe("A long text I typed");
+  fake.tellItem({ again: "missed" });
+  await settle();
+  expect(words(again)).not.toContain("A long text I typed");
+});
+
+test("a message the machine took after all stands once, sent, when the answer to it was lost", async () => {
+  const fake = machine();
+  let id = "";
+  fake.answerCall("integrated_send", (params) => {
+    id = params.message as string;
+    throw { message: "connection closed" };
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("Go on");
+  fake.tellItem({ event: { ...said(id, "Go on"), id: "run" } });
+  expect(standing(talk).at(-1)).toEqual(["Go on", "sent"]);
+  fake.tellItem({ event: { type: "turnStarted", messages: [id], id: "run" } });
+  expect(outboxOf(MACHINE, TOKEN).unsent).toEqual([]);
+});
+
+test("what was written is gone once it is cleared, and a message on its way is sent no more", async () => {
+  const fake = fakePhone();
+  const { sends, end } = slowStart(fake);
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  outboxOf(MACHINE, TOKEN).text = "Half a thought";
+  void talk.send("Go on");
+  await settle();
+  closeTalk();
+  clearOutboxes();
+  end();
+  await settle();
+  expect(sends).toEqual([]);
+  expect(outboxOf(MACHINE, TOKEN).text).toBe("");
+  expect(outboxOf(MACHINE, TOKEN).unsent).toEqual([]);
+});
+
+test("an item told while the missed ones are asked for is taken", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const missed = fake.tellItem({ event: { ...said("m2", "One"), id: "run" } }, true);
+  let release: () => void = () => {};
+  vi.mocked(fake.phone.conversationSince).mockImplementationOnce(
+    () => new Promise((done) => (release = () => done([missed]))),
+  );
+  const catching = talk.catchUp();
+  fake.tellItem({ event: { ...said("m3", "Two"), id: "run" } });
+  release();
+  await catching;
+  expect(words(talk).slice(-2)).toEqual(["One", "Two"]);
+});
+
+test("an item told before the answer to the follow is in is taken", async () => {
+  const fake = machine();
+  const follow = fake.phone.conversationFollow;
+  fake.phone.conversationFollow = async (...of) => {
+    const n = await follow(...of);
+    fake.tellItem({ event: { ...said("m2", "At once"), id: "run" } });
+    return n;
+  };
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await settle();
+  expect(words(talk).at(-1)).toBe("At once");
+});
+
+test("told to read again while it reads, it reads once more", async () => {
+  const fake = fakePhone();
+  let run = 1;
+  let release: () => void = () => {};
+  let reads = 0;
+  fake.answerCall("integrated_snapshot", () => snapshot({ settings: { model: `run-${run}`, mode: null, effort: null } }));
+  fake.answerCall("integrated_history", () => {
+    reads += 1;
+    return reads > 1 ? HISTORY : new Promise((done) => (release = () => done(HISTORY)));
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  const opening = talk.open();
+  await settle();
+  run = 2;
+  fake.tellItem({ again: "run" });
+  release();
+  await opening;
+  expect(reads).toBe(2);
+  expect(talk.conversation.settings.model).toBe("run-2");
+});
+
+test("a turn that ended while a core that numbers no events was read stays ended", async () => {
+  const fake = machine(snapshot({ state: "working", turn: true }));
+  let release: () => void = () => {};
+  fake.answerCall("integrated_history", () => new Promise((done) => (release = () => done(HISTORY))));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  const opening = talk.open();
+  await settle();
+  fake.tellItem({
+    event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 1, usage: null, id: "run" },
+  });
+  fake.tellItem({ event: { type: "state", state: "idle", id: "run" } });
+  release();
+  await opening;
+  expect([talk.conversation.state, talk.conversation.working]).toEqual(["idle", false]);
+});
+
+test("an event that comes late, which the snapshot holds already, is passed over", async () => {
+  const fake = machine(snapshot({ seq: 7, state: "idle" } as Partial<IntegratedSnapshot>));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  fake.tellItem({ event: { type: "state", state: "working", id: "run", seq: 6 } });
+  expect(talk.conversation.state).toBe("idle");
+  fake.tellItem({ event: { type: "state", state: "working", id: "run", seq: 8 } });
+  expect(talk.conversation.state).toBe("working");
+});
+
+test("an app locked while it reads opens the conversation once unlocked", async () => {
+  const fake = machine();
+  const stop = followGate(fake.phone);
+  await settle();
+  const answer = (value: unknown) => () => {
+    if (lock.state === "locked") throw { message: LOCKED };
+    return value;
+  };
+  fake.answerCall("integrated_snapshot", answer(snapshot()));
+  fake.answerCall("integrated_history", answer(HISTORY));
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  expect(talk.phase).toBe("reading");
+  fake.tell({ state: "open", ask: false });
+  await settle();
+  expect(talk.phase).toBe("open");
+  expect(words(talk)).toEqual(["What is in the folder?", "Three files."]);
+  stop();
+});
+
+test("a message written as the app locks goes out once it opens", async () => {
+  const fake = machine();
+  const stop = followGate(fake.phone);
+  await settle();
+  fake.tell({ state: "open", ask: false });
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  const sent: unknown[] = [];
+  fake.answerCall("integrated_send", (params) => {
+    if (lock.state !== "open") throw { message: LOCKED };
+    sent.push(params.text);
+    return null;
+  });
+  fake.tell({ state: "locked", ask: false });
+  void talk.send("Go on");
+  await settle();
+  expect(standing(talk).at(-1)).toEqual(["Go on", "sending"]);
+  fake.tell({ state: "open", ask: false });
+  await settle();
+  expect(sent).toEqual(["Go on"]);
+  stop();
+});
+
+/** A machine that takes every message, and the history and the waiting
+    messages it answers with, which the test fills. */
+function taking(over: Partial<IntegratedSnapshot> = {}) {
+  const fake = fakePhone();
+  const state = { runs: true, items: [] as IntegratedHistory["items"], waiting: [] as IntegratedSnapshot["messages"] };
+  fake.answerCall("integrated_snapshot", () => {
+    if (!state.runs) throw { message: NOT_RUNNING };
+    return snapshot({ ...over, messages: [...state.waiting] });
+  });
+  fake.answerCall("integrated_history", () => ({ items: [...state.items], cut: false }));
+  fake.answerCall("integrated_send", () => null);
+  const sent = () => fake.calls.filter((call) => call.method === "integrated_send").map((call) => call.params as { message: string; text: string });
+  const event = (body: IntegratedEventBody) => fake.tellItem({ event: { ...body, id: "run" } });
+  const moved = (message: string, state: "taken" | "dropped" | "withdrawn", error: string | null = null) =>
+    event({ type: "message", message, state, error, text: null, images: [] });
+  return { ...fake, state, sent, event, moved };
+}
+
+const marks = (talk: Talk) => Object.values(talk.conversation.messages).map((message) => [message.text, message.state, message.error]);
+
+test("a message its run ended before taking stays, not answered, and goes again as a new one", async () => {
+  const fake = taking({ state: "working", turn: true });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("A long text I typed");
+  const [{ message }] = fake.sent();
+  fake.event(said(message, "A long text I typed", "queued"));
+  fake.moved(message, "dropped", "the agent ended before it took the message");
+  fake.state.runs = false;
+  fake.tellItem({ again: "run" });
+  await settle();
+  const left = [["A long text I typed", "dropped", "the agent ended before it took the message"]];
+  expect(marks(talk)).toEqual(left);
+  fake.tellItem({ again: "missed" });
+  await settle();
+  expect(marks(talk)).toEqual(left);
+
+  fake.state.runs = true;
+  talk.putBack(Object.values(talk.conversation.messages)[0]);
+  await talk.send(outboxOf(MACHINE, TOKEN).text);
+  expect(fake.sent()).toHaveLength(2);
+  expect(fake.sent()[1].message).not.toBe(message);
+});
+
+test("a message whose run ended unheard is there, not answered, once the conversation is read again", async () => {
+  const fake = taking({ state: "working", turn: true });
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  await talk.send("Go on");
+  closeTalk();
+  fake.state.runs = false;
+  const again = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  expect(marks(again)).toEqual([["Go on", "dropped", "the agent did not take it"]]);
+});
+
+test("a message that waits is kept, and let go of once the agent took it or it was taken back", async () => {
+  const fake = taking({ state: "working", turn: true });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await Promise.all([talk.send("One"), talk.send("Two"), talk.send("Three")]);
+  const [one, two, three] = fake.sent().map((sent) => sent.message);
+  for (const [id, text] of [[one, "One"], [two, "Two"], [three, "Three"]]) {
+    fake.event(said(id, text, "queued"));
+    fake.state.waiting.push({ type: "message", message: id, state: "queued", error: null, text, images: [] });
+  }
+  fake.tellItem({ again: "missed" });
+  await settle();
+  const unsent = () => outboxOf(MACHINE, TOKEN).unsent.map((message) => message.text);
+  expect(unsent()).toEqual(["One", "Two", "Three"]);
+  expect(standing(talk).map(([, state]) => state)).toEqual(["queued", "queued", "queued"]);
+  fake.moved(one, "taken");
+  expect(unsent()).toEqual(["Two", "Three"]);
+  fake.event({ type: "turnStarted", messages: [two] });
+  expect(unsent()).toEqual(["Three"]);
+  await talk.takeBack(talk.conversation.messages[three]);
+  expect(unsent()).toEqual([]);
+  expect(outboxOf(MACHINE, TOKEN).text).toBe("Three");
+});
+
+test("a message taken while the conversation is read is not said to be unanswered", async () => {
+  const fake = taking({ state: "working", turn: true });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("Go on");
+  const [{ message }] = fake.sent();
+  let reads = 0;
+  // Taken between the history's answer and the snapshot's.
+  fake.answerCall("integrated_history", () => {
+    reads += 1;
+    return { items: reads === 1 ? [] : [{ at: 1, event: said(message, "Go on") }], cut: false };
+  });
+  fake.tellItem({ again: "missed" });
+  await settle();
+  expect(standing(talk)).toEqual([["Go on", "sent"]]);
+  expect(outboxOf(MACHINE, TOKEN).unsent).toEqual([]);
+});
+
+test("a message is known by its words in a history that keeps ids of its own", async () => {
+  const fake = taking();
+  fake.state.items = [{ at: 1, event: said("step-1", "Go on") }];
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("Go on");
+  fake.tellItem({ again: "missed" });
+  await settle();
+  expect(standing(talk)).toEqual([
+    ["Go on", "sent"],
+    ["Go on", "dropped"],
+  ]);
+  fake.state.items.push({ at: 2, event: said("step-2", "Go on") });
+  fake.tellItem({ again: "missed" });
+  await settle();
+  expect(standing(talk)).toEqual([
+    ["Go on", "sent"],
+    ["Go on", "sent"],
+  ]);
+  expect(outboxOf(MACHINE, TOKEN).unsent).toEqual([]);
+});
+
+/** Sends `text` with its answer lost, and puts it back. `arrived` is told
+    its id before the answer is lost. */
+async function lostAndPutBack(fake: ReturnType<typeof taking>, talk: Talk, text: string, arrived: (id: string) => void = () => {}) {
+  fake.answerCall("integrated_send", (params) => {
+    arrived(params.message as string);
+    throw { message: "connection closed" };
+  });
+  await talk.send(text);
+  fake.answerCall("integrated_send", () => null);
+  talk.putBack(Object.values(talk.conversation.messages).find((message) => message.state === "failed")!);
+  return fake.sent().at(-1)!.message;
+}
+
+test("a message put back and sent again unchanged keeps its id", async () => {
+  const fake = taking();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const id = await lostAndPutBack(fake, talk, "Push it");
+  await talk.send(outboxOf(MACHINE, TOKEN).text);
+  expect(fake.sent().map((sent) => sent.message)).toEqual([id, id]);
+  expect(standing(talk).map(([text]) => text)).toEqual(["Push it"]);
+});
+
+test("a message put back that had got there is not sent again, and stands where it went", async () => {
+  const fake = taking();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await lostAndPutBack(fake, talk, "Push it", (id) => fake.state.items.push({ at: 1, event: said(id, "Push it") }));
+  await talk.send(outboxOf(MACHINE, TOKEN).text);
+  await settle();
+  expect(fake.sent()).toHaveLength(1);
+  expect(standing(talk)).toEqual([["Push it", "sent"]]);
+  expect(outboxOf(MACHINE, TOKEN).unsent).toEqual([]);
+});
+
+test("a message the machine says it was sent already counts as sent", async () => {
+  const fake = taking({ state: "working", turn: true });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const id = await lostAndPutBack(fake, talk, "Push it");
+  fake.answerCall("integrated_send", () => {
+    fake.state.waiting.push({ type: "message", message: id, state: "queued", error: null, text: "Push it", images: [] });
+    throw { message: `message ${id} was sent already` };
+  });
+  await talk.send(outboxOf(MACHINE, TOKEN).text);
+  await settle();
+  expect(standing(talk)).toEqual([["Push it", "queued"]]);
+});
+
+test("changed words go under a new id, once the history said what became of the old ones", async () => {
+  const fake = taking();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const id = await lostAndPutBack(fake, talk, "Push it", (id) => fake.state.items.push({ at: 1, event: said(id, "Push it") }));
+  const from = fake.calls.length;
+  await talk.send("Push it to main");
+  const methods = fake.calls.slice(from).map((call) => call.method);
+  expect(methods.indexOf("integrated_history")).toBeGreaterThanOrEqual(0);
+  expect(methods.indexOf("integrated_history")).toBeLessThan(methods.indexOf("integrated_send"));
+  expect(fake.sent().at(-1)).toMatchObject({ text: "Push it to main" });
+  expect(fake.sent().at(-1)!.message).not.toBe(id);
+  await settle();
+  expect(standing(talk).map(([text]) => text)).toEqual(["Push it", "Push it to main"]);
+});
+
+test("where the history cannot say what became of a message, the next waits for the user once", async () => {
+  const fake = taking();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await lostAndPutBack(fake, talk, "Push it");
+  fake.answerCall("integrated_history", () => {
+    throw { message: "No history there." };
+  });
+  await talk.send("Push it to main");
+  expect(fake.sent()).toHaveLength(1);
+  const [stays] = Object.values(talk.conversation.messages);
+  expect([stays.text, stays.state, stays.error]).toEqual([
+    "Push it to main",
+    "failed",
+    "an earlier try may have got there, and the history could not be read. Put it back and send it to send it anyway",
+  ]);
+  talk.putBack(stays);
+  await talk.send("Push it to main");
+  expect(fake.sent().map((sent) => sent.message).slice(1)).toEqual([stays.id]);
+});
+
+test("messages that wait for one start go in the order written, each once the one before is answered", async () => {
+  const fake = fakePhone();
+  const { end } = slowStart(fake);
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const all = [talk.send("First"), talk.send("Second")];
+  await settle();
+  const answers: (() => void)[] = [];
+  const sent: unknown[] = [];
+  fake.answerCall("integrated_send", (params) => {
+    sent.push(params.text);
+    return new Promise((done) => answers.push(() => done(null)));
+  });
+  end();
+  await settle();
+  expect(sent).toEqual(["First"]);
+  answers[0]();
+  await settle();
+  expect(sent).toEqual(["First", "Second"]);
+  answers[1]();
+  await Promise.all(all);
+});
+
+test("a start that fails fails every message that waits for it", async () => {
+  const fake = machine(null);
+  fake.answerCall("sessions_held_resume", () => {
+    throw { message: "The machine is not reachable." };
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await Promise.all([talk.send("First"), talk.send("Second")]);
+  expect(fake.calls.filter((call) => call.method === "sessions_held_resume")).toHaveLength(1);
+  expect(standing(talk).slice(-2)).toEqual([
+    ["First", "failed"],
+    ["Second", "failed"],
+  ]);
+});

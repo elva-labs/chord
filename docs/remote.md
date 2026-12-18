@@ -458,7 +458,8 @@ gave. `chord-remote status` and `stop` are not clients: they neither take that
 first replay nor count as connected.
 
 `hello`'s answer says `machine`, the machine id, and `account`, the account it
-hosts for. Beside the answer, accepted or refused, an `about` says how the
+hosts for. Its `can` names what the Chord there can do that a client could not
+tell otherwise, such as a parameter an older one passes over. Beside the answer, accepted or refused, an `about` says how the
 daemon was installed: `brew` where Homebrew put it there, `relay` for any
 other build while it hosts over the relay, since `chord-remote update` updates
 it, and `script` otherwise.

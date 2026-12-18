@@ -60,6 +60,7 @@ import { modelLabel } from "$lib/models";
 import { capsOf, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 import { heardCatalog } from "$lib/modelCatalog.svelte";
 import { goesAsCommand, readsAsCommand } from "$lib/slash";
+import { aroundSnapshot, seqOf } from "$lib/snapshotPlace";
 import { offeredModel, thoughtAnswers } from "$lib/thread";
 import { heardLimits } from "$lib/limits.svelte";
 import { hostOf, pathOn } from "$lib/remote.svelte";
@@ -565,12 +566,6 @@ function keep(id: string, body: IntegratedEventBody) {
   }
   if (kept.events.length < EARLY_MOST) kept.events.push(body);
   else kept.dropped = true;
-}
-
-/** Where an event came among its session's events, from a core that
-    says. */
-function seqOf(body: IntegratedEventBody): number | undefined {
-  return (body as { seq?: number }).seq;
 }
 
 function claim(id: string): IntegratedEventBody[] {
@@ -2126,10 +2121,8 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       // before it laid under it and the rest played after it, as they came.
       // From one that does not, the events heard after any left out count
       // over the snapshot where they say what the session waits on.
+      const { before, after, marked } = aroundSnapshot(heard, snapshot);
       const at = snapshot.seq;
-      const marked = at !== undefined && heard.every((body) => seqOf(body) !== undefined);
-      const before = marked ? heard.filter((body) => seqOf(body)! <= at) : heard;
-      const after = marked ? heard.filter((body) => seqOf(body)! > at) : [];
       link.handle = handle;
       link.laid = at === undefined ? null : { handle, seq: at };
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
