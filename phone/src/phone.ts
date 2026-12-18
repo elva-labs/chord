@@ -142,6 +142,9 @@ export type ConversationMethod =
   | "integrated_send_now"
   | "integrated_withdraw"
   | "integrated_configure"
+  | "integrated_answer"
+  | "integrated_reply"
+  | "integrated_interrupt"
   | "sessions_held_read"
   | "sessions_held_resume";
 
@@ -150,6 +153,26 @@ export const LOCKED = "Chord is locked.";
 
 /** What it answers when the session runs no process. */
 export const NOT_RUNNING = "The session is not running.";
+
+/** What it answers when its session's machine is not open. */
+export const AWAY = "The machine is not reachable.";
+
+/** What it answers an answer or a stop that names a run the session
+    left. */
+export const ANOTHER_RUN = "The session has started again since.";
+
+/** Whether what was asked may have been done although the call failed: it
+    was sent, and its answer never came. */
+export function unsure(error: unknown): boolean {
+  return error !== null && typeof error === "object" && (error as { unsure?: unknown }).unsure === true;
+}
+
+/** Whether a call failed because the machine is out of reach, so that
+    nothing was sent. */
+export function outOfReach(error: unknown): boolean {
+  const why = words(error);
+  return why === AWAY || why.startsWith("not connected");
+}
 
 /** What it answers when the session has said nothing yet, and so has no
     history. */

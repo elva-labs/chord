@@ -77,7 +77,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (gate !== "open") return;
       for (const listener of itemListeners) listener(item);
     };
-    const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run" } });
+    const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run-2" } });
     const requireOpen = () => {
       if (gate === "open") return;
       heard.refused += 1;
@@ -93,6 +93,20 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_snapshot":
           if (followed.snapshot === null) throw notRunning;
           return followed.snapshot;
+        case "integrated_answer":
+        case "integrated_reply": {
+          if (followed.snapshot === null) throw notRunning;
+          if (params.run !== followed.snapshot.run) throw { message: "The session has started again since." };
+          followed.snapshot.requests = followed.snapshot.requests.filter((ask) => ask.request !== params.request);
+          tellEvent({ type: "answered", request: params.request, choice: params.choice ?? "allow", answers: params.answers ?? null, message: params.message ?? null } as IntegratedEventBody);
+          return null;
+        }
+        case "integrated_interrupt": {
+          if (followed.snapshot === null || params.run !== followed.snapshot.run) throw notRunning;
+          followed.snapshot.turn = false;
+          tellEvent({ type: "turnEnded", outcome: "interrupted", error: null, totalCostUsd: null, durationMs: null, usage: null });
+          return null;
+        }
         case "integrated_history":
           if (followed.historyError !== undefined) throw { message: followed.historyError };
           return followed.history;
@@ -134,7 +148,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             messages: [],
             limits: null,
           };
-          return { id: "run", machine: device, token: of };
+          return { id: "run-2", machine: device, token: of };
         default:
           return null;
       }

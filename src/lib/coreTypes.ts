@@ -1396,6 +1396,8 @@ export type IntegratedEvent = IntegratedEventBody & { id: string; seq?: number }
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  /** The run shown, when supplied by the phone. */
+  run?: string;
   state: IntegratedState;
   turn: boolean;
   settings: IntegratedRunsOn;

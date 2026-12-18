@@ -169,10 +169,13 @@ test("a permission the turn waits on stands in the composer's place", async ({ p
   const ask = page.getByTestId("conversation-ask");
   await expect(ask).toContainText("cargo test -p chord-core relay::");
   await expect(page.getByTestId("composer")).toHaveCount(0);
-  await expect(page.getByTestId("answer-on-desktop")).toHaveText("Answer this on studio.");
-  const said = await box(page, "answer-on-desktop");
+  await expect(ask).toContainText("In chord on studio.");
+  await page.clock.runFor(500);
+  const allow = ask.getByTestId("choice-allow");
+  await expect(allow).toBeEnabled();
+  const said = await allow.boundingBox();
   const card = await box(page, "conversation-card");
-  expect(said.y + said.height).toBeLessThanOrEqual(card.y + card.height);
+  expect(said!.y + said!.height).toBeLessThanOrEqual(card.y + card.height);
   await shoot(page, "conversation-asks-light");
 });
 
@@ -461,3 +464,30 @@ test("words written right to left start at the right, in the thread and as they 
   await page.getByTestId("composer-field").fill("שלום");
   expect(await page.getByTestId("composer-field").evaluate((field) => getComputedStyle(field).direction)).toBe("rtl");
 });
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`touch questions keep Send visible above the keyboard, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [{ type: "questionAsked", request: "q1", call: null, parent: null, questions: [{ question: "Where should the queue cap live?", header: "Scope", multiple: false, secret: false, other: true, options: [{ label: "Both sides", description: "Bound each queue." }, { label: "Relay only", description: "Keep the hosts simple." }] }] }] }, history: relayHistory() }, { scheme });
+    const send = page.getByTestId("question-send");
+    await page.clock.runFor(500);
+    await page.getByTestId("question-option").first().click();
+    await expect(send).toBeEnabled();
+    await shoot(page, `ask-question-${scheme}`);
+    await page.getByTestId("question-words").fill("Keep the cap configurable");
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 330 });
+    const bounds = await send.boundingBox();
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(585);
+    await shoot(page, `ask-keyboard-${scheme}`);
+    await send.click();
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+    expect((await heard(page)).calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+  });
+  test(`touch permission can be answered, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] }, history: relayHistory() }, { scheme });
+    await page.clock.runFor(500);
+    await expect(page.getByTestId("choice-allow")).toBeEnabled();
+    await shoot(page, `ask-permission-${scheme}`);
+    await page.getByTestId("choice-allow").click();
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  });
+}

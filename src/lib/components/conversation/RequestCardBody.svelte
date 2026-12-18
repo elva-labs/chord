@@ -54,6 +54,13 @@
     answers: RequestAnswers;
     /** What stands beside the line that says who asks. */
     aside?: Snippet;
+    /** Drawn for a thumb: the whole command and change stand open and
+        scroll in the card, a pick waits for Send, what each answer on
+        screen keeps is said, and the words of a deny have a way back. */
+    touch?: boolean;
+    /** Where the session runs, said first in a permission's line of
+        fact. */
+    place?: string | null;
     /** Called once an answer is on its way, for the keyboard to go back. */
     onAnswered?: () => void;
     element?: HTMLDivElement | null;
@@ -69,6 +76,8 @@
     id,
     answers,
     aside,
+    touch = false,
+    place: runsIn = null,
     onAnswered,
     element = $bindable(null),
   }: Props = $props();
@@ -115,10 +124,21 @@
       pointer, else the first. */
   let pointed = $state<string | null>(null);
   /** Deny was picked, and waits for the user's words to go with it. */
-  let denying = $state<PermissionOffer | null>(null);
-  let words = $state("");
+  let denying = $state<PermissionOffer | null>(keptDeny());
+  let words = $state(keptWords());
   /** The answers behind More are shown. */
   let moreOpen = $state(false);
+
+  /** The words kept to go with a deny, where any are. */
+  function keptWords(): string {
+    return answers.denyWords?.(request.request) ?? "";
+  }
+
+  /** The deny those words are for. */
+  function keptDeny(): PermissionOffer | null {
+    if (request.asked.type !== "permissionAsked" || keptWords() === "") return null;
+    return request.asked.choices.find((offer) => offer.choice === "deny" && offer.message) ?? null;
+  }
 
   /** The request's own draft, for a question. */
   function draftOf() {
@@ -131,6 +151,11 @@
     const asked = request.asked;
     const command = (asked.type === "permissionAsked" ? (asked.input as Record<string, unknown> | null) : null)?.command;
     return typeof command === "string" && command.includes("\n");
+  }
+
+  /** Whether a change stands open from the start. */
+  function drawnOpen(): boolean {
+    return touch;
   }
 
   /** Whether the request shown takes an answer now: not while one is on its
@@ -210,7 +235,25 @@
   /** The answer the deny words are sent with. */
   let denySend = $derived<AskChoice[]>([
     { id: "deny", label: "Don't allow", testid: "deny-send", run: () => denying && choose(denying) },
+    ...(touch ? [{ id: "back", label: "Back", testid: "deny-back", quiet: true, run: undeny }] : []),
   ]);
+
+  /** Back from a deny's words to the choices. */
+  function undeny() {
+    denying = null;
+    words = "";
+    answers.keepDenyWords?.(request.request, null);
+    void tick().then(() => element?.querySelector<HTMLButtonElement>("[data-choice]")?.focus());
+  }
+
+  /** What the answers on screen keep, one line each, for a screen with
+      nothing to point at them with. */
+  function kept(asked: Permission): { label: string; means: string }[] {
+    return asked.choices
+      .filter((offer) => offer.remembers !== null || offer.choice === "cancel")
+      .filter((offer) => moreOpen || !BEHIND.has(offer.choice))
+      .map((offer) => ({ label: choiceLabel(offer), means: means(offer) }));
+  }
 
   /** What More shows, or that it hides them again once open. */
   function behindSaid(choices: AskChoice[]): string {
@@ -227,8 +270,7 @@
       // Back to the choices, rather than interrupting the turn.
       e.preventDefault();
       e.stopPropagation();
-      denying = null;
-      void tick().then(() => element?.querySelector<HTMLButtonElement>("[data-choice]")?.focus());
+      undeny();
     }
   }
 
@@ -238,7 +280,7 @@
       cuts it. */
   function wholeCommand(asked: Permission, shape: string | null): string | null {
     const command = (asked.input as Record<string, unknown> | null)?.command;
-    if (shape !== "command" || typeof command !== "string") return null;
+    if (touch || shape !== "command" || typeof command !== "string") return null;
     return command.includes("\n") || command.length > 90 ? command : null;
   }
 
@@ -282,6 +324,16 @@
     if (typeof input === "object" && !Array.isArray(input) && !asked.truncated) {
       const keys = Object.keys(input);
       if (keys.length === 0) return null;
+      // The command stands whole on a phone's card, with what the agent
+      // says of it under it.
+      const about = (input as Record<string, unknown>).description;
+      if (
+        touch &&
+        what.shape === "command" &&
+        what.lead.length === 1 &&
+        keys.every((key) => key === "command" || (key === "description" && about === asked.description && !long(String(about))))
+      )
+        return null;
       // Left out only where the line shows the input whole: a command of
       // one line, of a call known to be a command, and nothing else.
       const command = (input as Record<string, unknown>).command;
@@ -315,7 +367,7 @@
   /** Which of a request's folds are open: the whole command, the change,
       the whole request. */
   let shown = $state(opensWhole());
-  let showChange = $state(false);
+  let showChange = $state(drawnOpen());
   let showWhole = $state(false);
   let showLong = $state(false);
 
@@ -349,6 +401,7 @@
       answered by picking it; the rest are picked first and sent together. */
   function direct(questions: Question["questions"]): boolean {
     return (
+      !touch &&
       questions.length === 1 &&
       !questions[0].multiple &&
       !questions[0].optional &&
@@ -542,11 +595,17 @@
   {@const full = whole(asked, what)}
   {@const away = outside(asked)}
   {@const headAway = what.shape === "path" && what.object !== null && where(asked, what.object).where !== "inside"}
-  {@const cutHead = what.object !== null && what.shape !== "command" && long(what.object)}
+  {@const cutHead = what.object !== null && what.shape !== "command" && !touch && long(what.object)}
   {@const choices = offered(asked)}
   {@const pointedOffer = asked.choices.find((offer) => offer.choice === pointed) ?? asked.choices[0]}
   {#snippet permissionLine()}{@render asking(asked.parent)} wants to {@render pieces(what.lead)}{#if what.object === null}{#if what.tail}{" "}{what.tail}{/if}{@render awayCount(away, headAway)}{@render truncated()}{/if}{/snippet}
-  {#snippet permissionObject()}{#if what.object !== null}{#if what.quoted}“<Plain text={cut(what.object)} />”{@render cutOff(what.object)}{:else if what.shape === "command"}{@const parts = lines(what.object)}<code
+  {#snippet permissionObject()}{#if what.object !== null && touch}{#if headAway}<span class="warn" data-testid="permission-outside"
+            >{AWAY[where(asked, what.object).where as "outside" | "unknown"]}</span
+          >{" "}{/if}{#if what.quoted}“<Plain text={what.object} />”{:else}<code class="exact"
+            ><Plain text={what.shape === "path" ? where(asked, what.object).text : what.object} /></code
+          >{/if}{#if what.shape !== "command" && what.shape !== "path" && !what.quoted}{@render leadsTo(what.object)}{/if}{#if what.tail}<span class="tail"
+            >{" "}{what.tail}</span
+          >{/if}{@render awayCount(away, headAway)}{@render truncated()}{:else if what.object !== null}{#if what.quoted}“<Plain text={cut(what.object)} />”{@render cutOff(what.object)}{:else if what.shape === "command"}{@const parts = lines(what.object)}<code
           class="exact"><Plain text={cut(parts.first)} /></code
         >{@render cutOff(parts.first)}{#if parts.rest > 0}<span class="also" data-testid="permission-more-lines"
             >{" "}and {parts.rest} more {parts.rest === 1 ? "line" : "lines"}</span
@@ -562,6 +621,7 @@
       <div class="deny">
         <input
           bind:value={words}
+          oninput={() => answers.keepDenyWords?.(request.request, words)}
           onkeydown={onWordsKey}
           placeholder="Tell {named} why, or what to do instead (optional)"
           aria-label="Why the call is not allowed"
@@ -580,7 +640,9 @@
       />
     {/if}
   {/snippet}
-  {#snippet permissionSaid()}{#if pointed === "more"}{behindSaid(choices)}{:else if pointedOffer !== undefined}{#if who === null || whoName === null}{choiceMeans(
+  {#snippet permissionSaid()}{#if touch}{#each kept(asked) as each (each.label)}<span class="keeps" data-testid="choice-keeps"
+          ><b>{each.label}</b>: {each.means}</span
+        >{/each}{:else if pointed === "more"}{behindSaid(choices)}{:else if pointedOffer !== undefined}{#if who === null || whoName === null}{choiceMeans(
           pointedOffer,
         )}{:else}{@const said = choiceMeansIn(pointedOffer, whoName, who.where)}{said[0]}<Plain text={said[1]} />{said[2]}{/if}{/if}{/snippet}
   <AskCard
@@ -597,14 +659,14 @@
     code={!what.quoted}
     thingTestid="permission-object"
     actions={permissionAnswers}
-    means={denying === null ? permissionSaid : undefined}
+    means={denying === null && (!touch || kept(asked).length > 0) ? permissionSaid : undefined}
     meansId="means-{id}"
     error={request.error}
   >
     <!-- What the request holds scrolls under the thing asked; who asks and
          the choices stay in sight whatever it holds. The agent's own words
          stand after the paths outside the project, never before them. -->
-    {#if asked.readsOnly || away.some((each) => !(headAway && each.path === what.object)) || asked.description || command !== null || cutHead || lines_ !== null || full !== null}
+    {#if asked.readsOnly || away.some((each) => !(headAway && each.path === what.object)) || runsIn || asked.description || command !== null || cutHead || lines_ !== null || full !== null}
     <div class="body">
     {#if asked.readsOnly}
       <p class="reads-only" data-testid="permission-reads-only">
@@ -621,8 +683,10 @@
         </p>
       {/if}
     {/each}
-    {#if asked.description}
-      <p class="description"><Plain text={cut(asked.description)} />{@render cutOff(asked.description)}</p>
+    {#if runsIn || asked.description}
+      <p class="description">{#if runsIn}<Plain text={runsIn} />{/if}{#if runsIn && asked.description}{" "}{/if}{#if asked.description}<Plain
+            text={cut(asked.description)}
+          />{@render cutOff(asked.description)}{/if}</p>
     {/if}
     {#if command !== null || cutHead || lines_ !== null || full !== null}
       <div class="folds">
@@ -1059,6 +1123,15 @@
 
   .line.del {
     background: color-mix(in srgb, var(--del) 14%, transparent);
+  }
+
+  .keeps {
+    display: block;
+  }
+
+  .keeps b {
+    font-weight: 500;
+    color: var(--ink);
   }
 
   .deny {

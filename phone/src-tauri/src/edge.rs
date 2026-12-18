@@ -11,12 +11,25 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub message: String,
+    /// What was asked may have been done all the same: it was sent, and
+    /// its answer never came.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
 }
 
 impl Failure {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            unsure: false,
+        }
+    }
+
+    /// The failure of a call to a machine, from what the connection said.
+    pub fn of_call(error: String) -> Self {
+        Self {
+            unsure: chord_link::connection::unanswered(&error),
+            message: error,
         }
     }
 }

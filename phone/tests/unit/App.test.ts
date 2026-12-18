@@ -1,3 +1,6 @@
+import { push, resetRoute } from "../../src/route.svelte";
+import { closeTalk } from "../../src/talk.svelte";
+import { STUDIO, machine, session } from "../lists";
 import { render } from "@testing-library/svelte";
 import App from "../../src/App.svelte";
 import { lock } from "../../src/gate.svelte";
@@ -7,6 +10,9 @@ import { resetSessions } from "../../src/sessions.svelte";
 import { fakePhone } from "./fakePhone";
 
 afterEach(() => {
+  closeTalk();
+  resetRoute();
+  vi.unstubAllGlobals();
   delete window.__CHORD_PHONE__;
   resetSessions();
   clearOutboxes();
@@ -113,4 +119,25 @@ describe("App", () => {
     fake.setSessions(list(false));
     await vi.waitFor(() => expect(written()).toBe(""));
   });
+});
+
+it("changing directly between conversations follows the session now on screen", async () => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  const fake = fakePhone();
+  fake.setGate({ state: "open", ask: false });
+  fake.setSessions({ inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("one", "First"), session("two", "Second")] });
+  fake.answerCall("integrated_snapshot", (_, of) => ({ run: `run-${of.token}`, state: "idle", turn: false, settings: { model: null, mode: null, effort: null }, efforts: [], ready: null, requests: [], messages: [], limits: null }));
+  fake.answerCall("integrated_history", () => ({ items: [], cut: false }));
+  window.__CHORD_PHONE__ = fake.phone;
+  const app = render(App);
+  await vi.waitFor(() => expect(app.queryByTestId("sessions")).not.toBeNull());
+  push({ screen: "session", machine: STUDIO, token: "one" });
+  await vi.waitFor(() => expect(fake.phone.conversationFollow).toHaveBeenLastCalledWith(STUDIO, "one"));
+  push({ screen: "session", machine: STUDIO, token: "two" });
+  await vi.waitFor(() => expect(fake.phone.conversationFollow).toHaveBeenLastCalledWith(STUDIO, "two"));
+  expect(app.getByTestId("conversation-title").textContent).toBe("Second");
 });

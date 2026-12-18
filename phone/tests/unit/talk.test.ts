@@ -765,3 +765,64 @@ test("a start that fails fails every message that waits for it", async () => {
     ["Second", "failed"],
   ]);
 });
+
+const ASK = { type: "questionAsked", request: "ask-1", call: null, parent: null, questions: [{ question: "Which?", options: [], secret: false }] } as const;
+
+for (const refusal of [{ message: LOCKED }, { message: "The machine is not reachable." }, { message: "refused" }]) {
+  test(`an answer refused with ${refusal.message} is never replayed`, async () => {
+    const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    fake.answerCall("integrated_reply", () => { throw refusal; });
+    await talk.reply("ask-1", [["words"]]);
+    expect(talk.conversation.open[0].answering).toBe(false);
+    expect(talk.conversation.open[0].error).toContain("Not sent");
+    expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+    talk.close();
+  });
+}
+
+test("an answer names the displayed run and session and ignores a double tap", async () => {
+  const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  let finish!: () => void;
+  fake.answerCall("integrated_reply", () => new Promise<void>((done) => { finish = done; }));
+  const sent = talk.reply("ask-1", [["words"]]);
+  await talk.reply("ask-1", [["words"]]);
+  const calls = fake.calls.filter((call) => call.method === "integrated_reply");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({ machine: MACHINE, token: TOKEN, params: { run: "run-2", request: "ask-1", answers: [["words"]] } });
+  finish();
+  await sent;
+  talk.close();
+});
+
+for (const present of [true, false]) {
+  test(`an unsure answer asks the machine and never repeats, request present ${present}`, async () => {
+    const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    fake.answerCall("integrated_reply", () => {
+      fake.setRun(snapshot({ run: "run-2", requests: present ? [ASK as never] : [] }));
+      throw { message: "the connection closed", unsure: true };
+    });
+    await talk.reply("ask-1", [["words"]]);
+    await vi.waitFor(() => expect(talk.answerNotice).toContain(present ? "did not get there" : "settled"));
+    expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+    talk.close();
+  });
+}
+
+test("a vanished request returns its draft words to the composer", async () => {
+  const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const box = outboxOf(MACHINE, TOKEN);
+  box.keepAsk(talk.askKey("ask-1"), { own: ["half written"], secret: [false] });
+  fake.setRun(snapshot({ run: "run-3", requests: [ASK as never] }));
+  await talk.retry();
+  expect(box.text).toContain("half written");
+  expect(talk.answerNotice).toContain("composer");
+  talk.close();
+});

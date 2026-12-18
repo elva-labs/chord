@@ -18,6 +18,10 @@
  * takes once. Nothing is sent after it was put back until the history said
  * what became of it.
  *
+ * An answer begun to something the agent asks is kept here too, by its
+ * request: what is picked, and the words written. Where the request is
+ * settled without it, the words go into the composer.
+ *
  * It is kept in memory only. An ordinary lock of the phone leaves it as it
  * is, and a message the app refused while locked goes out once it opens.
  * It is cleared when the phone's screen lock is removed and when the phone
@@ -28,6 +32,17 @@ import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
 import { NO_CONVERSATION, NOT_RUNNING, words, type ConversationMethod, type Phone } from "./phone";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
+
+/** What is picked and written so far for something the agent asked. */
+export interface AskDraft {
+  /** Per question, the options picked and the words written. */
+  picked: string[][];
+  own: string[];
+  /** Per question, whether its answer is one not to show. */
+  secret: boolean[];
+  /** The words to go with a deny. */
+  deny: string;
+}
 
 /** A message its agent has not taken. */
 export interface Unsent {
@@ -97,7 +112,10 @@ export interface Shown {
   readAgain(): void;
 }
 
+export interface AskDelivery { run: string; state: "flight" | "taken" | "unsure"; error: string | null; params: Record<string, unknown> }
+
 export class Outbox {
+  readonly deliveries = new Map<string, AskDelivery>();
   readonly machine: string;
   readonly token: string;
   /** What is written in the composer. */
@@ -109,6 +127,8 @@ export class Outbox {
   shown: Shown | null = null;
 
   #unsent: Unsent[] = [];
+  /** The answers not sent yet, by the request each is for. */
+  #asks = new Map<string, AskDraft>();
   /** Messages put back into the composer that may have got there. */
   #doubts: Unsent[] = [];
   /** The delivery of the last message written. */
@@ -123,6 +143,41 @@ export class Outbox {
   /** The messages not taken, in the order written. */
   get unsent(): readonly Unsent[] {
     return this.#unsent;
+  }
+
+  /** The answer begun to `request`, or none. */
+  ask(request: string): AskDraft | null {
+    return this.#asks.get(request) ?? null;
+  }
+
+  /** Keeps the answer to `request` as it now stands. */
+  keepAsk(request: string, change: Partial<AskDraft>) {
+    if (this.#cleared) return;
+    const was = this.#asks.get(request) ?? { picked: [], own: [], secret: [], deny: "" };
+    this.#asks.set(request, { ...was, ...change });
+  }
+
+  /** The requests an answer is begun to. */
+  get asked(): string[] {
+    return [...this.#asks.keys()];
+  }
+
+  /** Lets go of the answer to `request`, which was taken. */
+  answered(request: string) {
+    this.#asks.delete(request);
+  }
+
+  /** Puts the words written for `request`, which takes no answer any
+      more, into the composer. A secret answer goes nowhere. Answers
+      whether there were any. */
+  wordsBack(request: string): boolean {
+    const ask = this.#asks.get(request);
+    this.#asks.delete(request);
+    if (ask === undefined) return false;
+    const words = [...ask.own.filter((_, at) => !ask.secret[at]), ask.deny].map((each) => each.trim()).filter((each) => each !== "");
+    if (words.length === 0) return false;
+    this.draft(words.join("\n"), []);
+    return true;
   }
 
   /** Puts words and images at the head of the draft. */
@@ -332,6 +387,8 @@ export class Outbox {
     this.#cleared = true;
     this.#unsent = [];
     this.#doubts = [];
+    this.#asks.clear();
+    this.deliveries.clear();
     this.text = "";
     this.images = [];
   }

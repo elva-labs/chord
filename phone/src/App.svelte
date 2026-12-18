@@ -79,7 +79,9 @@
 {:else if open && !follows}
   <Welcome />
 {:else if open && top.screen === "session"}
-  <Conversation machine={top.machine} token={top.token} />
+  {#key JSON.stringify([top.machine, top.token])}
+    <Conversation machine={top.machine} token={top.token} />
+  {/key}
 {:else if open}
   <Sessions />
 {:else if lock.state === "locked"}
