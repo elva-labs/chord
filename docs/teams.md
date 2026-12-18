@@ -573,8 +573,10 @@ the team's run and never joins another as a member.
 
 A session leads one team at a time, and the list offers the teams after
 the first message as well, while the session is at rest and waits on no
-answer from the user; while a turn runs, a team says it can be picked once
-the turn ends. Picking one then is not
+answer from the user. While the agent waits on an answer, a team says to
+answer the agent first, since the run the change lets go would leave the
+request unanswered; while a turn runs otherwise, a team says it can be
+picked once the turn ends. Picking one then is not
 asked: the session starts again on its conversation as the team's lead,
 and the run begins there. The team's flow beside the list names the
 session as its Lead where the team names no agent for it, and says under

@@ -135,7 +135,7 @@
   import { hasNotes, openNotes } from "$lib/notes";
   import { tokensText, wholeOf } from "$lib/goingOn.svelte";
   import { resumesWords } from "$lib/autoResume.svelte";
-  import { resumeWhole } from "$lib/integrated.svelte";
+  import { resumeWhole, waitsOn } from "$lib/integrated.svelte";
   import { lastSegment } from "$lib/paths";
   import {
     FOLDED,
@@ -756,7 +756,9 @@
                   ? "Resume whole conversation"
                   : `Resume whole, reads ${tokensText(wentOnNow.context)}`,
               title: "Go on with the whole earlier conversation read again, rather than from its notes",
-              disabled: session.working,
+              // The request the agent waits on would go with the run left.
+              ...(session.kind === "integrated" && waitsOn(session) !== null ? { detail: "Answer the agent first" } : {}),
+              disabled: session.working || (session.kind === "integrated" && waitsOn(session) !== null),
               run: () =>
                 void (session.kind === "integrated"
                   ? resumeWhole(session.key)

@@ -290,6 +290,33 @@ test("no agent picked over a team mid-session leaves it, and the teams wait whil
   await expect(page.getByTestId("team-preview-note")).toHaveText(["Can be picked once this turn ends."]);
 });
 
+test("the teams wait while the agent waits on an answer, and say to answer it first", async ({ page }) => {
+  await underWay(page);
+  await page.mouse.move(0, 0);
+  await page.getByTestId("composer-input").fill("Keep going");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => {
+    const f = (
+      window as unknown as {
+        __integrated: {
+          calls: Call[];
+          startTurn: (id: string) => void;
+          question: (id: string, questions: object[]) => string;
+        };
+      }
+    ).__integrated;
+    const id = (f.calls.filter((call) => call.method === "start").at(-1) as unknown as { id: string }).id;
+    f.startTurn(id);
+    f.question(id, [{ header: null, question: "Which store?", options: [], multiple: false }]);
+  });
+  await expect(page.getByTestId("question").getByText("Which store?")).toBeVisible();
+  await openList(page);
+  await expect(option(page, "Ship with checks")).toHaveAttribute("aria-disabled", "true");
+  await expect(option(page, "Ship with checks")).toContainText("Answer the agent first");
+  await option(page, "Ship with checks").hover();
+  await expect(page.getByTestId("team-preview-note")).toHaveText(["Can be picked once you answer the agent."]);
+});
+
 test("a team taken up mid-session is led again after a reload, its Build row still saying what it holds", async ({ page }) => {
   await underWay(page);
   await join(page, "Ship with checks");
