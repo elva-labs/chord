@@ -243,7 +243,7 @@ impl Pairing {
                 self.shared
                     .set_view(Some(run), View::Finishing { trouble: false });
                 let shared = Arc::clone(&self.shared);
-                std::thread::spawn(move || shared.finish(run, &account, Finish::Resume));
+                std::thread::spawn(move || shared.finish(run, &account, Finish::Resume, None));
             }
             Ok(Some(record))
                 if record.key().is_some()
@@ -360,6 +360,20 @@ impl Pairing {
     }
 }
 
+/// What a try at a finish came to.
+enum Outcome {
+    /// Paired, as the store keeps it.
+    Paired,
+    /// The finish found no pairing: a device ticket tells.
+    Settle(chord_link::account_crypto::wire::Id),
+    /// It could not tell yet.
+    Retry,
+    /// The pairing is over, and what was kept goes.
+    End(Ended),
+    /// The phone is out of the account.
+    Removed,
+}
+
 /// How a finish is told.
 enum Finish {
     /// Called again, as after a restart.
@@ -411,9 +425,10 @@ impl Shared {
     }
 
     /// Polls a pairing every [`Timing::poll`] until it is paired, ends or
-    /// is cancelled. A cancel that comes after the desktop's answer was
-    /// kept is too late: the phone is a device of the account by then, and
-    /// goes on as one.
+    /// is cancelled. Once the desktop's answer is kept the phone holds the
+    /// account's key, so whatever the poll came to is left to
+    /// [`Shared::finish`]. A cancel that comes after the keep is too late:
+    /// the phone is a device of the account by then, and goes on as one.
     fn poll(self: Arc<Self>, run: u64, account: &Arc<Account>, mut joining: Joining) {
         let name = lock(&self.state).name.clone();
         loop {
@@ -421,8 +436,23 @@ impl Shared {
                 return;
             }
             let polled = joining.poll(&account.api, &account.store);
-            let kept = matches!(polled, Ok(Status::Paired(_)) | Err(Error::FinishUnsettled));
-            if !kept && !self.is_run(run) {
+            if joining.kept() {
+                let run = self.adopt(run);
+                return match polled {
+                    Ok(Status::Paired(paired)) => self.paired_as(run, account, &paired),
+                    Ok(_) => self.finish(run, account, Finish::Resume, None),
+                    Err(error) => {
+                        self.set_view(Some(run), View::Finishing { trouble: false });
+                        let how = match error {
+                            Error::FinishUnsettled => Finish::Settle(*joining.pairing()),
+                            _ => Finish::Resume,
+                        };
+                        drop(joining);
+                        self.finish(run, account, how, Some(error))
+                    }
+                };
+            }
+            if !self.is_run(run) {
                 return;
             }
             let view = match polled {
@@ -438,17 +468,8 @@ impl Shared {
                     phone: name.clone(),
                     trouble: false,
                 },
-                Ok(Status::Paired(paired)) => {
-                    let run = self.adopt(run);
-                    return self.paired_as(run, account, &paired);
-                }
-                Err(Error::FinishUnsettled) => {
-                    let run = self.adopt(run);
-                    self.set_view(Some(run), View::Finishing { trouble: false });
-                    let pairing = *joining.pairing();
-                    drop(joining);
-                    return self.finish(run, account, Finish::Settle(pairing));
-                }
+                // Only a kept answer is paired.
+                Ok(Status::Paired(_)) => continue,
                 Err(error) if passing(&error) => {
                     let mut view = self.current();
                     if let View::Joined { trouble, .. } = &mut view {
@@ -458,6 +479,11 @@ impl Shared {
                 }
                 Err(error) => {
                     eprintln!("chord-phone: the pairing ended: {error}");
+                    // Nothing is kept before the answer, so whatever a keep
+                    // that failed part of the way left goes.
+                    if !matches!(account.store.load(), Ok(None)) && !wipe(&account.store) {
+                        return self.finish(run, account, Finish::Resume, Some(error));
+                    }
                     self.set_view(
                         Some(run),
                         View::Unpaired {
@@ -486,62 +512,81 @@ impl Shared {
     }
 
     /// Tells a finish that was kept, until it is told: paired, or ended.
-    fn finish(self: &Arc<Self>, run: u64, account: &Arc<Account>, mut how: Finish) {
+    /// `first` is what the call before this one came to. While the phone
+    /// holds the account's key the page is told Finishing, and every try
+    /// that cannot tell yet is made again after a wait that grows. A finish
+    /// that ends wipes what was kept before the page is told it ended, and
+    /// stays on Finishing while the wipe fails.
+    fn finish(
+        self: &Arc<Self>,
+        run: u64,
+        account: &Arc<Account>,
+        mut how: Finish,
+        mut first: Option<Error>,
+    ) {
         let mut tries = 0;
+        let mut ending = None;
         loop {
-            let told: Result<(), ()> = match &how {
-                Finish::Resume => match phone::resume(&account.api, &account.store) {
-                    Ok(Some(paired)) => return self.paired_as(run, account, &paired),
-                    // Settled meanwhile: the store says where the phone is.
-                    Ok(None) => return self.after_settling(run, account),
-                    Err(Error::FinishUnsettled) => {
-                        match account.store.load().map(|record| {
-                            record.and_then(|record| record.phone_finish().map(|kept| kept.pairing))
-                        }) {
-                            Ok(Some(pairing)) => {
-                                how = Finish::Settle(pairing);
-                                continue;
-                            }
-                            Ok(None) => return self.after_settling(run, account),
-                            Err(_) => Err(()),
+            let outcome = match ending {
+                Some(ended) => Outcome::End(ended),
+                None => match &how {
+                    Finish::Resume => {
+                        let resumed = match first.take() {
+                            Some(error) => Err(error),
+                            None => phone::resume(&account.api, &account.store),
+                        };
+                        match resumed {
+                            Ok(Some(paired)) => return self.paired_as(run, account, &paired),
+                            // Settled meanwhile: the store says where the
+                            // phone is.
+                            Ok(None) => settled(&account.store),
+                            Err(Error::FinishUnsettled) => match kept_pairing(&account.store) {
+                                Ok(Some(pairing)) => Outcome::Settle(pairing),
+                                Ok(None) => settled(&account.store),
+                                Err(()) => Outcome::Retry,
+                            },
+                            Err(error) => after_the_keep(&error),
                         }
                     }
-                    Err(error) if passing(&error) => Err(()),
-                    Err(error) => {
-                        eprintln!("chord-phone: the pairing did not finish: {error}");
-                        return self.ended(run, ended(&error));
+                    Finish::Settle(pairing) => {
+                        let told = match first.take() {
+                            Some(Error::FinishUnsettled) | None => {
+                                phone::settle_by_ticket(&account.store, &account.client, pairing)
+                            }
+                            Some(error) => Err(error),
+                        };
+                        match told {
+                            Ok(true) => settled(&account.store),
+                            Ok(false) => Outcome::End(Ended::Unfinished),
+                            Err(error) => match ticket_says(&error) {
+                                Some(outcome) => outcome,
+                                None if dropped(&account.store) => Outcome::Removed,
+                                None => Outcome::Retry,
+                            },
+                        }
                     }
                 },
-                Finish::Settle(pairing) => {
-                    match phone::settle_by_ticket(&account.store, &account.client, pairing) {
-                        Ok(true) => return self.after_settling(run, account),
-                        Ok(false) => return self.ended(run, Ended::Unfinished),
-                        Err(Error::Ticket(account_signin::Error::SignedOut)) => {
-                            return self.removed(run, account)
-                        }
-                        Err(_) if dropped(&account.store) => return self.removed(run, account),
-                        Err(_) => Err(()),
-                    }
-                }
             };
-            if told.is_err() {
-                self.set_view(Some(run), View::Finishing { trouble: true });
-                if !self.wait(run, self.timing.wait_after(tries)) {
-                    return;
+            match outcome {
+                Outcome::Paired => return self.paired(run, account),
+                Outcome::Removed => return self.removed(run, account),
+                Outcome::Settle(pairing) => {
+                    how = Finish::Settle(pairing);
+                    continue;
                 }
-                tries += 1;
+                Outcome::End(ended) => {
+                    if wipe(&account.store) {
+                        return self.ended(run, ended);
+                    }
+                    ending = Some(ended);
+                }
+                Outcome::Retry => {}
             }
-        }
-    }
-
-    /// Where a settled finish left the phone: paired with what the store
-    /// keeps, or in no account.
-    fn after_settling(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
-        match account.store.load() {
-            Ok(Some(record)) if record.key().is_some() && record.device_keys().is_some() => {
-                self.paired(run, account)
+            self.set_view(Some(run), View::Finishing { trouble: true });
+            if !self.wait(run, self.timing.wait_after(tries)) {
+                return;
             }
-            _ => self.ended(run, Ended::Unfinished),
+            tries += 1;
         }
     }
 
@@ -589,7 +634,7 @@ impl Shared {
             return;
         }
         self.follower.stop();
-        wipe(&account.store);
+        let _ = wipe(&account.store);
         self.set_view(
             Some(run),
             View::Unpaired {
@@ -621,8 +666,9 @@ impl Keychain for SharedKeychain {
 }
 
 /// Deletes everything the phone keeps of an account: the store's record
-/// and keys, the synced records, and what the relay client kept.
-pub fn wipe(store: &AccountStore) {
+/// and keys, the synced records, and what the relay client kept. Answers
+/// whether the store keeps nothing now.
+pub fn wipe(store: &AccountStore) -> bool {
     if let Err(error) = store.wipe() {
         eprintln!("chord-phone: the account's record was not wiped: {error}");
     }
@@ -632,6 +678,55 @@ pub fn wipe(store: &AccountStore) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => eprintln!("chord-phone: a file of the account was not deleted: {error}"),
         }
+    }
+    matches!(store.load(), Ok(None))
+}
+
+/// Where a settled finish left the phone: paired with what the store
+/// keeps, or in no account.
+fn settled(store: &AccountStore) -> Outcome {
+    match store.load() {
+        Ok(Some(record)) if record.key().is_some() && record.device_keys().is_some() => {
+            Outcome::Paired
+        }
+        Ok(_) => Outcome::End(Ended::Unfinished),
+        Err(_) => Outcome::Retry,
+    }
+}
+
+/// The pairing whose finish the store keeps.
+fn kept_pairing(store: &AccountStore) -> Result<Option<chord_link::account_crypto::wire::Id>, ()> {
+    store
+        .load()
+        .map(|record| record.and_then(|record| record.phone_finish().map(|kept| kept.pairing)))
+        .map_err(|_| ())
+}
+
+/// What a finish that failed after the answer was kept comes to: tried
+/// again while a later call may get past it, and over when the account
+/// said no or what it said did not check out.
+fn after_the_keep(error: &Error) -> Outcome {
+    match error {
+        error if passing(error) => Outcome::Retry,
+        Error::Store(_) => Outcome::Retry,
+        error => {
+            eprintln!("chord-phone: the pairing did not finish: {error}");
+            Outcome::End(ended(error))
+        }
+    }
+}
+
+/// What a device ticket's refusal says of a finish being settled: the
+/// account needs a later Chord, or signed the phone out.
+fn ticket_says(error: &Error) -> Option<Outcome> {
+    use account_signin::Error as Signin;
+    match error {
+        Error::Ticket(Signin::SignedOut) => Some(Outcome::Removed),
+        Error::Ticket(Signin::Refused(code)) if code == "signed_out" => Some(Outcome::Removed),
+        Error::Ticket(Signin::Refused(code)) if code == "upgrade_required" => {
+            Some(Outcome::End(Ended::TooOld))
+        }
+        _ => None,
     }
 }
 
@@ -684,9 +779,11 @@ fn ended(error: &Error) -> Ended {
         Error::Refused | Error::AlreadyJoined => Ended::Refused,
         Error::DeviceLimit => Ended::DeviceLimit,
         Error::TooOld { .. } => Ended::TooOld,
-        Error::Message(_) | Error::CommitmentMismatch | Error::OtherJoin | Error::Changed => {
-            Ended::Broken
-        }
+        Error::Message(_)
+        | Error::CommitmentMismatch
+        | Error::OtherJoin
+        | Error::Changed
+        | Error::Api(account_api::Error::Invalid(_)) => Ended::Broken,
         Error::Store(_) => Ended::Failed,
         _ => Ended::Failed,
     }

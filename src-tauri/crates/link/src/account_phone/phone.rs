@@ -192,6 +192,12 @@ impl Joining {
         self.joiner.pairing()
     }
 
+    /// Whether the desktop's answer is kept in the store: from then on the
+    /// phone holds the account's key, and what is left is to finish.
+    pub fn kept(&self) -> bool {
+        self.kept
+    }
+
     /// Sends the join, the same bytes on every call. A join refused as
     /// closed, or one whose answer never came, is settled by a poll, which
     /// reads the pairing only when this join is the one the API took.

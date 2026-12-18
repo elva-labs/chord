@@ -8,12 +8,13 @@ use std::time::Duration;
 use chord_link::account_api::fake::clock::FakeClock;
 use chord_link::account_api::fake::machine::{id, World};
 use chord_link::account_api::fake::server::Server;
-use chord_link::account_api::fake::BASE;
+use chord_link::account_api::fake::{Fake, BASE};
 use chord_link::account_api::Api;
 use chord_link::account_crypto::keyring;
 use chord_link::account_crypto::wire::{AccountKeys, Id};
 use chord_link::account_phone::desktop::{self, DesktopPairing, Status as DesktopStatus};
 use chord_link::account_records::Reader;
+use chord_link::account_signin::http::{Failure as Unanswered, Http, Request, Response};
 use chord_link::account_signin::Client;
 use chord_link::account_store::keychain::MemoryKeychain;
 use chord_link::account_store::{AccountStore, Profile};
@@ -115,6 +116,53 @@ fn typed(pairing: &DesktopPairing) -> String {
     }
 }
 
+/// Answers the phone is given in place of the fake account service's,
+/// each for the requests whose path ends with its own, as long as it is
+/// set.
+#[derive(Clone, Default)]
+struct Canned(Arc<Mutex<Vec<(String, u16, serde_json::Value)>>>);
+
+impl Canned {
+    fn set(&self, path: &str, status: u16, body: serde_json::Value) {
+        self.0.lock().unwrap().push((path.into(), status, body));
+    }
+
+    fn refusal(&self, path: &str, status: u16, code: &str) {
+        self.set(path, status, serde_json::json!({ "error": code }));
+    }
+}
+
+/// The fake account service as the phone reaches it, with what is canned
+/// answered in its place.
+struct Wire {
+    fake: Fake,
+    canned: Canned,
+}
+
+impl Http for Wire {
+    fn send(&self, request: &Request) -> Result<Response, Unanswered> {
+        let canned = self
+            .canned
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(path, status, body)| {
+                request
+                    .url
+                    .ends_with(path.as_str())
+                    .then(|| (*status, serde_json::to_vec(body).unwrap()))
+            });
+        match canned {
+            Some((status, body)) => Ok(Response {
+                status,
+                body: Zeroizing::new(body),
+            }),
+            None => self.fake.send(request),
+        }
+    }
+}
+
 /// A follower that keeps what it was handed.
 #[derive(Default)]
 struct Kept {
@@ -159,6 +207,7 @@ const QUICK: Timing = Timing {
 struct Phone {
     home: Scratch,
     chain: MemoryKeychain,
+    canned: Canned,
     pairing: Pairing,
     views: Arc<Mutex<Vec<View>>>,
     follower: Arc<Kept>,
@@ -171,16 +220,22 @@ impl Phone {
             desk,
             Scratch::new("phone-pairing"),
             MemoryKeychain::default(),
+            Canned::default(),
         )
     }
 
     /// The app started again over what the phone kept.
     fn restarted(self, desk: &Desk) -> Self {
-        let Phone { home, chain, .. } = self;
-        Self::over(desk, home, chain)
+        let Phone {
+            home,
+            chain,
+            canned,
+            ..
+        } = self;
+        Self::over(desk, home, chain, canned)
     }
 
-    fn over(desk: &Desk, home: Scratch, chain: MemoryKeychain) -> Self {
+    fn over(desk: &Desk, home: Scratch, chain: MemoryKeychain, canned: Canned) -> Self {
         let views = Arc::new(Mutex::new(Vec::new()));
         let told = views.clone();
         let follower = Arc::new(Kept::default());
@@ -193,6 +248,7 @@ impl Phone {
         let phone = Phone {
             home,
             chain,
+            canned,
             pairing,
             views,
             follower,
@@ -204,12 +260,16 @@ impl Phone {
 
     fn account(&self, desk: &Desk) -> Account {
         let store = AccountStore::new(self.chain.clone(), self.home.path());
-        let api = Api::without_sign_in(BASE, desk.world.fake.clone())
+        let wire = || Wire {
+            fake: desk.world.fake.clone(),
+            canned: self.canned.clone(),
+        };
+        let api = Api::without_sign_in(BASE, wire())
             .unwrap()
             .pausing_for_nothing();
         let client = Client::phone(
             BASE,
-            desk.world.fake.clone(),
+            wire(),
             store.clone(),
             FakeClock::at(desk.server.state().now),
         )
@@ -667,14 +727,9 @@ fn an_app_ended_after_add_finishes_at_its_next_start() {
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().unreachable.insert(finish.clone());
     desk.add(&mut pairing);
-    until("the answer is kept", || {
-        phone
-            .store
-            .load()
-            .unwrap()
-            .is_some_and(|record| record.phone_finish().is_some())
+    phone.until("the phone is finishing", |view| {
+        matches!(view, View::Finishing { .. })
     });
-    phone.pairing.cancel().ok();
     let phone = phone.restarted(&desk);
     phone.until("the phone is finishing", |view| {
         matches!(view, View::Finishing { .. })
@@ -684,6 +739,87 @@ fn an_app_ended_after_add_finishes_at_its_next_start() {
     phone.pairing.network(Network::Online { metered: false });
     phone.paired();
     assert_eq!(phone.follower.followed(), 1);
+}
+
+/// Adds the phone on the desktop, with `before` done once the phone shows
+/// the digits.
+fn added(before: impl FnOnce(&Desk, &DesktopPairing, &Phone)) -> (Desk, Phone) {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    before(&desk, &pairing, &phone);
+    desk.add(&mut pairing);
+    (desk, phone)
+}
+
+/// Whether the phone ever told the page it was in no account, or still
+/// joined, after it told it was finishing.
+fn left_finishing(told: &[View]) -> bool {
+    told.iter()
+        .skip_while(|view| !matches!(view, View::Finishing { .. }))
+        .any(|view| matches!(view, View::Unpaired { .. } | View::Joined { .. }))
+}
+
+#[test]
+fn a_kept_answer_whose_finish_cannot_reach_the_account_stays_on_finishing() {
+    let finish = Arc::new(Mutex::new(String::new()));
+    let unreachable = finish.clone();
+    let (desk, phone) = added(move |desk, pairing, _| {
+        let path = format!("phone-pairings/{}/finish", pairing.pairing());
+        desk.server.state().unreachable.insert(path.clone());
+        *unreachable.lock().unwrap() = path;
+    });
+    phone.until("the phone is finishing with trouble", |view| {
+        matches!(view, View::Finishing { trouble: true })
+    });
+    assert!(!phone.keeps_nothing(), "the answer is kept");
+    desk.server
+        .state()
+        .unreachable
+        .remove(&*finish.lock().unwrap());
+    phone.pairing.network(Network::Offline);
+    phone.pairing.network(Network::Online { metered: false });
+    phone.paired();
+    assert!(!left_finishing(&phone.told()), "{:?}", phone.told());
+}
+
+#[test]
+fn a_finish_refused_after_the_keep_wipes_before_it_says_so() {
+    for (status, body, said) in [
+        (
+            426,
+            serde_json::json!({ "error": "upgrade_required", "min_version": "9.0.0" }),
+            Ended::TooOld,
+        ),
+        (200, serde_json::json!({ "no": "device" }), Ended::Broken),
+    ] {
+        let (_desk, phone) = added(|_, pairing, phone| {
+            let path = format!("phone-pairings/{}/finish", pairing.pairing());
+            phone.canned.set(&path, status, body.clone());
+        });
+        assert_eq!(phone.unpaired(), Some(said));
+        assert!(phone.keeps_nothing(), "{said:?} left the keys");
+        assert_eq!(phone.follower.followed(), 0);
+    }
+}
+
+#[test]
+fn a_ticket_that_says_too_old_or_signed_out_ends_finishing() {
+    for (status, code, said) in [
+        (426, "upgrade_required", Ended::TooOld),
+        (401, "signed_out", Ended::Removed),
+    ] {
+        let (_desk, phone) = added(|desk, pairing, phone| {
+            let path = format!("phone-pairings/{}/finish", pairing.pairing());
+            desk.server.state().lose.insert(path);
+            phone.canned.refusal("device-tickets", status, code);
+        });
+        assert_eq!(phone.unpaired(), Some(said));
+        assert!(phone.keeps_nothing(), "{code} left the keys");
+    }
 }
 
 #[test]
