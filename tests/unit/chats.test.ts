@@ -1,3 +1,4 @@
+import { quickChats, clickChat } from "$lib/quickChats.svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Where the core says the chats folder is, and how often it was asked. */
@@ -34,18 +35,12 @@ vi.mock("$lib/core", () => ({
 }));
 
 import {
-  chatCount,
-  chatMark,
-  chatOnScreen,
   chatRows,
   chats,
-  footEntries,
   isChat,
   isChatsFolder,
   load,
-  olderCount,
   pastChats,
-  recentChats,
   resetChats,
 } from "$lib/chats.svelte";
 import {
@@ -59,7 +54,6 @@ import {
   shownName,
   type HistoryEntry,
 } from "$lib/sessions.svelte";
-import { offeredChats, openResume, pickChat, resume } from "$lib/resume.svelte";
 import {
   activate,
   chatClosed,
@@ -129,7 +123,6 @@ describe("chats", () => {
     fake.dir = null;
     expect(await load()).toBeNull();
     expect(isChatsFolder(DIR)).toBe(false);
-    expect(chatCount()).toBe(0);
     expect(chats.error).toBe("/home/ada/.chord/chats is a link, not a folder");
   });
 
@@ -159,55 +152,12 @@ describe("chats", () => {
     sessions.history[DIR] = [past("a", 1), past("b", 400), past("c", 40)];
     sessions.mine[DIR] = ["a"];
     expect(pastChats().map((entry) => entry.id)).toEqual(["a", "c", "b"]);
-    expect(chatCount()).toBe(3);
   });
 
   it("count a chat open as a row once, not again as a past one", () => {
     sessions.history[DIR] = [past("a", 1), past("b", 2)];
     create(DIR, "a", "claude-code", null, null, null, null);
     expect(pastChats().map((entry) => entry.id)).toEqual(["b"]);
-    expect(chatCount()).toBe(2);
-  });
-
-  it("list every row and the latest past ones in the tray, the rest older", () => {
-    sessions.history[DIR] = Array.from({ length: 8 }, (_, index) => past(`p${index}`, index + 1));
-    const row = create(DIR, null, "claude-code", null, null, null, null);
-    const recent = recentChats(5);
-    expect(recent).toHaveLength(5);
-    expect(recent[0]).toMatchObject({ kind: "row", session: row });
-    expect(recent.slice(1).map((entry) => (entry.kind === "past" ? entry.transcript.id : null))).toEqual([
-      "p0",
-      "p1",
-      "p2",
-      "p3",
-    ]);
-    expect(olderCount(5)).toBe(4);
-  });
-
-  it("never leave an open row to the older list", () => {
-    for (let index = 0; index < 6; index += 1) create(DIR, null, "claude-code", null, null, null, null);
-    sessions.history[DIR] = [past("p0", 1)];
-    expect(recentChats(5)).toHaveLength(6);
-    expect(olderCount(5)).toBe(1);
-  });
-
-  it("mark the line for a chat asking, unread or at work, asking first", () => {
-    const one = create(DIR, null, "claude-code", null, null, null, null);
-    const two = create(DIR, null, "claude-code", null, null, null, null);
-    expect(chatMark()).toBeNull();
-    one.status = "running";
-    one.working = true;
-    expect(chatMark()).toBe("working");
-    two.unread = true;
-    expect(chatMark()).toBe("unread");
-    one.needs = "permission";
-    expect(chatMark()).toBe("asking");
-  });
-
-  it("leave a project's sessions out of the mark", () => {
-    const work = create(A, null, "claude-code", null, null, null, null);
-    work.unread = true;
-    expect(chatMark()).toBeNull();
   });
 });
 
@@ -279,31 +229,6 @@ describe("the chats folder in the window", () => {
   });
 });
 
-describe("the chats line", () => {
-  it("holds nothing under it while closed with no chat on screen", () => {
-    create(DIR, null, "claude-code", null, null, null, null);
-    select(create(A, null, "claude-code", null, null, null, null).key);
-    expect(chatOnScreen()).toBeNull();
-    expect(footEntries()).toEqual([]);
-  });
-
-  it("keeps the chat on screen under it while closed", () => {
-    create(DIR, null, "claude-code", null, null, null, null);
-    const on = create(DIR, null, "claude-code", null, null, null, null);
-    select(on.key);
-    expect(chatOnScreen()).toBe(on);
-    expect(footEntries()).toMatchObject([{ kind: "row", session: on }]);
-  });
-
-  it("lists the recent chats while the tray is open", () => {
-    sessions.history[DIR] = Array.from({ length: 7 }, (_, index) => past(`p${index}`, index + 1));
-    create(DIR, null, "claude-code", null, null, null, null);
-    chats.tray = true;
-    expect(footEntries()).toHaveLength(5);
-    expect(olderCount()).toBe(3);
-  });
-});
-
 describe("a past chat", () => {
   it("resumes in front, under the account it ran under, without opening the folder", () => {
     const chat = resumeChat({ ...past("a", 3), account: "home" });
@@ -319,32 +244,6 @@ describe("a past chat", () => {
     resetChats();
     expect(resumeChat(past("a", 3))).toBeNull();
     expect(forProject(DIR)).toEqual([]);
-  });
-});
-
-describe("the older chats", () => {
-  it("list every chat, open or past, the latest first, narrowed by name", () => {
-    sessions.history[DIR] = [past("a", 1), past("b", 30), { ...past("c", 400), title: "Plans for spring" }];
-    const row = create(DIR, null, "claude-code", null, null, null, null);
-    openResume(DIR);
-    expect(offeredChats().map((entry) => (entry.kind === "row" ? entry.session.key : entry.transcript.id))).toEqual([
-      row.key,
-      "a",
-      "b",
-      "c",
-    ]);
-    resume.query = "SPRING plans";
-    expect(offeredChats().map((entry) => (entry.kind === "past" ? entry.transcript.id : null))).toEqual(["c"]);
-  });
-
-  it("put the one picked in front and close", () => {
-    sessions.history[DIR] = [past("a", 1)];
-    openResume(DIR);
-    const [entry] = offeredChats();
-    pickChat(entry);
-    expect(resume.open).toBe(false);
-    expect(activeSession()?.resumedFrom).toBe("a");
-    expect(workspace.active).toBe(DIR);
   });
 });
 
@@ -441,4 +340,14 @@ describe("a chat on screen", () => {
     chatClosed(one.key);
     expect(workspace.active).toBe(DIR);
   });
+});
+
+it("remembers a chat used in the middle after returning to a project", () => {
+  const first = create(DIR, null, "claude-code", null, null, null, null);
+  const last = create(DIR, null, "claude-code", null, null, null, null);
+  const work = create(A, null, "claude-code", null, null, null, null);
+  quickChats.key = first.key;
+  goTo(last.key);
+  goTo(work.key);
+  expect(clickChat()?.key).toBe(last.key);
 });

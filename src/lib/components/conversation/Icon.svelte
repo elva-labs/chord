@@ -11,6 +11,9 @@
   const PATHS: Record<string, string> = {
     grip: "M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01",
     "arrow-down": "M8 3v10M4 9l4 4 4-4",
+    expand: "M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9",
+    float: "M9.5 2.5v4h4M9.5 6.5l4-4M6.5 13.5v-4h-4M6.5 9.5l-4 4",
+    back: "m10 4-4 4 4 4",
     chev: "m6 4 4 4-4 4",
     down: "m4 6 4 4 4-4",
     upc: "m4 10 4-4 4 4",

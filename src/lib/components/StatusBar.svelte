@@ -1,6 +1,7 @@
 <script lang="ts">
   import { savedLogin, sessionDir, loginLabel, loginAccounts, loginCount, resolveChoices } from "$lib/logins.svelte";
 
+  import { compact } from "$lib/compact.svelte";
   import { tick, untrack } from "svelte";
   import { hasAccounts, ownDir } from "$lib/accounts.svelte";
   import { harnessLabel, profileFile, profileNoun } from "$lib/harness.svelte";
@@ -422,7 +423,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<footer class="status no-select" bind:this={bar} use:fits={STEPS} onkeydown={onBarKey} data-testid="status-bar" data-focus={layout.focus} data-state={doing}>
+<footer style:padding-left={compact.on ? "40px" : null} class="status no-select" bind:this={bar} use:fits={STEPS} onkeydown={onBarKey} data-testid="status-bar" data-focus={layout.focus} data-state={doing}>
   {#if session !== null}
     <span class="place" class:away={machine !== null} data-testid="session-place">
       <span class="sr" aria-live="polite" data-testid="state-said">{asked}</span>

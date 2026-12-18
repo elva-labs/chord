@@ -1,7 +1,7 @@
 <script lang="ts">
   import ImageOf from "./ImageOf.svelte";
   import { runs } from "$lib/runs.svelte";
-  import { tick, untrack } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { core, type IntegratedImage } from "$lib/core";
   import type { Attached } from "$lib/integrated.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
@@ -208,6 +208,8 @@
    * a mode ends it.
    */
   interface Props {
+    chatControls?: Snippet;
+    paneFocus?: boolean;
     sessionKey: string;
     conversation: Conversation;
     /** The agent's name, for the placeholder. */
@@ -271,6 +273,8 @@
   }
 
   let {
+    chatControls,
+    paneFocus = true,
     sessionKey,
     conversation,
     agent,
@@ -1580,7 +1584,7 @@
   $effect(() => {
     layout.focusRequest;
     const focused = layout.focus === "agent";
-    if (!focused || !active || field === null) return;
+    if (!paneFocus || !focused || !active || field === null) return;
     untrack(() => {
       if (overlayHoldsKeyboard()) return;
       const owner = document.activeElement;
@@ -2856,6 +2860,7 @@
     >
     {#each inTheRow.filter((chip) => chip.key === "agent") as chip (chip.key)}{@render picker(chip)}{/each}
     {@render picker(modelChip)}
+    {@render chatControls?.()}
     {#if afterWords !== null && fitted.after}
       <span class="after" data-testid="model-after-turn"><Plain text={afterWords} /></span>
     {/if}
@@ -3484,7 +3489,8 @@
     grid-area: 1 / 1;
   }
 
-  .chip {
+  :global(.chat-start) { position: relative; flex: none; }
+  .chip, :global(.chat-start .chip) {
     display: flex;
     flex: none;
     align-items: center;
@@ -3502,7 +3508,7 @@
     cursor: pointer;
   }
 
-  .chip:hover:not(:disabled, [aria-disabled="true"]) {
+  .chip:hover:not(:disabled, [aria-disabled="true"]), :global(.chat-start .chip:hover) {
     color: var(--ink);
     background: var(--paint-surface);
   }
