@@ -187,6 +187,11 @@ test.describe("adding a phone", () => {
     const fits = () =>
       page.getByTestId("chord-account-machines").evaluate((group) => group.scrollWidth <= group.clientWidth);
     await expect(page.getByTestId("phone-code")).toBeVisible();
+    await expect(page.getByTestId("phone-code")).toContainText("Install Chord for Android: github.com/elva-labs/chord/releases.");
+    const download = page.getByTestId("phone-download");
+    await expect(download).toBeVisible();
+    await expect(download).toHaveAttribute("href", "https://github.com/elva-labs/chord/releases");
+    expect(await download.evaluate((link) => getComputedStyle(link).userSelect)).toBe("text");
     expect(await fits()).toBe(true);
     await asks(page);
     await expect(page.getByTestId("phone-add")).toBeVisible();
