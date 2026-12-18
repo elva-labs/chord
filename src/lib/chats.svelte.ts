@@ -3,8 +3,8 @@
  *
  * Every chat runs in one folder the core names, `chats` under the
  * workbench's home, and a chat is a session whose project is that folder.
- * The folder is never an open project: it is drawn as the chats line at the
- * foot of the sessions pane, and a chat on screen puts it in front without
+ * The folder is never an open project: its conversations are reached from
+ * the quick chats bubble, and a chat on screen puts it in front without
  * opening it. Every past chat stays reachable, however old.
  */
 

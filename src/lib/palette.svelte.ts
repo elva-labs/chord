@@ -39,6 +39,7 @@ import {
 } from "$lib/codexProfiles.svelte";
 import { catalogName } from "$lib/modelCatalog.svelte";
 import { chosenFor, defaultModelOf, modelToStart } from "$lib/lastChosen.svelte";
+import { toggleQuickChats } from "$lib/quickChats.svelte";
 import { core, type HarnessId } from "$lib/core";
 import { openSetup } from "$lib/settings.svelte";
 import { wrapApplies } from "$lib/editor.svelte";
@@ -1475,7 +1476,7 @@ export function beginChat(): Outcome {
 
 /** The palette on a new chat's line, from a button or a key outside it. */
 export function openChat() {
-  beginChat();
+  toggleQuickChats();
 }
 
 /** Whether the palette is asking for a new chat. */
@@ -1617,7 +1618,7 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
         case "new":
           return beginNew(null);
         case "newChat":
-          return beginChat();
+          return { type: "close", then: toggleQuickChats };
         case "newHere":
           return beginNew(onScreen());
         case "newOther": {

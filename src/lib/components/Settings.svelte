@@ -19,6 +19,7 @@
 </script>
 
 <script lang="ts">
+  import { chats } from "$lib/chats.svelte";
   import { onMount, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import {
@@ -1402,6 +1403,16 @@
                       </div>
                     </div>
                   </div>
+                  {#if chats.dir !== null && names().length > 0}
+                    <div class="s-row" data-testid="account-chats">
+                      <span class="s-name">Chats</span>
+                      <select aria-label="The account for chats" value={accountOverrideOf(chats.dir) ?? ""}
+                        onchange={(e) => { if (chats.dir) setAccountOverride(chats.dir, e.currentTarget.value || undefined); }}>
+                        <option value="">As projects</option>
+                        {#each names() as name}<option value={name}>{name}</option>{/each}
+                      </select>
+                    </div>
+                  {/if}
                   {#if workspace.open.length > 0}
                     <button
                       class="s-row s-fold"

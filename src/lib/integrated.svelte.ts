@@ -1563,6 +1563,11 @@ function settleRun(key: string) {
   void restart(key, session, link);
 }
 
+/** Applies a new conversation's account and harness before it has spoken. */
+export function settleChatStart(key: string) {
+  settleRun(key);
+}
+
 async function restart(key: string, session: Session, link: Link) {
   const handle = link.handle;
   if (handle === null) return;

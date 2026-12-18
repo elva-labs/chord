@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { quickChats, floatChat } from "$lib/quickChats.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import { offFor, offTurns, offWord } from "$lib/reconnect.svelte";
   import HooksNotice from "$lib/components/HooksNotice.svelte";
@@ -274,6 +275,7 @@
 {/snippet}
 
 {#snippet head()}
+  {#if chat && current?.kind === "integrated"}<button onclick={() => current && floatChat(current.key)} data-testid="float-chat">Float</button>{/if}
   {#if run !== null && tag !== null}
     <RunChip {run} rules={tag.rules} />
   {:else if tag !== null && current?.workflow === null}
@@ -327,7 +329,7 @@
       ? movedTag
       : subThread !== null
         ? subTag
-        : tag !== null || off !== null
+        : chat || tag !== null || off !== null
           ? head
           : undefined}
 >
@@ -381,7 +383,7 @@
           fontSize={sizeOf(session.key, session.id)}
           newlineOnShiftEnter
         />
-      {:else if session.status !== "dormant"}
+      {:else if session.status !== "dormant" && !(quickChats.open && quickChats.key === session.key)}
         <ConversationView
           {session}
           active={session.key === sessions.active && !heldAway(session.token)}

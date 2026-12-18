@@ -96,8 +96,7 @@
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
   import { chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
-  import { chats, footEntries, isChat, isChatsFolder, olderCount } from "$lib/chats.svelte";
-  import ChatsFoot from "$lib/components/ChatsFoot.svelte";
+  import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
   import {
@@ -1274,7 +1273,6 @@
       if (waitsOpen)
         for (const one of alone) out.push({ id: `away:${one.session.token}`, run: () => pickAway(null, one.session) });
     }
-    if (chats.dir !== null) out.push(...chatsWalk(chats.dir));
     return out;
   });
 
@@ -1295,30 +1293,6 @@
     const paths = split.active.map((project) => project.path);
     if (!sameList(paths, away.inUse)) away.inUse = paths;
   });
-
-  /** The chats line and what stands under it: the tray's chats while it
-      is open with the way to the older ones, else the chat on screen. A
-      chat starts no chats, so a row has none under it. */
-  function chatsWalk(dir: string): Row[] {
-    const out: Row[] = [{ id: "chats", run: () => (chats.tray = !chats.tray) }];
-    for (const entry of footEntries()) {
-      if (entry.kind === "row") {
-        const key = entry.session.key;
-        out.push({ id: `session:${key}`, run: () => pickChat(() => choose(key)) });
-      } else {
-        const transcript = entry.transcript;
-        out.push({ id: `past:${transcript.id}`, run: () => pickChat(() => resume(dir, transcript)) });
-      }
-    }
-    if (chats.tray && olderCount() > 0) out.push({ id: "chats-older", run: () => openResume(dir) });
-    return out;
-  }
-
-  /** Picking a chat closes the tray over it. */
-  function pickChat(run: () => void) {
-    chats.tray = false;
-    run();
-  }
 
   /** Every row, a session's subagents right under it. */
   let rows = $derived.by(() => {
@@ -1838,14 +1812,10 @@
         e.preventDefault();
         return;
       case "Escape":
-        // Closes the menu, then the chats tray with the cursor on its line,
-        // then puts a peeked pane back, and goes no further: Escape
+        // Closes the menu, then puts a peeked pane back: Escape
         // elsewhere is the agent's, or closes the viewer.
         if (menuOpen) menuOpen = false;
-        else if (chats.tray) {
-          chats.tray = false;
-          cursor = "chats";
-        } else if (layout.sessionsPeek) peekSessions(false);
+        else if (layout.sessionsPeek) peekSessions(false);
         else return;
         e.stopPropagation();
         break;
@@ -2857,33 +2827,6 @@
   </div>
 {/snippet}
 
-<!-- A chat's row under the chats line: a session's, with its subagents. -->
-{#snippet chatRow(session: Session)}
-  {@render sessionRow(session, false)}
-  {@render subagents(session, false, false, false)}
-{/snippet}
-
-{#snippet chatPast(transcript: HistoryEntry)}
-  {#if chats.dir !== null}{@render pastRow(chats.dir, transcript)}{/if}
-{/snippet}
-
-<!-- Under the tray's chats, the way to every older one. -->
-{#snippet olderChats(count: number)}
-  <button
-    class="fold tail"
-    class:cursor={current === "chats-older"}
-    tabindex="-1"
-    onclick={() => chats.dir !== null && openResume(chats.dir)}
-    data-row="chats-older"
-    data-testid="older-chats"
-  >
-    <svg class="chev history" viewBox="0 0 16 16" aria-hidden="true"
-      ><path d="M2.8 8a5.2 5.2 0 1 0 1.5-3.7" /><path d="M2.6 2.6v2.6h2.6" /><path d="M8 5.2V8l1.9 1.2" /></svg
-    >
-    <span class="fold-text">{count} more from before…</span>
-  </button>
-{/snippet}
-
 <!-- A project's name, with the part of the path that tells it from
      another of the same name dimmed in front of it. -->
 {#snippet projectName(path: string)}
@@ -3634,18 +3577,7 @@
       {/if}
     </div>
   {/if}
-  {#if chats.dir !== null}
-    <ChatsFoot
-      {current}
-      atWork={conducting}
-      {chevron}
-      row={chatRow}
-      past={chatPast}
-      older={olderChats}
-      onNew={newChat}
-      newTitle={`New chat ${describe(chordFor("chat.new"))}`}
-    />
-  {/if}
+
   </div>
   <!-- Subagents as they start, said once each, outside the rows, which
        are inert while the pane is folded. -->
@@ -4100,7 +4032,7 @@
   .tree {
     flex: 1;
     overflow-y: auto;
-    padding: 0 0 12px;
+    padding: 0 0 50px;
     min-height: 0;
     /* The rows and the pinned headers stack inside the list, so the
        scroll bar the list draws over them stays above every one. */

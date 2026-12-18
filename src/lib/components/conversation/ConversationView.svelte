@@ -84,7 +84,7 @@
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
   import Plain from "./Plain.svelte";
-  import { tick, untrack } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { agentHeld, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChatsFolder, lookAgain } from "$lib/chats.svelte";
@@ -98,6 +98,9 @@
    * says why and offers to start again.
    */
   interface Props {
+    chatControls?: Snippet;
+    floating?: boolean;
+    chatCards?: Snippet;
     session: Session;
     /** The session on screen in the pane. */
     active: boolean;
@@ -107,7 +110,7 @@
     covered?: boolean;
   }
 
-  let { session, active, covered = false }: Props = $props();
+  let { session, active, covered = false, chatControls, chatCards, floating = false }: Props = $props();
 
   // The steps of its calls on a conductor's tool say where each was
   // carried out, which the session's token tells.
@@ -440,7 +443,7 @@
         : over
           ? "[data-testid='resume-session'], [data-testid='resume-without-workflow'], [data-testid='resume-without-profile']"
           : null;
-    if (where === null || !active || layout.focus !== "agent") return;
+    if (floating || where === null || !active || layout.focus !== "agent") return;
     untrack(() => {
       void tick().then(() => {
         if (view === null || overlayHoldsKeyboard()) return;
@@ -704,6 +707,7 @@
   {:else}
     <FindBar bind:open={finding} {conversation} {thread} root={folder} stalled={offLine !== null} {active} host={view} />
     <Thread
+      {chatCards}
       bind:this={thread}
       room={finding ? 28 : 0}
       {conversation}
@@ -808,6 +812,8 @@
         </div>
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} off={offLine !== null} />
         <Composer
+          {chatControls}
+          paneFocus={!floating}
           sessionKey={session.key}
           {conversation}
           agent={name}

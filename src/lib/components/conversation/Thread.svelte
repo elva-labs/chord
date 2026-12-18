@@ -46,6 +46,7 @@
    * whole.
    */
   interface Props {
+    chatCards?: import("svelte").Snippet;
     conversation: Conversation;
     /** The session's machine is out of reach: the thread stops where its
         stream stopped, with nothing said as live. */
@@ -142,6 +143,7 @@
   }
 
   let {
+    chatCards,
     conversation,
     stalled = false,
     root,
@@ -1513,6 +1515,7 @@
         {@render commandEntry(item.command)}
       {/if}
     {/each}
+    {@render chatCards?.()}
   </div>
 </div>
 

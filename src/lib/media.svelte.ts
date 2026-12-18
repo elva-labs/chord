@@ -17,6 +17,7 @@
  * presented.
  */
 
+import { quickChats } from "$lib/quickChats.svelte";
 import { core, type Media, type PresentRequest } from "$lib/core";
 import { wholeLineageOf } from "$lib/goingOn.svelte";
 import { forProject, sessions } from "$lib/sessions.svelte";
@@ -205,6 +206,7 @@ export function presented(request: PresentRequest, now = Date.now()) {
     if (workspace.active !== project) activate(project);
     showMedia(item);
   };
+  if (sessionFor(request)?.key === quickChats.key) return;
   if (held(request, open)) return;
   open();
 }

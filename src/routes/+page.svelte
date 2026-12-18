@@ -28,6 +28,8 @@
   import { leaving } from "$lib/accountLeaving.svelte";
   import { chordAccount, joiningShown, setUpShown } from "$lib/chordAccount.svelte";
   import RefusalBanner from "$lib/components/RefusalBanner.svelte";
+  import QuickChats from "$lib/components/QuickChats.svelte";
+  import { toggleQuickChats } from "$lib/quickChats.svelte";
   import ChatsNotice from "$lib/components/ChatsNotice.svelte";
   import SettingsAsk from "$lib/components/SettingsAsk.svelte";
   import SecretAsk from "$lib/components/SecretAsk.svelte";
@@ -1172,8 +1174,7 @@
         nextSession();
         break;
       case "newChat":
-        if (palette.open && askingChat()) closePalette();
-        else openChat();
+        toggleQuickChats();
         break;
       case "zoom":
         zoomTerminal(action.step);
@@ -1431,6 +1432,7 @@
 <MachineToasts />
 <RefusalBanner />
 <ChatsNotice />
+<QuickChats />
 <UserStyles />
 <ImageMenu />
 
