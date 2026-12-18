@@ -1,4 +1,4 @@
-import type { PairingEnded, PairingView, Phone, ScanEnd } from "./phone";
+import type { PairingEnded, PairingTrouble, PairingView, Phone, ScanEnd } from "./phone";
 import { current, home, push, replace, back } from "./route.svelte";
 
 /**
@@ -22,7 +22,9 @@ export const pairing = $state<{
   said: string | null;
   /** Why the typed code opened in place of the camera. */
   why: string | null;
-}>({ view: { state: "starting" }, entering: false, scanning: false, said: null, why: null });
+  /** The phone tries again what it was stuck on. */
+  busy: boolean;
+}>({ view: { state: "starting" }, entering: false, scanning: false, said: null, why: null, busy: false });
 
 /** The words of a refusal from the app's Rust. */
 function words(error: unknown, otherwise: string): string {
@@ -100,6 +102,31 @@ export function endedWords(ended: PairingEnded | null): string | null {
       return "This phone could not keep its pairing. Try again with a new code.";
     default:
       return null;
+  }
+}
+
+/** What the stuck screen says of `trouble`. */
+export function stuckWords(trouble: PairingTrouble): { title: string; body: string } {
+  switch (trouble) {
+    case "unwiped":
+      return {
+        title: "Not everything was deleted",
+        body: "This phone left your account, but Chord could not delete all it kept of it. Try again; Chord also tries at its next start.",
+      };
+  }
+}
+
+/** Tries again what the phone is stuck on. */
+export async function retryPairing(phone: Phone): Promise<void> {
+  if (pairing.busy) return;
+  pairing.busy = true;
+  pairing.said = null;
+  try {
+    told(await phone.pairRetry());
+  } catch (error) {
+    pairing.said = words(error, "That did not work. Try again.");
+  } finally {
+    pairing.busy = false;
   }
 }
 
@@ -195,4 +222,5 @@ export function resetPairing() {
   pairing.scanning = false;
   pairing.said = null;
   pairing.why = null;
+  pairing.busy = false;
 }

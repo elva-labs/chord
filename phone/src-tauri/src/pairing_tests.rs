@@ -1085,6 +1085,89 @@ fn a_phone_removed_from_its_account_wipes_everything_and_says_so() {
     let records = phone.home.path().join("records.json");
     std::fs::write(&records, b"{}").unwrap();
     phone.follower.removed();
+    assert_eq!(phone.unpaired(), Some(Ended::Removed));
+    assert!(phone.keeps_nothing());
+    assert!(!records.exists());
+    assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), 1);
+    let phone = phone.restarted(&desk);
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+}
+
+/// What the relay client and the record reader keep beside the store,
+/// whole and half written.
+fn kept_files(phone: &Phone) -> Vec<std::path::PathBuf> {
+    let home = phone.home.path();
+    let remote = home.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let files = [
+        home.join("records.json"),
+        home.join("records.json.partial"),
+        remote.join("relay-machines.json"),
+        remote.join("relay-machines.json.partial"),
+        remote.join("relay-client-removals.json"),
+        remote.join("relay-client-removals.json.partial"),
+    ];
+    for file in &files {
+        std::fs::write(file, b"{}").unwrap();
+    }
+    files.to_vec()
+}
+
+#[test]
+fn a_removed_phone_deletes_the_half_written_files_too() {
+    let (_desk, phone) = paired();
+    let files = kept_files(&phone);
+    phone.follower.removed();
+    phone.until("the phone is out of the account", |view| {
+        matches!(view, View::Unpaired { .. })
+    });
+    for file in files {
+        assert!(!file.exists(), "{file:?} is left");
+    }
+}
+
+#[test]
+fn a_wipe_that_fails_does_not_say_everything_is_gone() {
+    let (desk, phone) = paired();
+    let records = phone.home.path().join("records.json");
+    std::fs::create_dir_all(records.join("in-the-way")).unwrap();
+    phone.follower.removed();
+    phone.until("the phone says the wipe failed", |view| {
+        matches!(
+            view,
+            View::Stuck {
+                trouble: Trouble::Unwiped
+            }
+        )
+    });
+    assert!(!phone.told().contains(&View::Unpaired {
+        ended: Some(Ended::Removed)
+    }));
+    std::fs::remove_dir_all(&records).unwrap();
+    phone.pairing.retry().unwrap();
+    assert_eq!(
+        phone.pairing.view(),
+        View::Unpaired {
+            ended: Some(Ended::Removed)
+        }
+    );
+    let phone = phone.restarted(&desk);
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+}
+
+#[test]
+fn a_wipe_deletes_the_files_before_the_keys() {
+    let (_desk, phone) = paired();
+    let files = kept_files(&phone);
+    phone.chain.stop_after(Some(0));
+    phone.follower.removed();
+    phone.until("the phone says the wipe failed", |view| {
+        matches!(view, View::Stuck { .. })
+    });
+    assert!(files.iter().all(|file| !file.exists()));
+    assert!(!phone.keeps_nothing(), "the store stays as it was");
+    phone.chain.stop_after(None);
+    phone.pairing.retry().unwrap();
     assert_eq!(
         phone.pairing.view(),
         View::Unpaired {
@@ -1092,10 +1175,16 @@ fn a_phone_removed_from_its_account_wipes_everything_and_says_so() {
         }
     );
     assert!(phone.keeps_nothing());
-    assert!(!records.exists());
-    assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn files_an_ended_app_left_are_deleted_at_its_next_unpaired_start() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let files = kept_files(&phone);
     let phone = phone.restarted(&desk);
     assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    assert!(files.iter().all(|file| !file.exists()));
 }
 
 #[test]
@@ -1197,6 +1286,12 @@ fn the_page_is_told_what_it_draws_and_nothing_more() {
     assert_eq!(
         to(View::Paired { login: None }),
         serde_json::json!({ "state": "paired", "login": null })
+    );
+    assert_eq!(
+        to(View::Stuck {
+            trouble: Trouble::Unwiped
+        }),
+        serde_json::json!({ "state": "stuck", "trouble": "unwiped" })
     );
     assert_eq!(
         to(View::Cancelling),

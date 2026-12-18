@@ -129,6 +129,9 @@ impl List {
 /// its connections to the relay and to every machine.
 pub const CLOSE_IN_BACKGROUND: Duration = Duration::from_secs(30);
 
+/// How long leaving the account waits for following to stop.
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+
 /// Starts following anew, each time the app comes back after its
 /// connections were closed.
 pub type Start = Arc<dyn Fn() -> follow::Following + Send + Sync>;
@@ -286,19 +289,24 @@ impl Sessions {
         self.state().following.clone()
     }
 
-    /// Stops following, as when the phone leaves the account, and lets the
-    /// conversation the page follows go with what was kept of it.
+    /// Stops following, as when the phone leaves the account, and returns
+    /// once nothing of it writes what the phone keeps any more.
+    /// The conversation and its kept items are forgotten too.
     pub fn stop(&self) {
         self.watch.forget();
-        let mut state = self.state();
-        if let Some(following) = state.following.take() {
-            following.stop();
-        }
-        *state = State {
-            moved: state.moved + 1,
-            background: state.background,
-            ..State::default()
+        let following = {
+            let mut state = self.state();
+            let following = state.following.take();
+            *state = State {
+                moved: state.moved + 1,
+                background: state.background,
+                ..State::default()
+            };
+            following
         };
+        if let Some(following) = following {
+            following.stop_waiting(STOP_WITHIN);
+        }
     }
 
     /// The list as it stands, or as it stood when following closed in the
@@ -855,6 +863,14 @@ mod tests {
             });
             sessions.foreground();
             until("it follows anew", || relays.lock().unwrap().len() == 3);
+        }
+
+        #[test]
+        fn a_stop_returns_once_the_relay_is_let_go() {
+            let (sessions, relays) = sessions(CLOSE_IN_BACKGROUND);
+            until("it follows", || held(&sessions));
+            sessions.stop();
+            assert!(relays.lock().unwrap()[0].stopped.load(Ordering::SeqCst));
         }
 
         #[test]

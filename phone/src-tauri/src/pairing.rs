@@ -63,7 +63,8 @@ pub trait Follower: Send + Sync {
     /// Follows the account `client` is in, saying hello to each machine as
     /// `label`. `gone` is called when the phone finds itself removed.
     fn follow(&self, client: Client, label: String, gone: Gone);
-    /// Stops following.
+    /// Stops following, and returns once nothing writes what the phone
+    /// keeps of the account any more.
     fn stop(&self);
 }
 
@@ -159,6 +160,17 @@ pub enum View {
     Cancelling,
     /// In the account, named by its login.
     Paired { login: Option<String> },
+    /// What the phone keeps could not be read or wiped: it waits for the
+    /// person to try again.
+    Stuck { trouble: Trouble },
+}
+
+/// Why the phone is stuck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Trouble {
+    /// Part of what the phone kept of its account could not be deleted.
+    Unwiped,
 }
 
 /// What the commands share of the pairing.
@@ -195,6 +207,8 @@ struct State {
     account: Option<Arc<Account>>,
     /// The phone's name, which it joins and follows with.
     name: String,
+    /// What the page is told once a wipe that failed is done.
+    left: Option<Ended>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -214,6 +228,7 @@ impl Pairing {
                     cancelled: false,
                     account: None,
                     name: String::new(),
+                    left: None,
                 }),
                 woken: Condvar::new(),
                 told,
@@ -246,37 +261,30 @@ impl Pairing {
             state.name = name;
         }
         let run = self.shared.next_run();
-        match account.store.load() {
-            Ok(None) => {
-                self.shared
-                    .set_view(Some(run), View::Unpaired { ended: None });
-            }
-            Ok(Some(record)) if record.phone_finish().is_some() => {
-                self.shared
-                    .set_view(Some(run), View::Finishing { trouble: false });
-                let shared = Arc::clone(&self.shared);
-                std::thread::spawn(move || shared.finish(run, &account, Finish::Resume, None));
-            }
-            Ok(Some(record))
-                if record.key().is_some()
-                    && record.device_keys().is_some()
-                    && record.device().is_some() =>
-            {
-                self.shared.paired(run, &account);
-            }
-            // Its keys were dropped as the account refused it, and the app
-            // ended before it wiped the rest.
-            Ok(Some(_)) => self.shared.removed(run, &account),
-            Err(error) => {
-                eprintln!("chord-phone: the account's record did not read: {error}");
-                self.shared.set_view(
-                    Some(run),
-                    View::Unpaired {
-                        ended: Some(Ended::Failed),
-                    },
-                );
+        self.shared.read(run, &account);
+    }
+
+    /// Tries again what the phone is stuck on: a wipe is made again, and
+    /// what the phone keeps is read again.
+    pub fn retry(&self) -> Result<View, Failure> {
+        let (account, run, trouble) = {
+            let mut state = lock(&self.shared.state);
+            let View::Stuck { trouble } = state.view else {
+                return Err(Failure::new("Nothing to try again."));
+            };
+            let Some(account) = state.account.clone() else {
+                return Err(Failure::new("Chord is still starting. Try again."));
+            };
+            state.run += 1;
+            (account, state.run, trouble)
+        };
+        match trouble {
+            Trouble::Unwiped => {
+                let left = lock(&self.shared.state).left.take();
+                self.shared.wipe_then(run, &account, left);
             }
         }
+        Ok(self.view())
     }
 
     /// Reads, looks up and joins the code in `text`, scanned or typed. It
@@ -411,6 +419,45 @@ enum Finish {
 }
 
 impl Shared {
+    /// Reads what the phone keeps, as the app starts or the person tries
+    /// again: a pairing to finish is finished again, a paired phone follows
+    /// its account, and a removal or a wipe an ended app left is done.
+    fn read(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
+        if leaving(account.store.folder()) {
+            return self.wipe_then(run, account, Some(Ended::Removed));
+        }
+        match account.store.load() {
+            Ok(None) => {
+                let left = lock(&self.state).left.take();
+                self.wipe_then(run, account, left);
+            }
+            Ok(Some(record)) if record.phone_finish().is_some() => {
+                self.set_view(Some(run), View::Finishing { trouble: false });
+                let (shared, account) = (Arc::clone(self), Arc::clone(account));
+                std::thread::spawn(move || shared.finish(run, &account, Finish::Resume, None));
+            }
+            Ok(Some(record))
+                if record.key().is_some()
+                    && record.device_keys().is_some()
+                    && record.device().is_some() =>
+            {
+                self.paired(run, account);
+            }
+            // Its keys were dropped as the account refused it, and the app
+            // ended before it wiped the rest.
+            Ok(Some(_)) => self.removed(run, account),
+            Err(error) => {
+                eprintln!("chord-phone: the account's record did not read: {error}");
+                self.set_view(
+                    Some(run),
+                    View::Unpaired {
+                        ended: Some(Ended::Failed),
+                    },
+                );
+            }
+        }
+    }
+
     fn next_run(&self) -> u64 {
         let mut state = lock(&self.state);
         state.run += 1;
@@ -428,7 +475,10 @@ impl Shared {
             if state.cancelled && !matches!(view, View::Unpaired { .. } | View::Cancelling) {
                 return false;
             }
-            if matches!(view, View::Unpaired { .. } | View::Paired { .. }) {
+            if matches!(
+                view,
+                View::Unpaired { .. } | View::Paired { .. } | View::Stuck { .. }
+            ) {
                 state.may_keep = false;
                 state.cancelled = false;
             }
@@ -702,9 +752,12 @@ impl Shared {
         }
         let shared = Arc::downgrade(self);
         let kept = account.clone();
+        // Leaving waits for following to stop, so it is not done on a
+        // thread of following's.
         let gone: Gone = Arc::new(move || {
             if let Some(shared) = Weak::upgrade(&shared) {
-                shared.removed(run, &kept);
+                let kept = kept.clone();
+                std::thread::spawn(move || shared.removed(run, &kept));
             }
         });
         self.follower.follow(account.client.clone(), name, gone);
@@ -717,14 +770,30 @@ impl Shared {
         if !self.is_run(run) {
             return;
         }
+        let folder = account.store.folder();
+        if let Err(error) = std::fs::write(folder.join(LEAVING), b"") {
+            eprintln!("chord-phone: the removal was not noted: {error}");
+        }
         self.follower.stop();
-        let _ = wipe(&account.store);
-        self.set_view(
-            Some(run),
-            View::Unpaired {
-                ended: Some(Ended::Removed),
-            },
-        );
+        self.wipe_then(run, account, Some(Ended::Removed));
+    }
+
+    /// Wipes what the phone keeps, then tells the page it is in no
+    /// account, `ended` saying why, or that it is stuck when the wipe
+    /// failed, keeping `ended` for the try after.
+    fn wipe_then(&self, run: u64, account: &Arc<Account>, ended: Option<Ended>) {
+        if wipe(&account.store) {
+            let _ = std::fs::remove_file(account.store.folder().join(LEAVING));
+            self.set_view(Some(run), View::Unpaired { ended });
+        } else {
+            lock(&self.state).left = ended;
+            self.set_view(
+                Some(run),
+                View::Stuck {
+                    trouble: Trouble::Unwiped,
+                },
+            );
+        }
     }
 }
 
@@ -749,21 +818,35 @@ impl Keychain for SharedKeychain {
     }
 }
 
-/// Deletes everything the phone keeps of an account: the store's record
-/// and keys, the synced records, and what the relay client kept. Answers
-/// whether the store keeps nothing now.
+/// The file that notes the phone is leaving its account, until the wipe
+/// is done.
+const LEAVING: &str = "leaving";
+
+/// Whether an app that ended left a removal unfinished.
+fn leaving(folder: &Path) -> bool {
+    folder.join(LEAVING).exists()
+}
+
+/// Deletes everything the phone keeps of an account: the synced records
+/// and what the relay client kept, whole or half written, and then the
+/// store's record and keys. Answers whether all of it is gone.
 pub fn wipe(store: &AccountStore) -> bool {
-    if let Err(error) = store.wipe() {
-        eprintln!("chord-phone: the account's record was not wiped: {error}");
-    }
+    let mut gone = true;
     for file in kept_files(store.folder()) {
         match std::fs::remove_file(&file) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("chord-phone: a file of the account was not deleted: {error}"),
+            Err(error) => {
+                eprintln!("chord-phone: a file of the account was not deleted: {error}");
+                gone = false;
+            }
         }
     }
-    matches!(store.load(), Ok(None))
+    if let Err(error) = store.wipe() {
+        eprintln!("chord-phone: the account's record was not wiped: {error}");
+        gone = false;
+    }
+    gone && matches!(store.load(), Ok(None))
 }
 
 /// Where a settled finish left the phone: paired with what the store
@@ -814,13 +897,20 @@ fn ticket_says(error: &Error) -> Option<Outcome> {
     }
 }
 
-/// The files the phone keeps of its account beside the store.
-fn kept_files(folder: &Path) -> [PathBuf; 3] {
+/// The files the phone keeps of its account beside the store, and the
+/// half-written copies each is saved through.
+fn kept_files(folder: &Path) -> Vec<PathBuf> {
     [
         folder.join("records.json"),
         map_path(folder),
         removals_path(folder),
     ]
+    .into_iter()
+    .flat_map(|file| {
+        let partial = file.with_extension("json.partial");
+        [file, partial]
+    })
+    .collect()
 }
 
 /// Whether the phone's keys are gone from the store, as when the account

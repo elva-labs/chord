@@ -485,6 +485,16 @@ async fn pair_cancel(
     guarded(&phone, "pair_cancel", || pairing.cancel()).await
 }
 
+/// Tries again what the phone is stuck on, on a thread that may wait.
+#[tauri::command]
+async fn pair_retry(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+) -> Result<pairing::View, Failure> {
+    require_open(&phone, "pair_retry").await?;
+    blocking("pair_retry", move || app.state::<Pairing>().retry()).await
+}
+
 /// Follows the account of the paired phone with the sessions list, telling
 /// the page each list while the app is open.
 struct ListFollower(tauri::AppHandle);
@@ -634,6 +644,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_scan,
         pair_scan_cancel,
         pair_cancel,
+        pair_retry,
         probe_key,
         probe_tls
     ];
@@ -653,7 +664,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_code,
         pair_scan,
         pair_scan_cancel,
-        pair_cancel
+        pair_cancel,
+        pair_retry
     ]
 }
 

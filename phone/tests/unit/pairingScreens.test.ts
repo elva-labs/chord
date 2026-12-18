@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/svelte";
 import CheckDigits from "../../src/pages/CheckDigits.svelte";
 import Finishing from "../../src/pages/Finishing.svelte";
 import Scan from "../../src/pages/Scan.svelte";
+import Stuck from "../../src/pages/Stuck.svelte";
 import TypedCode from "../../src/pages/TypedCode.svelte";
 import { pairing, resetPairing } from "../../src/pairing.svelte";
 import { current, followHistory, push, resetRoute } from "../../src/route.svelte";
@@ -100,6 +101,18 @@ describe("Finishing", () => {
     expect(screen.getByTestId("cancelling")).toBeInTheDocument();
     expect(screen.getByRole("heading")).toHaveTextContent("Cancelling the pairing");
     expect(screen.getByTestId("finishing-fine")).toHaveTextContent("Cancelling");
+  });
+});
+
+describe("Stuck", () => {
+  it("says what is wrong and tries again", async () => {
+    const fake = fakePhone();
+    window.__CHORD_PHONE__ = fake.phone;
+    render(Stuck, { trouble: "unwiped" });
+    expect(screen.getByRole("heading")).toHaveTextContent("Not everything was deleted");
+    await fireEvent.click(screen.getByTestId("retry"));
+    expect(fake.phone.pairRetry).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(pairing.view).toEqual({ state: "unpaired", ended: "removed" }));
   });
 });
 

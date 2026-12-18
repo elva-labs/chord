@@ -53,6 +53,12 @@ pub trait Relay: Send + Sync {
     /// than waiting for the old connection's keep-alive to fail.
     fn reconnect(&self);
     fn stop(&self);
+    /// Stops, and returns once nothing of the relay runs any more, or
+    /// after `within`.
+    fn stop_waiting(&self, within: Duration) {
+        let _ = within;
+        self.stop();
+    }
 }
 
 /// The account's synced records, as following needs them.
@@ -116,6 +122,8 @@ struct Inner {
 /// The phone following its machines. Stopped when dropped.
 pub struct Following {
     inner: Arc<Inner>,
+    /// Hangs up once the thread that decides has ended.
+    decided: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -163,9 +171,16 @@ impl Following {
             wake: Mutex::new(wake),
         });
         let deciding = Arc::clone(&inner);
-        thread::spawn(move || deciding.decide(woken));
+        let (ended, decided) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            deciding.decide(woken);
+            drop(ended);
+        });
         inner.read_records();
-        Following { inner }
+        Following {
+            inner,
+            decided: Mutex::new(Some(decided)),
+        }
     }
 
     /// The list as it stands.
@@ -202,6 +217,19 @@ impl Following {
             self.inner.stopped.store(true, Ordering::SeqCst);
         }
         self.inner.send(Wake::Stop);
+    }
+
+    /// Stops, and returns once nothing of it runs any more, so nothing
+    /// writes what the phone keeps of the account, or after `within`.
+    pub fn stop_waiting(&self, within: Duration) {
+        let since = Instant::now();
+        self.stop();
+        if let Some(decided) = lock(&self.decided).take() {
+            let _ = decided.recv_timeout(within);
+        }
+        self.inner
+            .relay
+            .stop_waiting(within.saturating_sub(since.elapsed()));
     }
 }
 

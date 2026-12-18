@@ -108,6 +108,10 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
       pairingView = { state: "unpaired", ended: null };
       return pairingView;
     }),
+    pairRetry: vi.fn(async () => {
+      pairingView = { state: "unpaired", ended: "removed" };
+      return pairingView;
+    }),
     stage: vi.fn(async () => {
       if (stage instanceof Error) throw stage;
       return stage;

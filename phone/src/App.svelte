@@ -20,6 +20,7 @@
   import Page from "./pages/Page.svelte";
   import Scan from "./pages/Scan.svelte";
   import Sessions from "./pages/Sessions.svelte";
+  import Stuck from "./pages/Stuck.svelte";
   import TypedCode from "./pages/TypedCode.svelte";
   import Unavailable from "./pages/Unavailable.svelte";
   import Welcome from "./pages/Welcome.svelte";
@@ -92,6 +93,8 @@
   <Finishing trouble={paired.trouble} />
 {:else if open && paired.state === "cancelling"}
   <Finishing trouble={false} cancelling />
+{:else if open && paired.state === "stuck"}
+  <Stuck trouble={paired.trouble} />
 {:else if open && paired.state !== "paired" && top.screen === "scan"}
   <Scan />
 {:else if open && paired.state !== "paired" && top.screen === "code"}

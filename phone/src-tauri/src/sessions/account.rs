@@ -234,6 +234,10 @@ impl Relay for AccountRelay {
     fn stop(&self) {
         self.relay.stop();
     }
+
+    fn stop_waiting(&self, within: std::time::Duration) {
+        self.relay.quit(within);
+    }
 }
 
 /// The synced records, from the reader.

@@ -294,6 +294,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         tellPairing({ state: "unpaired", ended: null });
         return pairing;
       },
+      async pairRetry() {
+        refuseLocked();
+        tellPairing({ state: "unpaired", ended: "removed" });
+        return pairing;
+      },
       insets: () => insets,
       onInsets(listener) {
         listeners.add(listener);

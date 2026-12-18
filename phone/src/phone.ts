@@ -174,6 +174,10 @@ export type PairingEnded =
   | "unfinished"
   | "failed";
 
+/** Why the phone is stuck: part of what it kept of its account could not
+    be deleted. */
+export type PairingTrouble = "unwiped";
+
 /** Where the pairing with a desktop stands. No code, key or token is in
     it: only what the page draws. */
 export type PairingView =
@@ -191,7 +195,10 @@ export type PairingView =
   /** Cancelled while the desktop's answer may be kept: the phone signs
       out of the account and wipes what it kept. */
   | { state: "cancelling" }
-  | { state: "paired"; login: string | null };
+  | { state: "paired"; login: string | null }
+  /** What the phone keeps could not be read or wiped; it waits for the
+      person to try again. */
+  | { state: "stuck"; trouble: PairingTrouble };
 
 /** The event each change of the pairing comes in. */
 export const PAIRING_CHANGED = "chord-pairing";
@@ -257,8 +264,10 @@ export interface Phone {
   pairScan(): Promise<ScanEnd>;
   /** Puts the camera away; the scan then ends as cancelled. */
   pairScanCancel(): Promise<void>;
-  /** Ends a pairing before Add on the desktop. */
+  /** Ends the pairing under way. */
   pairCancel(): Promise<PairingView>;
+  /** Tries again what the phone is stuck on. */
+  pairRetry(): Promise<PairingView>;
   /** The insets as the system reports them now. */
   insets(): Insets;
   /** Calls `heard` each time the insets change, until the returned
@@ -319,6 +328,7 @@ const tauriPhone: Phone = {
   pairScan: () => invoke<ScanEnd>("pair_scan"),
   pairScanCancel: () => invoke<void>("pair_scan_cancel"),
   pairCancel: () => invoke<PairingView>("pair_cancel"),
+  pairRetry: () => invoke<PairingView>("pair_retry"),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
     const listener = () => heard(tauriPhone.insets());
@@ -371,6 +381,9 @@ const detachedPhone: Phone = {
   },
   async pairScanCancel() {},
   async pairCancel() {
+    return { state: "no-service" };
+  },
+  async pairRetry() {
     return { state: "no-service" };
   },
   insets: () => NO_INSETS,
