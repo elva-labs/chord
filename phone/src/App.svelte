@@ -9,7 +9,9 @@
   import "$lib/styles/palettes.css";
   import "$lib/styles/fonts.css";
   import "$lib/styles/looks.css";
+  import "$lib/styles/background.css";
   import "./app.css";
+  import { followAppearance } from "./appearance.svelte";
 
   import { onMount } from "svelte";
   import CheckDigits from "./pages/CheckDigits.svelte";
@@ -61,6 +63,10 @@
       stop();
       unfollowPairing();
     };
+  });
+
+  $effect(() => {
+    if (open && pairing.view.state === "paired") return followAppearance(phone());
   });
 
   const paired = $derived(pairing.view);

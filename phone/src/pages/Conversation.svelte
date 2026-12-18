@@ -130,7 +130,7 @@
       <button class="again" data-testid="conversation-again" onclick={() => void talk?.retry()}>Try again</button>
     </div>
   {:else if conversation !== null}
-    <div class="card" data-testid="conversation-card" data-phase={talk.phase}>
+    <div class="card" data-card data-testid="conversation-card" data-phase={talk.phase}>
       {#if talk.phase === "reading"}
         <p class="line quiet" data-testid="conversation-reading">Reading the conversation…</p>
       {:else}
