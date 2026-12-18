@@ -42,6 +42,7 @@ mod runs_0001_as_released;
 mod runs_0002_followed_branch;
 mod runs_0003_turn_starts;
 mod runs_0004_other_repositories;
+mod runs_0005_review_attempts;
 
 /// The table in a store that says which migrations it has had.
 const RECORD: &str = "migrations";
@@ -104,6 +105,12 @@ pub static RUNS: Store = Store::new(
             name: "other repositories",
             breaking: false,
             run: runs_0004_other_repositories::run,
+        },
+        Migration {
+            number: 5,
+            name: "review attempts",
+            breaking: false,
+            run: runs_0005_review_attempts::run,
         },
     ],
 );

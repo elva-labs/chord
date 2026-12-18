@@ -369,15 +369,14 @@ mod tests {
             &serde_json::json!({"accounts":{"list":{"Work":{"directories":{"codex":"~/second"}}}}}),
         )
         .unwrap();
-        assert!(core
+        assert!(!core
             .session_store()
             .unwrap()
             .get()
             .unwrap()
             .data
             .extra
-            .get("sessionLogins")
-            .is_none());
+            .contains_key("sessionLogins"));
         assert_eq!(
             crate::settings::read_from(core.registry(), &home)
                 .accounts

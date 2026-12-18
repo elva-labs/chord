@@ -353,7 +353,7 @@ describe("SessionsPane", () => {
     expect(palette.ready).toBe(true);
     const ready = paletteItems().find((item) => item.kind === "ready")!;
     expect(ready.label).toBe("New session");
-    expect(ready).toMatchObject({ detail: "Default account · Claude Code · Default login" });
+    expect(ready).toMatchObject({ detail: "Claude Code" });
 
     // Change offers a row per agent.
     pickItem(paletteItems().find((item) => item.kind === "change")!);
@@ -402,7 +402,7 @@ describe("SessionsPane", () => {
     // The defaults follow the workflow, and Change lists it first, marked
     // as the default.
     await fireEvent.click(screen.getByTestId("project-new-session"));
-    expect(paletteItems().find((item) => item.kind === "ready")).toMatchObject({ detail: "Default account · Build and review · Default login" });
+    expect(paletteItems().find((item) => item.kind === "ready")).toMatchObject({ detail: "Build and review" });
     change();
     expect(choices()[0]).toMatchObject({ label: "Build and review", end: "default" });
     expect(choices().map((item) => item.id)).toEqual(["workflow:Build and review", "agent:claude-code", "agent:codex"]);
@@ -478,7 +478,7 @@ describe("SessionsPane", () => {
     expect(sessions.preferred["/repo"]).toBe("codex");
     resetPalette();
     await fireEvent.click(screen.getByTestId("project-new-session"));
-    expect(paletteItems().find((item) => item.kind === "ready")).toMatchObject({ detail: "Default account · Codex · Default login" });
+    expect(paletteItems().find((item) => item.kind === "ready")).toMatchObject({ detail: "Codex" });
     startReady();
     expect(sessions.all.at(-1)?.agent).toBe("codex");
     expect(sessions.all).toHaveLength(2);

@@ -532,6 +532,28 @@ named under the list with the rule, not used, and kept as written. The
 agents are the user's to change, and an agent's settings tools refuse
 them.
 
+For agents that read only or already have choices, **When at its limit**
+under the model and effort holds an optional ordered
+list of other choices, kept in the agent's `fallbacks` array. Each entry
+names `harness` and `model`, optional `effort` or that harness's setting,
+and optional `account` or the session's account rules.
+Use the grip to drag a choice, its Up and Down keys, or the arrow buttons to
+move it. Remove takes it off the list. An empty list stays folded and leaves
+the reviewer waiting for its model. A repeated harness, model and account
+blocks Save, even at another effort. Another account makes another choice.
+Unavailable choices stay saved and are skipped.
+
+Saving the list allows its choices to start for that role in the lead's
+project, including the accounts named there. Ask before every start still
+asks. A list received through account sync waits for approval on this
+machine before it can be used, as other agent changes do. Older Chord
+preserves the list when saving the agent.
+
+Automatic takeover applies to a team's gate reviewers that read only.
+Agents that edit do not use the list automatically. The attempt keeps the
+list it began with. The [team run](../teams.md#reviewer-usage-limits) describes
+the handoff, the reset wait and the gate's record.
+
 Under them, the agents the user installed for the harnesses in the active
 project are listed under where each was found. From Claude Code reads the
 Markdown files in the `agents` folder of the configuration directory of
@@ -945,7 +967,7 @@ Default uses the harness’s own directory, including an absolute directory set 
 
 Harness accounts lists Default first and shows the login each harness uses. Edit opens a saved account in the same form as Add account. Each supported harness starts on Use Default’s login when adding an account. The selector offers each distinct login once, names the accounts using it, and offers Separate login. Only Separate login suggests a directory; editing that directory keeps the text while the name changes. Save stays disabled until at least one nondefault login is chosen, with the reason shown in the form. Cancel and Escape ask before discarding changed fields.
 
-Saving a new directory affects new sessions. Running and past sessions keep their resolved login folder and original account name for context. Resume uses that folder after an edit, rename or removal. A folder recorded as existing and later missing stops resume with a useful error. A conversation without a saved login takes its account’s current choice on its first read; a missing directory on that first read keeps its previous resume behavior. Before an account changes, Chord captures the logins of older known conversations in one write. Conversations with no remaining transcript are left out because there is nothing to resume. An unreadable session store refuses the change.
+Saving a new directory affects new sessions. Running and past sessions keep their launch-directory choice and original account name for context. Default keeps no directory override; a named directory keeps its spelling. Resume uses that choice after an edit, rename or removal. Canonical folders identify equal logins without changing the directory passed to the harness. A folder recorded as existing and later missing stops resume with a useful error. A conversation without a saved login takes its account’s current choice on its first read; a missing directory on that first read keeps its previous resume behavior. Before an account changes, Chord captures the logins of older known conversations in one write. Conversations with no remaining transcript are left out because there is nothing to resume. An unreadable session store refuses the change.
 
 Remove asks first. Projects naming the account follow the choice for every project; removing that global choice makes it Default. Remembered picks are cleared. Other accounts retain their directory values. No folder, credentials or conversation is deleted.
 
@@ -1029,7 +1051,7 @@ as the project's pick only once the start goes on. A machine running an
 older Chord cannot be asked, and the session starts under the account it
 was given.
 
-In the settings file an account keeps nondefault paths under `directories`, by harness id. Intentional Default choices are listed in the additive `own` field on that account. A harness in neither place has no choice. Empty directory strings are never written. Claude Code’s and Codex’s nondefault paths also have `claude` and `codex` mirrors for older readers; a Default choice has no mirror.
+In the settings file an account keeps nondefault paths under `directories`, by harness id. Intentional Default choices are listed in the additive `own` field on that account. A harness in neither place has no choice. Empty directory strings are never written. Claude Code’s and Codex’s nondefault paths also have `claude` and `codex` mirrors for older readers; a Default choice has no mirror. An unchosen harness keeps the older null mirror.
 
 ```json
 "Work": {
@@ -1041,9 +1063,9 @@ In the settings file an account keeps nondefault paths under `directories`, by h
 
 Equal nondefault directory values share a login. A directory can be changed by hand, or removed and its harness listed in `own` to choose Default. Removing it from both leaves the harness unchosen. Unknown harness entries and account fields survive a save and rename.
 
-Beta.27 reads these accounts and their global choice. It preserves `own` when it rewrites settings, and a start inheriting an account with no directory for a harness uses that harness’s own login. It still labels and counts limits by account and cannot edit accounts. The saved session login is an additive session-store field preserved by its reader and writer.
+Beta.27 reads these accounts and their global choice. It preserves `own` when it rewrites settings, and a start inheriting an account with no directory for a harness uses that harness’s own login. It still labels and counts limits by account and cannot edit accounts. The saved session login is an additive session-store field preserved by its reader and writer. Captured beta.27 round trips cover both named directories and Default’s absent override.
 
-Harness-account directory choices sync as one approval-gated change. The receiving machine applies them only after approval. Paths are interpreted on that machine; `~` names its home. Credentials, configuration and conversations are not copied with those choices. Project overrides and the global account choice stay on the machine.
+Harness-account directory choices sync as one approval-gated change. The receiving machine applies them only after approval. Paths are interpreted on that machine; `~` names its home. Credentials, configuration and conversations are not copied with those choices. Project overrides and the global account choice stay on the machine. An older or unreachable remote machine uses the account directory without saved-login support, and does not hold up another machine’s history or account edits. An unreadable session store allows a start under the supplied directory but prevents account edits on that machine.
 
 ## Plugins
 

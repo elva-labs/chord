@@ -46,7 +46,7 @@ async function requestLogin<T>(project: string, request: () => Promise<T>): Prom
   }
 }
 
-function accountLogin(project: string, agent: HarnessId, account: string | null, directory = dirFor(account, agent)): SessionLogin {
+function accountLogin(agent: HarnessId, account: string | null, directory = dirFor(account, agent)): SessionLogin {
   return { harness: agent, directory: directory ?? null, folder: directory ?? "", defaultFolder: "", account };
 }
 
@@ -61,7 +61,7 @@ export async function captureLogin(row: Row, resume = false): Promise<SessionLog
     if (hostOf(row.project) === null || String(error).includes("Restore that folder")) throw error;
     delete kept[machine(row.project)];
     delete row.login;
-    return accountLogin(row.project, row.agent, row.account);
+    return accountLogin(row.agent, row.account);
   }
   row.login = login;
   const table = kept[machine(row.project)] ??= {};
@@ -99,7 +99,7 @@ export async function resolveChoices(project: string, agent: HarnessId): Promise
       resolved[key] = await requestLogin(project, () => core().sessionLogin(project, { harness: agent, directory: dirFor(account, agent), account }));
     } catch (error) {
       if (hostOf(project) === null) throw error;
-      resolved[key] = accountLogin(project, agent, account);
+      resolved[key] = accountLogin(agent, account);
     }
   }));
 }
@@ -169,7 +169,7 @@ export async function resolveDirectory(project: string, agent: HarnessId, direct
       resolved[key] = await requestLogin(project, () => core().sessionLogin(project, { harness: agent, directory: directory || undefined }));
     } catch (error) {
       if (hostOf(project) === null) throw error;
-      resolved[key] = accountLogin(project, agent, null, directory || undefined);
+      resolved[key] = accountLogin(agent, null, directory || undefined);
     }
   }
 }

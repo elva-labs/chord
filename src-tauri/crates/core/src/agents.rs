@@ -202,6 +202,30 @@ pub struct Agent {
     pub later: Map<String, Value>,
 }
 
+/// An ordered alternative for the same role. Unknown fields survive saves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fallback {
+    pub harness: String,
+    pub model: String,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(flatten)]
+    pub later: Map<String, Value>,
+}
+
+impl Agent {
+    /// Alternatives are an extension preserved by older settings writers.
+    pub fn fallbacks(&self) -> Result<Vec<Fallback>, String> {
+        self.later.get("fallbacks").map_or(Ok(Vec::new()), |value| {
+            serde_json::from_value(value.clone()).map_err(|_| {
+                "fallbacks is a list of harness, model, effort and account choices".into()
+            })
+        })
+    }
+}
+
 /// An agent in the settings file that does not read or keep the rules,
 /// with the rule it breaks, its title where it has one, and where it
 /// stands in the file's list.
@@ -311,6 +335,27 @@ fn check(registry: &crate::adapter::Registry, agent: &Agent) -> Result<(), Strin
             return Err(format!(
                 "{title} names an effort that is one word, not {effort:?}"
             ));
+        }
+    }
+    let choices = agent.fallbacks()?;
+    let mut identities = std::collections::HashSet::new();
+    if let Some(primary) = &agent.model {
+        identities.insert((primary.harness.clone(), primary.model.clone(), None));
+    }
+    for choice in choices {
+        crate::workflow::check_harness(registry, &registry.agent_ids(), title, &choice.harness)?;
+        if !is_word(&choice.model) || choice.effort.as_deref().is_some_and(|v| !is_word(v)) {
+            return Err("a fallback model and effort are short single words".into());
+        }
+        if choice
+            .account
+            .as_deref()
+            .is_some_and(|v| !fits_title(v) || v.trim() != v)
+        {
+            return Err("a fallback account is a name with no hidden characters".into());
+        }
+        if !identities.insert((choice.harness, choice.model, choice.account)) {
+            return Err("a fallback repeats the same harness, model and account".into());
         }
     }
     Ok(())
@@ -1023,6 +1068,41 @@ mod tests {
         assert!(test_read(&json!({ "Migrations": {} }))
             .unwrap_err()
             .contains("agents is a list"));
+    }
+
+    #[test]
+    fn fallbacks_survive_the_beta27_agent_writer() {
+        mod beta27 {
+            use serde::{Deserialize, Serialize};
+            use serde_json::{Map, Value};
+            include!("agents_fixtures/beta27.txt");
+        }
+        let entry = json!({"title":"Audit", "description":"Reads.", "fallbacks":[
+            {"harness":"codex", "model":"gpt-5.4", "effort":"high", "account":"Review", "future":true}
+        ]});
+        let mut old: beta27::Agent = serde_json::from_value(entry.clone()).unwrap();
+        old.description = "Reads carefully.".into();
+        let saved = serde_json::to_value(old).unwrap();
+        assert_eq!(saved["fallbacks"], entry["fallbacks"]);
+        assert_eq!(
+            test_one(saved).unwrap()[0].fallbacks().unwrap()[0]
+                .account
+                .as_deref(),
+            Some("Review")
+        );
+    }
+
+    #[test]
+    fn fallbacks_distinguish_accounts_but_not_effort() {
+        let choice = json!({"harness":"claude-code", "model":"opus", "effort":"high"});
+        let mut entry = json!({"title":"Audit", "description":"Reads.", "model":{"harness":"claude-code","model":"opus"}, "fallbacks":[choice]});
+        assert!(test_one(entry.clone()).unwrap_err().contains("repeats"));
+        entry["fallbacks"][0]["account"] = json!("Review");
+        assert!(test_one(entry.clone()).is_ok());
+        let mut duplicate = entry["fallbacks"][0].clone();
+        duplicate["effort"] = json!("low");
+        entry["fallbacks"].as_array_mut().unwrap().push(duplicate);
+        assert!(test_one(entry).unwrap_err().contains("repeats"));
     }
 
     #[test]

@@ -1280,7 +1280,7 @@ export type IntegratedEventBody =
       apart, a spend cap among them; `resetsAt` is when it starts over, in
       seconds since the epoch, where the agent says. Sent just before the
       turn's end. */
-  | { type: "limitReached"; window: IntegratedLimitWindow["kind"] | null; resetsAt: number | null }
+  | { type: "limitReached"; reviewTakeover?: boolean; window: IntegratedLimitWindow["kind"] | null; resetsAt: number | null }
   /** Something the agent says that is neither an error nor part of a
       turn. */
   | { type: "notice"; level: "info" | "warning"; message: string }
@@ -1698,7 +1698,7 @@ export interface ConductAsking {
 export interface ConductRequest {
   /** What the answer is named after, unique to this call. */
   id: string;
-  tool: "projects" | "sessions" | "start" | "send" | "stop" | "wait" | "read" | "take" | "prompt";
+  tool: "review_takeover" | "projects" | "sessions" | "start" | "send" | "stop" | "wait" | "read" | "take" | "prompt";
   arguments: Record<string, unknown>;
   /** Where the calling agent runs, which says which project it is in. */
   cwd: string;
@@ -2617,7 +2617,33 @@ export type InactiveAfter = "day" | "week" | "month" | "never";
 /** One of the user's own agents: a title, a description whose first line
     says what it does, and what it runs on. A model or an effort that is
     null leaves the session's own. */
+export interface AgentFallback {
+  harness: HarnessId;
+  model: string;
+  effort?: string | null;
+  account?: string | null;
+}
+
+export interface ReviewAttempt {
+  limitedAt?: number | null;
+  token: string;
+  lead: string;
+  review: string;
+  role: string;
+  scope: { gate: number; on: string; plan: number | null; folder: string; round: number };
+  worktree: string;
+  brief: string;
+  findings: string;
+  signature: { harness: HarnessId; model: string; effort: string | null; account: string | null; directory: string | null };
+  choice: number;
+  state: string;
+  resetsAt: number | null;
+  reason: string | null;
+  launch: { choices?: AgentFallback[]; askEveryStart?: boolean; primary?: ReviewAttempt["signature"] | null; project: string; harness: HarnessId; mode: string | null; account: Record<string, string>; instructions: string } | null;
+}
+
 export interface OwnAgent {
+  fallbacks?: AgentFallback[];
   /** The title a shipped agent the user changed ships under. */
   shipped?: string;
   title: string;
@@ -2883,6 +2909,7 @@ export interface RunGateState {
 
 /** A team's run as the window reads it. */
 export interface RunState {
+  attempts?: ReviewAttempt[];
   run: Run;
   plan: RunPlan | null;
   /** The folders the run's work is in, the lead's first. */
@@ -4622,6 +4649,7 @@ export interface Core {
   /** The team's run the session with this token is in, as its lead or a
       member, read where its project is; null when it is in none. */
   runState(project: string, token: string): Promise<RunState | null>;
+  reviewNext(project: string, token: string, held?: boolean, retry?: boolean): Promise<ReviewAttempt | null>;
   /** The user's waiver of a gate of the run the session with this token
       is in, with why, for the plan or the change as it stands now. A
       reason is required; a gate already waived takes the new one. `seen`

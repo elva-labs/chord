@@ -359,6 +359,7 @@ pub const RUN_UNASKED: &[&str] = &[
     "keep",
     "hand_over",
     "verdict",
+    "review_notes",
     "gates",
 ];
 
@@ -624,7 +625,7 @@ fn switched_off(
         "note" | "notes" if !settings.notes_on => {
             Some("Notes are switched off in Chord's settings, so none are kept or read.")
         }
-        "plan" | "gate_add" | "keep" | "hand_over" | "verdict" | "gates" if !settings.agents_on => {
+        "plan" | "gate_add" | "keep" | "hand_over" | "verdict" | "review_notes" | "gates" if !settings.agents_on => {
             Some("Agents and teams are switched off in Chord's settings, so no run holds or reads gates until they are on again.")
         }
         "start" if !settings.agents_on && named_agent() => {
@@ -1568,6 +1569,16 @@ fn call(
         "gate_add" => gate_add_call(registry, home, session, &arguments),
         "keep" => keep_call(registry, home, session, &arguments),
         "hand_over" => hand_over_call(registry, home, session, &arguments),
+        "review_notes" => {
+            let token = session.ok_or(crate::run::NOT_A_MEMBER)?;
+            let findings = arguments["findings"]
+                .as_str()
+                .ok_or("findings is the recorded review evidence.")?;
+            crate::run::attempts::notes(home, token, findings)?;
+            Ok(said(
+                "Recorded the partial review notes. No verdict was given.",
+            ))
+        }
         "verdict" => verdict_call(registry, home, session, &arguments),
         "gates" => gates_call(registry, home, session),
         "start" | "send" => match start_held_in_run(registry, home, session, &arguments)? {
@@ -2799,7 +2810,15 @@ pub fn describe_selection(selection: Option<&crate::selection::Selection>, cwd: 
 }
 
 /// The tools of the team's run a session is in, by name.
-pub const RUN_TOOLS: &[&str] = &["plan", "gate_add", "keep", "hand_over", "verdict", "gates"];
+pub const RUN_TOOLS: &[&str] = &[
+    "plan",
+    "gate_add",
+    "keep",
+    "hand_over",
+    "verdict",
+    "review_notes",
+    "gates",
+];
 
 /// Every tool of a team's run, as its lead or members see them.
 pub fn run_tools() -> Vec<Value> {
@@ -2809,6 +2828,7 @@ pub fn run_tools() -> Vec<Value> {
         keep_tool(),
         hand_over_tool(),
         verdict_tool(),
+        review_notes_tool(),
         gates_tool(),
     ]
 }
@@ -2830,7 +2850,9 @@ fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
             hand_over_tool(),
             gates_tool(),
         ],
-        Ok(Some(ToolRole::Member { approves: true })) => vec![verdict_tool(), gates_tool()],
+        Ok(Some(ToolRole::Member { approves: true })) => {
+            vec![verdict_tool(), review_notes_tool(), gates_tool()]
+        }
         Ok(Some(ToolRole::Member { approves: false })) => vec![gates_tool()],
         Ok(None) | Err(_) => Vec::new(),
     }
@@ -2896,6 +2918,10 @@ pub fn hand_over_tool() -> Value {
             "required": ["line"]
         }
     })
+}
+
+pub fn review_notes_tool() -> Value {
+    json!({"name":"review_notes", "description":"Saves partial review findings and evidence for a reviewer that continues the same scope after a usage limit. Save concrete findings, evidence and what remains to check. Do not include private reasoning or a transcript. This gives no verdict. Replaces the notes previously saved by this attempt.", "inputSchema":{"type":"object","properties":{"findings":{"type":"string"}},"required":["findings"]}})
 }
 
 pub fn verdict_tool() -> Value {
@@ -3354,7 +3380,45 @@ fn asks_line(gate: &crate::run::GateState) -> String {
 /// and the hash of the change in each folder with the commit it is
 /// counted from.
 pub(crate) fn gates_text(state: &crate::run::State) -> String {
+    let registry = crate::adapter::Registry::default();
     let mut lines = vec![state.line()];
+    for attempt in state.attempts.iter().filter(|a| {
+        state
+            .attempts
+            .iter()
+            .any(|other| other.review == a.review && other.limited_at.is_some())
+    }) {
+        let signature = &attempt.signature;
+        let previous = state
+            .attempts
+            .iter()
+            .find(|a| a.review == attempt.review && a.limited_at.is_some());
+        let continued = previous
+            .filter(|a| a.token != attempt.token)
+            .map(|a| {
+                format!(
+                    " Continued after {} · {} reached its usage limit.",
+                    registry
+                        .adapter_for(&a.signature.harness)
+                        .map(|h| h.describe().product.as_ref())
+                        .unwrap_or(&a.signature.harness),
+                    registry
+                        .adapter_for(&a.signature.harness)
+                        .and_then(|h| h
+                            .describe()
+                            .models
+                            .iter()
+                            .find(|m| m.id == a.signature.model)
+                            .map(|m| m.label.as_ref()))
+                        .unwrap_or(&a.signature.model)
+                )
+            })
+            .unwrap_or_default();
+        lines.push(format!("Review attempt for gate #{}: {} · {} · effort {} · account {}. State: {}. Round {} unchanged.{}{}",
+            attempt.scope.gate, signature.harness, signature.model,
+            signature.effort.as_deref().unwrap_or("harness default"), signature.account.as_deref().unwrap_or("Default"),
+            attempt.state, attempt.scope.round, continued, attempt.resets_at.map(|at|format!(" Reset: {at} seconds since epoch.")).unwrap_or_default()));
+    }
     if let Some(plan) = &state.plan {
         lines.push(format!(
             "The plan is at version {}, hash {}.",
@@ -6646,7 +6710,10 @@ mod tests {
             run_tools_of(Some("lead")),
             ["plan", "gate_add", "keep", "hand_over", "gates"]
         );
-        assert_eq!(run_tools_of(Some("sec")), ["verdict", "gates"]);
+        assert_eq!(
+            run_tools_of(Some("sec")),
+            ["verdict", "review_notes", "gates"]
+        );
         assert_eq!(
             run_tools_of(Some("dev")),
             ["gates"],

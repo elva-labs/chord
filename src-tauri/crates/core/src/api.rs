@@ -24,6 +24,8 @@ use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
 #[path = "api_goal_seat.rs"]
 mod goal_seat;
+#[path = "api_review.rs"]
+mod review;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,6 +219,7 @@ pub struct LastChosen {
 /// was given, its conversation's id where the workbench knows it, and what
 /// undoing the going back that started it goes back to.
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Default))]
 struct Run {
     agent: String,
     project: PathBuf,
@@ -2378,22 +2381,6 @@ impl Core {
         agent_settings: crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Started, String> {
         crate::integrated::agent_values_ok(&agent_settings)?;
-        let login = if token.is_some() && self.home().is_some() {
-            Some(self.session_login(
-                agent,
-                session.as_deref(),
-                token,
-                config_dir,
-                None,
-                session.is_some(),
-            )?)
-        } else {
-            None
-        };
-        let config_dir = match &login {
-            Some(login) => login.directory.as_deref(),
-            None => config_dir,
-        };
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
             agent: agent.to_string(),
@@ -2546,6 +2533,20 @@ impl Core {
     /// of a run that holds the session a token names joined it, so a
     /// window that lost what the session works as never widens a member.
     fn starts_reading_only(&self, said: Option<bool>, token: Option<&str>) -> bool {
+        if self
+            .home
+            .as_deref()
+            .zip(token)
+            .is_some_and(|(home, token)| {
+                crate::run::attempts::read(home, token)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+        {
+            return true;
+        }
+
         said.unwrap_or_else(|| {
             let token = token.map(str::trim).filter(|token| !token.is_empty());
             match (self.home.as_deref(), token) {
@@ -2803,6 +2804,18 @@ impl Core {
         mut run: Run,
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
+        self.review_start_context(&mut run)?;
+        if run.token.is_some() && self.home().is_some() {
+            let login = self.session_login(
+                &run.agent,
+                run.session.as_deref(),
+                run.token.as_deref(),
+                run.config_dir.as_deref(),
+                None,
+                run.session.is_some(),
+            )?;
+            run.config_dir = login.directory;
+        }
         self.tell_lead(&mut run)?;
         let agent = run.agent.as_str();
         let project = run.project.as_path();
@@ -2959,6 +2972,8 @@ impl Core {
             project,
         );
         let joining = self.engage(&run, project, session.as_deref())?;
+        self.review_register(&run)?;
+        self.review_start_check(&run)?;
         let compaction = start.compaction(run.compact_at);
         if let Some(session) = session.as_deref().filter(|_| resume && at.is_none()) {
             self.settle_kept_asks(&run, session);
@@ -3005,6 +3020,7 @@ impl Core {
             None => Arc::clone(&self.sink),
         };
         let sink = self.goals_tap(sink, agent, session.clone());
+        let sink = self.review_tap(sink, &run);
         // A run started again goes on with the fork's own conversation.
         let kept = Run {
             session: session.clone(),
@@ -5160,6 +5176,7 @@ impl Core {
         let home = self.home.as_deref().ok_or("no home directory")?;
         let _ = crate::run::refresh(&self.registry, home, token);
         Ok(crate::run::state_of(home, token)?.map(|state| {
+            self.review_recover(&state.run.lead);
             let lead_reads_only = self.lead_held(&state.run.lead).is_some();
             crate::run::View {
                 lead_reads_only,
@@ -12266,6 +12283,7 @@ pub(crate) mod tests {
             file["accounts"]["list"]["Work"],
             serde_json::json!({
                 "claude": "~/.claude-work",
+                "codex": null,
                 "directories": { "claude-code": "~/.claude-work", "third": "~/.third-work" }
             })
         );

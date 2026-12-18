@@ -144,7 +144,7 @@ machine, it names that machine after a small laptop, in full ink, since the
 branch, the account and the allowance after it are that machine's; its hover
 says `Runs on` the machine and whether through the relay or ssh. A session
 on this machine has no such word. Then it names the branch checked out in
-the session's folder, after a small icon, then `login:` and the login
+the session's folder, after a small icon, then, where saved accounts exist, `login:` and the login
 it runs under, Default included, then
 `profile:` and the [Codex profile](sessions.md#codex-profiles) where the
 session runs under one, with that account's allowance. A rule stands

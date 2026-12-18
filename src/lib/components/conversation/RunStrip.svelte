@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { continuedAfter, attemptState, attemptSignature, gateAttempts, resetTime, reviewLine } from "$lib/reviewAttempts";
+  import { retryReview } from "$lib/conductor.svelte";
   import { tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
@@ -154,7 +156,9 @@
 
   let working = $derived(run === null ? null : workingOf(run));
   let step = $derived<Step | null>(run === null ? null : stepNow(run));
-  let said = $derived(run === null || working === null ? null : saying(run, step, working));
+  let baseSaid = $derived(run === null || working === null ? null : saying(run, step, working));
+  let fallbackGate = $derived(run?.gates.find((g) => holds(g) && reviewLine(gateAttempts(run, g)) !== null) ?? null);
+  let said = $derived(fallbackGate === null ? baseSaid : { who: fallbackGate.gate.who, what: reviewLine(gateAttempts(run, fallbackGate)) ?? "" });
   let limit = $derived(run === null ? null : waitingOnYou(run));
   /** Whether the waiver being asked for was asked from the closed line. */
   let fromLine = $state(false);
@@ -540,7 +544,7 @@
   const earlier = (gate: RunGateState) => gate.waiver !== null && holds(gate);
 
   function summary(gate: RunGateState): string {
-    const lines = [title(gate)];
+    const lines = [title(gate), ...gateAttempts(run, gate).map((a) => `${attemptSignature(a)} · ${a.state}. ${a.reason ?? ""}`)];
     if (gate.verdict !== null) {
       lines.push(reviewed(gate));
       if (gate.verdict.findings.trim() !== "") lines.push("", gate.verdict.findings.trim());
@@ -644,6 +648,7 @@
     </span>
     {#if gate.gate.added}<span class="gsub">Added by the lead</span>{/if}
     {#if gate.kept !== null}<span class="gsub wraps" data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
+    {#if reviewLine(gateAttempts(run, gate)) !== null}<span class="gsub" data-testid="gate-fallback-line">{reviewLine(gateAttempts(run, gate))}</span>{/if}
     {#if holds(gate) && gate.atLimit}<span class="gsub" data-testid="gate-limit">{forYou(gate.reason)}</span>
     {:else if allowedSaid(gate) !== null}<span class="gsub" data-testid="gate-allowed">{allowedSaid(gate)}</span>
     {:else if roundOf(gate) !== null}<span class="gsub" data-testid="gate-round">{roundOf(gate)}</span>
@@ -959,6 +964,24 @@
       {:else if shown.standing !== "waived"}
         <p class="vd">{forYou(shown.reason)}</p>
       {/if}
+      {#if gateAttempts(run, shown).length > 0}
+        {@const attempts = gateAttempts(run, shown)}
+        {@const current = attempts.at(-1)!}
+        {@const waits = current.state === "limited" || current.state === "held"}
+        <section class="review-record" data-testid="gate-attempts">
+          {#if waits}
+            <p><b>{reviewLine(attempts)}</b></p>
+            {#each attempts.filter((a) => a.limitedAt != null || a.state === "limited" || a.state === "superseded") as attempt (attempt.token)}
+              <p data-testid="gate-attempt">{attemptSignature(attempt)} · {attempt.resetsAt === null ? "Reset time unknown" : `Reset ${resetTime(attempt.resetsAt)}`}</p>
+            {/each}
+            <button type="button" class="btn" data-testid="gate-retry-review" onclick={() => { const row = byKey(sessionKey); if (row) void retryReview(row.project, current.lead, current.token); }}>Retry review</button>
+          {:else}
+            <p><b>{current.state === "completed" ? "Reviewed by" : "Reviewing on"} {attemptSignature(current)}</b></p>
+            <p>Round {current.scope.round} · Reads only</p>
+            {#if continuedAfter(attempts)}<p>{continuedAfter(attempts)}</p>{/if}
+          {/if}
+        </section>
+      {/if}
       {#if shown.gate.added}
         <p class="what"><Icon name="shield" size={13} /><span>Added by the lead.</span></p>
       {/if}
@@ -977,6 +1000,9 @@
 {/if}
 
 <style>
+  .review-record { border-top: 1px solid var(--rule); padding-top: 12px; color: var(--ink-2); font-size: 12px; line-height: 1.5; }
+  .review-record p { margin: 0; }
+  .review-record .btn { margin-top: 10px; }
   .gbox {
     position: relative;
     max-width: 740px;

@@ -2896,7 +2896,6 @@ export function reopened(
     row(project, id, agent, startIn, null, model, account, "dormant", workflow, kind, running),
   );
   live.ownWay = ownWay;
-  void captureLogin(live).catch(error => { failed(live.key, String(error)); });
   if (resolve && id !== null) pending.add(live.key);
   return live;
 }

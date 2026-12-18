@@ -162,7 +162,7 @@ test("fresh figures say nothing on the bar, and Refresh reads again from the key
   await expect(refresh(page)).toHaveAttribute("aria-disabled", "true");
   await expect(refresh(page)).toHaveAttribute("title", "Read under a minute ago");
   const asked = await page.evaluate(() => (window as unknown as { __refreshAsked: unknown[] }).__refreshAsked);
-  expect(asked).toMatchObject([{ project: PROJECT, agent: "claude-code", configDir: "/home/ada/.claude-work" }]);
+  expect(asked).toMatchObject([{ project: PROJECT, agent: "claude-code", configDir: "~/.claude-work" }]);
   // A press while it rests reads nothing.
   await refresh(page).click({ force: true });
   expect(await page.evaluate(() => (window as unknown as { __refreshAsked: unknown[] }).__refreshAsked.length)).toBe(1);
@@ -231,7 +231,7 @@ test("each failure with no figures is a quiet mark, its reason in the popover, a
     [
       { kind: "noFolder" },
       "Usage not read: nobody has signed in to Claude Code with this account",
-      "Nobody has signed in to Claude Code with this account yet. Its folder, /home/ada/.claude-work, is not there.",
+      "Nobody has signed in to Claude Code with this account yet. Its folder, ~/.claude-work, is not there.",
     ],
     [
       { kind: "missing" },

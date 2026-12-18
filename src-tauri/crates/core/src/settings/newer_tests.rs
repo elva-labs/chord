@@ -327,7 +327,7 @@ fn beta27_round_trip_keeps_the_same_accounts_and_global_choice() {
 
 #[test]
 fn a_saved_account_needs_a_nondefault_login_and_keeps_unknown_metadata() {
-    let (home, store) = store_with("own-validation", &json!({}));
+    let (_home, store) = store_with("own-validation", &json!({}));
     assert!(store
         .set(&json!({"accounts":{"list":{"Work":{"directories":{},"own":["codex"]}}}}))
         .unwrap_err()

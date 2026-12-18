@@ -113,14 +113,14 @@ test.describe("starting a session under an account", () => {
     await startNew(page);
     await expect.poll(() => spawns(page)).toHaveLength(1);
     expect((await spawns(page))[0].agent).toBe("claude-code");
-    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
     await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
 
     // Switched under Change, for this one session only.
     await page.getByTestId("project-new-session").click();
     await startWith(page, "Default");
     await expect.poll(() => spawns(page)).toHaveLength(2);
-    expect((await spawns(page))[1].configDir).toBe("/home/ada/.claude");
+    expect((await spawns(page))[1].configDir).toBeUndefined();
     await expect(page.getByTestId("account-readout")).toHaveText("login: Default");
     await page.getByTestId("project-new-session").click();
     await expect(page.locator("[data-testid='palette-row'][data-kind='ready'] [data-testid='palette-detail']")).toHaveText(
@@ -139,7 +139,7 @@ test.describe("starting a session under an account", () => {
     await expect(paletteChoice(page, "Work")).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
   });
 });
 
@@ -179,7 +179,7 @@ test.describe("a past session under another account", () => {
     await past.click();
     await expect.poll(() => spawns(page)).toHaveLength(1);
     expect((await spawns(page))[0].session).toBe("work-1");
-    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
     await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
   });
 });
@@ -221,7 +221,7 @@ test.describe("a new session from the palette with accounts", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
     await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
   });
 
@@ -229,7 +229,7 @@ test.describe("a new session from the palette with accounts", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
   });
 
   test("steps back to the commands, as the one project is not asked", async ({ page }) => {
@@ -244,7 +244,7 @@ test.describe("a new session from the palette with accounts", () => {
     await expect(chosen(page)).toContainText("Default");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude");
+    expect((await spawns(page))[0].configDir).toBeUndefined();
     await expect(page.getByTestId("account-readout")).toHaveText("login: Default");
 
     // The project names Work, so the next one starts under Work again.
@@ -340,7 +340,7 @@ test.describe("a new session in a project that names no account", () => {
     await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Default account · Claude Code · Default login");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(2);
-    expect((await spawns(page))[1].configDir).toBe("/home/ada/.claude");
+    expect((await spawns(page))[1].configDir).toBeUndefined();
   });
 });
 
@@ -403,7 +403,7 @@ test.describe("a session started by a session under another account", () => {
     ).toContainText("Work");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
     await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
 
     // That session starts another in the project beside its own and names
@@ -422,7 +422,7 @@ test.describe("a session started by a session under another account", () => {
     // and the caller is told the account too.
     await expect.poll(() => spawns(page)).toHaveLength(2);
     expect((await spawns(page))[1].prompt).toContain("Fix the flaky test");
-    expect((await spawns(page))[1].configDir).toBe("/home/ada/.claude-work");
+    expect((await spawns(page))[1].configDir).toBe("~/.claude-work");
     await expect
       .poll(async () => (await answerTo(page, "c-1"))?.content ?? null)
       .toContain(`in ${OTHER}, under the Work account.`);
@@ -450,7 +450,7 @@ test.describe("a session started by a session under another account", () => {
     );
     await page.getByTestId("conduct-once").click();
     await expect.poll(() => spawns(page)).toHaveLength(1);
-    expect((await spawns(page))[0].configDir).toBe("/home/ada/.claude-work");
+    expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
     await expect
       .poll(async () => (await answerTo(page, "c-1"))?.content ?? null)
       .toContain(`in ${PROJECT}, under the project's account, Work.`);

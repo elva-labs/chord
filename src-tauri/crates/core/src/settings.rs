@@ -6009,10 +6009,7 @@ mod tests {
         assert_eq!(
             reasons,
             [
-                (
-                    "Lab",
-                    "Lab is a directory for Claude Code, one for Codex and one for Antigravity CLI"
-                ),
+                ("Lab", "a directory of Lab is a path, not \"\""),
                 (
                     "Work",
                     if cfg!(target_os = "macos") {

@@ -158,7 +158,9 @@ async function take(use: InUse, read: boolean): Promise<void> {
   try {
     if (!use.folder) {
       await resolveChoices(use.project, use.agent);
-      use.folder = loginForChoice(use.project, use.agent, use.account)?.folder || undefined;
+      const login = loginForChoice(use.project, use.agent, use.account);
+      use.folder = login?.folder || undefined;
+      if (login) use.directory = login.directory ?? undefined;
     }
     const answer = await core().accountLimits({
       project: use.project,

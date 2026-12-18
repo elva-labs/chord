@@ -207,7 +207,7 @@
           </div>
         </div>
       {:else}
-        <form class="s-inset" onsubmit={save} data-testid="account-form">
+        <form class="s-inset form" onsubmit={save} data-testid="account-form">
           <div class="s-fgrid">
             <label for="account-name">Name</label>
             <input id="account-name" class="s-field" bind:value={name} data-testid="account-name" />

@@ -155,7 +155,7 @@
       would write it: the account's own, or the harness's where the account
       names none. */
   let folder = $derived(
-    session === null ? null : (savedLogin(session)?.folder ?? sessionDir(session) ?? ownDir(session.agent)),
+    session === null ? null : (sessionDir(session) ?? ownDir(session.agent)),
   );
   let told = $derived(
     session === null

@@ -69,6 +69,13 @@ const RELEASED: &[(&Store, &str, &str)] = &[
 const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     (
         "runs",
+        5,
+        "review attempts",
+        "3b549ca24f3dde3c",
+        "0d2f482d89b8ffac",
+    ),
+    (
+        "runs",
         1,
         "as released",
         "ba0a0d82b7b95d79",

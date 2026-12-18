@@ -119,6 +119,7 @@ export const noopCore = (): Core => {
     runEnd: nothing,
     teamsInUse: nothing,
     teamCheck: nothing,
+    reviewNext: nothing,
     runState: nothing,
     runWaive: nothing,
     runAllowRound: nothing,
