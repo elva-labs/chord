@@ -167,6 +167,7 @@ async fn answer<T>(
         "The command answered after Chord locked. Open it again to see what happened.",
     );
     failure.completed = result.is_ok();
+    failure.unsure = result.as_ref().err().is_some_and(|error| error.unsure);
     Err(failure)
 }
 
@@ -328,6 +329,35 @@ async fn conversation_call(
             };
             let open = sessions.machine(&machine);
             conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
+        })
+    })
+    .await
+}
+
+/// Acts on one session in the list, once the app is unlocked.
+#[tauri::command]
+async fn session_action(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+    machine: String,
+    token: String,
+    method: String,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, Failure> {
+    guarded_blocking(&phone, "session_action", move || {
+        app.state::<Pairing>().in_account(account, || {
+            let sessions = app.state::<sessions::Sessions>();
+            let open = sessions.machine(&machine);
+            conversation::listed_call(
+                open.as_deref(),
+                conversation::Of {
+                    device: &machine,
+                    token: &token,
+                },
+                &method,
+                &params,
+            )
         })
     })
     .await
@@ -796,6 +826,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         conversation_unfollow,
         conversation_since,
         conversation_call,
+        session_action,
         pairing,
         pair_code,
         pair_scan,
@@ -818,6 +849,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         conversation_unfollow,
         conversation_since,
         conversation_call,
+        session_action,
         pairing,
         pair_code,
         pair_scan,
@@ -931,6 +963,37 @@ mod tests {
             tauri::async_runtime::block_on(guarded(&phone, "stage", || Ok(7))),
             Ok(7)
         );
+    }
+
+    #[test]
+    fn lock_suppression_preserves_certainty_without_private_results() {
+        for (result, completed, unsure) in [
+            (Ok("private response"), true, false),
+            (Err(Failure::new("private refusal")), false, false),
+            (
+                Err({
+                    let mut failure = Failure::new("private error");
+                    failure.unsure = true;
+                    failure
+                }),
+                false,
+                true,
+            ),
+        ] {
+            let platform = Arc::new(StandIn::default());
+            let phone = phone(platform.clone());
+            platform.answer(Ok(Prompted::Passed));
+            phone.gate.unlock();
+            let failure =
+                tauri::async_runtime::block_on(guarded(&phone, "conversation_call", || {
+                    platform.set_lock(platform::Lock::Locked);
+                    result
+                }))
+                .unwrap_err();
+            assert_eq!(failure.completed, completed);
+            assert_eq!(failure.unsure, unsure);
+            assert!(!failure.message.contains("private"));
+        }
     }
 
     #[test]

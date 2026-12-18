@@ -94,15 +94,15 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       if (gate !== "open") return;
       for (const listener of itemListeners) listener(item);
     };
-    const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run" } });
+    const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run-2" } });
     const requireOpen = () => {
       if (gate === "open") return;
       heard.refused += 1;
       throw { message: "Chord is locked." };
     };
-    const answer = async (device: string, of: string, method: string, params: Record<string, unknown>): Promise<unknown> => {
+    const answer = async (device: string, of: string, method: string, params: Record<string, unknown>, listed = false): Promise<unknown> => {
       const writes = method === "integrated_send" || method === "sessions_held_resume";
-      if (!writes && (device !== machine || of !== token)) throw { message: "That conversation is not open." };
+      if (!listed && !writes && (device !== machine || of !== token)) throw { message: "That conversation is not open." };
       const followed = conversations[of];
       if (followed === undefined) throw { message: "The machine is not reachable." };
       const told = device === machine && of === token;
@@ -110,6 +110,23 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_snapshot":
           if (followed.snapshot === null) throw notRunning;
           return followed.snapshot;
+        case "integrated_answer":
+        case "integrated_reply": {
+          if (followed.snapshot === null) throw notRunning;
+          if (params.run !== followed.snapshot.run) throw { message: "The session has started again since." };
+          followed.snapshot.requests = followed.snapshot.requests.filter((ask) => ask.request !== params.request);
+          tellEvent({ type: "answered", request: params.request, choice: params.choice ?? "allow", answers: params.answers ?? null, message: params.message ?? null } as IntegratedEventBody);
+          return null;
+        }
+        case "integrated_interrupt": {
+          if (followed.snapshot === null || params.run !== followed.snapshot.run) throw notRunning;
+          followed.snapshot.turn = false;
+          const row = sessions.sessions.find((row) => row.machine === device && row.token === of);
+          if (row) row.running = false;
+          for (const listener of sessionListeners) listener(sessions);
+          if (told) tellEvent({ type: "turnEnded", outcome: "interrupted", error: null, totalCostUsd: null, durationMs: null, usage: null });
+          return null;
+        }
         case "integrated_history":
           if (followed.historyError !== undefined) throw { message: followed.historyError };
           return followed.history;
@@ -151,7 +168,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             messages: [],
             limits: null,
           };
-          return { id: "run", machine: device, token: of };
+          return { id: "run-2", machine: device, token: of };
         default:
           return null;
       }
@@ -250,6 +267,22 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       async onConversation(listener) {
         itemListeners.add(listener);
         return () => itemListeners.delete(listener);
+      },
+      async sessionAction(device, of, method, params) {
+        requireOpen();
+        heard.calls.push({ machine: device, token: of, method: method as never, params });
+        const row = sessions.sessions.find((row) => row.machine === device && row.token === of);
+        if (!row) throw { message: "That session is no longer listed." };
+        if (method === "sessions_held_read" || method === "sessions_held_unread") {
+          row.unread = method === "sessions_held_unread";
+          for (const listener of sessionListeners) listener(sessions);
+        } else await answer(device, of, method, params, true);
+        if (conversations[of]?.lockAfter === method) {
+          delete conversations[of].lockAfter;
+          tell({ state: "locked", ask: false });
+          throw { completed: true };
+        }
+        return null;
       },
       async conversationCall(device, of, method, params = {}) {
         requireOpen();

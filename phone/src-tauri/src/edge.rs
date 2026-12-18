@@ -11,19 +11,26 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub message: String,
-    #[serde(skip_serializing_if = "not_completed")]
+    /// The machine may have acted but its reply never arrived.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub completed: bool,
-}
-
-fn not_completed(completed: &bool) -> bool {
-    !completed
 }
 
 impl Failure {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            unsure: false,
             completed: false,
+        }
+    }
+
+    pub fn of_call(error: String) -> Self {
+        Self {
+            unsure: chord_link::connection::unanswered(&error),
+            ..Self::new(error)
         }
     }
 }

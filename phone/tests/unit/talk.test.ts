@@ -766,6 +766,117 @@ test("a start that fails fails every message that waits for it", async () => {
   ]);
 });
 
+const ASK = { type: "questionAsked", request: "ask-1", call: null, parent: null, questions: [{ question: "Which?", options: [], secret: false }] } as const;
+
+for (const refusal of [{ message: LOCKED }, { message: "The machine is not reachable." }, { message: "refused" }]) {
+  test(`an answer refused with ${refusal.message} is never replayed`, async () => {
+    const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    fake.answerCall("integrated_reply", () => { throw refusal; });
+    await talk.reply("ask-1", [["words"]]);
+    expect(talk.conversation.open[0].answering).toBe(false);
+    expect(talk.conversation.open[0].error).toContain("Not sent");
+    expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+    talk.close();
+  });
+}
+
+test("an answer names the displayed run and session and ignores a double tap", async () => {
+  const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  let finish!: () => void;
+  fake.answerCall("integrated_reply", () => new Promise<void>((done) => { finish = done; }));
+  const sent = talk.reply("ask-1", [["words"]]);
+  await talk.reply("ask-1", [["words"]]);
+  await vi.waitFor(() => expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1));
+  const calls = fake.calls.filter((call) => call.method === "integrated_reply");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({ machine: MACHINE, token: TOKEN, params: { run: "run-2", request: "ask-1", answers: [["words"]] } });
+  finish();
+  await sent;
+  talk.close();
+});
+
+for (const present of [true, false]) {
+  test(`an unsure answer asks the machine and never repeats, request present ${present}`, async () => {
+    const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    fake.answerCall("integrated_reply", () => {
+      fake.setRun(snapshot({ run: "run-2", requests: present ? [ASK as never] : [] }));
+      throw { message: "the connection closed", unsure: true };
+    });
+    await talk.reply("ask-1", [["words"]]);
+    await vi.waitFor(() => expect(talk.answerNotice).toContain(present ? "did not get there" : "settled"));
+    expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+    talk.close();
+  });
+}
+
+test("a vanished request returns its draft words to the composer", async () => {
+  const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const box = outboxOf(MACHINE, TOKEN);
+  box.keepAsk(talk.askKey("ask-1"), { own: ["half written"], secret: [false] });
+  fake.setRun(snapshot({ run: "run-3", requests: [ASK as never] }));
+  await talk.retry();
+  expect(box.text).toContain("half written");
+  expect(talk.answerNotice).toContain("composer");
+  talk.close();
+});
+
+for (const failure of [null, { message: LOCKED }, { message: "the connection closed", unsure: true }]) {
+  test(`stop names the displayed run and is never replayed: ${failure?.message ?? "taken"}`, async () => {
+    const fake = machine(snapshot({ run: "run-2", turn: true }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    fake.answerCall("integrated_interrupt", () => { if (failure) throw failure; });
+    await talk.stop();
+    if (failure && "unsure" in failure) await vi.waitFor(() => expect(talk.stopError).toContain("did not get there"));
+    const calls = fake.calls.filter((call) => call.method === "integrated_interrupt");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].params).toMatchObject({ run: "run-2" });
+    if (failure && !("unsure" in failure)) expect(talk.conversation.interrupting).toBe(false);
+    talk.close();
+  });
+}
+
+for (const why of ["The session has started again since.", "The session is not waiting on that"] ) {
+  test(`a stale answer reads again after the event grace: ${why}`, async () => {
+    vi.useFakeTimers();
+    const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    try {
+      await talk.open();
+      fake.answerCall("integrated_reply", () => { throw { message: why }; });
+      await talk.reply("ask-1", [["words"]]);
+      expect(talk.conversation.open[0].answering).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(talk.conversation.open[0].answering).toBe(false);
+      expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+    } finally { talk.close(); vi.useRealTimers(); }
+  });
+}
+
+test("an answered event settles an unsure answer before its snapshot returns", async () => {
+  const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  let finish!: (value: IntegratedSnapshot) => void;
+  fake.answerCall("integrated_reply", () => { throw { message: "closed", unsure: true }; });
+  fake.answerCall("integrated_snapshot", () => new Promise<IntegratedSnapshot>((done) => { finish = done; }));
+  await talk.reply("ask-1", [["words"]]);
+  fake.tellItem({ event: { id: "run-2", type: "answered", request: "ask-1", choice: "allow", answers: [["words"]], message: null } });
+  finish(snapshot({ run: "run-2", requests: [ASK as never] }));
+  await settle();
+  expect(talk.conversation.open).toHaveLength(0);
+  expect(talk.answerNotice).not.toContain("did not get there");
+  talk.close();
+});
+
 it("does not resend a send acknowledged as completed after locking", async () => {
   const fake = fakePhone();
   fake.answerCall("integrated_send", () => { throw { message: "Command completed while locked.", completed: true }; });
@@ -820,4 +931,73 @@ it("continues a send after a completed locked resume without restarting it", asy
   expect(fake.calls.filter((c) => c.method === "integrated_send")).toHaveLength(2);
   expect(outboxOf(MACHINE, TOKEN).unsent.at(-1)?.state).toBe("held");
   expect(fake.calls.filter((c) => c.method === "sessions_held_resume")).toHaveLength(1);
+});
+
+for (const method of ["integrated_answer", "integrated_reply"] as const) {
+  test(`${method} completed across a lock clears its draft without a retry or failure`, async () => {
+    const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    const box = outboxOf(MACHINE, TOKEN);
+    box.keepAsk(talk.askKey("ask-1"), { own: ["saved words"], secret: [false] });
+    fake.answerCall(method, () => { throw { completed: true }; });
+    if (method === "integrated_reply") await talk.reply("ask-1", [["saved words"]]);
+    else await talk.answer("ask-1", "allow");
+    expect(box.asked).toHaveLength(0);
+    expect(talk.conversation.open[0].error).toBeNull();
+    expect(fake.calls.filter((call) => call.method === method)).toHaveLength(1);
+    fake.setRun(snapshot({ run: "run-2", requests: [] }));
+    await talk.retry();
+    expect(talk.conversation.open).toHaveLength(0);
+    expect(box.text).toBe("");
+    talk.close();
+  });
+}
+
+test("a completed Stop waits for the machine after unlock without claiming failure", async () => {
+  const fake = machine(snapshot({ run: "run-2", turn: true }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  fake.answerCall("integrated_interrupt", () => { throw { completed: true }; });
+  await talk.stop();
+  expect(talk.stopError).toBeNull();
+  fake.setRun(snapshot({ run: "run-2", turn: false }));
+  await talk.retry();
+  expect(talk.conversation.interrupting).toBe(false);
+  expect(fake.calls.filter((call) => call.method === "integrated_interrupt")).toHaveLength(1);
+  talk.close();
+});
+
+test("a new daemon with reused ids releases the old draft, while a reconnect preserves it", async () => {
+  const fake = machine(snapshot({ instance: "boot-a", run: "int-1", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const box = outboxOf(MACHINE, TOKEN);
+  box.keepAsk(talk.askKey("ask-1"), { own: ["old draft"], secret: [false] });
+  const key = talk.askKey("ask-1");
+  await talk.retry();
+  expect(talk.askKey("ask-1")).toBe(key);
+  fake.setRun(snapshot({ instance: "boot-b", run: "int-1", requests: [ASK as never] }));
+  await talk.retry();
+  expect(talk.askKey("ask-1")).not.toBe(key);
+  expect(box.text).toContain("old draft");
+  talk.close();
+});
+
+for (const secret of [false, true]) test(`reply evidence releases text and settled entries (secret ${secret})`, async () => {
+  const ask = { ...ASK, questions: [{ ...ASK.questions[0], secret }] };
+  const fake = machine(snapshot({ run: "run-2", requests: [ask as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const box = outboxOf(MACHINE, TOKEN);
+  box.keepAsk(talk.askKey("ask-1"), { own: ["private payload"], secret: [secret] });
+  if (secret) expect(box.ask(talk.askKey("ask-1"))?.own).toEqual([""]);
+  await talk.reply("ask-1", [["private payload"]]);
+  expect(JSON.stringify([...box.deliveries.values()])).not.toContain("private payload");
+  expect([...box.deliveries.values()].every((delivery) => delivery.evidence === null)).toBe(true);
+  fake.setRun(snapshot({ run: "run-2", requests: [] }));
+  await talk.retry();
+  expect(box.deliveries.size).toBe(0);
+  expect(box.asked).toEqual([]);
+  talk.close();
 });

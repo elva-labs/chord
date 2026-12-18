@@ -233,7 +233,12 @@ harness, conversation, harness account, when it started and last had a
 turn, whether a turn runs where that is known, where it works, the id of its
 run while one is up, its model, the mode it runs in where that is known,
 whether it is unread, whether it runs in a terminal, and whether it waits on
-a question, a permission or nothing.
+a question, a permission or nothing. One that waits also comes with a line of
+at most 160 characters saying for what: the question, or what its agent wants
+to do with the command or file it names, worded as the ask card words it. As
+that line may hold a command or a path, it goes only over the encrypted
+connection and is in no record the account's service keeps. A terminal's row
+has no such line.
 
 A desktop answers from what its window holds. The window tells its core of
 every session row it holds whenever one changes, the same report the
@@ -291,6 +296,8 @@ too; a machine with no window holds none unread, so it never does.
 
 A machine that answers `sessions_held` as a method it does not know runs a
 build from before it, and has none of this.
+
+A device can mark a held session unread with `sessions_held_unread`, naming its token. The machine tells its windows and followers the mark. With no window it keeps the mark in memory until a device reads the session or the machine ends. A machine that does not know the method needs an update before it can share unread marks.
 
 ## The pieces
 

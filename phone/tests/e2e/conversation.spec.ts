@@ -7,7 +7,8 @@ import { endStarts, heard, installFakePhone, moveInsets, setSessions, setPairing
 /** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
 async function shoot(page: Page, name: string) {
   const folder = process.env.CHORD_PHONE_SHOTS;
-  if (folder) await page.screenshot({ path: `${folder}/${name}.png` });
+  if (folder) await page.evaluate(() => document.fonts.ready);
+  if (folder) await page.screenshot({ scale: "css", path: `${folder}/${name}.png` });
 }
 
 const RELAY = "relay";
@@ -169,10 +170,13 @@ test("a permission the turn waits on stands in the composer's place", async ({ p
   const ask = page.getByTestId("conversation-ask");
   await expect(ask).toContainText("cargo test -p chord-core relay::");
   await expect(page.getByTestId("composer")).toHaveCount(0);
-  await expect(page.getByTestId("answer-on-desktop")).toHaveText("Answer this on studio.");
-  const said = await box(page, "answer-on-desktop");
+  await expect(ask).toContainText("In chord on studio.");
+  await page.clock.runFor(500);
+  const allow = ask.getByTestId("choice-allow");
+  await expect(allow).toBeEnabled();
+  const said = await allow.boundingBox();
   const card = await box(page, "conversation-card");
-  expect(said.y + said.height).toBeLessThanOrEqual(card.y + card.height);
+  expect(said!.y + said!.height).toBeLessThanOrEqual(card.y + card.height);
   await shoot(page, "conversation-asks-light");
 });
 
@@ -319,13 +323,13 @@ function longNames() {
 }
 
 /** Draws every word twice as large, as Android does at a text size of 200%. */
-async function twiceTheText(page: Page) {
-  await page.evaluate(() => {
-    const sized = [...document.querySelectorAll<HTMLElement>(".composer, .composer *")].map(
+async function twiceTheText(page: Page, selector = ".composer, .composer *") {
+  await page.evaluate((selector) => {
+    const sized = [...document.querySelectorAll<HTMLElement>(selector)].map(
       (element) => [element, parseFloat(getComputedStyle(element).fontSize)] as const,
     );
     for (const [element, size] of sized) element.style.fontSize = `${size * 2}px`;
-  });
+  }, selector);
 }
 
 for (const width of [320, 360, 412])
@@ -404,7 +408,7 @@ test("every control takes presses over 48 pixels", async ({ page }) => {
   await page.getByTestId("composer-field").fill("Keep the cap configurable");
   await page.getByTestId("send").click();
   await expect(page.getByTestId("take-back")).toBeVisible();
-  for (const control of ["back", "attach", "model-pill", "effort-pill", "send", "send-now", "take-back"])
+  for (const control of ["back", "attach", "model-pill", "effort-pill", "stop", "send-now", "take-back"])
     expect(await takesPresses(page, control), control).toEqual([]);
 
   const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -462,6 +466,91 @@ test("words written right to left start at the right, in the thread and as they 
   expect(await page.getByTestId("composer-field").evaluate((field) => getComputedStyle(field).direction)).toBe("rtl");
 });
 
+for (const scheme of ["light", "dark"] as const) {
+  test(`touch questions keep Send visible above the keyboard, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [{ type: "questionAsked", request: "q1", call: null, parent: null, questions: [{ question: "Where should the queue cap live?", header: "Scope", multiple: false, secret: false, other: true, options: [{ label: "Both sides", description: "Bound each queue." }, { label: "Relay only", description: "Keep the hosts simple." }] }] }] }, history: relayHistory() }, { scheme });
+    const send = page.getByTestId("question-send");
+    await page.clock.runFor(500);
+    await page.getByTestId("question-option").first().click();
+    await expect(send).toBeEnabled();
+    await shoot(page, `ask-question-${scheme}`);
+    await page.getByTestId("question-words").fill("Keep the cap configurable");
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 330 });
+    const bounds = await send.boundingBox();
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(585);
+    await shoot(page, `ask-keyboard-${scheme}`);
+    await send.click();
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+    expect((await heard(page)).calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+  });
+  test(`touch permission can be answered, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] }, history: relayHistory() }, { scheme });
+    await page.clock.runFor(500);
+    await expect(page.getByTestId("choice-allow")).toBeEnabled();
+    await shoot(page, `ask-permission-${scheme}`);
+    await page.getByTestId("choice-allow").click();
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`Stop ends the turn and writing keeps Send beside it, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, { scheme });
+    await expect(page.getByTestId("stop")).toBeVisible();
+    await page.getByTestId("composer-field").fill("Keep this queued");
+    await expect(page.getByTestId("send")).toBeVisible();
+    await shoot(page, `stop-${scheme}`);
+    await page.getByTestId("stop").click();
+    await expect(page.getByTestId("stop")).toHaveCount(0);
+    await expect(page.getByTestId("send")).toBeEnabled();
+    await shoot(page, `stopped-${scheme}`);
+    expect((await heard(page)).calls.filter((call) => call.method === "integrated_interrupt")).toHaveLength(1);
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`top menu marks unread and leaves the conversation, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, { scheme });
+    await page.getByTestId("top-menu").click();
+    await expect(page.getByTestId("menu-stop")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Fork/ })).toHaveCount(0);
+    await shoot(page, `top-menu-${scheme}`);
+    await page.getByTestId("mark-unread").click();
+    await expect(page.getByTestId("conversation")).toHaveCount(0);
+    await expect(page.getByTestId("sessions")).toBeVisible();
+    expect((await heard(page)).calls.filter((call) => call.method === "sessions_held_unread")).toHaveLength(1);
+  });
+}
+
+test("half-written answers survive a lock and several questions send all choices", async ({ page }) => {
+  const question = { question: "Choose destinations", header: "Scope", multiple: true, secret: false, other: true, options: [{ label: "Host", description: "" }, { label: "Relay", description: "" }] };
+  await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [{ type: "questionAsked", request: "q1", call: null, parent: null, questions: [question, { ...question, question: "Why?", multiple: false, options: [] }] }] }, history: relayHistory() });
+  await page.clock.runFor(500);
+  await page.getByTestId("question-option").nth(0).click();
+  await page.getByTestId("question-option").nth(1).click();
+  await page.getByTestId("question-words").nth(1).fill("Keep both bounded");
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("question-words").nth(1)).toHaveValue("Keep both bounded");
+  await page.clock.runFor(500);
+  await page.getByTestId("question-send").click();
+  const replies = (await heard(page)).calls.filter((call) => call.method === "integrated_reply");
+  expect(replies).toHaveLength(1);
+  expect(replies[0].params.answers).toEqual([["Host", "Relay"], ["Keep both bounded"]]);
+});
+
+test("a long command scrolls with the permission heading and choices in reach", async ({ page }) => {
+  const command = Array.from({ length: 60 }, (_, at) => `printf 'line ${at}'`).join("\n");
+  await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [{ ...ASKS_TO_RUN, input: { command } }] }, history: relayHistory() });
+  await page.clock.runFor(500);
+  const allow = await box(page, "choice-allow");
+  expect(allow.y + allow.height).toBeLessThan(915);
+  await expect(page.getByTestId("permission-object")).toContainText("line 59");
+  const scrolls = await page.getByTestId("permission-reading").evaluate((element) => element.scrollHeight > element.clientHeight);
+  expect(scrolls).toBe(true);
+});
+
 test("pairing leaving an account clears its draft despite an old sessions list", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await page.getByTestId("composer-field").fill("Private draft from the first account");
@@ -471,7 +560,8 @@ test("pairing leaving an account clears its draft despite an old sessions list",
   await expect(page.getByTestId("sessions")).toBeVisible();
   await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
   await expect(page.getByTestId("composer-field")).toHaveValue("");
-  await expect(page.getByTestId("send")).toBeDisabled();
+  await expect(page.getByTestId("send")).toHaveCount(0);
+  await expect(page.getByTestId("stop")).toBeVisible();
 });
 
 
@@ -485,6 +575,75 @@ test("a withdrawal completed across a lock restores the composer after unlock", 
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep the withdrawn words");
   await expect(page.getByTestId("composer-field")).toBeVisible();
   expect((await heard(page)).calls.filter((c) => c.method === "integrated_withdraw")).toHaveLength(1);
+});
+
+for (const method of ["integrated_reply", "integrated_answer", "integrated_interrupt", "sessions_held_unread"] as const) {
+  test(`${method} completed across a lock appears done after unlock`, async ({ page }) => {
+    const request = method === "integrated_reply"
+      ? { type: "questionAsked", request: "q1", call: null, parent: null, questions: [{ question: "Which?", header: "Scope", multiple: false, secret: false, other: true, options: [] }] }
+      : ASKS_TO_RUN;
+    await openConversation(page, { snapshot: { ...relaySnapshot(), requests: method.includes("reply") || method.includes("answer") ? [request as never] : [] }, history: relayHistory(), lockAfter: method });
+    if (method === "integrated_reply") {
+      await page.getByTestId("question-words").fill("Keep the cap configurable");
+      await page.clock.runFor(500);
+      await page.getByTestId("question-send").click();
+    } else if (method === "integrated_answer") {
+      await page.clock.runFor(500);
+      await page.getByTestId("choice-allow").click();
+    } else if (method === "integrated_interrupt") await page.getByTestId("stop").click();
+    else {
+      await page.getByTestId("top-menu").click();
+      await page.getByTestId("mark-unread").click();
+    }
+    await expect(page.getByTestId("conversation")).toHaveCount(0);
+    await tellGate(page, { state: "open", ask: false });
+    if (method === "sessions_held_unread") await expect(page.getByTestId("sessions")).toBeVisible();
+    else {
+      await expect(page.getByTestId("conversation")).toBeVisible();
+      if (method === "integrated_interrupt") await expect(page.getByTestId("stop")).toHaveCount(0);
+      else await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+    }
+    expect((await heard(page)).calls.filter((c) => c.method === method)).toHaveLength(1);
+    await expect(page.getByText(/Not sent|Stop was not sent/)).toHaveCount(0);
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) for (const large of [false, true]) {
+  test(`lasting scope scrolls whole above the keyboard, ${scheme}, large ${large}`, async ({ page }) => {
+    const scope = `${"dangerous-scope ".repeat(150)}LAST-SCOPE-WORDS`;
+    await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [{ ...ASKS_TO_RUN, choices: [{ choice: "allowSession", remembers: scope, message: false }, { choice: "deny", remembers: null, message: true }] }] }, history: relayHistory() }, { scheme });
+    await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 330 });
+    if (large) await twiceTheText(page, ".dock, .dock *");
+    const reading = page.getByTestId("permission-reading");
+    const allow = page.getByTestId("choice-allowSession");
+    await expect(allow).toBeVisible();
+    const bounds = await reading.boundingBox();
+    expect(bounds!.height).toBeGreaterThan(70);
+    await reading.focus();
+    await page.keyboard.press("End");
+    await page.clock.runFor(500);
+    await expect.poll(() => reading.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(async () => { const end = await page.getByTestId("choice-keeps").last().boundingBox(); return end!.y + end!.height; }).toBeLessThanOrEqual(bounds!.y + bounds!.height + 1);
+    await shoot(page, `scope-${scheme}${large ? "-large" : ""}`);
+    await reading.evaluate((element) => { element.scrollTop = 0; });
+    const command = await page.getByTestId("permission-object").boundingBox();
+    expect(command!.y).toBeGreaterThanOrEqual(bounds!.y);
+    expect((await allow.boundingBox())!.y + (await allow.boundingBox())!.height).toBeLessThanOrEqual(585);
+  });
+}
+
+test("secret answers clear on lock and leaving the page", async ({ page }) => {
+  await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [{ type: "questionAsked", request: "secret", call: null, parent: null, questions: [{ question: "Secret?", secret: true, options: [], other: true, multiple: false, header: null }] }] }, history: relayHistory() });
+  await page.getByTestId("question-secret").fill("private answer");
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("question-secret")).toHaveValue("");
+  await page.getByTestId("question-secret").fill("another private answer");
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+  await expect(page.getByTestId("question-secret")).toHaveValue("");
 });
 
 test("an MCP app step keeps its text without desktop controls", async ({ page }) => {

@@ -89,9 +89,13 @@ export interface ListedSession {
   running: boolean | null;
   /** A run is up for it. */
   live: boolean;
+  run?: string | null;
+  instance?: string | null;
   unread: boolean;
   terminal: boolean;
   waits: Waits | null;
+  /** What it waits for, in one line; null where its machine does not say. */
+  waitsFor: string | null;
   /** Its machine told it; a synced one comes from the account's records. */
   held: boolean;
 }
@@ -140,6 +144,9 @@ export type ConversationMethod =
   | "integrated_send_now"
   | "integrated_withdraw"
   | "integrated_configure"
+  | "integrated_answer"
+  | "integrated_reply"
+  | "integrated_interrupt"
   | "sessions_held_read"
   | "sessions_held_resume";
 
@@ -148,6 +155,26 @@ export const LOCKED = "Chord is locked.";
 
 /** What it answers when the session runs no process. */
 export const NOT_RUNNING = "The session is not running.";
+
+/** What it answers when its session's machine is not open. */
+export const AWAY = "The machine is not reachable.";
+
+/** What it answers an answer or a stop that names a run the session
+    left. */
+export const ANOTHER_RUN = "The session has started again since.";
+
+/** Whether what was asked may have been done although the call failed: it
+    was sent, and its answer never came. */
+export function unsure(error: unknown): boolean {
+  return error !== null && typeof error === "object" && (error as { unsure?: unknown }).unsure === true;
+}
+
+/** Whether a call failed because the machine is out of reach, so that
+    nothing was sent. */
+export function outOfReach(error: unknown): boolean {
+  const why = words(error);
+  return why === AWAY || why.startsWith("not connected");
+}
 
 /** What it answers when the session has said nothing yet, and so has no
     history. */
@@ -255,6 +282,7 @@ export interface Phone {
       function it resolves to is called. */
   onConversation(heard: (item: ConversationItem) => void): Promise<() => void>;
   /** Asks `machine` `method` of its session `token`. */
+  sessionAction(machine: string, token: string, method: "integrated_interrupt" | "sessions_held_read" | "sessions_held_unread", params: Record<string, unknown>): Promise<unknown>;
   conversationCall<T = unknown>(
     machine: string,
     token: string,
@@ -339,6 +367,7 @@ function scopedPhone(account: number | null): Phone {
     conversationFollow: (machine, token) => ask<number>("conversation_follow", { machine, token }),
     conversationUnfollow: (machine, token) => ask<void>("conversation_unfollow", { machine, token }),
     conversationSince: (n) => ask<ConversationItem[] | null>("conversation_since", { n }),
+    sessionAction: (machine, token, method, params) => ask("session_action", { machine, token, method, params }),
     conversationCall: (machine, token, method, params = {}) => ask("conversation_call", { machine, token, method, params }),
   };
 }
@@ -357,6 +386,7 @@ const tauriPhone: Phone = {
   conversationUnfollow: (machine, token) => invoke("conversation_unfollow", { machine, token }),
   conversationSince: (n) => invoke<ConversationItem[] | null>("conversation_since", { n }),
   onConversation: (heard) => listen<ConversationItem>(CONVERSATION_CHANGED, (event) => heard(event.payload)),
+  sessionAction: (machine, token, method, params) => invoke("session_action", { machine, token, method, params }),
   conversationCall: (machine, token, method, params = {}) => invoke("conversation_call", { machine, token, method, params }),
   pairing: () => invoke<PairingView>("pairing"),
   onPairing: (heard) => listen<PairingView>(PAIRING_CHANGED, (event) => heard(event.payload)),
@@ -403,6 +433,7 @@ const detachedPhone: Phone = {
     return [];
   },
   onConversation: async () => () => {},
+  async sessionAction() { throw { message: AWAY }; },
   async conversationCall() {
     throw { message: "The machine is not reachable." };
   },

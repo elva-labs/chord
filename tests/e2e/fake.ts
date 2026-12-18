@@ -4187,6 +4187,7 @@ export async function installFakeCore(
           (w.__readMarksSent ??= []).push({ project, token, turn });
         },
         // Another device's read mark is heard through `__sessionsHeldRead`.
+        onSessionsHeldUnread: async () => () => {},
         onSessionsHeldRead: async (handler: (event: { token: string; host?: string }) => void) => {
           (window as unknown as Record<string, unknown>).__sessionsHeldRead = handler;
           return () => {};

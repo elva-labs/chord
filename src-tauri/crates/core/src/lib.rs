@@ -191,6 +191,7 @@ pub mod usage;
 pub mod user_command;
 pub mod version;
 mod vt;
+mod wait_words;
 pub mod watch;
 // Fetched by the app on the user's machine only. A build against musl,
 // which is the daemon's, has no HTTPS client and serves no web images.

@@ -14,6 +14,7 @@ const B = "chord://box/srv/api";
 
 let fake: FakeIntegrated;
 let stop = () => {};
+let unreadMark: (event: { token: string; host?: string }) => void = () => {};
 let readMark: (event: { token: string; turn?: number | null; host?: string }) => void = () => {};
 let remoteState: (news: RemoteState) => void = () => {};
 let heldChanged: (event: SessionsHeldChanges) => void = () => {};
@@ -52,6 +53,7 @@ beforeEach(async () => {
     sessionsHeldRead: async (project: string, token: string, turn: number | null) => {
       sent.push({ project, token, turn });
     },
+    onSessionsHeldUnread: async (handler: typeof unreadMark) => { unreadMark = handler; return () => {}; },
     onSessionsHeldRead: async (handler: typeof readMark) => {
       readMark = handler;
       return () => {};
@@ -81,7 +83,7 @@ describe("what the window tells its core of a session it holds", () => {
   it("names an integrated session's run and says a question over a permission request", async () => {
     const session = await integrated();
     const handle = handleOf(session.key)!;
-    expect(heldRowOf(session)).toMatchObject({ run: handle, terminal: false, waits: null, unread: false });
+    expect(heldRowOf(session)).toMatchObject({ run: handle, terminal: false, waits: null, waitsFor: null, unread: false });
 
     fake.startTurn(handle);
     fake.emit(handle, {
@@ -98,7 +100,7 @@ describe("what the window tells its core of a session it holds", () => {
       choices: [{ choice: "allow", remembers: null, message: false }],
     });
     flushSync();
-    expect(heldRowOf(session).waits).toBe("permission");
+    expect(heldRowOf(session)).toMatchObject({ waits: "permission", waitsFor: "Wants to use Bash to run ls" });
     fake.emit(handle, {
       type: "questionAsked",
       request: "q-1",
@@ -107,7 +109,7 @@ describe("what the window tells its core of a session it holds", () => {
       questions: [{ header: null, question: "Go on?", options: [], multiple: false, secret: false, other: true, optional: false }],
     });
     flushSync();
-    expect(heldRowOf(session).waits).toBe("question");
+    expect(heldRowOf(session)).toMatchObject({ waits: "question", waitsFor: "Go on?" });
   });
 
   it("says the effort, profile and reading only another device starts it again on", () => {
@@ -123,7 +125,7 @@ describe("what the window tells its core of a session it holds", () => {
     expect(heldRowOf(session)).toMatchObject({ run: "pty-7", terminal: true, waits: null, mode: null });
     session.needs = "permission";
     session.unread = true;
-    expect(heldRowOf(session)).toMatchObject({ waits: "permission", unread: true });
+    expect(heldRowOf(session)).toMatchObject({ waits: "permission", waitsFor: null, unread: true });
   });
 
   it("marks read a session another device read, and only that one", async () => {
@@ -275,3 +277,14 @@ function theirRow(token: string, said: Partial<SessionHereRow>): SessionHereRow 
     ...said,
   };
 }
+
+it("an unread mark applies only to the session on the named machine", async () => {
+  const session = await integrated();
+  const unfollow = await followReadMarks();
+  try {
+    unreadMark({ token: session.token!, host: "other" });
+    expect(session.unread).toBe(false);
+    unreadMark({ token: session.token! });
+    expect(session.unread).toBe(true);
+  } finally { unfollow(); }
+});

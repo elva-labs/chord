@@ -1397,6 +1397,9 @@ export type IntegratedEvent = IntegratedEventBody & { id: string; seq?: number }
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  instance?: string | null;
+  /** The run shown, when supplied by the phone. */
+  run?: string;
   state: IntegratedState;
   turn: boolean;
   settings: IntegratedRunsOn;
@@ -3576,6 +3579,10 @@ export interface SessionHereRow extends SessionSyncRow {
   terminal: boolean;
   /** What it waits on from the user. */
   waits: "question" | "permission" | null;
+  /** What it waits for, in one line: what its agent wants to do, or the
+      question it asked. Absent from a machine that does not say, and from
+      this core's answer where nothing is said. */
+  waitsFor?: string | null;
   /** The effort it runs at, where it is known. */
   effort: string | null;
   /** The Codex profile it runs under. */
@@ -4914,6 +4921,7 @@ export interface Core {
   /** Marks the session `token` of `project` read as of its turn at
       `turn` on the machine that holds it. */
   sessionsHeldRead(project: string, token: string, turn: number | null): Promise<void>;
+  onSessionsHeldUnread(handler: (event: { token: string; host?: string }) => void): Promise<() => void>;
   /** Hears another device mark a session this window holds read. */
   onSessionsHeldRead(handler: (event: SessionsHeldRead) => void): Promise<() => void>;
   /** Hears the sessions a machine holds change, this one or another. */

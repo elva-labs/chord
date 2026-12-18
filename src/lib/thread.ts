@@ -841,6 +841,7 @@ export function startedIds(parts: Part[]): string[] {
 }
 
 type Permission = Extract<IntegratedEventBody, { type: "permissionAsked" }>;
+type Asked = Permission | Extract<IntegratedEventBody, { type: "questionAsked" }>;
 
 /** Every path a permission request names: its own fields, each change it
     lists, the folder it runs in, and the place the core says it is for. */
@@ -962,6 +963,49 @@ export function asks(asked: Permission, call: ToolCall | null = null): Phrase & 
   }
   if (path !== null) return { lead: ["use ", { name: asked.tool }, " on"], object: path, shape: "path" };
   return { lead: ["use"], object: asked.tool, shape: "name" };
+}
+
+/** What a request waits for, as one line another device shows: what a
+    permission asks, as its card words it with a path in `root` named from
+    there, or the first question. It reads at most 8192 characters, keeps 160
+    and leaves out what does not show, as the core's `WaitLine` does. The core
+    words it the same on a machine with no window;
+    `tests/fixtures/wait-lines.json` holds the two equal. */
+export function waitLine(asked: Asked, call: ToolCall | null, root: string): string | null {
+  const chars: string[] = [];
+  let gap = false;
+  let scanned = 0;
+  for (const c of wholeWaitLine(asked, call, root)) {
+    if (++scanned > 8192) break;
+    if (/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/u.test(c)) { gap = chars.length > 0; continue; }
+    if (/[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/u.test(c)) continue;
+    for (const next of gap ? [" ", c] : [c]) {
+      if (chars.length === 160) { chars.pop(); return chars.join("").trimEnd() + "…"; }
+      chars.push(next);
+    }
+    gap = false;
+  }
+  return chars.length === 0 ? null : chars.join("");
+}
+
+function wholeWaitLine(asked: Asked, call: ToolCall | null, root: string): string {
+  if (asked.type === "questionAsked") return asked.questions[0]?.question ?? "";
+  if (asked.page !== undefined) {
+    const server = asked.tool.trim();
+    return `Asks you to open a page for ${server === "" ? "an MCP server" : `the ${server} MCP server`}`;
+  }
+  const what = asks(asked, call);
+  const object = what.shape === "path" && what.object !== null ? fromRoot(what.object, root) : what.object;
+  return `Wants to ${phraseText({ ...what, object })}`;
+}
+
+/** A path named from `root` where it says plainly that it is in it, and
+    whole otherwise. */
+function fromRoot(path: string, root: string): string {
+  const home = root.replace(/[\\/]+$/, "");
+  if (home === "" || !path.startsWith(home) || !/^[\\/]/.test(path.slice(home.length))) return path;
+  const rest = path.slice(home.length + 1);
+  return rest.split(/[\\/]/).some((part) => part === "" || part === "." || part === "..") ? path : rest;
 }
 
 /** A choice as its button says it. */

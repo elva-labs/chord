@@ -25,15 +25,22 @@ import { accountPhone } from "./phone";
  * catches up from where it was once the screen is back.
  */
 
-import { Conversation, type Message } from "$lib/conversation.svelte";
+import { Conversation, type Message, type Request } from "$lib/conversation.svelte";
 import { withImagesOf } from "$lib/historyImages";
 import { aroundSnapshot, runOf, seqOf, snapshotSeq } from "$lib/snapshotPlace";
 import { isOwn, mcpName } from "$lib/thread";
 import type { Part } from "$lib/conversation.svelte";
-import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings } from "./core";
+import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, PermissionChoice } from "./core";
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
-import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
+import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
+
+async function evidence(params: Record<string, unknown>, reply: boolean, secrets: number[]): Promise<string> {
+  const answers = Array.isArray(params.answers) ? params.answers.map((value, at) => secrets.includes(at) ? null : value) : null;
+  const text = JSON.stringify(reply ? answers : [params.choice ?? null, params.message ?? null]);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 /** Where reading the conversation stands. */
 export type Phase = "reading" | "open" | "failed";
@@ -44,14 +51,14 @@ const WINDOW_TOOLS = ["secret_ask", "start"];
 /** Whether something the agent waits on can be settled only in a window
     on the machine: a request to open a web page in its browser, or a call
     of Chord's own tools that the window carries out. */
-export function onlyOnTheMachine(conversation: Conversation): boolean {
-  if (conversation.open.some((request) => request.asked.type === "permissionAsked" && request.asked.page !== undefined))
+export function onlyOnTheMachine(conversation: Conversation, shown?: Request): boolean {
+  if ((shown ? [shown] : conversation.open).some((request) => request.asked.type === "permissionAsked" && request.asked.page !== undefined))
     return true;
   const waits = (parts: Part[]): boolean =>
     parts.some((part) => {
       if (part.kind !== "tool") return false;
       const named = mcpName(part.name);
-      if (!part.done && named !== null && isOwn(named.server) && WINDOW_TOOLS.includes(named.tool)) return true;
+      if ((!shown || ("call" in shown.asked && shown.asked.call === part.call)) && !part.done && named !== null && isOwn(named.server) && WINDOW_TOOLS.includes(named.tool)) return true;
       return waits(part.parts);
     });
   const turn = conversation.turn;
@@ -70,6 +77,10 @@ export class Talk {
   /** Why the last change of model or effort was refused. */
   configureError = $state<string | null>(null);
 
+  run = $state<string | null>(null);
+  answerNotice = $state<string | null>(null);
+  get #answers() { return this.#outbox.deliveries; }
+  #timers = new Set<ReturnType<typeof setTimeout>>();
   #phone: Phone;
   #outbox: Outbox;
   /** The last item taken, and the last the app told, which is further on
@@ -141,6 +152,7 @@ export class Talk {
     this.#closed = true;
     this.#outbox.shown = null;
     this.#stop();
+    for (const timer of this.#timers) clearTimeout(timer);
     void this.#phone.conversationUnfollow(this.machine, this.token).catch(() => {});
   }
 
@@ -184,6 +196,20 @@ export class Talk {
       }
     }
     conversation.apply(body);
+    if (body.type === "turnEnded" && event.id === this.run) this.#stopping = null;
+    if (body.type === "answered" && event.id === this.run) {
+      const key = this.askKey(body.request);
+      const attempt = this.#answers.get(key);
+      this.#answers.delete(key);
+      if (attempt) void (async () => {
+        const same = attempt.state === "taken" || (attempt.evidence !== null && attempt.evidence === await evidence(body as unknown as Record<string, unknown>, attempt.reply, attempt.secrets));
+        if (this.#closed) return;
+        if (same) this.#outbox.answered(key);
+        else this.#returnDraft(key);
+        this.#answers.delete(key);
+      })();
+      else this.#returnDraft(key);
+    }
   }
 
   /** Asks for what came since the last item heard: what came while the
@@ -219,7 +245,7 @@ export class Talk {
 
   /** Follows anew and reads the conversation whole, once at a time, and
       again where it is told to while it reads. */
-  #readAgain(): Promise<void> {
+  #readAgain(quiet = false): Promise<void> {
     this.#again = true;
     if (this.#reading !== null) return this.#reading;
     this.#reading = (async () => {
@@ -229,8 +255,9 @@ export class Talk {
           await this.#readOnce();
         }
       } catch (error) {
-        this.phase = "failed";
-        this.why = words(error);
+        this.phase = quiet ? "open" : "failed";
+        this.why = quiet ? null : words(error);
+        if (quiet) this.#following = true;
         this.#held = null;
       } finally {
         this.#reading = null;
@@ -286,6 +313,23 @@ export class Talk {
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
     this.#outbox.reconcile(held, { history: earlier.read ?? (none ? { items: [], cut: false } : null), waiting });
     this.#showUnsent(fresh);
+    for (const id of this.#outbox.asked) {
+      if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);
+    }
+    for (const key of this.#answers.keys()) {
+      if (!fresh.open.some((request) => this.askKey(request.request) === key)) this.#answers.delete(key);
+    }
+    for (const request of fresh.open) {
+      const answer = this.#answers.get(this.askKey(request.request));
+      if (answer?.state === "unsure") {
+        this.#answers.delete(this.askKey(request.request));
+        this.answerNotice = "The answer did not get there. Answer again.";
+        fresh.answering(request.request, false, this.answerNotice);
+        continue;
+      }
+      if (answer) fresh.answering(request.request, answer.error === null, answer.error);
+    }
+    fresh.interrupting = this.#stopping !== null && this.#stopping === this.run && fresh.turn !== null;
     this.conversation = fresh;
     this.running = snapshot !== null;
     this.phase = "open";
@@ -316,6 +360,8 @@ export class Talk {
       say where the snapshot stands among them, what the events say the
       session waits on counts over it. */
   #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null) {
+    this.instance = snapshot?.instance ?? null;
+    this.run = snapshot?.run ?? null;
     const held = this.#held ?? [];
     this.#held = null;
     this.#laid = undefined;
@@ -364,6 +410,136 @@ export class Talk {
       // Read whole below.
     }
     if (!this.#closed) await this.#readAgain();
+  }
+
+  instance = $state<string | null>(null);
+  #stopping: string | null = null;
+  stopError = $state<string | null>(null);
+
+  /** Stops the turn shown, once, without replaying through a lock. */
+  async stop() {
+    const run = this.run;
+    if (this.#closed || run === null || this.conversation.turn === null || this.conversation.interrupting) return;
+    this.stopError = null;
+    this.#stopping = run;
+    this.conversation.interrupting = true;
+    try {
+      await this.#phone.conversationCall(this.machine, this.token, "integrated_interrupt", { run, instance: this.instance });
+    } catch (error) {
+      if (this.#closed || this.run !== run) return;
+      if (completed(error)) return;
+      if (unsure(error)) {
+        this.stopError = "Checking whether Stop got there…";
+        void this.#settleStop(run);
+      } else {
+        this.#stopping = null;
+        this.conversation.interrupting = false;
+        this.stopError = `Stop was not sent. ${words(error)}`;
+      }
+    }
+  }
+
+  #snapshot(): Promise<IntegratedSnapshot | null> {
+    return this.#phone.conversationCall<IntegratedSnapshot>(this.machine, this.token, "integrated_snapshot").catch((error: unknown) => {
+      if (words(error) === NOT_RUNNING) return null;
+      throw error;
+    });
+  }
+
+  async #settleStop(run: string) {
+    try {
+      const snapshot = await this.#snapshot();
+      if (this.#closed || this.run !== run) return;
+      this.stopError = snapshot?.run === run && snapshot.turn ? "Stop did not get there. Try again." : null;
+      await this.#readAgain(true);
+      this.#stopping = null;
+      this.conversation.interrupting = false;
+    } catch {
+      this.#later(() => void this.#settleStop(run), 2000);
+    }
+  }
+
+  #returnDraft(key: string) {
+    const draft = this.#outbox.ask(key);
+    const secret = draft?.own.some((words, at) => words !== "" && draft.secret[at]);
+    if (this.#outbox.wordsBack(key)) this.answerNotice = "The request is settled. Your words are in the composer.";
+    else if (secret) this.answerNotice = "The request is settled. Its secret answer was cleared.";
+  }
+
+  askKey(request: string): string {
+    return JSON.stringify([this.instance, this.run, request]);
+  }
+
+  answer(request: string, choice: PermissionChoice, message?: string) {
+    return this.#answer(request, "integrated_answer", { choice, message });
+  }
+
+  reply(request: string, answers: string[][] | null) {
+    return this.#answer(request, "integrated_reply", { answers });
+  }
+
+  #later(work: () => void, ms: number) {
+    const timer = setTimeout(() => { this.#timers.delete(timer); if (!this.#closed) work(); }, ms);
+    this.#timers.add(timer);
+  }
+
+  async #answer(request: string, method: ConversationMethod, params: Record<string, unknown>) {
+    const run = this.run;
+    const key = this.askKey(request);
+    if (this.#closed || run === null || !this.conversation.open.some((ask) => ask.request === request) || (this.#answers.has(key) && this.#answers.get(key)?.error === null)) return;
+    const answer = { run, state: "flight" as "flight" | "taken" | "unsure", error: null as string | null, evidence: null as string | null, reply: method === "integrated_reply", secrets: [] as number[] };
+    this.#answers.set(key, answer);
+    this.conversation.answering(request, true);
+    const instance = this.instance;
+    try {
+      const asked = this.conversation.open.find((ask) => ask.request === request)?.asked;
+      answer.secrets = asked?.type === "questionAsked" ? asked.questions.flatMap((question, at) => question.secret ? [at] : []) : [];
+      answer.evidence = await evidence(params, answer.reply, answer.secrets);
+      if (this.#closed || this.run !== run || this.instance !== instance) { this.#answers.delete(key); return; }
+      await this.#phone.conversationCall(this.machine, this.token, method, { ...params, request, run, instance });
+      answer.state = "taken";
+      answer.evidence = null;
+      this.#outbox.answered(key);
+    } catch (error) {
+      if (completed(error)) {
+        answer.state = "taken";
+        answer.evidence = null;
+        this.#outbox.answered(key);
+        return;
+      }
+      const why = words(error);
+      if (this.#closed) {
+        answer.state = unsure(error) ? "unsure" : "taken";
+        answer.error = unsure(error) ? null : `Not sent. ${why}`;
+        return;
+      }
+      if (unsure(error)) {
+        answer.state = "unsure";
+        this.answerNotice = "Checking whether the answer got there…";
+        void this.#settleAnswer(request, key, answer);
+      } else if (why === ANOTHER_RUN || why.includes("is not waiting on that")) {
+        this.#later(() => void this.#settleAnswer(request, key, answer), 1000);
+      } else {
+        answer.state = "taken";
+        answer.error = `Not sent. ${why}`;
+        if (this.run === run) this.conversation.answering(request, false, `Not sent. ${why}`);
+      }
+    }
+  }
+
+  async #settleAnswer(request: string, key: string, answer: { run: string; state: "flight" | "taken" | "unsure"; error: string | null }) {
+    if (this.#answers.get(key) !== answer) return;
+    try {
+      const snapshot = await this.#snapshot();
+      if (this.#closed || this.#answers.get(key) !== answer) return;
+      this.#answers.delete(key);
+      const open = snapshot?.run === answer.run && snapshot.requests.some((ask) => ask.request === request);
+      this.answerNotice = open ? "The answer did not get there. Answer again." : "The request is settled, by this answer or another.";
+      await this.#readAgain(true);
+      if (open && this.run === answer.run) this.conversation.answering(request, false, this.answerNotice);
+    } catch {
+      this.#later(() => void this.#settleAnswer(request, key, answer), 2000);
+    }
   }
 
   /** Sends a message, starting the session again first where it runs no

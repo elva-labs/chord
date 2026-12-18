@@ -405,7 +405,7 @@ impl Connection {
                 .map(|(_, sender)| sender)
                 .collect()
         };
-        let why = self.explain("the connection closed");
+        let why = self.explain(CLOSED_UNDER);
         for sender in waiting {
             let _ = sender.send(Err(why.clone()));
         }
@@ -513,7 +513,7 @@ impl Connection {
             None => return Err(self.explain("not connected")),
             Some(false) => {
                 self.pending.lock().expect("pending lock").remove(&id);
-                return Err(self.explain("the connection is closed"));
+                return Err(self.explain(CLOSED_WRITING));
             }
             Some(true) => {}
         }
@@ -521,7 +521,7 @@ impl Connection {
             Ok(answer) => answer,
             Err(_) => {
                 self.pending.lock().expect("pending lock").remove(&id);
-                Err(self.explain(&format!("no answer to {method} in time")))
+                Err(self.explain(&format!("{NO_ANSWER} to {method} in time")))
             }
         }
     }
@@ -716,6 +716,22 @@ impl Drop for Connection {
             }
         }
     }
+}
+
+/// How the failures of a call start whose request may have reached the
+/// other end all the same: the stream closed before its answer, or as it
+/// was written, or no answer came in time.
+const CLOSED_UNDER: &str = "the connection closed";
+const CLOSED_WRITING: &str = "the connection is closed";
+const NO_ANSWER: &str = "no answer";
+
+/// Whether a call failed with the other end's answer not known: what it
+/// asked may have been done there. Any other failure is a refusal, or a
+/// call never sent.
+pub fn unanswered(error: &str) -> bool {
+    [CLOSED_UNDER, CLOSED_WRITING, NO_ANSWER]
+        .iter()
+        .any(|start| error.starts_with(start))
 }
 
 /// The event the connection itself raises when the far end goes away. The
