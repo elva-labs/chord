@@ -400,7 +400,13 @@ the recorded address, to see whether the commit known here is on it. This
 moves no branch or tag, leaves `FETCH_HEAD` and where a shallow clone is cut
 off as they are, and needs git 2.29 or later. It may take up to two minutes,
 which no reading waits for: the gate holds, says that Chord still waits for
-the answer, and the next reading once it is done has it.
+the answer, and the next reading once it is done has it. A fetch that takes
+longer is ended, and Chord fetches nothing from that branch for the next ten
+minutes, while it still asks where the branch is, so a `git fetch` of one's
+own clears the gate at once. Git may leave what it had downloaded by then in
+the repository as a file named `tmp_pack_` and some letters under
+`objects/pack`, which `git gc` removes once it is two weeks old and
+`git prune` at once.
 
 The remote is asked once about each commit the branch moves to, whatever
 comes of it, and again only after a fetch in a folder of the run or once

@@ -57,6 +57,13 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// and a later one has the answer.
 const FETCHED_WITHIN: Duration = Duration::from_secs(120);
 
+/// How long nothing is fetched again after a fetch that took longer than
+/// that. What it got is lost, so the next would begin from nothing.
+const RESTS: Duration = Duration::from_secs(600);
+
+/// How long git may take to end once asked to, before it is killed.
+const ENDS_WITHIN: Duration = Duration::from_secs(2);
+
 /// How long a reading waits for the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Patience {
@@ -758,6 +765,34 @@ impl Questions {
     }
 }
 
+/// The fetches ended for taking too long, by what they were about and when
+/// they were.
+#[derive(Default)]
+struct CutOff(Mutex<HashMap<About, Instant>>);
+
+impl CutOff {
+    /// What `fetch` came to, or that it was late, without running it, where
+    /// the last about the same was ended for that within `rests` before.
+    fn unless_lately(
+        &self,
+        about: &About,
+        rests: Duration,
+        fetch: impl FnOnce() -> Result<(), Silent>,
+    ) -> Result<(), Silent> {
+        let held = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if held().get(about).is_some_and(|at| at.elapsed() < rests) {
+            return Err(Silent::Late);
+        }
+        let came = fetch();
+        if came == Err(Silent::Late) {
+            held().insert(about.clone(), Instant::now());
+        } else {
+            held().remove(about);
+        }
+        came
+    }
+}
+
 /// The commit the recorded branch is at on the remote, asked about for
 /// `tip`. The remote is asked once about each commit, whatever it answers,
 /// since each asking may have the user unlock a key, and again only after a
@@ -787,10 +822,10 @@ fn asked(
             file.metadata().ok()?.modified().ok()
         })
         .max();
-    let (dir, to) = (run.folder.clone(), followed.clone());
+    let (asks, to) = (about.clone(), followed.clone());
     QUESTIONS
         .answered(about, (tip, fetched), patience.most(), move || {
-            ask(&dir, &to)
+            ask(&asks, &to)
         })
         .ok_or(Untaken::Asking)?
         .map_err(Untaken::Silent)
@@ -799,8 +834,11 @@ fn asked(
 /// Asks the remote for the branch's commit, and fetches it where the
 /// repository has not got it, so its history says what it comes after. A
 /// remote that others merge to is ahead of any fetch most of the time. Where
-/// it cannot be fetched the commit is answered all the same.
-fn ask(dir: &Path, followed: &Followed) -> Answer {
+/// it cannot be fetched, or fetching it was cut off lately, the commit is
+/// answered all the same.
+fn ask(about: &About, followed: &Followed) -> Answer {
+    static CUT_OFF: std::sync::LazyLock<CutOff> = std::sync::LazyLock::new(CutOff::default);
+    let dir = about.0.as_path();
     let name = format!("refs/heads/{}", followed.branch);
     let mut command = reaching(dir, followed)?;
     command.args(["ls-remote", "--", &followed.url, &name]);
@@ -811,7 +849,7 @@ fn ask(dir: &Path, followed: &Followed) -> Answer {
     .ok_or(Silent::NoBranch)?;
     let here = git::open(dir).is_ok_and(|repo| repo.find_commit(there).is_ok());
     if !here {
-        let _ = fetch(dir, followed, &name);
+        let _ = CUT_OFF.unless_lately(about, RESTS, || fetch(dir, followed, &name));
     }
     Ok(there)
 }
@@ -858,7 +896,8 @@ fn reaching(dir: &Path, followed: &Followed) -> Result<std::process::Command, Si
 
 /// The first line a command printed that `wanted` takes, once it ended
 /// well; none where it printed no such line. One that takes longer than
-/// `most` is ended, with what it started. The command's own end is what
+/// `most` is asked to end, with what it started, and killed where it does
+/// not. The command's own end is what
 /// counts: a program it left running may hold its output open for longer.
 fn within<T>(
     command: &mut std::process::Command,
@@ -891,8 +930,7 @@ fn within<T>(
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
             _ => {
-                crate::integrated::kill_tree(&mut child);
-                let _ = child.wait();
+                end(&mut child);
                 return Err(Silent::Late);
             }
         }
@@ -911,6 +949,36 @@ fn within<T>(
         }
     }
     Ok(None)
+}
+
+/// Ends a command that leads its process group, with what it started: asked
+/// to first, so git takes away its locks and what else it clears up, and
+/// killed where any of it is still there after [`ENDS_WITHIN`].
+fn end(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(group) = i32::try_from(child.id()) {
+        let signal = |signal| unsafe { libc::killpg(group, signal) } == 0;
+        signal(libc::SIGTERM);
+        let until = Instant::now() + ENDS_WITHIN;
+        loop {
+            // Once the leader is waited for, the group is there only while
+            // something it started is.
+            let ended = !matches!(child.try_wait(), Ok(None));
+            if ended && !signal(0) {
+                return;
+            }
+            if Instant::now() >= until {
+                if ended {
+                    signal(libc::SIGKILL);
+                    return;
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    crate::integrated::kill_tree(child);
+    let _ = child.wait();
 }
 
 /// A digest of every setting, wherever it is kept, that says where or how
@@ -986,6 +1054,63 @@ mod tests {
         let group = std::fs::read_to_string(&file).unwrap();
         let group = group.trim().parse::<i32>().unwrap();
         assert_eq!(unsafe { libc::killpg(group, libc::SIGKILL) }, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_cut_off_may_clear_up_and_is_killed_where_it_does_not_end() {
+        let dir = crate::scratch::Scratch::new("cut-off");
+        let [cleared, group] =
+            ["cleared", "group"].map(|name| dir.join(name).display().to_string());
+        let line = format!("trap 'echo > \"{cleared}\"; exit' TERM; while :; do sleep 0.1; done");
+        // On a loaded machine the shell may be too slow to be ready in the
+        // time it has, or to clear up, so it is given more of it.
+        let mut most = Duration::from_millis(200);
+        for _ in 0..8 {
+            let said = within(&mut shell(&line), most, |_| Some(()));
+            assert_eq!(said, Err(Silent::Late));
+            if Path::new(&cleared).exists() {
+                break;
+            }
+            most *= 2;
+        }
+        assert!(Path::new(&cleared).exists());
+
+        let line = format!("trap '' TERM; echo $$ > '{group}'; sleep 600 & wait; sleep 600");
+        let mut most = Duration::from_millis(200);
+        let read = || std::fs::read_to_string(&group).unwrap_or_default();
+        while read().trim().is_empty() {
+            let said = within(&mut shell(&line), most, |_| Some(()));
+            assert_eq!(said, Err(Silent::Late));
+            most *= 2;
+        }
+        let group = read().trim().parse::<i32>().unwrap();
+        // What the shell left is gone once the system has waited for it.
+        while unsafe { libc::killpg(group, 0) } == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_fetch_cut_off_is_not_begun_again_at_once() {
+        let cut_off = CutOff::default();
+        let about = |of: &str| (PathBuf::from("/p"), of.to_string(), "main".to_string());
+        let never = || -> Result<(), Silent> { panic!("fetched again") };
+        let late = || Err(Silent::Late);
+        assert_eq!(cut_off.unless_lately(&about("one"), LONG, late), late());
+        assert_eq!(cut_off.unless_lately(&about("one"), LONG, never), late());
+        assert_eq!(
+            cut_off.unless_lately(&about("two"), LONG, || Ok(())),
+            Ok(())
+        );
+        let one = about("one");
+        assert_eq!(
+            cut_off.unless_lately(&one, Duration::ZERO, || Ok(())),
+            Ok(())
+        );
+        let refused = || Err(Silent::Refused);
+        assert_eq!(cut_off.unless_lately(&one, LONG, refused), refused());
+        assert_eq!(cut_off.unless_lately(&one, LONG, || Ok(())), Ok(()));
     }
 
     #[test]
