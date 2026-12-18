@@ -207,11 +207,13 @@ impl Sessions {
         label: String,
         emit: follow::Emit,
         gone: account::Gone,
+        changed: follow::Changed,
     ) {
         let reader = Arc::new(Reader::new(client.clone()));
         let records: Arc<dyn follow::Records> = Arc::new(account::AccountRecords {
             reader: Arc::clone(&reader),
             gone,
+            changed,
         });
         let listing = Arc::new(account::Listing::default());
         let folder = folder.to_path_buf();

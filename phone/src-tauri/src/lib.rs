@@ -748,9 +748,18 @@ impl pairing::Follower for ListFollower {
     ) {
         let folder = client.store().folder().to_path_buf();
         let emit = sessions_emitter(self.0.clone());
+        let app = self.0.clone();
+        let account = app.state::<Pairing>().seen().account;
+        let changed = Arc::new(move || {
+            if app.state::<Phone>().gate.is_open()
+                && app.state::<Pairing>().seen().account == account
+            {
+                let _ = app.emit("chord-appearance", account);
+            }
+        });
         self.0
             .state::<sessions::Sessions>()
-            .follow(client, &folder, label, emit, gone);
+            .follow(client, &folder, label, emit, gone, changed);
     }
 
     fn stop(&self) -> bool {
@@ -791,7 +800,12 @@ fn account(app: &tauri::AppHandle, platform: &dyn Platform) -> Option<pairing::A
     let http = Arc::new(Ureq::new());
     let api = Api::without_sign_in(&issuer, http.clone()).ok()?;
     let client = Client::phone(&issuer, http, store.clone(), SystemClock).ok()?;
-    Some(pairing::Account { api, store, client })
+    Some(pairing::Account {
+        api,
+        store,
+        client,
+        calls: Default::default(),
+    })
 }
 
 /// Closes the connections a while after the app goes into the background,

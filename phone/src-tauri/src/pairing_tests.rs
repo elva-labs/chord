@@ -349,7 +349,12 @@ impl Phone {
             FakeClock::at(desk.server.state().now),
         )
         .unwrap();
-        Account { api, store, client }
+        Account {
+            api,
+            store,
+            client,
+            calls: Default::default(),
+        }
     }
 
     fn start(&self, desk: &Desk) {
@@ -1378,6 +1383,7 @@ fn the_record_reader_finding_the_phone_removed_tells_the_pairing() {
     let gone = Arc::new(AtomicUsize::new(0));
     let counted = gone.clone();
     let records = crate::sessions::account::AccountRecords {
+        changed: Arc::new(|| {}),
         reader: Arc::new(Reader::new(phone.account(&desk).client)),
         gone: Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
@@ -2023,5 +2029,99 @@ fn sign_out_offline_wipes_and_explains_the_desktop_removal() {
         .sign_out(phone.pairing.seen().account.unwrap())
         .unwrap();
     assert_eq!(phone.unpaired(), Some(Ended::SignOutOffline));
+    assert!(phone.keeps_nothing());
+}
+
+#[test]
+fn slow_settings_and_rename_leave_the_pairing_view_available() {
+    for rename in [false, true] {
+        let (desk, phone) = paired();
+        let generation = phone.pairing.seen().account.unwrap();
+        phone.pairing.settings(generation).unwrap();
+        let phone = Arc::new(phone);
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let released = Mutex::new(released);
+        let armed = std::sync::atomic::AtomicBool::new(true);
+        desk.server.hook(move |_| {
+            if armed.swap(false, Ordering::SeqCst) {
+                entered.send(()).unwrap();
+                released.lock().unwrap().recv().unwrap();
+            }
+        });
+        let calling = phone.clone();
+        let worker = std::thread::spawn(move || {
+            if rename {
+                calling.pairing.rename(generation, "Travel phone")
+            } else {
+                calling.pairing.settings(generation).map(|_| ())
+            }
+        });
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        let viewing = phone.clone();
+        let (viewed, view) = std::sync::mpsc::channel();
+        let viewer = std::thread::spawn(move || viewed.send(viewing.pairing.view()).unwrap());
+        let answer = view.recv_timeout(Duration::from_secs(2));
+        // Replacement may proceed while the remote call is still waiting.
+        if answer.is_ok() {
+            lock(&phone.pairing.shared.state).run += 1;
+        }
+        release.send(()).unwrap();
+        let result = worker.join().unwrap();
+        viewer.join().unwrap();
+        assert!(matches!(answer, Ok(View::Paired { .. })));
+        assert!(result.is_err(), "an old generation must not be used");
+        assert_ne!(lock(&phone.pairing.shared.state).name, "Travel phone");
+    }
+}
+
+#[test]
+fn appearance_notifications_follow_record_changes_not_refreshes() {
+    let (desk, phone) = paired();
+    let changed = Arc::new(AtomicUsize::new(0));
+    let heard = changed.clone();
+    let records = crate::sessions::account::AccountRecords {
+        reader: Arc::new(Reader::new(phone.account(&desk).client)),
+        gone: Arc::new(|| {}),
+        changed: Arc::new(move || {
+            heard.fetch_add(1, Ordering::SeqCst);
+        }),
+    };
+    records.refresh();
+    assert_eq!(changed.load(Ordering::SeqCst), 1);
+    records.refresh();
+    assert_eq!(changed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn sign_out_waits_for_an_admitted_account_call_without_blocking_the_view() {
+    let (desk, phone) = paired();
+    let generation = phone.pairing.seen().account.unwrap();
+    phone.pairing.settings(generation).unwrap();
+    let phone = Arc::new(phone);
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let released = Mutex::new(released);
+    let armed = std::sync::atomic::AtomicBool::new(true);
+    desk.server.hook(move |_| {
+        if armed.swap(false, Ordering::SeqCst) {
+            entered.send(()).unwrap();
+            released.lock().unwrap().recv().unwrap();
+        }
+    });
+    let reading = phone.clone();
+    let reader = std::thread::spawn(move || reading.pairing.settings(generation));
+    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    let leaving = phone.clone();
+    let signer = std::thread::spawn(move || leaving.pairing.sign_out(generation));
+    phone.until("sign out starts while the account call waits", |v| {
+        *v == View::Cancelling
+    });
+    let kept = phone.store.load().unwrap().is_some();
+    release.send(()).unwrap();
+    assert!(reader.join().unwrap().is_err());
+    signer.join().unwrap().unwrap();
+    assert!(kept, "deletion must wait for the account call");
+    assert_eq!(phone.unpaired(), Some(Ended::SignedOut));
     assert!(phone.keeps_nothing());
 }

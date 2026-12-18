@@ -67,6 +67,8 @@ pub struct Account {
     pub api: Api,
     pub store: AccountStore,
     pub client: Client,
+    /// Account commands finish before the account is wiped.
+    pub calls: Mutex<()>,
 }
 
 /// Called with the phone's account once it is paired, and told when the
@@ -308,76 +310,86 @@ impl Pairing {
         call()
     }
 
-    /// Reads only the appearance kinds the phone understands.
-    pub fn appearance(&self, generation: u64) -> Result<serde_json::Value, Failure> {
-        let state = lock(&self.shared.state);
-        if state.run != generation || !matches!(state.view, View::Paired { .. }) {
-            return Err(Failure::new("The account changed. Open Chord again."));
-        }
-        let account = state
-            .account
-            .as_ref()
-            .ok_or_else(|| Failure::new("Chord is still starting."))?;
-        let mut records = chord_link::account_records::Reader::new(account.client.clone())
-            .read()
-            .map_err(|_| Failure::new("The account's appearance could not be read."))?;
-        if let Some(look) = &mut records.look {
-            look.remove("userStyles");
-        }
-        Ok(serde_json::json!({ "look": records.look, "themes": records.themes }))
+    /// Runs account IO without holding the pairing state. Wiping waits
+    /// for admitted calls, and replies belong only to their generation.
+    fn account_call<T>(
+        &self,
+        generation: u64,
+        call: impl FnOnce(&Account) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let account = {
+            let state = lock(&self.shared.state);
+            if state.run != generation || !matches!(state.view, View::Paired { .. }) {
+                return Err(Failure::new("The account changed. Open Settings again."));
+            }
+            state
+                .account
+                .clone()
+                .ok_or_else(|| Failure::new("Chord is still starting."))?
+        };
+        let _calling = lock(&account.calls);
+        self.in_account(generation, || Ok(()))?;
+        let answer = call(&account);
+        self.in_account(generation, || answer)
     }
 
-    /// Reads display data while account replacement is excluded.
+    /// Reads only the appearance kinds the phone understands.
+    pub fn appearance(&self, generation: u64) -> Result<serde_json::Value, Failure> {
+        self.account_call(generation, |account| {
+            let mut records = chord_link::account_records::Reader::new(account.client.clone())
+                .read()
+                .map_err(|_| Failure::new("The account's appearance could not be read."))?;
+            if let Some(look) = &mut records.look {
+                look.remove("userStyles");
+            }
+            Ok(serde_json::json!({ "look": records.look, "themes": records.themes }))
+        })
+    }
+
+    /// Reads the profile and devices without holding the pairing state.
     pub fn settings(&self, generation: u64) -> Result<serde_json::Value, Failure> {
-        let state = lock(&self.shared.state);
-        if state.run != generation || !matches!(state.view, View::Paired { .. }) {
-            return Err(Failure::new("The account changed. Open Settings again."));
-        }
-        let account = state
-            .account
-            .as_ref()
-            .ok_or_else(|| Failure::new("Chord is still starting."))?;
-        let record = account
-            .store
-            .load()
-            .map_err(|_| Failure::new("The account could not be read."))?;
-        let profile = record.as_ref().and_then(|r| r.profile());
-        if record.as_ref().is_some_and(|r| r.epoch_keys().is_none()) {
-            chord_link::account_phone::keys::take_up(&account.client)
-                .map_err(|_| Failure::new("The account's keys could not be reached. Try again."))?;
-        }
-        let devices = chord_link::account_devices::list(&account.client)
-            .map_err(|_| Failure::new("The devices could not be reached. Try again."))?;
-        Ok(serde_json::json!({
-            "name": profile.and_then(|p| p.name.as_deref()),
-            "login": profile.and_then(|p| p.login.as_deref()),
-            "picture": profile.and_then(|p| p.picture.as_deref()),
-            "devices": devices.devices.into_iter().map(|d| serde_json::json!({
-                "id": d.id, "name": d.label.ok().map(|s| s.to_string()),
-                "current": d.current, "added": d.registered, "lastSeen": d.last_seen,
-                "addedBy": d.added_by, "platform": d.platform
-            })).collect::<Vec<_>>()
-        }))
+        self.account_call(generation, |account| {
+            let record = account
+                .store
+                .load()
+                .map_err(|_| Failure::new("The account could not be read."))?;
+            let profile = record.as_ref().and_then(|r| r.profile());
+            if record.as_ref().is_some_and(|r| r.epoch_keys().is_none()) {
+                chord_link::account_phone::keys::take_up(&account.client).map_err(|_| {
+                    Failure::new("The account's keys could not be reached. Try again.")
+                })?;
+            }
+            let devices = chord_link::account_devices::list(&account.client)
+                .map_err(|_| Failure::new("The devices could not be reached. Try again."))?;
+            Ok(serde_json::json!({
+                "name": profile.and_then(|p| p.name.as_deref()),
+                "login": profile.and_then(|p| p.login.as_deref()),
+                "picture": profile.and_then(|p| p.picture.as_deref()),
+                "devices": devices.devices.into_iter().map(|d| serde_json::json!({
+                    "id": d.id, "name": d.label.ok().map(|s| s.to_string()),
+                    "current": d.current, "added": d.registered, "lastSeen": d.last_seen,
+                    "addedBy": d.added_by, "platform": d.platform
+                })).collect::<Vec<_>>()
+            }))
+        })
     }
 
     /// Renames this phone through the account's encrypted device label.
     pub fn rename(&self, generation: u64, name: &str) -> Result<(), Failure> {
-        let mut state = lock(&self.shared.state);
-        if state.run != generation || !matches!(state.view, View::Paired { .. }) {
-            return Err(Failure::new("The account changed. Open Settings again."));
-        }
         if name.trim().is_empty()
             || name.chars().count() > 100
             || name.chars().any(char::is_control)
         {
             return Err(Failure::new("Use a name of 1 to 100 characters."));
         }
-        let account = state
-            .account
-            .as_ref()
-            .ok_or_else(|| Failure::new("Chord is still starting."))?;
-        let kept = chord_link::account_devices::rename(&account.client, None, name)
-            .map_err(|_| Failure::new("The name could not be saved. Try again."))?;
+        let kept = self.account_call(generation, |account| {
+            chord_link::account_devices::rename(&account.client, None, name)
+                .map_err(|_| Failure::new("The name could not be saved. Try again."))
+        })?;
+        let mut state = lock(&self.shared.state);
+        if state.run != generation || !matches!(state.view, View::Paired { .. }) {
+            return Err(Failure::new("The account changed. Open Settings again."));
+        }
         state.name = kept.to_string();
         Ok(())
     }
@@ -1070,17 +1082,20 @@ impl Shared {
             );
             return;
         }
-        let ended = match account.client.sign_out(UnkeptKey::Delete) {
-            Ok(result) if result.removed => Ended::SignedOut,
-            Ok(_) => Ended::SignOutOffline,
-            Err(_) => {
-                self.set_view(
-                    Some(run),
-                    View::Stuck {
-                        trouble: Trouble::Unwiped,
-                    },
-                );
-                return;
+        let ended = {
+            let _calling = lock(&account.calls);
+            match account.client.sign_out(UnkeptKey::Delete) {
+                Ok(result) if result.removed => Ended::SignedOut,
+                Ok(_) => Ended::SignOutOffline,
+                Err(_) => {
+                    self.set_view(
+                        Some(run),
+                        View::Stuck {
+                            trouble: Trouble::Unwiped,
+                        },
+                    );
+                    return;
+                }
             }
         };
         self.wipe_then(run, account, Some(ended));
@@ -1090,7 +1105,9 @@ impl Shared {
     /// account, `ended` saying why, or that it is stuck when the wipe
     /// failed, keeping `ended` for the try after.
     fn wipe_then(&self, run: u64, account: &Arc<Account>, ended: Option<Ended>) {
-        if self.follower.stop() && wipe(&account.store) {
+        let stopped = self.follower.stop();
+        let _calling = lock(&account.calls);
+        if stopped && wipe(&account.store) {
             let _ = std::fs::remove_file(account.store.folder().join(LEAVING));
             self.set_view(Some(run), View::Unpaired { ended });
         } else {
