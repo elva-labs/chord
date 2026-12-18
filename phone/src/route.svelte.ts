@@ -9,6 +9,7 @@
 
 export type Route =
   | { screen: "sessions" }
+  | { screen: "settings" }
   | { screen: "session"; machine: string; token: string }
   /** The camera, pushed over Welcome. */
   | { screen: "scan" }

@@ -242,6 +242,8 @@ impl Relay for AccountRelay {
 
 /// The synced records, from the reader.
 pub struct AccountRecords {
+    /// Tells the page after the sealed record cache changes.
+    pub changed: Changed,
     pub reader: Arc<Reader>,
     /// Called when a refresh finds the phone removed from the account, or
     /// left out of a new key, which has deleted its keys.
@@ -254,7 +256,12 @@ pub type Gone = Arc<dyn Fn() + Send + Sync>;
 impl Records for AccountRecords {
     fn refresh(&self) -> bool {
         match self.reader.refresh() {
-            Ok(refreshed) => refreshed.devices,
+            Ok(refreshed) => {
+                if refreshed.records {
+                    (self.changed)();
+                }
+                refreshed.devices
+            }
             Err(error) => {
                 if out_of_the_account(&error) {
                     (self.gone)();
