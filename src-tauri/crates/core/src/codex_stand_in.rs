@@ -998,6 +998,90 @@ fn each_answer_to_an_approval_reaches_the_agent_as_its_decision() {
     h.stop();
 }
 
+/// A command the agent asks to run outside a sandbox that reads only, in
+/// Auto, from a script of Codex's code mode: the command's item starts,
+/// then Codex asks for it as the 0.178 app server does. The user is the
+/// one Auto puts it to, so it goes out as a permission for the step drawn,
+/// and the snapshot a window catches up from holds it for as long as the
+/// session waits on it, a message held meanwhile with it.
+#[test]
+fn an_escalated_command_from_code_mode_is_put_to_the_user_and_kept_in_the_snapshot() {
+    let at = r#""startedAtMs":1797580797717"#;
+    let command = |status: &str| {
+        item(
+            if status == "inProgress" {
+                "item/started"
+            } else {
+                "item/completed"
+            },
+            "turn-1",
+            &format!(
+                r#"{{"type":"commandExecution","id":"exec-1","pluginId":null,"scriptPath":null,"command":"/bin/zsh -lc 'swift --version'","cwd":"/w","source":"agent","status":"{status}","commandActions":[{{"type":"unknown","command":"swift --version"}}],"processId":null,"aggregatedOutput":null,"exitCode":null,"durationMs":null,{at}}}"#
+            ),
+        )
+    };
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        command("inProgress"),
+        format!(
+            r#"say {{"id":0,"method":"item/commandExecution/requestApproval","params":{{"kind":"command","threadId":"{THREAD}","turnId":"turn-1","itemId":"exec-1","approvalId":null,{at},"environmentId":"local","reason":"Can I check the Swift toolchain outside the read-only sandbox?","command":"/bin/zsh -lc 'swift --version'","cwd":"/w","commandActions":[{{"type":"unknown","command":"swift --version"}}],"proposedExecpolicyAmendment":["swift","--version"],"availableDecisions":["accept",{{"acceptWithExecpolicyAmendment":{{"execpolicy_amendment":["swift","--version"]}}}},"cancel"]}}}}"#
+        ),
+        r#"expect "id":0"#.into(),
+        notify(
+            "serverRequest/resolved",
+            &format!(r#"{{"threadId":"{THREAD}","requestId":0}}"#),
+        ),
+        command("completed"),
+        done("turn-1", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start_with("escalated-code-mode", &scenario, |launch| {
+        launch.mode = Some("auto");
+        launch.reads_only = true;
+    });
+    h.until_type("ready");
+    h.send("check the toolchain");
+    let events = h.until(|e| e["type"] == "permissionAsked");
+    let asked = events.last().unwrap();
+    assert_eq!(asked["request"], "0");
+    assert_eq!(asked["call"], "exec-1");
+    assert_eq!(asked["parent"], Value::Null);
+    assert_eq!(asked["tool"], "commandExecution");
+    assert_eq!(
+        asked["description"],
+        "Can I check the Swift toolchain outside the read-only sandbox?"
+    );
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "toolStarted" && e["call"] == "exec-1"));
+    h.until_state("asking");
+    // Auto has the user answer it: the thread was started so.
+    let started = h.sent("thread/start");
+    assert_eq!(started[0]["params"]["approvalsReviewer"], "user");
+    // A message sent meanwhile waits on the answer, and the snapshot holds
+    // the request it waits on.
+    h.send("is it there?");
+    assert_eq!(
+        control(&h.sessions, &h.id, &Control::SendNow).unwrap_err(),
+        "the agent waits for an answer first"
+    );
+    let caught = snapshot(&h.sessions, &h.id).unwrap();
+    assert_eq!(caught.state, SessionState::Asking);
+    let held: Vec<&Event> = caught.requests.iter().collect();
+    assert!(
+        matches!(held.as_slice(), [Event::PermissionAsked { request, call: Some(call), .. }] if request == "0" && call == "exec-1"),
+        "{held:?}"
+    );
+    answer(&h.sessions, &h.id, "0", Choice::Allow, None).unwrap();
+    h.until_answered(0);
+    assert_eq!(h.answers()[&0]["result"]["decision"], "accept");
+    h.until_type("turnEnded");
+    assert!(snapshot(&h.sessions, &h.id).unwrap().requests.is_empty());
+    h.stop();
+}
+
 /// A tool of the workbench's server that is off the list asks as Codex's
 /// other MCP requests do. The thread approves only the listed tools, so
 /// Codex asks before `browser_open` runs; the question docks in the
