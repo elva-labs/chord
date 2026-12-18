@@ -1,3 +1,4 @@
+import { accountPhone } from "./phone";
 /**
  * What the user wrote to a session and its agent has not taken yet, per
  * session: the draft in its composer, the messages on their way, waiting
@@ -215,7 +216,8 @@ export class Outbox {
   send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number): Promise<void> {
     const message: Unsent = { id, text, images, state: "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
-    const last = this.#last.then(() => this.#deliver(phone, message));
+    const scoped = accountPhone(phone);
+    const last = this.#last.then(() => this.#deliver(scoped, message));
     this.#last = last;
     return last;
   }

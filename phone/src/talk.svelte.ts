@@ -1,3 +1,4 @@
+import { accountPhone } from "./phone";
 /**
  * The conversation the phone shows: one session of one machine, built
  * from its events with the desktop's own `Conversation`.
@@ -93,7 +94,7 @@ export class Talk {
   #marked: number | null = null;
 
   constructor(phone: Phone, machine: string, token: string) {
-    this.#phone = phone;
+    this.#phone = accountPhone(phone);
     this.machine = machine;
     this.token = token;
     this.#outbox = outboxOf(machine, token);

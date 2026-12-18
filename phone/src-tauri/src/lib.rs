@@ -207,18 +207,22 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
 /// [`sessions::watch::CONVERSATION_CHANGED`].
 #[tauri::command]
 async fn conversation_follow(
+    pairing: State<'_, Pairing>,
+    account: u64,
     phone: State<'_, Phone>,
     sessions: State<'_, sessions::Sessions>,
     machine: String,
     token: String,
 ) -> Result<u64, Failure> {
     guarded(&phone, "conversation_follow", || {
-        let run = sessions
-            .machine(&machine)
-            .and_then(|open| open.rows())
-            .and_then(|rows| rows.into_iter().find(|row| row.token == token))
-            .and_then(|row| row.run);
-        Ok(sessions.watch().follow(&machine, &token, run))
+        pairing.in_account(account, || {
+            let run = sessions
+                .machine(&machine)
+                .and_then(|open| open.rows())
+                .and_then(|rows| rows.into_iter().find(|row| row.token == token))
+                .and_then(|row| row.run);
+            Ok(sessions.watch().follow(&machine, &token, run))
+        })
     })
     .await
 }
@@ -228,13 +232,17 @@ async fn conversation_follow(
 /// locked too.
 #[tauri::command]
 async fn conversation_unfollow(
+    pairing: State<'_, Pairing>,
+    account: u64,
     sessions: State<'_, sessions::Sessions>,
     machine: String,
     token: String,
 ) -> Result<(), Failure> {
     edge("conversation_unfollow", || {
-        sessions.watch().unfollow(&machine, &token);
-        Ok(())
+        pairing.in_account(account, || {
+            sessions.watch().unfollow(&machine, &token);
+            Ok(())
+        })
     })
 }
 
@@ -242,12 +250,14 @@ async fn conversation_unfollow(
 /// are no longer kept and the conversation is to be read again.
 #[tauri::command]
 async fn conversation_since(
+    pairing: State<'_, Pairing>,
+    account: u64,
     phone: State<'_, Phone>,
     sessions: State<'_, sessions::Sessions>,
     n: u64,
 ) -> Result<Option<Vec<sessions::watch::Item>>, Failure> {
     guarded(&phone, "conversation_since", || {
-        Ok(sessions.watch().since(n))
+        pairing.in_account(account, || Ok(sessions.watch().since(n)))
     })
     .await
 }
@@ -258,6 +268,7 @@ async fn conversation_since(
 async fn conversation_call(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
+    account: u64,
     machine: String,
     token: String,
     method: String,
@@ -265,13 +276,15 @@ async fn conversation_call(
 ) -> Result<serde_json::Value, Failure> {
     require_open(&phone, "conversation_call").await?;
     blocking("conversation_call", move || {
-        let sessions = app.state::<sessions::Sessions>();
-        let of = conversation::Of {
-            device: &machine,
-            token: &token,
-        };
-        let open = sessions.machine(&machine);
-        conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
+        app.state::<Pairing>().in_account(account, || {
+            let sessions = app.state::<sessions::Sessions>();
+            let of = conversation::Of {
+                device: &machine,
+                token: &token,
+            };
+            let open = sessions.machine(&machine);
+            conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
+        })
     })
     .await
 }

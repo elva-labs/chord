@@ -1,3 +1,6 @@
+import { closeTalk } from "./talk.svelte";
+import { clearOutboxes } from "./outbox.svelte";
+import { setAccountGeneration } from "./phone";
 import type { PairingEnded, PairingTrouble, PairingView, Phone, ScanEnd } from "./phone";
 import { current, home, push, replace, back } from "./route.svelte";
 
@@ -39,6 +42,11 @@ const rootStates: ReadonlySet<PairingView["state"]> = new Set(["joined", "finish
 function told(view: PairingView) {
   const held = pairing.view.number;
   if (view.number !== undefined && held !== undefined && view.number < held) return;
+  if (pairing.view.state === "paired" && (view.state !== "paired" || view.account !== pairing.view.account)) {
+    closeTalk();
+    clearOutboxes();
+  }
+  setAccountGeneration(view.state === "paired" ? view.account ?? null : null);
   const moved = view.state !== pairing.view.state;
   pairing.view = view;
   if (moved && rootStates.has(view.state)) home();

@@ -1759,3 +1759,33 @@ fn review842_resumed_finish_can_be_cancelled() {
         "a resumed finish refuses Cancel"
     );
 }
+
+#[test]
+fn conversation_operations_cannot_cross_an_account_generation() {
+    let (desk, phone) = paired();
+    until("following", || phone.follower.followed() == 1);
+    let before = phone.pairing.seen().account.unwrap();
+    assert!(phone.pairing.in_account(before, || Ok(())).is_ok());
+    phone.follower.removed();
+    phone.unpaired();
+    assert!(phone
+        .pairing
+        .in_account::<()>(before, || panic!("old account operation ran"))
+        .is_err());
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    desk.add(&mut pairing);
+    phone.paired();
+    let after = phone.pairing.seen().account.unwrap();
+    assert_ne!(before, after);
+    assert!(phone
+        .pairing
+        .in_account::<()>(before, || panic!("old account operation ran"))
+        .is_err());
+    assert!(phone.pairing.in_account(after, || Ok(())).is_ok());
+}

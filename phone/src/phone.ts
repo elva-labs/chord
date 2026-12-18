@@ -182,7 +182,7 @@ export type PairingTrouble = "unwiped" | "unreadable" | "damaged" | "newer";
 /** Where the pairing with a desktop stands. No code, key or token is in
     it: only what the page draws. `number` counts the changes, so a view
     that arrives after a newer one is known as older. */
-export type PairingView = PairingState & { number?: number };
+export type PairingView = PairingState & { number?: number; account?: number | null };
 
 type PairingState =
   | { state: "starting" }
@@ -218,6 +218,7 @@ export type ScanEnd =
   | { ended: "no-services" };
 
 export interface Phone {
+  forAccount?(): Phone;
   gate(): Promise<GateView>;
   /** Calls `heard` with each change of the lock, until the function it
       resolves to is called. It resolves once it is listening. */
@@ -314,7 +315,31 @@ function bridge(): ChordSystem | undefined {
   return window.ChordSystem;
 }
 
+/** The Rust account generation last accepted by the pairing store. */
+let accountGeneration: number | null = null;
+export function setAccountGeneration(generation: number | null) { accountGeneration = generation; }
+
+/** Captures the account of pending work, including work delayed by a lock. */
+export function accountPhone(phone: Phone): Phone { return phone.forAccount?.() ?? phone; }
+
+function scopedPhone(account: number | null): Phone {
+  const ask = <T>(command: string, args: Record<string, unknown>) => {
+    if (account === null || account !== accountGeneration)
+      return Promise.reject({ message: "The account changed. Open the conversation again." });
+    return invoke<T>(command, { ...args, account });
+  };
+  return {
+    ...tauriPhone,
+    forAccount: () => scopedPhone(account),
+    conversationFollow: (machine, token) => ask<number>("conversation_follow", { machine, token }),
+    conversationUnfollow: (machine, token) => ask<void>("conversation_unfollow", { machine, token }),
+    conversationSince: (n) => ask<ConversationItem[] | null>("conversation_since", { n }),
+    conversationCall: (machine, token, method, params = {}) => ask("conversation_call", { machine, token, method, params }),
+  };
+}
+
 const tauriPhone: Phone = {
+  forAccount: () => scopedPhone(accountGeneration),
   gate: () => invoke<GateView>("gate"),
   onGate: (heard) => listen<GateView>(GATE_CHANGED, (event) => heard(event.payload)),
   unlock: () => invoke<Unlocked>("unlock"),

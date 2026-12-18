@@ -92,6 +92,7 @@ pub type Told = Arc<dyn Fn(&Seen) + Send + Sync>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Seen {
     pub number: u64,
+    pub account: Option<u64>,
     #[serde(flatten)]
     pub view: View,
 }
@@ -256,6 +257,7 @@ impl State {
     fn seen(&self) -> Seen {
         Seen {
             number: self.number,
+            account: matches!(self.view, View::Paired { .. }).then_some(self.run),
             view: self.view.clone(),
         }
     }
@@ -284,6 +286,22 @@ impl Pairing {
                 network: NetworkWatch::default(),
             }),
         }
+    }
+
+    /// Runs a conversation operation only in the account that admitted it.
+    /// Account replacement waits for the operation to return.
+    pub fn in_account<T>(
+        &self,
+        generation: u64,
+        call: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let state = lock(&self.shared.state);
+        if state.run != generation || !matches!(state.view, View::Paired { .. }) {
+            return Err(Failure::new(
+                "The account changed. Open the conversation again.",
+            ));
+        }
+        call()
     }
 
     /// Where the pairing stands.

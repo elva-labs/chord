@@ -12,3 +12,18 @@ describe("readInsets", () => {
     expect(readInsets(undefined)).toEqual(NO_INSETS);
   });
 });
+
+it("binds delayed conversation calls to their original Rust account generation", async () => {
+  const { accountPhone, phone, setAccountGeneration } = await import("../../src/phone");
+  Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+  try {
+    setAccountGeneration(1);
+    const fromA = accountPhone(phone());
+    setAccountGeneration(2);
+    await expect(fromA.conversationCall("same-machine", "same-session", "integrated_send")).rejects.toMatchObject({ message: expect.stringContaining("account changed") });
+    await expect(fromA.conversationFollow("same-machine", "same-session")).rejects.toMatchObject({ message: expect.stringContaining("account changed") });
+  } finally {
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    setAccountGeneration(null);
+  }
+});
