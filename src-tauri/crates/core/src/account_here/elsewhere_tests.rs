@@ -195,6 +195,27 @@ fn row(token: &str, running: bool) -> SessionRow {
 }
 
 #[test]
+fn what_a_session_waits_for_stays_out_of_the_synced_record_and_of_any_log() {
+    let held: crate::sessions_held::HeldRow = serde_json::from_value(serde_json::json!({
+        "token": "t", "project": "/p", "title": "Fix it", "harness": "claude",
+        "conversation": "c", "harnessAccount": null, "started": 1, "lastTurn": 2,
+        "running": true, "cwd": null, "waits": "permission",
+        "waitsFor": "Wants to run deploy --token hunter2"
+    }))
+    .unwrap();
+    assert!(serde_json::to_string(&held).unwrap().contains("hunter2"));
+    let synced = SessionRow::from(&held);
+    assert_eq!(synced.title.as_deref(), Some("Fix it"));
+    // The row the record is written from shows every field it has.
+    assert!(!format!("{synced:?}").contains("hunter2"));
+    let changes = crate::sessions_held::Changes {
+        rows: vec![held],
+        gone: vec![],
+    };
+    assert!(!format!("{changes:?}").contains("hunter2"));
+}
+
+#[test]
 fn rows_that_changed_are_written_once_they_settle() {
     // A pass just ended, so only the change makes one due.
     let mut held = Held {

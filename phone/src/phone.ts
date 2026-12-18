@@ -92,6 +92,8 @@ export interface ListedSession {
   unread: boolean;
   terminal: boolean;
   waits: Waits | null;
+  /** What it waits for, in one line; null where its machine does not say. */
+  waitsFor: string | null;
   /** Its machine told it; a synced one comes from the account's records. */
   held: boolean;
 }

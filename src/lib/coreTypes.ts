@@ -3575,6 +3575,10 @@ export interface SessionHereRow extends SessionSyncRow {
   terminal: boolean;
   /** What it waits on from the user. */
   waits: "question" | "permission" | null;
+  /** What it waits for, in one line: what its agent wants to do, or the
+      question it asked. Absent from a machine that does not say, and from
+      this core's answer where nothing is said. */
+  waitsFor?: string | null;
   /** The effort it runs at, where it is known. */
   effort: string | null;
   /** The Codex profile it runs under. */

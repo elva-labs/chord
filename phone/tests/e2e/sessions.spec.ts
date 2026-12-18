@@ -23,6 +23,32 @@ const rowNamed = (page: Page, name: string) => page.getByTestId("session-row").f
 const project = (page: Page, name: string) =>
   page.getByTestId("project").filter({ has: page.getByRole("heading", { name, exact: false }) });
 
+test("what a session waits for is cut within its row, and an older machine's says only on what", async ({ page }) => {
+  const list = mockupList();
+  list.sessions = list.sessions.map((s) =>
+    s.token === "relay"
+      ? { ...s, waitsFor: "Wants to run cargo test -p chord-core relay:: -- --nocapture --test-threads 1" }
+      : s.token === "review"
+        ? { ...s, waits: "permission" as const }
+        : s,
+  );
+  await open(page, list);
+  const row = rowNamed(page, "Bound the relay's frame queue");
+  const line = row.locator("em");
+  const cut = await line.evaluate((el) => ({
+    over: el.scrollWidth > el.clientWidth,
+    ellipsis: getComputedStyle(el).textOverflow,
+  }));
+  expect(cut).toEqual({ over: true, ellipsis: "ellipsis" });
+  const [inner, outer] = [await box(line), await box(row)];
+  expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+  expect(inner.height).toBeLessThan(30);
+  await expect(row.locator(".machine-tag")).toHaveText(["chord", "studio"]);
+  for (const tag of await row.locator(".machine-tag").all())
+    expect(await tag.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(rowNamed(page, "Review #668")).toContainText("Wants your permission");
+});
+
 for (const scheme of ["light", "dark"] as const) {
   test(`the list is drawn as the mockup draws it, ${scheme}`, async ({ page }) => {
     await open(page, mockupList(), scheme);
@@ -37,7 +63,7 @@ for (const scheme of ["light", "dark"] as const) {
     const pinned = needs.getByTestId("session-row");
     await expect(pinned).toHaveCount(2);
     await expect(pinned.nth(0)).toContainText("Bound the relay's frame queue");
-    await expect(pinned.nth(0)).toContainText("Wants your permission");
+    await expect(pinned.nth(0)).toContainText("Wants to run cargo test");
     await expect(pinned.nth(1)).toContainText("Finished");
     await expect(pinned.nth(0).locator(".machine-tag")).toHaveText(["chord", "studio"]);
     await expect(pinned.nth(0).getByTestId("session-dot")).toHaveAttribute("data-dot", "permission");
@@ -140,7 +166,7 @@ test("the view menu groups by project only and orders by name, and is kept", asy
   await expect(page.getByTestId("needs-you")).toHaveCount(0);
   // The asking rows stay in their project.
   await expect(project(page, "chord").getByTestId("session-row")).toHaveCount(6);
-  await expect(rowNamed(page, "Bound the relay's frame queue")).toContainText("Wants your permission");
+  await expect(rowNamed(page, "Bound the relay's frame queue")).toContainText("Wants to run cargo test");
 
   await button.click();
   await page.getByTestId("view-order-name").click();

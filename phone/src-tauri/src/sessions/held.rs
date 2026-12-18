@@ -5,6 +5,7 @@
 //! the phone's list shows. A field the phone does not read is passed over,
 //! and one a later build adds is too.
 
+use chord_link::wait_line::{self, WaitLine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -58,6 +59,9 @@ pub struct HeldRow {
     pub terminal: bool,
     #[serde(default)]
     pub waits: Option<Waits>,
+    /// What it waits for, in one line. An older machine does not say.
+    #[serde(default, deserialize_with = "wait_line::read")]
+    pub waits_for: Option<WaitLine>,
 }
 
 /// The rows of an answer to `sessions_held`, `{ rows }`. A row that does
@@ -125,6 +129,7 @@ mod tests {
             "conversation": "c-1", "harnessAccount": null, "started": 1, "lastTurn": 2,
             "running": true, "cwd": null, "starter": null, "run": "r-1", "model": "opus",
             "mode": "default", "unread": true, "terminal": false, "waits": "permission",
+            "waitsFor": "Wants to run cargo test",
             "effort": null, "profile": null, "readsOnly": null,
         })
     }
@@ -149,6 +154,7 @@ mod tests {
                 unread: true,
                 terminal: false,
                 waits: Some(Waits::Permission),
+                waits_for: WaitLine::of("Wants to run cargo test"),
             }]
         );
         assert!(answered(&json!(null)).is_empty());
@@ -159,6 +165,7 @@ mod tests {
         let rows = answered(&json!({ "rows": [{ "token": "t", "project": "/p" }] }));
         assert_eq!(rows[0].running, None);
         assert!(!rows[0].unread && !rows[0].terminal && rows[0].waits.is_none());
+        assert!(rows[0].waits_for.is_none());
     }
 
     #[test]

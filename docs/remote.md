@@ -233,7 +233,12 @@ harness, conversation, harness account, when it started and last had a
 turn, whether a turn runs where that is known, where it works, the id of its
 run while one is up, its model, the mode it runs in where that is known,
 whether it is unread, whether it runs in a terminal, and whether it waits on
-a question, a permission or nothing.
+a question, a permission or nothing. One that waits also comes with a line of
+at most 160 characters saying for what: the question, or what its agent wants
+to do with the command or file it names, worded as the ask card words it. As
+that line may hold a command or a path, it goes only over the encrypted
+connection and is in no record the account's service keeps. A terminal's row
+has no such line.
 
 A desktop answers from what its window holds. The window tells its core of
 every session row it holds whenever one changes, the same report the

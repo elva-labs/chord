@@ -4664,7 +4664,16 @@ impl Core {
                 .map(|entry| entry.about.clone())
                 .unwrap_or_default();
             let start = starts.get(&session.id);
-            let held = crate::integrated::followed(&self.integrated, &session.id).ok();
+            let project = start
+                .map(|run| run.project.to_string_lossy().to_string())
+                .or(said(&about, "project"));
+            let cwd = start.and_then(|run| {
+                run.cwd
+                    .as_ref()
+                    .map(|cwd| cwd.to_string_lossy().to_string())
+            });
+            let root = cwd.as_deref().or(project.as_deref());
+            let held = crate::integrated::followed(&self.integrated, &session.id, root).ok();
             let working = matches!(
                 crate::integrated::standing(&self.integrated, &session.id),
                 Ok((state, _)) if state != crate::integrated::SessionState::Idle
@@ -4673,9 +4682,7 @@ impl Core {
                 id: session.id.clone(),
                 terminal: false,
                 harness: start.map(|run| run.agent.clone()).or(said(&about, "agent")),
-                project: start
-                    .map(|run| run.project.to_string_lossy().to_string())
-                    .or(said(&about, "project")),
+                project,
                 token: start
                     .and_then(|run| run.token.clone())
                     .or(said(&about, "token")),
@@ -4683,11 +4690,7 @@ impl Core {
                     .conversation
                     .clone()
                     .or_else(|| start.and_then(|run| run.session.clone())),
-                cwd: start.and_then(|run| {
-                    run.cwd
-                        .as_ref()
-                        .map(|cwd| cwd.to_string_lossy().to_string())
-                }),
+                cwd,
                 model: held
                     .as_ref()
                     .and_then(|held| held.model.clone())
@@ -4703,7 +4706,8 @@ impl Core {
                     .as_ref()
                     .map(|held| held.reads_only)
                     .or_else(|| start.map(|run| run.reads_only)),
-                waits: held.and_then(|held| held.waits),
+                waits: held.as_ref().and_then(|held| held.waits),
+                waits_for: held.and_then(|held| held.waits_for),
                 effort: start.and_then(|run| run.effort.clone()),
                 profile: start.and_then(|run| run.profile.clone()),
             });
@@ -4731,6 +4735,7 @@ impl Core {
                 started: entry.as_ref().map(|entry| entry.started_at),
                 working: false,
                 waits: None,
+                waits_for: None,
                 effort: None,
                 profile: said(&about, "profile"),
                 reads_only: None,
@@ -9887,9 +9892,21 @@ pub(crate) mod tests {
         assert_eq!(row.running, Some(false));
         assert_eq!(row.waits, None);
 
+        let line = |row: &crate::sessions_held::HeldRow| {
+            row.waits_for.as_ref().map(|line| line.as_str().to_string())
+        };
+        assert_eq!(line(row), None);
+
+        crate::integrated::tests::says(&core.integrated, &started.id, "shell c-1");
+        crate::integrated::tests::says(&core.integrated, &started.id, "permission c-1");
+        let rows = core.sessions_held();
+        assert_eq!(rows[0].waits, Some(crate::sessions_held::Waits::Permission));
+        assert_eq!(line(&rows[0]).as_deref(), Some("Wants to run cargo test"));
+
         crate::integrated::tests::says(&core.integrated, &started.id, "question q-1");
         let rows = core.sessions_held();
         assert_eq!(rows[0].waits, Some(crate::sessions_held::Waits::Question));
+        assert_eq!(line(&rows[0]).as_deref(), Some("Password?"));
         assert_eq!(rows[0].running, Some(true), "a session asking is mid-turn");
         core.sessions_held_read("t-held", None).unwrap();
         crate::integrated::stop(&core.integrated, &started.id).unwrap();

@@ -81,7 +81,7 @@ describe("what the window tells its core of a session it holds", () => {
   it("names an integrated session's run and says a question over a permission request", async () => {
     const session = await integrated();
     const handle = handleOf(session.key)!;
-    expect(heldRowOf(session)).toMatchObject({ run: handle, terminal: false, waits: null, unread: false });
+    expect(heldRowOf(session)).toMatchObject({ run: handle, terminal: false, waits: null, waitsFor: null, unread: false });
 
     fake.startTurn(handle);
     fake.emit(handle, {
@@ -98,7 +98,7 @@ describe("what the window tells its core of a session it holds", () => {
       choices: [{ choice: "allow", remembers: null, message: false }],
     });
     flushSync();
-    expect(heldRowOf(session).waits).toBe("permission");
+    expect(heldRowOf(session)).toMatchObject({ waits: "permission", waitsFor: "Wants to use Bash to run ls" });
     fake.emit(handle, {
       type: "questionAsked",
       request: "q-1",
@@ -107,7 +107,7 @@ describe("what the window tells its core of a session it holds", () => {
       questions: [{ header: null, question: "Go on?", options: [], multiple: false, secret: false, other: true, optional: false }],
     });
     flushSync();
-    expect(heldRowOf(session).waits).toBe("question");
+    expect(heldRowOf(session)).toMatchObject({ waits: "question", waitsFor: "Go on?" });
   });
 
   it("says the effort, profile and reading only another device starts it again on", () => {
@@ -123,7 +123,7 @@ describe("what the window tells its core of a session it holds", () => {
     expect(heldRowOf(session)).toMatchObject({ run: "pty-7", terminal: true, waits: null, mode: null });
     session.needs = "permission";
     session.unread = true;
-    expect(heldRowOf(session)).toMatchObject({ waits: "permission", unread: true });
+    expect(heldRowOf(session)).toMatchObject({ waits: "permission", waitsFor: null, unread: true });
   });
 
   it("marks read a session another device read, and only that one", async () => {

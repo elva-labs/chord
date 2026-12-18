@@ -33,6 +33,7 @@ use std::time::Duration;
 use chord_link::account_records::{Reader, Synced};
 use chord_link::account_signin::Client;
 use chord_link::relay_client::{Row, Standing};
+use chord_link::wait_line::WaitLine;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -96,6 +97,8 @@ pub struct SessionView {
     pub unread: bool,
     pub terminal: bool,
     pub waits: Option<Waits>,
+    /// What it waits for, in one line, where its machine says.
+    pub waits_for: Option<WaitLine>,
     /// The machine told it; a synced one is from the account's records.
     pub held: bool,
 }
@@ -454,6 +457,7 @@ pub fn list(
                     unread: false,
                     terminal: false,
                     waits: None,
+                    waits_for: None,
                     held: false,
                 })
             })
@@ -527,6 +531,7 @@ fn told(device: &str, session: &HeldRow) -> SessionView {
         unread: session.unread,
         terminal: session.terminal,
         waits: session.waits,
+        waits_for: session.waits_for.clone(),
         held: true,
     }
 }
@@ -605,7 +610,8 @@ mod tests {
     fn held(token: &str) -> HeldRow {
         serde_json::from_value(json!({
             "token": token, "project": "/Users/me/work/chord/", "harness": "claude-code",
-            "run": "r", "running": true, "unread": true, "waits": "question"
+            "run": "r", "running": true, "unread": true, "waits": "question",
+            "waitsFor": "Go on?"
         }))
         .unwrap()
     }
@@ -623,6 +629,7 @@ mod tests {
         assert_eq!(session.project_name, "chord");
         assert!(session.held && session.live && session.unread);
         assert_eq!(session.waits, Some(Waits::Question));
+        assert_eq!(session.waits_for, WaitLine::of("Go on?"));
         assert_eq!(list.relay, json!({ "state": "connected" }));
         assert!(list.in_account && !List::signed_out().in_account);
     }
@@ -742,7 +749,8 @@ mod tests {
                 "title",
                 "token",
                 "unread",
-                "waits"
+                "waits",
+                "waitsFor"
             ]
         );
     }

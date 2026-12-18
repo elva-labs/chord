@@ -841,6 +841,7 @@ export function startedIds(parts: Part[]): string[] {
 }
 
 type Permission = Extract<IntegratedEventBody, { type: "permissionAsked" }>;
+type Asked = Permission | Extract<IntegratedEventBody, { type: "questionAsked" }>;
 
 /** Every path a permission request names: its own fields, each change it
     lists, the folder it runs in, and the place the core says it is for. */
@@ -962,6 +963,42 @@ export function asks(asked: Permission, call: ToolCall | null = null): Phrase & 
   }
   if (path !== null) return { lead: ["use ", { name: asked.tool }, " on"], object: path, shape: "path" };
   return { lead: ["use"], object: asked.tool, shape: "name" };
+}
+
+/** What a request waits for, as one line another device shows: what a
+    permission asks, as its card words it with a path in `root` named from
+    there, or the first question. Only the start of a long one is kept,
+    which the core cuts to its bound. The core words it the same on a
+    machine with no window; `tests/fixtures/wait-lines.json` holds the two
+    equal. */
+export function waitLine(asked: Asked, call: ToolCall | null, root: string): string | null {
+  const said = wholeWaitLine(asked, call, root).trimStart().slice(0, WAIT_LINE_KEEP);
+  // Half of a character cut in two is no text the core can read.
+  const line = said.replace(/[\ud800-\udbff]$/, "").replace(/\s+/g, " ").trim();
+  return line === "" ? null : line;
+}
+
+/** More than the core keeps of a line, in characters. */
+const WAIT_LINE_KEEP = 500;
+
+function wholeWaitLine(asked: Asked, call: ToolCall | null, root: string): string {
+  if (asked.type === "questionAsked") return asked.questions[0]?.question ?? "";
+  if (asked.page !== undefined) {
+    const server = asked.tool.trim();
+    return `Asks you to open a page for ${server === "" ? "an MCP server" : `the ${server} MCP server`}`;
+  }
+  const what = asks(asked, call);
+  const object = what.shape === "path" && what.object !== null ? fromRoot(what.object, root) : what.object;
+  return `Wants to ${phraseText({ ...what, object })}`;
+}
+
+/** A path named from `root` where it says plainly that it is in it, and
+    whole otherwise. */
+function fromRoot(path: string, root: string): string {
+  const home = root.replace(/[\\/]+$/, "");
+  if (home === "" || !path.startsWith(home) || !/^[\\/]/.test(path.slice(home.length))) return path;
+  const rest = path.slice(home.length + 1);
+  return rest.split(/[\\/]/).some((part) => part === "" || part === "." || part === "..") ? path : rest;
 }
 
 /** A choice as its button says it. */

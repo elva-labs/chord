@@ -2,7 +2,7 @@
  * What the window tells its core of each session it holds for another
  * device of the account that follows it, such as a phone: the account's
  * sync row, with the session's run, model, mode, whether it is unread, a
- * terminal, what it waits on, and the effort, Codex profile and reading
+ * terminal, what it waits on and for, and the effort, Codex profile and reading
  * only another device starts it again on.
  *
  * Read marks are shared. A session another device read is marked read
@@ -15,7 +15,7 @@
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
-import { effortNow, modeNow, readsOnlyNext, runIdOf, waitsOn } from "$lib/integrated.svelte";
+import { effortNow, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
 import { lastActive, markRead, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
@@ -41,6 +41,7 @@ export function heldRowOf(session: Session): SessionHereRow {
     unread: session.unread,
     terminal: session.kind !== "integrated",
     waits: waitsOn(session),
+    waitsFor: waitsFor(session),
     effort: effortNow(session),
     profile: session.profile,
     readsOnly: readsOnlyNext(session),

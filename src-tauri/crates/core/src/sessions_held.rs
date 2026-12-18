@@ -26,6 +26,7 @@ use std::sync::Mutex;
 use std::thread::ThreadId;
 use std::time::SystemTime;
 
+use chord_link::wait_line::{self, WaitLine};
 use serde::{Deserialize, Serialize};
 
 use crate::session_store::SessionData;
@@ -88,6 +89,15 @@ pub struct HeldRow {
     pub terminal: bool,
     #[serde(default)]
     pub waits: Option<Waits>,
+    /// What it waits for, in words. It may hold a command or a path, so it
+    /// goes to other devices only over the encrypted connection, never
+    /// into a record the account's service keeps, nor into a log.
+    #[serde(
+        default,
+        deserialize_with = "wait_line::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub waits_for: Option<WaitLine>,
     /// The effort it runs at, where it is known.
     #[serde(default)]
     pub effort: Option<String>,
@@ -116,6 +126,7 @@ pub struct RunHere {
     pub started: Option<u64>,
     pub working: bool,
     pub waits: Option<Waits>,
+    pub waits_for: Option<WaitLine>,
     pub effort: Option<String>,
     pub profile: Option<String>,
     pub reads_only: Option<bool>,
@@ -195,6 +206,7 @@ pub fn headless(
                 unread: false,
                 terminal: run.terminal,
                 waits: run.waits,
+                waits_for: run.waits_for,
                 effort: run.effort,
                 profile: run.profile,
                 reads_only: run.reads_only,
@@ -233,6 +245,7 @@ pub fn headless(
                 unread: false,
                 terminal: false,
                 waits: None,
+                waits_for: None,
                 effort: None,
                 profile: None,
                 reads_only: Some(store.reads_only.get(id).copied().unwrap_or(true)),
@@ -478,6 +491,7 @@ mod tests {
             unread: false,
             terminal: false,
             waits: None,
+            waits_for: None,
             effort: None,
             profile: None,
             reads_only: None,
@@ -509,11 +523,14 @@ mod tests {
         .unwrap();
         assert_eq!(read.run, None);
         assert!(!read.unread && !read.terminal);
-        assert_eq!(read.waits, None);
+        assert_eq!((read.waits, &read.waits_for), (None, &None));
+        assert!(!serde_json::to_string(&read).unwrap().contains("waitsFor"));
         let mut both = row("t", "/p");
         both.waits = Some(Waits::Permission);
+        both.waits_for = WaitLine::of("Wants to run cargo test");
         let written = serde_json::to_value(&both).unwrap();
         assert_eq!(written["waits"], "permission");
+        assert_eq!(written["waitsFor"], "Wants to run cargo test");
         assert_eq!(written["harnessAccount"], serde_json::Value::Null);
     }
 
@@ -534,6 +551,7 @@ mod tests {
                 harness: Some("claude".into()),
                 working: true,
                 waits: Some(Waits::Question),
+                waits_for: WaitLine::of("Go on?"),
                 ..Default::default()
             },
             RunHere {
@@ -560,6 +578,7 @@ mod tests {
         assert_eq!(integrated.running, Some(true));
         assert!(!integrated.terminal);
         assert_eq!(integrated.waits, Some(Waits::Question));
+        assert_eq!(integrated.waits_for, WaitLine::of("Go on?"));
         let terminal = rows
             .iter()
             .find(|r| r.run.as_deref() == Some("pty-1"))

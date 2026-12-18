@@ -1981,6 +1981,9 @@ struct Tracker {
     /// Tool calls started and not finished, with the subagent call each
     /// belongs to.
     calls: BTreeMap<String, Option<String>>,
+    /// The kind of each of those calls, and whether it proposes the
+    /// agent's plan: what a request for it is worded by.
+    kinds: HashMap<String, (ToolKind, bool)>,
     /// How much of each open call's input and output has streamed.
     streamed: HashMap<String, usize>,
     /// A task finished while no turn ran, and the driver said its report
@@ -2189,6 +2192,10 @@ impl Tracker {
             out.extend(self.commanded(event));
             return;
         }
+        // Also of a call that starts the turn it comes in.
+        if let Event::ToolStarted { call, kind, .. } = &event {
+            self.kinds.insert(call.clone(), (*kind, false));
+        }
         match &event {
             Event::Ready {
                 model,
@@ -2273,6 +2280,9 @@ impl Tracker {
                     // An end for a turn never seen to start.
                     self.observe(Event::TurnStarted { messages: vec![] }, out);
                 }
+                if self.subagents.is_empty() {
+                    self.kinds.clear();
+                }
                 let working: BTreeSet<Option<String>> = self
                     .subagents
                     .values()
@@ -2291,6 +2301,13 @@ impl Tracker {
             Event::ToolStarted { call, parent, .. } => {
                 self.calls.insert(call.clone(), parent.clone());
             }
+            Event::Plan {
+                call: Some(call), ..
+            } => {
+                if let Some((_, plan)) = self.kinds.get_mut(call) {
+                    *plan = true;
+                }
+            }
             Event::ToolInput {
                 call,
                 delta: Some(delta),
@@ -2305,6 +2322,7 @@ impl Tracker {
             }
             Event::ToolFinished { call, .. } => {
                 self.calls.remove(call);
+                self.kinds.remove(call);
                 self.streamed.remove(call);
             }
             Event::PermissionAsked {
@@ -2558,6 +2576,7 @@ impl Tracker {
             .collect();
         for (call, parent) in closing {
             self.calls.remove(&call);
+            self.kinds.remove(&call);
             self.streamed.remove(&call);
             out.push(Event::ToolFinished {
                 call,
@@ -4785,33 +4804,47 @@ pub struct Followed {
     pub mode: Option<String>,
     pub reads_only: bool,
     pub waits: Option<crate::sessions_held::Waits>,
+    pub waits_for: Option<chord_link::wait_line::WaitLine>,
 }
 
-/// The session `id` as another device is told of it. A question waiting
-/// is said over a permission request waiting.
-pub fn followed(sessions: &Sessions, id: &str) -> Result<Followed, String> {
+/// The session `id` as another device is told of it, working in `root`. A
+/// question waiting is said over a permission request waiting, and of more
+/// than one the first asked.
+pub fn followed(sessions: &Sessions, id: &str, root: Option<&str>) -> Result<Followed, String> {
     let live = sessions.get(id)?;
     let machine = live.machine.lock().expect("machine lock");
     let tracker = &machine.tracker;
     let asked = |question: bool| {
-        tracker.asking.iter().any(|event| match event {
+        tracker.asking.iter().find(|event| match event {
             Event::QuestionAsked { .. } => question,
             Event::PermissionAsked { .. } => !question,
             _ => false,
         })
     };
-    let waits = if asked(true) {
-        Some(crate::sessions_held::Waits::Question)
-    } else if asked(false) {
-        Some(crate::sessions_held::Waits::Permission)
-    } else {
-        None
-    };
+    let first = asked(true).or_else(|| asked(false));
+    let waits = first.map(|event| match event {
+        Event::QuestionAsked { .. } => crate::sessions_held::Waits::Question,
+        _ => crate::sessions_held::Waits::Permission,
+    });
+    let waits_for = first.and_then(|event| {
+        let call = match event {
+            Event::PermissionAsked { call, .. } => call.as_ref(),
+            _ => None,
+        };
+        let known = call.and_then(|call| tracker.kinds.get(call));
+        crate::wait_words::line(
+            event,
+            known.map(|(kind, _)| *kind),
+            known.is_some_and(|(_, plan)| *plan),
+            root,
+        )
+    });
     Ok(Followed {
         model: tracker.settings.model.clone(),
         mode: tracker.settings.mode.clone(),
         reads_only: tracker.settings.reads_only,
         waits,
+        waits_for,
     })
 }
 
@@ -6933,6 +6966,27 @@ pub(crate) mod tests {
                         ..Reading::default()
                     }
                 }
+                (Some("shell"), Some(call)) => vec![Event::ToolStarted {
+                    call: call.to_string(),
+                    parent: None,
+                    name: "Bash".into(),
+                    kind: ToolKind::Command,
+                }],
+                (Some("permission"), Some(call)) => vec![Event::PermissionAsked {
+                    request: format!("p-{call}"),
+                    call: Some(call.to_string()),
+                    parent: None,
+                    tool: "Bash".into(),
+                    requested: None,
+                    input: serde_json::json!({ "command": "cargo test" }),
+                    truncated: false,
+                    description: None,
+                    path: None,
+                    reads_only: false,
+                    choices: vec![],
+                    page: None,
+                    before_restart: false,
+                }],
                 (Some("question"), Some(request)) => vec![Event::QuestionAsked {
                     request: request.to_string(),
                     call: None,
