@@ -1041,15 +1041,21 @@ its HTML is open across blocks, everything it holds counts as the last.
 
 <a id="mcp-apps"></a>
 
-**MCP Apps.** In a live Codex conversation, expand the work and open a
-tool step. Open app loads the server's view inside the step and gives it
-that call's input and result. Only open a view from a server you trust.
+**MCP Apps.** In a live Claude Code, Antigravity CLI or Codex conversation,
+expand the work and open a tool step. Open app loads the view inside
+the step and gives it the call's input and result. Open only views you trust.
 The usual text stays available when a view fails, expires or takes more
-than 15 seconds to start. Older calls in a resumed conversation, other
-harnesses and subagents have text alone.
+than 15 seconds to start. Older calls in a resumed conversation and
+subagent calls have text alone.
 
-When a view asks to run another tool, Chord shows the server, tool and
-arguments outside the view. Allow once sends that call to the same server
+All three harnesses can show a self-contained view returned with a tool
+result or supplied through Chord's `present_app` tool. These views support
+local interaction only. A resource URI alone needs Codex 0.178.0 or later.
+Claude Code and Antigravity CLI give Chord no way to read a URI through
+the tool's existing connection. See [what each harness supplies](../integrated.md#mcp-apps).
+
+When a view fetched through Codex asks to run another tool, Chord shows
+the server, tool and arguments outside the view. Allow once sends that call to the same server
 and gives the view its answer. Deny refuses it. Closing the view discards
 its state. A call already sent can still take effect.
 

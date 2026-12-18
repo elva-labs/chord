@@ -170,9 +170,8 @@ over.
 
 ## The agent's tools
 
-With the hooks go eight tools for the agent, offered over MCP by the daemon,
-which the app puts on the machine alongside. The first, `show`, is the pattern
-for the rest. Called with a file, a range of lines and a note, it opens the
+Chord installs the daemon alongside the hooks. It offers the agent tools
+over MCP. The first, `show`, is the pattern for the rest. Called with a file, a range of lines and a note, it opens the
 file in the changes pane's viewer, scrolled to the lines with them highlighted
 and the note above, in the project the agent runs in, brought forward if it
 was not on screen. The daemon tells the agent when to reach for it as it
@@ -191,6 +190,10 @@ a file is the harness's own: the core changes its one entry and writes the
 rest back as it found it, comments, headers, dotted keys, inline tables,
 line breaks and a byte order mark included, and one it cannot parse or
 whose servers are not a table it leaves alone rather than replaces.
+
+A session drawn as a conversation can also call `present_app` to offer a
+[self-contained MCP app](integrated.md#self-contained-views) in a tool step.
+The harness decides when to ask permission for this call.
 
 The entry lets some of the server's own tools run without asking, each by
 a line of its own, `tools.notify.approval_mode = "approve"`:
