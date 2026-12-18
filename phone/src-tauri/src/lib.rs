@@ -141,12 +141,17 @@ async fn conversation_follow(
     .await
 }
 
-/// Follows no conversation. It answers nothing, so it answers while the app
-/// is locked too.
+/// Follows the conversation of `token` on `machine` no more; another one
+/// followed since stays. It answers nothing, so it answers while the app is
+/// locked too.
 #[tauri::command]
-async fn conversation_unfollow(sessions: State<'_, sessions::Sessions>) -> Result<(), Failure> {
+async fn conversation_unfollow(
+    sessions: State<'_, sessions::Sessions>,
+    machine: String,
+    token: String,
+) -> Result<(), Failure> {
     edge("conversation_unfollow", || {
-        sessions.watch().unfollow();
+        sessions.watch().unfollow(&machine, &token);
         Ok(())
     })
 }
@@ -165,23 +170,26 @@ async fn conversation_since(
     .await
 }
 
-/// Asks the followed conversation's machine `method`, with what is the
-/// page's own to give of `params`, on a thread that may wait.
+/// Asks `machine` `method` of the conversation of `token` there, with what
+/// is the page's own to give of `params`, on a thread that may wait.
 #[tauri::command]
 async fn conversation_call(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
+    machine: String,
+    token: String,
     method: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
     require_open(&phone, "conversation_call").await?;
     blocking("conversation_call", move || {
         let sessions = app.state::<sessions::Sessions>();
-        let watch = sessions.watch();
-        let machine = watch
-            .followed()
-            .and_then(|followed| sessions.machine(&followed.machine));
-        conversation::call(watch, machine.as_deref(), &method, &params)
+        let of = conversation::Of {
+            device: &machine,
+            token: &token,
+        };
+        let open = sessions.machine(&machine);
+        conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
     })
     .await
 }

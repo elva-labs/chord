@@ -19,7 +19,7 @@
   import type { Message } from "$lib/conversation.svelte";
   import type { RequestAnswers } from "$lib/requestAsk";
   import Composer from "../components/Composer.svelte";
-  import type { IntegratedImage } from "../core";
+  import { outboxOf } from "../outbox.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
@@ -36,7 +36,7 @@
 
   /** What the agent is called, and the product it is, by its harness. */
   const HARNESSES: Record<string, { agent: string; product: string }> = {
-    claude: { agent: "Claude", product: "Claude Code" },
+    "claude-code": { agent: "Claude", product: "Claude Code" },
     codex: { agent: "Codex", product: "Codex" },
   };
   const harness = $derived(session?.harness == null ? null : (HARNESSES[session.harness] ?? { agent: session.harness, product: session.harness }));
@@ -59,30 +59,15 @@
     talk.markRead(session.lastTurn);
   });
 
-  let text = $state("");
-  let images = $state<IntegratedImage[]>([]);
-
-  function putBack(message: Message) {
-    text = text === "" ? message.text : `${message.text}\n${text}`;
-    images = [...message.images, ...images];
-    conversation?.forget(message.id);
-  }
-
-  async function takeBack(message: Message) {
-    if (talk === null) return;
-    try {
-      const taken = await talk.takeBack(message);
-      text = text === "" ? taken.text : `${taken.text}\n${text}`;
-      images = [...taken.images, ...images];
-    } catch {
-      // The agent took it already; it stays in the thread.
-    }
-  }
+  /** What is written to this session and not sent, kept apart from the
+      screen so a lock or a way back to the list loses none of it. */
+  const outbox = $derived(outboxOf(machine, token));
 
   const queued = $derived(conversation?.waiting.filter((message) => message.state === "queued") ?? []);
   const waiting = $derived({
     sendNow: () => void talk?.sendNow().catch(() => {}),
-    takeBack: (message: Message) => void takeBack(message),
+    // One the agent took already stays in the thread.
+    takeBack: (message: Message) => void talk?.takeBack(message).catch(() => {}),
     line:
       conversation !== null && conversation.open.length > 0
         ? "Waits for the turn. Answer the request below to send it now"
@@ -115,7 +100,7 @@
   <header class="top">
     <button class="ib" aria-label="Back" data-testid="back" onclick={back}><Icon name="up" size={20} /></button>
     <span class="tt">
-      <b data-testid="conversation-title">{session?.title ?? harness?.product ?? "Session"}</b>
+      <b dir="auto" data-testid="conversation-title">{session?.title ?? harness?.product ?? "Session"}</b>
       <small>{[session?.projectName, place, harness?.product].filter(Boolean).join(" · ")}</small>
     </span>
   </header>
@@ -142,7 +127,7 @@
           root={session.project}
           intro={null}
           {agent}
-          onPutBack={putBack}
+          onPutBack={(message) => talk?.putBack(message)}
           {waiting}
         />
       {/if}
@@ -158,6 +143,7 @@
       {:else if asked !== null}
         <div class="dock" data-testid="conversation-ask">
           <RequestCard request={asked} {conversation} {agent} who={null} root={session.project} armed={false} id="phone-ask" answers={unanswered} />
+          <p class="there" data-testid="answer-on-desktop">Answer this on {place}.</p>
         </div>
       {:else}
         <Composer
@@ -165,8 +151,8 @@
           {agent}
           running={talk.running === true}
           {off}
-          bind:text
-          bind:images
+          bind:text={outbox.text}
+          bind:images={outbox.images}
           onSend={(said, attached) => void talk?.send(said, attached)}
           onConfigure={(change) => void talk?.configure(change)}
         />
@@ -209,6 +195,46 @@
     border-radius: 50%;
     background: none;
     color: var(--ink);
+  }
+
+  .ib,
+  .again,
+  .card :global(.state .link) {
+    position: relative;
+  }
+
+  /* Each takes presses over 48 pixels each way, however small it is
+     drawn. */
+  .ib::after,
+  .again::after,
+  .card :global(.state .link)::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 48px);
+    height: 48px;
+    translate: -50% -50%;
+  }
+
+  .card :global(.state .link) {
+    display: inline-block;
+  }
+
+  .card :global(.state .acts) {
+    margin-right: 0;
+  }
+
+  .card :global(.state .acts .link + .link) {
+    margin-left: 12px;
+  }
+
+  /* What is written right to left reads so, each paragraph by its own
+     first letters. */
+  .card :global(.bubble p),
+  .card :global(.md :is(p, li, h1, h2, h3, h4, h5, h6)) {
+    unicode-bidi: plaintext;
+    text-align: start;
   }
 
   .ib :global(svg) {
@@ -275,7 +301,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--ink-3);
+    color: var(--quiet-ink);
   }
 
   .again {
@@ -304,6 +330,12 @@
     max-height: 62%;
     margin: 0 10px 10px;
     overflow-y: auto;
+  }
+
+  .there {
+    margin: 8px 4px 0;
+    font-size: 13.5px;
+    color: var(--ink-2);
   }
 
   .ask {

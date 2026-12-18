@@ -119,6 +119,8 @@ export type FollowedEvent = IntegratedEventBody & { id: string; seq?: number };
     because the session went on another run or ended. */
 export interface ConversationItem {
   n: number;
+  /** The session it is of, and the machine that is on. */
+  machine: string;
   token: string;
   event?: FollowedEvent;
   again?: "missed" | "run";
@@ -127,9 +129,10 @@ export interface ConversationItem {
 /** The event the conversation's items come in. */
 export const CONVERSATION_CHANGED = "chord-conversation";
 
-/** What the page may ask of the session it follows, with what is the
-    page's own to give; the app fills in the run, the token and where its
-    history is kept. */
+/** What the page may ask of a session, with what is the page's own to
+    give; the app fills in the run and where its history is kept. The
+    session it follows takes every method, one it followed before only a
+    message and the start a message needs, and any other is refused. */
 export type ConversationMethod =
   | "integrated_snapshot"
   | "integrated_history"
@@ -139,6 +142,22 @@ export type ConversationMethod =
   | "integrated_configure"
   | "sessions_held_read"
   | "sessions_held_resume";
+
+/** What the app answers a call with while it is locked. */
+export const LOCKED = "Chord is locked.";
+
+/** What it answers when the session runs no process. */
+export const NOT_RUNNING = "The session is not running.";
+
+/** The words of an error the app answered with. */
+export function words(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error !== null && typeof error === "object" && "message" in error) {
+    const message = (error as { message: unknown }).message;
+    if (typeof message === "string") return message;
+  }
+  return "Something went wrong. Try again.";
+}
 
 export interface Phone {
   gate(): Promise<GateView>;
@@ -162,15 +181,22 @@ export interface Phone {
       Resolves to the number of the last item told, after which its items
       come. */
   conversationFollow(machine: string, token: string): Promise<number>;
-  conversationUnfollow(): Promise<void>;
+  /** Follows the conversation of `token` on `machine` no more; another
+      followed since stays. */
+  conversationUnfollow(machine: string, token: string): Promise<void>;
   /** The items after `n`, or null where they are no longer kept and the
       conversation is to be read again. */
   conversationSince(n: number): Promise<ConversationItem[] | null>;
   /** Calls `heard` with each item while the app is open, until the
       function it resolves to is called. */
   onConversation(heard: (item: ConversationItem) => void): Promise<() => void>;
-  /** Asks the followed session's machine `method`. */
-  conversationCall<T = unknown>(method: ConversationMethod, params?: Record<string, unknown>): Promise<T>;
+  /** Asks `machine` `method` of its session `token`. */
+  conversationCall<T = unknown>(
+    machine: string,
+    token: string,
+    method: ConversationMethod,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
   /** The insets as the system reports them now. */
   insets(): Insets;
   /** Calls `heard` each time the insets change, until the returned
@@ -221,10 +247,10 @@ const tauriPhone: Phone = {
   onSessions: (heard) => listen<SessionsList>(SESSIONS_CHANGED, (event) => heard(event.payload)),
   tryNow: () => invoke("sessions_try_now"),
   conversationFollow: (machine, token) => invoke<number>("conversation_follow", { machine, token }),
-  conversationUnfollow: () => invoke("conversation_unfollow"),
+  conversationUnfollow: (machine, token) => invoke("conversation_unfollow", { machine, token }),
   conversationSince: (n) => invoke<ConversationItem[] | null>("conversation_since", { n }),
   onConversation: (heard) => listen<ConversationItem>(CONVERSATION_CHANGED, (event) => heard(event.payload)),
-  conversationCall: (method, params = {}) => invoke("conversation_call", { method, params }),
+  conversationCall: (machine, token, method, params = {}) => invoke("conversation_call", { machine, token, method, params }),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
     const listener = () => heard(tauriPhone.insets());

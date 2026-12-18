@@ -21,6 +21,7 @@
   import Welcome from "./pages/Welcome.svelte";
   import { followGate, lock } from "./gate.svelte";
   import { phone } from "./phone";
+  import { clearOutboxes } from "./outbox.svelte";
   import { current, followHistory } from "./route.svelte";
   import { followScreen } from "./screen.svelte";
   import { followSessions, following } from "./sessions.svelte";
@@ -62,6 +63,14 @@
   // app is locked over it, it is kept to catch up.
   $effect(() => {
     if (top.screen !== "session") closeTalk();
+  });
+
+  // Nothing of a conversation, nor what was written to one, is kept once
+  // the phone has no screen lock or follows no account.
+  $effect(() => {
+    if (lock.state !== "no-screen-lock" && (following.list === null || follows)) return;
+    closeTalk();
+    clearOutboxes();
   });
 </script>
 

@@ -11,9 +11,9 @@ import {
   type Unlocked,
 } from "../../src/phone";
 
-/** What the fake machine answers a call of the followed conversation
-    with; a thrown value is its refusal. */
-export type Answer = (params: Record<string, unknown>) => unknown;
+/** What the fake machine answers a call of a conversation
+    with, by the session it is of; a thrown value is its refusal. */
+export type Answer = (params: Record<string, unknown>, of: { machine: string; token: string }) => unknown;
 
 /** A phone whose insets and lock the test moves, whose bars it reads, and
     whose unlocks it answers. */
@@ -31,7 +31,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
   let followed: { machine: string; token: string } | null = null;
   const itemListeners = new Set<(item: ConversationItem) => void>();
   const callAnswers: Partial<Record<ConversationMethod, Answer>> = {};
-  const calls: { method: ConversationMethod; params: Record<string, unknown> }[] = [];
+  const calls: { machine: string; token: string; method: ConversationMethod; params: Record<string, unknown> }[] = [];
   const phone: Phone = {
     gate: vi.fn(async () => {
       if (view instanceof Error) throw view;
@@ -57,20 +57,25 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
       followed = { machine, token };
       return items.length;
     }),
-    conversationUnfollow: vi.fn(async () => {
-      followed = null;
+    conversationUnfollow: vi.fn(async (machine: string, token: string) => {
+      if (followed?.machine === machine && followed.token === token) followed = null;
     }),
     conversationSince: vi.fn(async (n: number) => (n < kept ? null : items.slice(n))),
     onConversation: vi.fn(async (listener: (item: ConversationItem) => void) => {
       itemListeners.add(listener);
       return () => void itemListeners.delete(listener);
     }),
-    conversationCall: vi.fn(async (method: ConversationMethod, params: Record<string, unknown> = {}) => {
-      calls.push({ method, params });
-      const answer = callAnswers[method];
-      if (answer === undefined) return null;
-      return answer(params);
-    }) as Phone["conversationCall"],
+    conversationCall: vi.fn(
+      async (machine: string, token: string, method: ConversationMethod, params: Record<string, unknown> = {}) => {
+        calls.push({ machine, token, method, params });
+        const writes = method === "integrated_send" || method === "sessions_held_resume";
+        if (!writes && (followed?.machine !== machine || followed.token !== token))
+          throw { message: "That conversation is not open." };
+        const answer = callAnswers[method];
+        if (answer === undefined) return null;
+        return answer(params, { machine, token });
+      },
+    ) as Phone["conversationCall"],
     stage: vi.fn(async () => {
       if (stage instanceof Error) throw stage;
       return stage;
@@ -108,7 +113,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
     },
     /** The conversation followed, or null. */
     followed: () => followed,
-    /** The calls made of the followed conversation, in turn. */
+    /** The calls made of conversations, in turn. */
     calls,
     /** Sets what the machine answers `method` with from now on. */
     answerCall(method: ConversationMethod, answer: Answer) {
@@ -116,8 +121,8 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
     },
     /** Tells the page the next item of the followed conversation, or
         keeps it untold where `quiet`, as while the app is locked. */
-    tellItem(item: Omit<ConversationItem, "n" | "token"> & { token?: string }, quiet = false) {
-      const told: ConversationItem = { token: followed?.token ?? "", ...item, n: items.length + 1 };
+    tellItem(item: Omit<ConversationItem, "n" | "machine" | "token"> & { machine?: string; token?: string }, quiet = false) {
+      const told: ConversationItem = { machine: followed?.machine ?? "", token: followed?.token ?? "", ...item, n: items.length + 1 };
       items.push(told);
       if (!quiet) for (const listener of itemListeners) listener(told);
       return told;

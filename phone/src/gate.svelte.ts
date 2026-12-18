@@ -1,4 +1,4 @@
-import type { GateState, GateView, Phone, Unlocked } from "./phone";
+import { LOCKED, words, type GateState, type GateView, type Phone, type Unlocked } from "./phone";
 
 /**
  * The app's lock as the page shows it. The page asks for the prompt itself
@@ -25,8 +25,34 @@ export async function unlock(phone: Phone): Promise<void> {
   }
 }
 
+/** How often the lock has opened, and who waits for it to move on from
+    locked. */
+let opens = 0;
+let waiting: (() => void)[] = [];
+
+/** Asks the app something, again each time the lock has opened for as
+    long as the app refuses it because it is locked. Fails with the refusal
+    once the lock can no longer simply open, as when the phone's screen
+    lock was removed. */
+export async function onceOpen<T>(ask: () => Promise<T>): Promise<T> {
+  for (;;) {
+    const at = opens;
+    try {
+      return await ask();
+    } catch (error) {
+      if (words(error) !== LOCKED) throw error;
+      // The lock may have opened before the refusal came.
+      if (opens !== at) continue;
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      if (opens === at) throw error;
+    }
+  }
+}
+
 function told(phone: Phone, view: GateView) {
   lock.state = view.state;
+  if (view.state === "open") opens += 1;
+  if (view.state !== "locked") for (const go of waiting.splice(0)) go();
   if (view.state !== "locked") lock.said = null;
   if (view.ask) void unlock(phone);
 }

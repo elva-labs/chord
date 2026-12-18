@@ -12,6 +12,10 @@ export interface FakeConversation {
   historyError?: string;
   /** The machine never answers a send, so the message stays sending. */
   holdSends?: boolean;
+  /** Why the machine refuses a send, where it does. */
+  sendError?: string;
+  /** The session starts again only once the spec says so. */
+  holdStart?: boolean;
 }
 
 /** What a spec sets of the fake phone before the page loads. */
@@ -41,8 +45,8 @@ export interface Heard {
   refused: number;
   /** How often Try now was pressed. */
   tried: number;
-  /** The calls made of the followed conversation, in turn. */
-  calls: { method: string; params: Record<string, unknown> }[];
+  /** The calls made of conversations, in turn. */
+  calls: { machine: string; token: string; method: string; params: Record<string, unknown> }[];
   /** The conversation followed, as `machine/token`, or null. */
   followed: string | null;
 }
@@ -62,20 +66,29 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     const conversations = options.conversations ?? {};
     const items: ConversationItem[] = [];
     const itemListeners = new Set<(item: ConversationItem) => void>();
+    let machine = "";
     let token = "";
+    /** The starts under way, each ended by the spec. */
+    const starts: (() => void)[] = [];
     const notRunning = { message: "The session is not running." };
-    const tellEvent = (event: IntegratedEventBody) => {
-      const item: ConversationItem = { n: items.length + 1, token, event: { ...event, id: "run" } };
+    const tellItem = (said: Pick<ConversationItem, "event" | "again">) => {
+      const item: ConversationItem = { n: items.length + 1, machine, token, ...said };
       items.push(item);
+      if (gate !== "open") return;
       for (const listener of itemListeners) listener(item);
     };
-    const followedConversation = () => {
-      const followed = conversations[token];
-      if (followed === undefined) throw { message: "The machine is not reachable." };
-      return followed;
+    const tellEvent = (event: IntegratedEventBody) => tellItem({ event: { ...event, id: "run" } });
+    const requireOpen = () => {
+      if (gate === "open") return;
+      heard.refused += 1;
+      throw { message: "Chord is locked." };
     };
-    const answer = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
-      const followed = followedConversation();
+    const answer = async (device: string, of: string, method: string, params: Record<string, unknown>): Promise<unknown> => {
+      const writes = method === "integrated_send" || method === "sessions_held_resume";
+      if (!writes && (device !== machine || of !== token)) throw { message: "That conversation is not open." };
+      const followed = conversations[of];
+      if (followed === undefined) throw { message: "The machine is not reachable." };
+      const told = device === machine && of === token;
       switch (method) {
         case "integrated_snapshot":
           if (followed.snapshot === null) throw notRunning;
@@ -86,6 +99,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_send": {
           if (followed.snapshot === null) throw notRunning;
           if (followed.holdSends) return new Promise(() => {});
+          if (followed.sendError !== undefined) throw { message: followed.sendError };
+          if (!told) return null;
           const queued = followed.snapshot.turn;
           tellEvent({
             type: "message",
@@ -108,6 +123,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         }
         case "sessions_held_resume":
           if (followed.snapshot !== null) throw { message: "The session runs already." };
+          if (followed.holdStart) await new Promise<void>((resolve) => starts.push(resolve));
           followed.snapshot = {
             state: "idle",
             turn: false,
@@ -118,7 +134,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             messages: [],
             limits: null,
           };
-          return null;
+          return { id: "run", machine: device, token: of };
         default:
           return null;
       }
@@ -183,24 +199,30 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       async tryNow() {
         heard.tried += 1;
       },
-      async conversationFollow(machine, followed) {
+      async conversationFollow(device, followed) {
+        requireOpen();
+        machine = device;
         token = followed;
-        heard.followed = `${machine}/${followed}`;
+        heard.followed = `${device}/${followed}`;
         return items.length;
       },
-      async conversationUnfollow() {
+      async conversationUnfollow(device, followed) {
+        if (device !== machine || followed !== token) return;
+        token = "";
         heard.followed = null;
       },
       async conversationSince(n) {
+        requireOpen();
         return items.slice(n);
       },
       async onConversation(listener) {
         itemListeners.add(listener);
         return () => itemListeners.delete(listener);
       },
-      async conversationCall(method, params = {}) {
-        heard.calls.push({ method, params });
-        return answer(method, params) as never;
+      async conversationCall(device, of, method, params = {}) {
+        requireOpen();
+        heard.calls.push({ machine: device, token: of, method, params });
+        return answer(device, of, method, params) as never;
       },
       insets: () => insets,
       onInsets(listener) {
@@ -222,6 +244,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       for (const listener of sessionListeners) listener(next);
     };
     page.__TELL_EVENT__ = tellEvent;
+    page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
+    page.__END_STARTS__ = () => starts.splice(0).forEach((end) => end());
     page.__MOVE_INSETS__ = (next: Insets) => {
       insets = next;
       for (const listener of listeners) listener(next);
@@ -258,4 +282,15 @@ export async function tellEvent(page: Page, event: IntegratedEventBody) {
     (event) => (window as unknown as { __TELL_EVENT__: (e: IntegratedEventBody) => void }).__TELL_EVENT__(event),
     event,
   );
+}
+
+/** Tells the page to read its conversation again, as the app's Rust does
+    once a machine is back that could not send what came meanwhile. */
+export async function tellAgain(page: Page) {
+  await page.evaluate(() => (window as unknown as { __TELL_AGAIN__: () => void }).__TELL_AGAIN__());
+}
+
+/** Ends the starts the machine holds. */
+export async function endStarts(page: Page) {
+  await page.evaluate(() => (window as unknown as { __END_STARTS__: () => void }).__END_STARTS__());
 }

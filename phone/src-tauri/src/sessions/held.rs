@@ -121,7 +121,7 @@ mod tests {
 
     fn row(token: &str, title: &str) -> Value {
         json!({
-            "token": token, "project": "/work/chord", "title": title, "harness": "claude",
+            "token": token, "project": "/work/chord", "title": title, "harness": "claude-code",
             "conversation": "c-1", "harnessAccount": null, "started": 1, "lastTurn": 2,
             "running": true, "cwd": null, "starter": null, "run": "r-1", "model": "opus",
             "mode": "default", "unread": true, "terminal": false, "waits": "permission",
@@ -138,7 +138,7 @@ mod tests {
                 token: "t-1".into(),
                 project: "/work/chord".into(),
                 title: Some("Fix it".into()),
-                harness: "claude".into(),
+                harness: "claude-code".into(),
                 conversation: Some("c-1".into()),
                 harness_account: None,
                 cwd: None,

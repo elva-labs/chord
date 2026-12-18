@@ -14,18 +14,24 @@
 //! the two cannot be ordered. Rows are taken from an answer only when no
 //! event came while it was asked; otherwise it is asked again.
 //!
-//! The machine's conversation events, `integrated_event`, and what changes
-//! of its rows, go to [`OnSaid`] as they come. A connection that drops is
-//! opened again over a new stream with [`Machine::reopen`], naming where it
-//! was in the machine's events: a machine that still has what came after
-//! sends it, and nothing is lost; one that does not says so, and
-//! [`Said::Resumed`] tells whether it did.
+//! The machine's conversation events, `integrated_event`, go to [`OnSaid`]
+//! as they come. A connection that drops is opened again over a new stream
+//! with [`Machine::reopen`], naming where it was in the machine's events: a
+//! machine that still has what came after sends it, and nothing is lost.
+//!
+//! Whoever opened the machine says with [`Machine::announce`] when it can
+//! be asked. [`Said::Opened`] then tells its rows, and whether everything
+//! since the last connection was sent, which a first connection cannot
+//! say. What changes of the rows is told from there on.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chord_link::connection::{Carried, Connection, Peer, CLOSED};
-use chord_link::protocol::{pick, unknown_method, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST};
+use chord_link::protocol::{
+    can, pick, unknown_method, HISTORY_BY_ACCOUNT, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
+};
 use serde_json::{json, Value};
 
 use super::held::{answered, Changes, HeldRow, SESSIONS_HELD};
@@ -59,8 +65,9 @@ pub enum Said {
     Event(Value),
     /// Its rows as they now stand.
     Rows(Vec<HeldRow>),
-    /// It was opened again: whether it sent what came while it was away.
-    Resumed(bool),
+    /// It can be asked over a connection that opened, with its rows as they
+    /// stand: whether it sent all that came since the last connection.
+    Opened { resumed: bool, rows: Vec<HeldRow> },
 }
 
 pub type OnSaid = Arc<dyn Fn(Said) + Send + Sync>;
@@ -68,6 +75,13 @@ pub type OnSaid = Arc<dyn Fn(Said) + Send + Sync>;
 /// Nothing is listening for what a machine says.
 pub fn unheard() -> OnSaid {
     Arc::new(|_| {})
+}
+
+/// What a machine told of its sessions, and whether what changes of it is
+/// said on.
+struct Standing {
+    told: Told,
+    announced: bool,
 }
 
 enum Told {
@@ -80,8 +94,13 @@ enum Told {
 /// An open connection to a machine, and what it told.
 pub struct Machine {
     connection: Arc<Connection>,
-    told: Arc<Mutex<Told>>,
+    told: Arc<Mutex<Standing>>,
     said: OnSaid,
+    /// Every connection since it was last announced sent all that came
+    /// since the one before.
+    resumed: AtomicBool,
+    /// The machine reads a history by its account's name.
+    by_account: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,27 +118,29 @@ impl Machine {
         heard: OnHeard,
         said: OnSaid,
     ) -> Result<Arc<Machine>, String> {
-        let told = Arc::new(Mutex::new(Told::Asking(0)));
+        let told = Arc::new(Mutex::new(Standing {
+            told: Told::Asking(0),
+            announced: false,
+        }));
         let events = Arc::clone(&told);
         let to_said = Arc::clone(&said);
         let connection = Connection::unopened(Box::new(move |event, payload| match event {
             SESSIONS_HELD => {
-                let mut told = lock(&events);
-                let rows = match &mut *told {
+                let mut standing = lock(&events);
+                let announced = standing.announced;
+                match &mut standing.told {
                     Told::Held(rows) => {
                         Changes::read(&payload).apply(rows);
-                        Some(rows.clone())
+                        // Said under the lock, so rows are said in the
+                        // order they changed.
+                        if announced {
+                            to_said(Said::Rows(rows.clone()));
+                        }
                     }
-                    Told::Asking(count) => {
-                        *count += 1;
-                        None
-                    }
+                    Told::Asking(count) => *count += 1,
                     Told::Update => return,
-                };
-                drop(told);
-                if let Some(rows) = rows {
-                    to_said(Said::Rows(rows));
                 }
+                drop(standing);
                 heard(Heard::Changed);
             }
             INTEGRATED_EVENT => to_said(Said::Event(payload)),
@@ -130,6 +151,8 @@ impl Machine {
             connection,
             told,
             said,
+            resumed: AtomicBool::new(false),
+            by_account: AtomicBool::new(false),
         });
         machine.start(carried, label)?;
         Ok(machine)
@@ -139,19 +162,48 @@ impl Machine {
     /// dropped, naming where it was in the machine's events. It blocks as
     /// [`Machine::open`] does.
     pub fn reopen(&self, carried: Carried, label: &str) -> Result<(), String> {
-        *lock(&self.told) = Told::Asking(0);
+        {
+            let mut standing = lock(&self.told);
+            standing.told = Told::Asking(0);
+            standing.announced = false;
+        }
         self.start(carried, label)
+    }
+
+    /// Says that the machine can be asked, with its rows as they stand and
+    /// what its connection sent. Called once whoever opened it answers for
+    /// it, and nothing for a machine that told no rows.
+    pub fn announce(&self) {
+        let mut standing = lock(&self.told);
+        let Told::Held(rows) = &standing.told else {
+            return;
+        };
+        (self.said)(Said::Opened {
+            resumed: self.resumed.swap(true, Ordering::SeqCst),
+            rows: rows.clone(),
+        });
+        standing.announced = true;
+    }
+
+    /// Whether the machine reads a history by its account's name.
+    pub fn reads_by_account(&self) -> bool {
+        self.by_account.load(Ordering::SeqCst)
     }
 
     /// Says hello over `carried` and asks the sessions.
     fn start(&self, carried: Carried, label: &str) -> Result<(), String> {
-        let resuming = self.connection.instance().is_some();
         self.connection.reopen_carried(carried);
         let hello = self.connection.hello(
             json!({ "label": label, "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             HELLO_WAIT,
         );
-        let resumed = matches!(&hello, Ok(answer) if answer["resumed"] == true);
+        if let Ok(answer) = &hello {
+            if answer["resumed"] != true {
+                self.resumed.store(false, Ordering::SeqCst);
+            }
+            self.by_account
+                .store(can(answer, HISTORY_BY_ACCOUNT), Ordering::SeqCst);
+        }
         match greeting(hello) {
             Greeting::Speaks(peer) => self.connection.agree(peer),
             Greeting::Update => {
@@ -163,19 +215,13 @@ impl Machine {
                 return Err(why);
             }
         }
-        if resuming {
-            (self.said)(Said::Resumed(resumed));
-        }
         for ask in 1..=ASKS {
-            *lock(&self.told) = Told::Asking(0);
+            lock(&self.told).told = Told::Asking(0);
             match self.call("sessions_held", Value::Null) {
                 Ok(answer) => {
-                    let mut told = lock(&self.told);
-                    if matches!(*told, Told::Asking(0)) || ask == ASKS {
-                        let rows = answered(&answer);
-                        *told = Told::Held(rows.clone());
-                        drop(told);
-                        (self.said)(Said::Rows(rows));
+                    let mut standing = lock(&self.told);
+                    if matches!(standing.told, Told::Asking(0)) || ask == ASKS {
+                        standing.told = Told::Held(answered(&answer));
                         break;
                     }
                 }
@@ -194,17 +240,17 @@ impl Machine {
 
     /// Whether the machine needs an update, and so is not opened again.
     pub fn outdated(&self) -> bool {
-        matches!(*lock(&self.told), Told::Update)
+        matches!(lock(&self.told).told, Told::Update)
     }
 
     fn needs_update(&self) {
-        *lock(&self.told) = Told::Update;
+        lock(&self.told).told = Told::Update;
         self.connection.close();
     }
 
     /// The rows the machine told, none before it told them.
     pub fn rows(&self) -> Option<Vec<HeldRow>> {
-        match &*lock(&self.told) {
+        match &lock(&self.told).told {
             Told::Held(rows) => Some(rows.clone()),
             _ => None,
         }
@@ -212,7 +258,7 @@ impl Machine {
 
     /// What the machine told of its sessions.
     pub fn link(&self) -> Link {
-        match &*lock(&self.told) {
+        match &lock(&self.told).told {
             Told::Asking(_) => Link::Connecting,
             Told::Held(rows) => Link::Held(rows.clone()),
             Told::Update => Link::Update,
@@ -222,7 +268,7 @@ impl Machine {
     /// Whether the connection is up, or the machine needs an update and so
     /// is not asked again.
     pub fn standing(&self) -> bool {
-        self.connection.is_alive() || matches!(*lock(&self.told), Told::Update)
+        self.connection.is_alive() || matches!(lock(&self.told).told, Told::Update)
     }
 
     /// Calls `method` on the machine, one of [`PHONE_METHODS`] only.
@@ -393,11 +439,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn hello_ok() -> Result<Value, String> {
-        Ok(json!({ "protocol": PROTOCOL, "version": "1.0.0", "machine": "m-1" }))
+        Ok(
+            json!({ "protocol": PROTOCOL, "version": "1.0.0", "machine": "m-1",
+            "can": [HISTORY_BY_ACCOUNT] }),
+        )
     }
 
     pub(crate) fn row(token: &str) -> Value {
-        json!({ "token": token, "project": "/work/chord", "harness": "claude", "unread": false })
+        json!({ "token": token, "project": "/work/chord", "harness": "claude-code", "unread": false })
     }
 
     pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
@@ -416,6 +465,13 @@ pub(crate) mod tests {
             Link::Held(rows) => rows.into_iter().map(|row| row.token).collect(),
             other => panic!("not held: {other:?}"),
         }
+    }
+
+    /// A row changes at the far end, and then the machine can be asked.
+    fn far_rows_then_announce(machine: &Machine, far: &FarEnd) {
+        far.event(json!({ "rows": [row("b")], "gone": [] }));
+        until("the row is held", || tokens(machine).len() == 2);
+        machine.announce();
     }
 
     fn quiet() -> OnHeard {
@@ -483,7 +539,11 @@ pub(crate) mod tests {
         )
         .unwrap();
         let next = || said_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(matches!(next(), Said::Rows(rows) if rows.len() == 1));
+        machine.announce();
+        assert!(
+            matches!(next(), Said::Opened { resumed: false, rows } if rows.len() == 1),
+            "a first connection cannot say that nothing was missed"
+        );
         let event = json!({ "id": "int-1", "type": "text", "text": "hi" });
         far.send(&json!({ "event": INTEGRATED_EVENT, "payload": event, "seq": 5 }));
         assert_eq!(next(), Said::Event(event));
@@ -496,10 +556,50 @@ pub(crate) mod tests {
             lock(&again.params)[0]["resume"],
             json!({ "instance": "run-1", "seq": 5 })
         );
-        assert_eq!(next(), Said::Resumed(true));
-        assert!(matches!(next(), Said::Rows(_)));
+        far_rows_then_announce(&machine, &again);
+        assert!(
+            matches!(next(), Said::Opened { resumed: true, rows } if rows.len() == 2),
+            "rows that change before it can be asked are told once it can"
+        );
+        again.event(json!({ "rows": [], "gone": ["b"] }));
+        assert!(matches!(next(), Said::Rows(rows) if rows.len() == 1));
         assert!(machine.standing());
         assert_eq!(tokens(&machine), ["a"]);
+    }
+
+    #[test]
+    fn what_a_connection_that_failed_did_not_send_is_told_by_the_next() {
+        let serve = |resumed: bool, holds: bool| -> Answer {
+            Box::new(move |method, _| match method {
+                "hello" => Ok(json!({ "protocol": PROTOCOL, "version": "1.0.0",
+                    "instance": "run-1", "seq": 0, "resumed": resumed })),
+                "sessions_held" if holds => Ok(json!({ "rows": [row("a")] })),
+                _ => Err("no".into()),
+            })
+        };
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&told);
+        let (carried, _first) = FarEnd::start(serve(false, true));
+        let machine = Machine::open(
+            carried,
+            "Pixel 9",
+            quiet(),
+            Arc::new(move |said| {
+                if let Said::Opened { resumed, .. } = said {
+                    lock(&into).push(resumed);
+                }
+            }),
+        )
+        .unwrap();
+        machine.announce();
+        let (carried, _second) = FarEnd::start(serve(false, false));
+        assert!(machine.reopen(carried, "Pixel 9").is_err());
+        for _ in 0..2 {
+            let (carried, _next) = FarEnd::start(serve(true, true));
+            machine.reopen(carried, "Pixel 9").unwrap();
+            machine.announce();
+        }
+        assert_eq!(*lock(&told), [false, false, true]);
     }
 
     #[test]

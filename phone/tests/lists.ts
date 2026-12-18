@@ -30,7 +30,7 @@ export function session(token: string, title: string, over: Partial<ListedSessio
     project: "/Users/me/work/chord",
     projectName: "chord",
     title,
-    harness: "claude",
+    harness: "claude-code",
     started: NOW - DAY,
     lastTurn: NOW - 10 * MINUTE,
     running: false,

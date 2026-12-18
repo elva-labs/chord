@@ -1,12 +1,14 @@
 //! What the page asks of the conversation it follows.
 //!
 //! The page follows one session at a time, by its machine and token, and
-//! asks the machine only of that session. It names a method and what is
-//! its own to give, such as the text of a message; the session's run, its
-//! token and where its history is kept come from the session's row as the
-//! machine told it, never from the page. So the page reads no other
-//! conversation and acts on no other session, and every method is one of
-//! the phone's.
+//! names that session with every call. A call that names another is
+//! refused, except a message and the start it needs to a session the page
+//! followed before: a message goes to the session it was written to, also
+//! once the page has left it. Besides the session, the page names a method
+//! and what is its own to give, such as the text of a message; the
+//! session's run and where its history is kept come from the session's row
+//! as the machine told it, never from the page. So the page reads no other
+//! conversation, and every method is one of the phone's.
 //!
 //! A session that runs no process is started again from its conversation
 //! with `sessions_held_resume`, one start at a time: the watch refuses a
@@ -34,6 +36,17 @@ pub const NOT_RUNNING: &str = "The session is not running.";
 
 /// What the page is told when its session's machine is not open.
 pub const AWAY: &str = "The machine is not reachable.";
+
+/// What the page is told when it asks of a session it does not follow.
+pub const NOT_OPEN: &str = "That conversation is not open.";
+
+/// What the page is told when the machine's Chord passes over the account
+/// a history is kept under: it would look in the wrong folder.
+pub const UPDATE: &str = "The Chord there is too old to say what was said before in a session that runs under an account of its own. Update it there.";
+
+/// What is asked of a session the page followed before, besides of the one
+/// it follows.
+const WRITES: &[&str] = &["integrated_send", "sessions_held_resume"];
 
 /// The params of `method` for the session followed, from the page's
 /// `given`, the session's `row` and the run followed.
@@ -91,20 +104,35 @@ pub fn shape(
     }
 }
 
-/// Asks `machine` `method` of the session `watch` follows.
+/// The session a call of the page's is of: the machine it is on, by its
+/// device, and its token.
+#[derive(Debug, Clone, Copy)]
+pub struct Of<'a> {
+    pub device: &'a str,
+    pub token: &'a str,
+}
+
+/// Asks `machine`, the one `of` names, `method` of the session `of` names.
 pub fn call(
     watch: &Watch,
     machine: Option<&Machine>,
+    of: Of<'_>,
     method: &str,
     given: &Value,
 ) -> Result<Value, Failure> {
-    let followed = watch
-        .followed()
-        .ok_or_else(|| Failure::new("No conversation is open."))?;
+    let rows = machine.and_then(Machine::rows).unwrap_or_default();
+    let row = rows.iter().find(|row| row.token == of.token);
+    let followed = if WRITES.contains(&method) {
+        watch.writing(of.device, of.token, row.and_then(|row| row.run.as_deref()))
+    } else {
+        watch.following(of.device, of.token)
+    }
+    .ok_or_else(|| Failure::new(NOT_OPEN))?;
     let machine = machine.ok_or_else(|| Failure::new(AWAY))?;
-    let rows = machine.rows().unwrap_or_default();
-    let row = rows.iter().find(|row| row.token == followed.token);
     let params = shape(method, given, &followed, row)?;
+    if params["account"].is_string() && !machine.reads_by_account() {
+        return Err(Failure::new(UPDATE));
+    }
     if method != "sessions_held_resume" {
         return machine.call(method, params).map_err(Failure::new);
     }
@@ -119,8 +147,13 @@ pub fn call(
         .as_ref()
         .ok()
         .and_then(|started| started["id"].as_str());
-    watch.resumed(run);
-    started.map_err(Failure::new)
+    watch.resumed(of.device, of.token, run);
+    let mut started = started.map_err(Failure::new)?;
+    // Whose start it is goes with the answer, for the page to hold against
+    // the session it started.
+    started["machine"] = json!(of.device);
+    started["token"] = json!(of.token);
+    Ok(started)
 }
 
 #[cfg(test)]
@@ -132,7 +165,7 @@ mod tests {
 
     fn row(run: Option<&str>) -> HeldRow {
         serde_json::from_value(json!({
-            "token": "t-1", "project": "/work/chord", "harness": "claude",
+            "token": "t-1", "project": "/work/chord", "harness": "claude-code",
             "conversation": "c-1", "harnessAccount": "Work", "cwd": "/work/chord/app",
             "run": run,
         }))
@@ -180,7 +213,7 @@ mod tests {
         assert_eq!(
             shape("history_images", &given, &followed(None), Some(&row(None))),
             Ok(json!({
-                "agent": "claude", "project": "/work/chord", "cwd": "/work/chord/app",
+                "agent": "claude-code", "project": "/work/chord", "cwd": "/work/chord/app",
                 "session": "c-1", "account": "Work", "refs": ["i-1"],
             }))
         );
@@ -222,20 +255,41 @@ mod tests {
         }
     }
 
-    /// A machine whose row of `t-1` runs `run`, which starts it again as
-    /// `int-2`, and the methods it was asked.
-    fn machine(run: Option<&'static str>) -> (Arc<Machine>, FarEnd) {
+    const STUDIO: Of<'static> = Of {
+        device: "studio",
+        token: "t-1",
+    };
+
+    /// A machine that answers `hello`, whose rows `t-1` and `t-2` run
+    /// `run`, which starts either again as `int-2`.
+    fn machine_that_says(hello: Value, run: Option<&'static str>) -> (Arc<Machine>, FarEnd) {
         let (carried, far) = FarEnd::start(Box::new(move |method, _| match method {
-            "hello" => hello_ok(),
-            "sessions_held" => Ok(
-                json!({ "rows": [{ "token": "t-1", "project": "/p", "harness": "claude", "conversation": "c-1", "run": run }] }),
-            ),
+            "hello" => Ok(hello.clone()),
+            "sessions_held" => {
+                let row = |token: &str| {
+                    json!({ "token": token, "project": "/p", "harness": "claude-code",
+                        "conversation": "c-1", "harnessAccount": "Work", "run": run })
+                };
+                Ok(json!({ "rows": [row("t-1"), row("t-2")] }))
+            }
             "sessions_held_resume" => Ok(json!({ "id": "int-2" })),
             "integrated_send" => Ok(Value::Null),
+            "integrated_history" => Ok(json!({ "items": [], "cut": false })),
             _ => Err("no".into()),
         }));
         let machine = Machine::open(carried, "Pixel 9", Arc::new(|_| {}), unheard()).unwrap();
         (machine, far)
+    }
+
+    fn machine(run: Option<&'static str>) -> (Arc<Machine>, FarEnd) {
+        machine_that_says(hello_ok().unwrap(), run)
+    }
+
+    /// What `far` was asked after it was opened, with the params.
+    fn asked(far: &FarEnd) -> Vec<(String, Value)> {
+        let calls = far.calls.lock().unwrap().clone();
+        let params = far.params.lock().unwrap().clone();
+        calls.into_iter().zip(params).skip(2).collect()
     }
 
     #[test]
@@ -247,36 +301,33 @@ mod tests {
         watch.emit_with(Arc::new(move |item| {
             into.lock().unwrap().push(item.clone())
         }));
+        let ask = |method: &str, given: Value| call(&watch, Some(&machine), STUDIO, method, &given);
         watch.follow("studio", "t-1", None);
         assert_eq!(
-            call(
-                &watch,
-                Some(&machine),
-                "integrated_send",
-                &json!({ "text": "hi" })
-            ),
+            ask("integrated_send", json!({ "text": "hi" })),
             Err(Failure::new(NOT_RUNNING))
         );
-        let started = call(&watch, Some(&machine), "sessions_held_resume", &json!({})).unwrap();
-        assert_eq!(started["id"], "int-2");
+        assert_eq!(
+            ask("sessions_held_resume", json!({})),
+            Ok(json!({ "id": "int-2", "machine": "studio", "token": "t-1" })),
+            "the answer names the session started"
+        );
         assert_eq!(watch.followed().unwrap().run.as_deref(), Some("int-2"));
         assert_eq!(
-            call(&watch, Some(&machine), "sessions_held_resume", &json!({})),
+            ask("sessions_held_resume", json!({})),
             Err(Failure::new("The session runs already."))
         );
-        call(
-            &watch,
-            Some(&machine),
-            "integrated_send",
-            &json!({ "message": "m", "text": "hi" }),
-        )
-        .unwrap();
+        ask("integrated_send", json!({ "message": "m", "text": "hi" })).unwrap();
         assert_eq!(
-            far.calls.lock().unwrap()[2..],
-            ["sessions_held_resume", "integrated_send"]
+            asked(&far),
+            [
+                ("sessions_held_resume".into(), json!({ "token": "t-1" })),
+                (
+                    "integrated_send".into(),
+                    json!({ "id": "int-2", "message": "m", "text": "hi" })
+                ),
+            ]
         );
-        assert_eq!(far.params.lock().unwrap()[2], json!({ "token": "t-1" }));
-        assert_eq!(far.params.lock().unwrap()[3]["id"], "int-2");
         watch.heard(
             "studio",
             Said::Event(json!({ "id": "int-2", "type": "ready" })),
@@ -290,24 +341,103 @@ mod tests {
         let watch = Watch::default();
         watch.follow("studio", "t-1", None);
         assert_eq!(
-            call(&watch, Some(&machine), "sessions_held_resume", &json!({})),
+            call(
+                &watch,
+                Some(&machine),
+                STUDIO,
+                "sessions_held_resume",
+                &json!({})
+            ),
             Err(Failure::new("The session runs already."))
         );
-        assert!(!far
-            .calls
-            .lock()
-            .unwrap()
-            .contains(&"sessions_held_resume".to_string()));
+        assert!(asked(&far).is_empty());
     }
 
     #[test]
-    fn nothing_is_asked_with_no_conversation_open_or_the_machine_away() {
-        let (machine, _far) = machine(None);
+    fn a_message_goes_to_the_session_it_names_also_once_another_is_followed() {
+        let (machine, far) = machine(None);
         let watch = Watch::default();
-        assert!(call(&watch, Some(&machine), "integrated_snapshot", &json!({})).is_err());
+        watch.follow("studio", "t-1", None);
+        watch.follow("studio", "t-2", Some("int-9".into()));
+        let ask = |method: &str, given: Value| call(&watch, Some(&machine), STUDIO, method, &given);
+        assert_eq!(
+            ask("integrated_send", json!({ "text": "for t-1" })),
+            Err(Failure::new(NOT_RUNNING)),
+            "the run of the session followed is not its run"
+        );
+        ask("sessions_held_resume", json!({})).unwrap();
+        ask("integrated_send", json!({ "text": "for t-1" })).unwrap();
+        assert_eq!(
+            asked(&far),
+            [
+                ("sessions_held_resume".into(), json!({ "token": "t-1" })),
+                (
+                    "integrated_send".into(),
+                    json!({ "id": "int-2", "text": "for t-1" })
+                ),
+            ]
+        );
+        assert_eq!(watch.followed().unwrap().run.as_deref(), Some("int-9"));
+    }
+
+    #[test]
+    fn a_call_that_names_a_session_not_followed_is_refused() {
+        let (machine, far) = machine(Some("int-1"));
+        let watch = Watch::default();
+        let ask = |method: &str| call(&watch, Some(&machine), STUDIO, method, &json!({}));
+        assert_eq!(ask("integrated_send"), Err(Failure::new(NOT_OPEN)));
+        watch.follow("studio", "t-1", Some("int-1".into()));
+        watch.follow("lab", "t-1", Some("int-1".into()));
+        for method in [
+            "integrated_snapshot",
+            "integrated_history",
+            "integrated_configure",
+            "integrated_send_now",
+            "integrated_withdraw",
+            "sessions_held_read",
+        ] {
+            assert_eq!(ask(method), Err(Failure::new(NOT_OPEN)), "{method}");
+        }
+        watch.forget();
+        assert_eq!(
+            ask("integrated_send"),
+            Err(Failure::new(NOT_OPEN)),
+            "a phone that left the account writes to none"
+        );
+        assert!(asked(&far).is_empty());
+    }
+
+    #[test]
+    fn a_core_that_passes_over_the_account_is_said_to_need_an_update() {
+        let mut old = hello_ok().unwrap();
+        old.as_object_mut().unwrap().remove("can");
+        for (hello, reads) in [(old, false), (hello_ok().unwrap(), true)] {
+            let (machine, far) = machine_that_says(hello, None);
+            let watch = Watch::default();
+            watch.follow("studio", "t-1", None);
+            let read = call(
+                &watch,
+                Some(&machine),
+                STUDIO,
+                "integrated_history",
+                &json!({}),
+            );
+            if reads {
+                assert!(read.is_ok());
+                assert_eq!(asked(&far)[0].1["account"], "Work");
+            } else {
+                assert_eq!(read, Err(Failure::new(UPDATE)));
+                assert!(asked(&far).is_empty(), "no folder is guessed");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_asked_with_the_machine_away() {
+        let watch = Watch::default();
         watch.follow("studio", "t-1", Some("int-1".into()));
         assert_eq!(
-            call(&watch, None, "integrated_snapshot", &json!({})),
+            call(&watch, None, STUDIO, "integrated_snapshot", &json!({})),
             Err(Failure::new(AWAY))
         );
     }

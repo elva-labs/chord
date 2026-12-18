@@ -13,11 +13,12 @@
  * after the app was locked, has the page ask for those it missed; where
  * they are gone, where the machine could not send what came while its
  * connection was down, or where the session went on another run or ended,
- * the conversation is read again whole.
+ * the conversation is read again whole, and once more where it was told
+ * so while it was read.
  *
- * A session that runs no process is started again from its conversation
- * when it is written to, once: the app refuses a second start, and the
- * message waits as sending until the new run takes it.
+ * Every call names the session it is of. What the user writes goes through
+ * the session's outbox, which delivers it and starts a session that runs no
+ * process; a conversation read again shows what the outbox still holds.
  *
  * The conversation outlives the screen while the app is locked, so it
  * catches up from where it was once the screen is back.
@@ -25,27 +26,16 @@
 
 import { Conversation, type Message } from "$lib/conversation.svelte";
 import { withImagesOf } from "$lib/historyImages";
-import { aroundSnapshot, runOf } from "$lib/snapshotPlace";
+import { aroundSnapshot, runOf, seqOf, snapshotSeq } from "$lib/snapshotPlace";
 import { isOwn, mcpName } from "$lib/thread";
 import type { Part } from "$lib/conversation.svelte";
 import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings } from "./core";
-import type { ConversationItem, ConversationMethod, FollowedEvent, Phone } from "./phone";
-
-/** What the app answers when the session runs no process. */
-export const NOT_RUNNING = "The session is not running.";
+import { onceOpen } from "./gate.svelte";
+import { outboxOf, type Outbox } from "./outbox.svelte";
+import { NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
 
 /** Where reading the conversation stands. */
 export type Phase = "reading" | "open" | "failed";
-
-/** The words of an error the app answered with. */
-export function words(error: unknown): string {
-  if (typeof error === "string") return error;
-  if (error !== null && typeof error === "object" && "message" in error) {
-    const message = (error as { message: unknown }).message;
-    if (typeof message === "string") return message;
-  }
-  return "Something went wrong. Try again.";
-}
 
 /** The conductor's calls that wait on the desktop's own window. */
 const WINDOW_TOOLS = ["secret_ask", "start"];
@@ -76,19 +66,27 @@ export class Talk {
   why = $state<string | null>(null);
   /** A process runs for the session; null until it is known. */
   running = $state<boolean | null>(null);
-  /** The session is being started again. */
-  starting = $state(false);
   /** Why the last change of model or effort was refused. */
   configureError = $state<string | null>(null);
 
   #phone: Phone;
+  #outbox: Outbox;
+  /** The last item taken, and the last the app told, which is further on
+      while some are asked for. */
   #last = 0;
+  #newest = 0;
   #following = false;
   #closed = false;
-  /** Events heard while the conversation is read, laid once it is. */
+  /** Events heard while the conversation is read, or while the session
+      starts, laid once that is done. */
   #held: FollowedEvent[] | null = null;
+  /** Those held for the start under way. */
+  #heldForStart: FollowedEvent[] | null = null;
+  /** The place of the snapshot laid last, where its core says. */
+  #laid: number | undefined;
   #reading: Promise<void> | null = null;
-  #start: Promise<void> | null = null;
+  /** Told to read again while it is read. */
+  #again = false;
   #catching = false;
   #stop: () => void = () => {};
   /** The turn last marked read, by the machine's clock. */
@@ -98,10 +96,21 @@ export class Talk {
     this.#phone = phone;
     this.machine = machine;
     this.token = token;
+    this.#outbox = outboxOf(machine, token);
+    this.#outbox.shown = {
+      failed: (id, error) => this.conversation.sendFailed(id, error),
+      starting: () => this.#starts(),
+      started: (runs) => void this.#started(runs),
+    };
   }
 
   get closed(): boolean {
     return this.#closed;
+  }
+
+  /** The session is being started again. */
+  get starting(): boolean {
+    return this.#outbox.starting;
   }
 
   /** Follows the session and reads its conversation. */
@@ -122,25 +131,26 @@ export class Talk {
     return this.#readAgain();
   }
 
-  /** Lets the session go. */
+  /** Lets the session go. What was written to it stays in its outbox. */
   close() {
     if (this.#closed) return;
     this.#closed = true;
+    this.#outbox.shown = null;
     this.#stop();
-    void this.#phone.conversationUnfollow().catch(() => {});
+    void this.#phone.conversationUnfollow(this.machine, this.token).catch(() => {});
   }
 
+  /** Asks of this session, waiting out a lock of the app. */
   #call<T>(method: ConversationMethod, params: Record<string, unknown> = {}): Promise<T> {
-    return this.#phone.conversationCall<T>(method, params);
+    return onceOpen(() => this.#phone.conversationCall<T>(this.machine, this.token, method, params));
   }
 
   #heard(item: ConversationItem) {
-    if (this.#closed || !this.#following || item.token !== this.token || item.n <= this.#last) return;
-    if (item.n > this.#last + 1) {
-      void this.catchUp();
-      return;
-    }
-    this.#take(item);
+    if (this.#closed || item.machine !== this.machine || item.token !== this.token) return;
+    this.#newest = Math.max(this.#newest, item.n);
+    if (!this.#following || item.n <= this.#last) return;
+    if (item.n > this.#last + 1) void this.catchUp();
+    else this.#take(item);
   }
 
   #take(item: ConversationItem) {
@@ -155,41 +165,63 @@ export class Talk {
   }
 
   #apply(conversation: Conversation, event: FollowedEvent) {
+    const seq = seqOf(event);
+    // The snapshot laid holds it already.
+    if (seq !== undefined && this.#laid !== undefined && seq <= this.#laid) return;
     const { id: _run, ...body } = event;
+    if (body.type === "message" && this.#outbox.settle(body.message)) {
+      // The machine has it, also where the answer to sending it was lost.
+      const message = conversation.messages[body.message];
+      if (message?.state === "failed") {
+        message.state = "sending";
+        message.error = null;
+      }
+    }
     conversation.apply(body);
   }
 
   /** Asks for what came since the last item heard: what came while the
-      app was locked, or past a gap. Where it is gone, reads the
-      conversation again. */
+      app was locked, or past a gap, until none told is missing. Where it
+      is gone, reads the conversation again. */
   async catchUp() {
     if (this.#closed || !this.#following || this.#catching) return;
     this.#catching = true;
+    let gone = false;
     try {
-      const items = await this.#phone.conversationSince(this.#last);
-      if (items === null) {
-        await this.#readAgain();
-        return;
-      }
-      for (const item of items) if (item.token === this.token && item.n === this.#last + 1) this.#take(item);
+      let since: number;
+      do {
+        since = this.#last;
+        const items = await onceOpen(() => this.#phone.conversationSince(since));
+        if (this.#closed || !this.#following) return;
+        // Read again meanwhile: what came since then counts.
+        if (this.#last < since) return;
+        if (items === null) {
+          gone = this.#last === since;
+          continue;
+        }
+        for (const item of items)
+          if (this.#following && item.machine === this.machine && item.token === this.token && item.n === this.#last + 1)
+            this.#take(item);
+      } while (!gone && this.#following && this.#newest > this.#last && this.#last > since);
     } catch {
       // Asked again with the next item, or the next time the screen is back.
     } finally {
       this.#catching = false;
     }
+    if (gone) await this.#readAgain();
   }
 
-  /** Follows anew and reads the conversation whole, once at a time. */
+  /** Follows anew and reads the conversation whole, once at a time, and
+      again where it is told to while it reads. */
   #readAgain(): Promise<void> {
+    this.#again = true;
     if (this.#reading !== null) return this.#reading;
     this.#reading = (async () => {
       try {
-        this.#held = [];
-        this.#following = false;
-        this.#last = await this.#phone.conversationFollow(this.machine, this.token);
-        if (this.#closed) return;
-        this.#following = true;
-        await this.#read();
+        while (this.#again && !this.#closed) {
+          this.#again = false;
+          await this.#readOnce();
+        }
       } catch (error) {
         this.phase = "failed";
         this.why = words(error);
@@ -197,11 +229,20 @@ export class Talk {
       } finally {
         this.#reading = null;
       }
+      // Told to once more as the last reading failed.
+      if (this.#again && !this.#closed) await this.#readAgain();
     })();
     return this.#reading;
   }
 
-  async #read() {
+  async #readOnce() {
+    this.#held = [];
+    this.#following = false;
+    this.#last = await onceOpen(() => this.#phone.conversationFollow(this.machine, this.token));
+    if (this.#closed) return;
+    this.#following = true;
+    // Told between the answer and here.
+    if (this.#newest > this.#last) void this.catchUp();
     const snapshotting = this.#call<IntegratedSnapshot>("integrated_snapshot").catch((error: unknown) => {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
@@ -211,10 +252,10 @@ export class Talk {
       (error: unknown) => ({ read: null, why: words(error) }),
     );
     const [snapshot, earlier] = await Promise.all([snapshotting, history]);
-    if (this.#closed) return;
+    if (this.#closed || this.#again) return;
     const fresh = new Conversation();
-    // The images of what was read come apart and are read when drawn; the
-    // app reads them where the followed session's history is kept.
+    // The images of what was read come apart and are read when drawn, by
+    // the session they are of.
     const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
     if (earlier.read === null) fresh.unread(earlier.why);
     else if (earlier.read.items.length > 0)
@@ -223,26 +264,79 @@ export class Talk {
         snapshot === null ? null : runOf(snapshot),
       );
     this.#lay(fresh, snapshot);
+    this.#showUnsent(fresh);
     this.conversation = fresh;
     this.running = snapshot !== null;
     this.phase = "open";
     this.why = null;
   }
 
+  /** Shows the messages the machine has not taken under what was read,
+      and forgets those it has after all. */
+  #showUnsent(conversation: Conversation) {
+    for (const { id, text, images, error } of [...this.#outbox.unsent]) {
+      if (conversation.messages[id] !== undefined) {
+        this.#outbox.settle(id);
+        continue;
+      }
+      conversation.sending(id, text, images);
+      if (error !== null) conversation.sendFailed(id, error);
+    }
+  }
+
   /** Lays the events held around `snapshot`, where there is one, and
-      takes the events as they come from here. */
+      takes the events as they come from here. From a core that does not
+      say where the snapshot stands among them, what the events say the
+      session waits on counts over it. */
   #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null) {
     const held = this.#held ?? [];
     this.#held = null;
+    this.#laid = undefined;
     if (snapshot === null) {
       for (const event of held) this.#apply(conversation, event);
       return;
     }
-    const { before, after } = aroundSnapshot(held, snapshot);
+    const { before, after, marked } = aroundSnapshot(held, snapshot);
     for (const event of before) this.#apply(conversation, event);
-    conversation.restore(snapshot);
+    conversation.restore(snapshot, marked ? [] : held);
     conversation.late = conversation.earlier !== "read";
+    this.#laid = snapshotSeq(snapshot);
     for (const event of after) this.#apply(conversation, event);
+  }
+
+  /** The session starts again: what its new run says is held until it is
+      taken up. */
+  #starts() {
+    if (this.#reading !== null) return;
+    this.#held = [];
+    this.#heldForStart = this.#held;
+  }
+
+  /** Takes up the new run where the thread stands. Where the conversation
+      was read during the start, it is read again instead. */
+  async #started(runs: boolean) {
+    const held = this.#heldForStart;
+    this.#heldForStart = null;
+    const ours = () => held !== null && this.#held === held && this.#reading === null;
+    if (!runs) {
+      if (ours()) this.#lay(this.conversation, null);
+      return;
+    }
+    this.running = true;
+    try {
+      if (ours()) {
+        const snapshot = await this.#call<IntegratedSnapshot>("integrated_snapshot");
+        if (this.#closed) return;
+        if (ours()) {
+          this.conversation.beganHere(Date.now());
+          this.#lay(this.conversation, snapshot);
+          return;
+        }
+      }
+    } catch {
+      // Read whole below.
+    }
+    if (!this.#closed) await this.#readAgain();
   }
 
   /** Sends a message, starting the session again first where it runs no
@@ -250,47 +344,15 @@ export class Talk {
   async send(text: string, images: IntegratedImage[] = []) {
     const id = crypto.randomUUID();
     this.conversation.sending(id, text, images);
-    try {
-      await this.#send(id, text, images);
-    } catch (error) {
-      this.conversation.sendFailed(id, words(error));
-    }
+    await this.#outbox.send(this.#phone, id, text, images);
   }
 
-  async #send(id: string, text: string, images: IntegratedImage[]) {
-    try {
-      await this.#call("integrated_send", { message: id, text, images });
-      return;
-    } catch (error) {
-      if (words(error) !== NOT_RUNNING) throw error;
-    }
-    await this.#startAgain();
-    await this.#call("integrated_send", { message: id, text, images });
-  }
-
-  /** Starts the session again from its conversation, and takes up its new
-      run where the thread stands. A message written while it starts waits
-      for the same start. */
-  #startAgain(): Promise<void> {
-    if (this.#start !== null) return this.#start;
-    this.starting = true;
-    this.#held = [];
-    this.#start = (async () => {
-      try {
-        await this.#call("sessions_held_resume");
-        this.running = true;
-        const snapshot = await this.#call<IntegratedSnapshot>("integrated_snapshot");
-        this.conversation.beganHere(Date.now());
-        this.#lay(this.conversation, snapshot);
-      } catch (error) {
-        this.#lay(this.conversation, null);
-        throw error;
-      } finally {
-        this.starting = false;
-        this.#start = null;
-      }
-    })();
-    return this.#start;
+  /** Puts a message that was not sent, or not answered, back into the
+      composer. */
+  putBack(message: Message) {
+    this.#outbox.putBack(message.text, message.images);
+    this.#outbox.settle(message.id);
+    this.conversation.forget(message.id);
   }
 
   /** Sends the messages that wait for the running turn now. */
@@ -298,11 +360,12 @@ export class Talk {
     await this.#call("integrated_send_now");
   }
 
-  /** Takes a message that waits back. Answers its text and images, for the
-      composer, once the agent let go of it. */
-  async takeBack(message: Message): Promise<{ text: string; images: IntegratedImage[] }> {
+  /** Takes a message that waits back into the composer, once the agent
+      let go of it. */
+  async takeBack(message: Message) {
+    const { text, images } = message;
     await this.#call("integrated_withdraw", { message: message.id });
-    return { text: message.text, images: message.images };
+    this.#outbox.putBack(text, images);
   }
 
   /** Switches the model or the effort. */

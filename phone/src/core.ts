@@ -17,15 +17,16 @@ import type { Core as DesktopCore } from "$lib/coreTypes";
 export * from "$lib/coreTypes";
 
 /** The calls a phone has, each with the desktop's own signature.
-    `historyImages` reads the images of the conversation the phone
-    follows, whatever history it names: the app's Rust reads them where
-    that session's row says its history is kept. */
+    `historyImages` is given a history named by the machine, as its
+    project, and the token of the session the phone follows: the app's
+    Rust reads the images where that session's row says it is kept. */
 export type Core = Pick<DesktopCore, "openUrl" | "copyText" | "historyImages">;
 
 const tauriCore: Core = {
   openUrl: (url) => invoke("plugin:opener|open_url", { url }),
   copyText: (text) => navigator.clipboard.writeText(text),
-  historyImages: (_of, refs) => invoke("conversation_call", { method: "history_images", params: { refs } }),
+  historyImages: (of, refs) =>
+    invoke("conversation_call", { machine: of.project, token: of.session, method: "history_images", params: { refs } }),
 };
 
 /** A page outside the app, with no core behind it. */

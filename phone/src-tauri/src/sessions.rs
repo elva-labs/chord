@@ -233,8 +233,10 @@ impl Sessions {
         }));
     }
 
-    /// Follows as `start` does, now and each time the app comes back.
+    /// Follows as `start` does, now and each time the app comes back. No
+    /// conversation of the account before is followed on.
     pub fn follow_with(&self, start: Start) {
+        self.watch.forget();
         let moved = {
             let mut state = self.state();
             if let Some(following) = state.following.take() {
@@ -266,8 +268,10 @@ impl Sessions {
         self.state().following.clone()
     }
 
-    /// Stops following, as when the phone leaves the account.
+    /// Stops following, as when the phone leaves the account, and lets the
+    /// conversation the page follows go with what was kept of it.
     pub fn stop(&self) {
+        self.watch.forget();
         let mut state = self.state();
         if let Some(following) = state.following.take() {
             following.stop();
@@ -569,7 +573,7 @@ mod tests {
             token: token.into(),
             project: project.into(),
             title: Some(format!("{token} title")),
-            harness: Some("claude".into()),
+            harness: Some("claude-code".into()),
             harness_account: None,
             conversation: None,
             started: Some(1),
@@ -600,7 +604,7 @@ mod tests {
 
     fn held(token: &str) -> HeldRow {
         serde_json::from_value(json!({
-            "token": token, "project": "/Users/me/work/chord/", "harness": "claude",
+            "token": token, "project": "/Users/me/work/chord/", "harness": "claude-code",
             "run": "r", "running": true, "unread": true, "waits": "question"
         }))
         .unwrap()
@@ -945,6 +949,24 @@ mod tests {
             sessions.foreground();
             sessions.network_changed();
             assert_eq!(sessions.list(), List::signed_out());
+        }
+
+        #[test]
+        fn leaving_the_account_lets_the_conversation_go() {
+            let sessions = Sessions::default();
+            let from = sessions.watch().follow("studio", "a", Some("int-1".into()));
+            let event = json!({ "id": "int-1", "type": "text", "text": "secret" });
+            sessions
+                .watch()
+                .heard("studio", machine::Said::Event(event.clone()));
+            assert_eq!(sessions.watch().since(from).unwrap().len(), 1);
+            sessions.stop();
+            assert_eq!(sessions.watch().followed(), None);
+            assert_eq!(sessions.watch().since(from), None, "nothing is kept");
+            sessions
+                .watch()
+                .heard("studio", machine::Said::Event(event));
+            assert_eq!(sessions.watch().since(from + 1), Some(vec![]));
         }
 
         #[test]

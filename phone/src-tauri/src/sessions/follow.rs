@@ -323,7 +323,12 @@ impl Inner {
             // A machine that went while it was opened is let go.
             Ok(machine) if !matches!(slots.get(&device), Some(Slot::Opening)) => machine.close(),
             Ok(machine) => {
-                slots.insert(device, Slot::Open(machine));
+                slots.insert(device, Slot::Open(Arc::clone(&machine)));
+                drop(slots);
+                // Once the slot answers for it, so who is told may ask it.
+                machine.announce();
+                self.send(Wake::Changed);
+                return;
             }
             Err(_) if !matches!(slots.get(&device), Some(Slot::Opening)) => {}
             Err(_) => {
@@ -395,6 +400,7 @@ impl Inner {
 pub(crate) mod tests {
     use super::*;
     use crate::sessions::machine::tests::{hello_ok, row, until, FarEnd};
+    use crate::sessions::watch::{Again, Watch};
     use crate::sessions::Follows;
     use serde_json::json;
 
@@ -532,6 +538,11 @@ pub(crate) mod tests {
 
     /// Starts following `relay` with no records, as `Pixel 9`.
     pub(crate) fn following(relay: &Arc<FakeRelay>, emit: Emit) -> Following {
+        telling(relay, emit, Arc::new(|_, _| {}))
+    }
+
+    /// The same, telling `tell` what the machines say.
+    fn telling(relay: &Arc<FakeRelay>, emit: Emit, tell: Tell) -> Following {
         let given = Arc::clone(relay);
         Following::start(
             move |changed| {
@@ -542,7 +553,7 @@ pub(crate) mod tests {
             LastSynced::default(),
             "Pixel 9".into(),
             emit,
-            Arc::new(|_, _| {}),
+            tell,
         )
     }
 
@@ -637,6 +648,95 @@ pub(crate) mod tests {
         });
         lock(&relay.ends)[0].hang_up();
         until("it is opened again", || relay.opens().len() == 2);
+    }
+
+    /// A conversation of `studio` followed over each following of `relay`
+    /// in turn, and whether the machine could be asked each time the page
+    /// was told something.
+    struct Told {
+        watch: Arc<Watch>,
+        from: u64,
+        relay: Arc<FakeRelay>,
+        following: Arc<Mutex<Option<Following>>>,
+        reachable: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Told {
+        fn new() -> Self {
+            let relay = FakeRelay::new();
+            lock(&relay.far).insert("studio".into(), serving(&["a"]));
+            relay.set(vec![machine("studio", "online")]);
+            let watch = Arc::new(Watch::default());
+            let following: Arc<Mutex<Option<Following>>> = Arc::default();
+            let reachable: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let (asked, into) = (Arc::clone(&following), Arc::clone(&reachable));
+            watch.emit_with(Arc::new(move |_| {
+                let open = lock(&asked)
+                    .as_ref()
+                    .is_some_and(|following| following.machine("studio").is_some());
+                lock(&into).push(open);
+            }));
+            let told = Told {
+                from: 0,
+                watch,
+                relay,
+                following,
+                reachable,
+            };
+            told.start();
+            told
+        }
+
+        /// Follows the machines anew, as the app does when it comes back.
+        fn start(&self) {
+            let watch = Arc::clone(&self.watch);
+            let mut following = lock(&self.following);
+            *following = None;
+            *following = Some(telling(
+                &self.relay,
+                Arc::new(|_| {}),
+                Arc::new(move |device, said| watch.heard(device, said)),
+            ));
+        }
+
+        fn open(&self) -> bool {
+            lock(&self.following)
+                .as_ref()
+                .is_some_and(|following| following.machine("studio").is_some())
+        }
+
+        /// Waits until the page is told to read again, `times` in all, and
+        /// holds that the machine could be asked each time.
+        fn reads_again(&self, times: usize) {
+            until("the page is told to read again", || {
+                lock(&self.reachable).len() >= times
+            });
+            assert_eq!(*lock(&self.reachable), vec![true; times]);
+            let items = self.watch.since(self.from).unwrap();
+            assert_eq!(items.len(), times);
+            assert!(items.iter().all(|item| item.again == Some(Again::Missed)));
+        }
+    }
+
+    #[test]
+    fn every_fresh_connection_has_the_page_read_again_once_the_machine_can_be_asked() {
+        let told = Told::new();
+        until("the machine is open", || told.open());
+        told.watch.follow("studio", "a", None);
+
+        // The app came back after its connections were closed.
+        told.start();
+        told.reads_again(1);
+
+        // The machine went offline and came back.
+        told.relay.set(vec![machine("studio", "offline")]);
+        until("the machine is let go", || !told.open());
+        told.relay.set(vec![machine("studio", "online")]);
+        told.reads_again(2);
+
+        // Its connection dropped, and it could not send what came since.
+        lock(&told.relay.ends).last().unwrap().hang_up();
+        told.reads_again(3);
     }
 
     #[test]
