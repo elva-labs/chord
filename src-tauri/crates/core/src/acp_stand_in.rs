@@ -1086,6 +1086,51 @@ fn the_agent_exiting_mid_turn_or_mid_permission_ends_the_turn_and_the_session() 
 }
 
 #[test]
+fn what_comes_after_a_stopped_turn_opens_none_and_the_next_message_goes_at_once() {
+    let scenario = [
+        opened(),
+        prompted(),
+        update(r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"swift test","kind":"execute","status":"in_progress","rawInput":{"command":"swift test"}}"#),
+        r#"expect "method":"session/cancel""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        chunk("agent_message_chunk", "Late"),
+        chunk("agent_thought_chunk", "Late"),
+        update(r#"{"sessionUpdate":"plan","entries":[{"content":"a","priority":"low","status":"pending"}]}"#),
+        update(r#"{"sessionUpdate":"tool_call","toolCallId":"c2","title":"ls","kind":"execute","status":"completed"}"#),
+        update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"1 test failed"}}]}"#),
+        // Told after all of it.
+        update(r#"{"sessionUpdate":"session_info_update","title":"Read"}"#),
+        prompted(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("late-updates", &scenario);
+    h.until_type("ready");
+    h.send("Run the tests");
+    h.until_type("toolStarted");
+    control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
+    let events = h.until_type("agentTitled");
+    assert_eq!(of_type(&events, "turnStarted").len(), 1, "{events:#?}");
+    assert_eq!(of_type(&events, "toolStarted").len(), 1, "{events:#?}");
+    for kind in ["text", "thinking", "plan"] {
+        assert!(of_type(&events, kind).is_empty(), "{kind}: {events:#?}");
+    }
+    assert_eq!(of_type(&events, "state").last().unwrap()["state"], "idle");
+    // The stopped step gets the output it ended with.
+    let finished = of_type(&events, "toolFinished");
+    assert_eq!(finished.len(), 2, "{events:#?}");
+    assert_eq!(finished[1]["call"], "c1");
+    assert_eq!(finished[1]["output"], "1 test failed");
+    assert_eq!(finished[1]["error"], false);
+
+    h.send("Go on");
+    let events = h.until_type("turnEnded");
+    assert_eq!(of_type(&events, "turnStarted").len(), 2, "{events:#?}");
+    h.stop();
+}
+
+#[test]
 fn an_interrupt_that_crosses_a_finished_turn_ends_it_once_and_the_next_turn_runs() {
     let scenario = [
         opened(),
