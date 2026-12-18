@@ -1286,13 +1286,12 @@ fn gate_line(team: &Team, gate: &Gate) -> String {
     }
 }
 
-/// What a lead does itself rather than start a session for: the steps
-/// that change no file, GitHub's among them.
-const OWN_STEPS: &str = "Do the small steps that change no file yourself, without starting a session: reading, git fetch and git status, checking CI, asking a running member a question, and what places the work in GitHub, such as marking a pull request ready or draft, editing its title, description, labels or reviewers, commenting on pull requests and issues, and opening or closing an issue. When your sandbox refuses one, ask the user rather than starting a session.";
+/// Small steps the lead handles without starting a session.
+const OWN_STEPS: &str = "Do small steps yourself without starting a session: reads, git status, git fetch, CI checks, questions to members, marking a pull request ready or draft, editing its title, description, labels or reviewers, commenting on pull requests and issues, opening or closing issues. Prefer trusted read-only GitHub tools for issues and repo metadata when available. Never fetch just to read either. Separate reads from writes. If both a fetch and a GitHub read are required and need escalation, ask once for both where policy allows. When your sandbox refuses one, ask the user rather than starting a session.";
 
 /// When a lead asks a gate's agent again and when it keeps the approval
 /// it gave, told to a lead whose team has a gate on the change.
-const KEEP_OR_ASK: &str = "Ask the gate's agent to review once the change is whole, not after each batch of fixes or each rebase: hand out all of a verdict's findings at once and ask for one look when all are in. A change after an approval puts it out of date. When the change since is a follow-up the reviewer named, or changes no behaviour, such as a rename, a comment or formatting, keep the approval with the keep tool and say why in one sentence. An approval is kept once; then ask again. Ask again for a change in behaviour, for anything touching a risk the reviewer flagged, and whenever unsure. An approval of the plan is never kept, nor a gate that asked for changes, was never approved, or waits for the user.";
+const KEEP_OR_ASK: &str = "Hand out all findings together. Ask the gate's agent for one review when the change is whole, not after each batch or rebase. For a follow-up the reviewer named or an edit that changes no behaviour (rename, comment, formatting), keep the change approval once with the keep tool and a one-sentence reason. Ask again after that, for behaviour changes, risks the reviewer flagged or any doubt. Never keep a plan approval or a gate that asked for changes, lacks approval or waits for the user.";
 
 /// How a lead records that it handed the work over.
 const HAND_OVER: &str = "When you report the work done, call hand_over, not to ask a question.";
@@ -1483,8 +1482,11 @@ mod tests {
         assert!(told.contains("start its agent to read"));
         assert!(told.contains("start its agent only for a round they want"));
         assert!(told.contains("Run at most 3 sessions"));
-        assert!(told.contains("\n3. Do the small steps that change no file yourself"));
-        assert!(told.contains("marking a pull request ready or draft"));
+        assert!(told.contains("\n3. Do small steps yourself without starting a session"));
+        assert!(told.contains("Prefer trusted read-only GitHub tools for issues and repo metadata"));
+        assert!(told.contains("Never fetch just to read either. Separate reads from writes."));
+        assert!(told.contains("If both a fetch and a GitHub read are required and need escalation, ask once for both where policy allows."));
+        assert!(told.contains("marking a pull request ready or draft, editing its title, description, labels or reviewers, commenting on pull requests and issues, opening or closing issues"));
         assert!(told.contains(
             "When your sandbox refuses one, ask the user rather than starting a session."
         ));

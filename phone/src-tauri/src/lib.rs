@@ -9,7 +9,10 @@
 //!
 //! The app's lock, [`gate::Gate`], opens the keystore and the trust store
 //! when the app starts. Until it is open, every command that answers the
-//! page with data refuses; only the lock's own commands answer.
+//! page with data refuses; only the lock's own commands answer, and the
+//! one that puts the camera away. Once the stores are open the phone reads
+//! what it keeps of its account: [`pairing::Pairing`] finishes a pairing
+//! left unfinished, or follows the account of a paired phone.
 //!
 //! Every command is async, so none runs on the main thread: on Android a
 //! call into the platform's Kotlin waits on that thread.
@@ -19,6 +22,7 @@ mod android;
 pub mod conversation;
 pub mod edge;
 pub mod gate;
+pub mod pairing;
 pub mod platform;
 #[cfg(debug_assertions)]
 pub mod probe;
@@ -27,12 +31,16 @@ mod reports;
 pub mod sessions;
 pub mod stage;
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use edge::{edge, Failure};
 use gate::{Gate, Unlocked, View};
-use platform::Platform;
+use pairing::Pairing;
+use platform::{Camera, Platform, Scanned};
+use serde::Serialize;
 use tauri::{Emitter, Manager, State};
+use zeroize::Zeroizing;
 
 /// The event the page hears each change of the lock in.
 pub const GATE_CHANGED: &str = "chord-gate";
@@ -43,6 +51,88 @@ pub struct Phone {
     pub platform: Arc<dyn Platform>,
     /// The app's lock.
     pub gate: Arc<Gate>,
+    /// The scan under way, which the app locking puts away.
+    pub scans: Arc<Scans>,
+}
+
+/// The scan under way, one at a time, and whether it was cancelled. A
+/// cancel is of one scan: a later scan opens the camera again.
+#[derive(Default)]
+pub struct Scans {
+    state: Mutex<Scanning>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Scanning {
+    /// Counts the scans.
+    count: u64,
+    /// The scan under way.
+    open: Option<u64>,
+    /// The scan under way was cancelled.
+    cancelled: bool,
+    /// The camera of the scan under way was asked to show.
+    showing: bool,
+    background: bool,
+    /// A returned scan whose native cleanup still owns the camera.
+    cleanup: bool,
+    settling: bool,
+    settled: bool,
+    cancelling: bool,
+}
+
+/// How often a cancelled scan's camera is put away again until the scan
+/// ends, and for how long at most.
+const CANCEL_AGAIN: Duration = Duration::from_millis(200);
+const CANCEL_FOR: Duration = Duration::from_secs(60);
+const SETTLE_FOR: Duration = Duration::from_secs(3);
+
+impl Scans {
+    fn state(&self) -> std::sync::MutexGuard<'_, Scanning> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens a scan, unless one is under way.
+    fn begin(&self) -> Option<u64> {
+        let mut state = self.state();
+        if state.open.is_some() || state.background {
+            return None;
+        }
+        state.count += 1;
+        *state = Scanning {
+            count: state.count,
+            open: Some(state.count),
+            background: state.background,
+            ..Scanning::default()
+        };
+        Some(state.count)
+    }
+
+    /// The camera of `scan` is about to show, unless it was cancelled.
+    fn show(&self, scan: u64) -> bool {
+        let mut state = self.state();
+        if state.open != Some(scan) || state.cancelled {
+            return false;
+        }
+        state.showing = true;
+        true
+    }
+
+    /// Ends `scan`, answering whether it was cancelled.
+    fn end(&self, scan: u64) -> bool {
+        let mut state = self.state();
+        let cancelled = state.open != Some(scan) || state.cancelled;
+        if state.open == Some(scan) {
+            state.open = None;
+        }
+        self.changed.notify_all();
+        cancelled
+    }
+
+    /// Whether a scan is under way.
+    fn is_open(&self) -> bool {
+        self.state().open.is_some()
+    }
 }
 
 /// Runs a command's body once the app is open, at the edge. Whether it is
@@ -52,14 +142,53 @@ async fn guarded<T>(
     command: &'static str,
     body: impl FnOnce() -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    require_open(phone, command).await?;
-    edge(command, body)
+    let generation = require_open(phone, command).await?;
+    let result = edge(command, body);
+    answer(phone, command, generation, result).await
+}
+
+/// Data admitted in an earlier lock generation never reaches the page.
+/// A completed effect is acknowledged without returning its private result.
+async fn answer<T>(
+    phone: &Phone,
+    command: &'static str,
+    generation: u64,
+    result: Result<T, Failure>,
+) -> Result<T, Failure> {
+    let gate = phone.gate.clone();
+    let open = blocking(command, move || {
+        Ok(gate.require_open().is_ok() && gate.generation() == generation)
+    })
+    .await?;
+    if open {
+        return result;
+    }
+    let mut failure = Failure::new(
+        "The command answered after Chord locked. Open it again to see what happened.",
+    );
+    failure.completed = result.is_ok();
+    failure.unsure = result.as_ref().err().is_some_and(|error| error.unsure);
+    Err(failure)
+}
+
+async fn guarded_blocking<T: Send + 'static>(
+    phone: &Phone,
+    command: &'static str,
+    body: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
+    let generation = require_open(phone, command).await?;
+    let result = blocking(command, body).await;
+    answer(phone, command, generation, result).await
 }
 
 /// Refuses unless the app is open, asked off the main thread.
-async fn require_open(phone: &Phone, command: &'static str) -> Result<(), Failure> {
+async fn require_open(phone: &Phone, command: &'static str) -> Result<u64, Failure> {
     let gate = phone.gate.clone();
-    blocking(command, move || gate.require_open()).await
+    blocking(command, move || {
+        gate.require_open()?;
+        Ok(gate.generation())
+    })
+    .await
 }
 
 /// Runs a body that blocks, as the prompt does, off the main thread.
@@ -112,8 +241,7 @@ async fn sessions(
 /// wait.
 #[tauri::command]
 async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<(), Failure> {
-    require_open(&phone, "sessions_try_now").await?;
-    blocking("sessions_try_now", move || {
+    guarded_blocking(&phone, "sessions_try_now", move || {
         app.state::<sessions::Sessions>().try_now();
         Ok(())
     })
@@ -125,18 +253,22 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
 /// [`sessions::watch::CONVERSATION_CHANGED`].
 #[tauri::command]
 async fn conversation_follow(
+    pairing: State<'_, Pairing>,
+    account: u64,
     phone: State<'_, Phone>,
     sessions: State<'_, sessions::Sessions>,
     machine: String,
     token: String,
 ) -> Result<u64, Failure> {
     guarded(&phone, "conversation_follow", || {
-        let run = sessions
-            .machine(&machine)
-            .and_then(|open| open.rows())
-            .and_then(|rows| rows.into_iter().find(|row| row.token == token))
-            .and_then(|row| row.run);
-        Ok(sessions.watch().follow(&machine, &token, run))
+        pairing.in_account(account, || {
+            let run = sessions
+                .machine(&machine)
+                .and_then(|open| open.rows())
+                .and_then(|rows| rows.into_iter().find(|row| row.token == token))
+                .and_then(|row| row.run);
+            Ok(sessions.watch().follow(&machine, &token, run))
+        })
     })
     .await
 }
@@ -146,13 +278,17 @@ async fn conversation_follow(
 /// locked too.
 #[tauri::command]
 async fn conversation_unfollow(
+    pairing: State<'_, Pairing>,
+    account: u64,
     sessions: State<'_, sessions::Sessions>,
     machine: String,
     token: String,
 ) -> Result<(), Failure> {
     edge("conversation_unfollow", || {
-        sessions.watch().unfollow(&machine, &token);
-        Ok(())
+        pairing.in_account(account, || {
+            sessions.watch().unfollow(&machine, &token);
+            Ok(())
+        })
     })
 }
 
@@ -160,12 +296,14 @@ async fn conversation_unfollow(
 /// are no longer kept and the conversation is to be read again.
 #[tauri::command]
 async fn conversation_since(
+    pairing: State<'_, Pairing>,
+    account: u64,
     phone: State<'_, Phone>,
     sessions: State<'_, sessions::Sessions>,
     n: u64,
 ) -> Result<Option<Vec<sessions::watch::Item>>, Failure> {
     guarded(&phone, "conversation_since", || {
-        Ok(sessions.watch().since(n))
+        pairing.in_account(account, || Ok(sessions.watch().since(n)))
     })
     .await
 }
@@ -176,20 +314,22 @@ async fn conversation_since(
 async fn conversation_call(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
+    account: u64,
     machine: String,
     token: String,
     method: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
-    require_open(&phone, "conversation_call").await?;
-    blocking("conversation_call", move || {
-        let sessions = app.state::<sessions::Sessions>();
-        let of = conversation::Of {
-            device: &machine,
-            token: &token,
-        };
-        let open = sessions.machine(&machine);
-        conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
+    guarded_blocking(&phone, "conversation_call", move || {
+        app.state::<Pairing>().in_account(account, || {
+            let sessions = app.state::<sessions::Sessions>();
+            let of = conversation::Of {
+                device: &machine,
+                token: &token,
+            };
+            let open = sessions.machine(&machine);
+            conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
+        })
     })
     .await
 }
@@ -199,24 +339,26 @@ async fn conversation_call(
 async fn session_action(
     app: tauri::AppHandle,
     phone: State<'_, Phone>,
+    account: u64,
     machine: String,
     token: String,
     method: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
-    require_open(&phone, "session_action").await?;
-    blocking("session_action", move || {
-        let sessions = app.state::<sessions::Sessions>();
-        let open = sessions.machine(&machine);
-        conversation::listed_call(
-            open.as_deref(),
-            conversation::Of {
-                device: &machine,
-                token: &token,
-            },
-            &method,
-            &params,
-        )
+    guarded_blocking(&phone, "session_action", move || {
+        app.state::<Pairing>().in_account(account, || {
+            let sessions = app.state::<sessions::Sessions>();
+            let open = sessions.machine(&machine);
+            conversation::listed_call(
+                open.as_deref(),
+                conversation::Of {
+                    device: &machine,
+                    token: &token,
+                },
+                &method,
+                &params,
+            )
+        })
     })
     .await
 }
@@ -265,6 +407,340 @@ fn while_open(gate: Arc<Gate>, emit: sessions::follow::Emit) -> sessions::follow
     })
 }
 
+/// Where the pairing stands. It comes again in [`pairing::PAIRING_CHANGED`]
+/// each time it changes.
+#[tauri::command]
+async fn pairing(
+    phone: State<'_, Phone>,
+    pairing: State<'_, Pairing>,
+) -> Result<pairing::Seen, Failure> {
+    guarded(&phone, "pairing", || Ok(pairing.seen())).await
+}
+
+/// Looks up and joins the code the person typed.
+#[tauri::command]
+async fn pair_code(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    code: String,
+) -> Result<pairing::Seen, Failure> {
+    let code = Zeroizing::new(code);
+    guarded_blocking(&phone, "pair_code", move || {
+        let pairing = app.state::<Pairing>();
+        pairing
+            .enter(&code, pairing::Source::Typed)
+            .map(|_| pairing.seen())
+    })
+    .await
+}
+
+/// How a scan ended, for the page. What the camera read never reaches it:
+/// a code is looked up and joined here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "ended", rename_all = "kebab-case")]
+pub enum ScanEnd {
+    /// The code was joined; the pairing now stands at `view`.
+    Joined {
+        view: pairing::Seen,
+    },
+    Cancelled,
+    /// The person at the phone did not let the app use the camera.
+    Refused,
+    /// The phone has no camera.
+    NoCamera,
+    /// The phone has no Google services, which the scanner needs.
+    NoServices,
+}
+
+/// Asks for the camera when it is not allowed yet, scans a pairing code,
+/// and looks up and joins it.
+#[tauri::command]
+async fn pair_scan(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<ScanEnd, Failure> {
+    guarded_blocking(&phone, "pair_scan", move || {
+        let phone = app.state::<Phone>();
+        scan(&phone, &app.state::<Pairing>())
+    })
+    .await
+}
+
+/// Scans with the phone's camera and enters what it read, as `pair_scan`
+/// does. A scan is one at a time, and the app locking puts the camera away.
+fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
+    retry_camera_cleanup(phone.platform.clone(), phone.scans.clone())?;
+    match phone.platform.camera() {
+        Camera::Ready => {}
+        Camera::Missing => return Ok(ScanEnd::NoCamera),
+        Camera::NoServices => return Ok(ScanEnd::NoServices),
+    }
+    let Some(scan) = phone.scans.begin() else {
+        return Err(Failure::new("The camera is already open."));
+    };
+    let allowed = phone.platform.allow_camera();
+    // The person may have left Scan, or the app locked, while the system
+    // asked for the camera.
+    let scanned = match allowed {
+        Ok(true) if phone.gate.require_open().is_ok() && phone.scans.show(scan) => {
+            phone.platform.scan()
+        }
+        Ok(_) => Ok(Scanned::Cancelled),
+        Err(ref error) => Err(error.clone()),
+    };
+    if phone.scans.state().showing {
+        if let Err(error) = settle_camera(phone.platform.clone(), phone.scans.clone(), scan) {
+            let mut state = phone.scans.state();
+            state.cleanup = true;
+            state.cancelled = true;
+            phone.scans.changed.notify_all();
+            drop(state);
+            put_the_camera_away(phone.platform.clone(), phone.scans.clone());
+            return Err(error);
+        }
+    }
+    let cancelled = phone.scans.end(scan);
+    if matches!(allowed, Ok(false)) && !cancelled {
+        return Ok(ScanEnd::Refused);
+    }
+    match scanned {
+        // A code the camera saw after the scan was cancelled is dropped.
+        Ok(Scanned::Read(_)) if cancelled => Ok(ScanEnd::Cancelled),
+        Ok(Scanned::Read(text)) => {
+            // The app may have locked while the camera was up.
+            phone.gate.require_open()?;
+            pairing
+                .enter(&text, pairing::Source::Scanned)
+                .map(|_| ScanEnd::Joined {
+                    view: pairing.seen(),
+                })
+        }
+        Ok(Scanned::Cancelled) => Ok(ScanEnd::Cancelled),
+        Err(error) => {
+            eprintln!("chord-phone: the camera did not scan: {error}");
+            Err(Failure::new(
+                "The camera did not open. Type the code instead.",
+            ))
+        }
+    }
+}
+
+/// Waits a bounded time for the native barrier. One worker owns a barrier
+/// even when it never answers; retries wait on that worker rather than
+/// creating more callbacks that could outlive a later scan.
+fn settle_camera(platform: Arc<dyn Platform>, scans: Arc<Scans>, scan: u64) -> Result<(), Failure> {
+    let mut state = scans.state();
+    if state.open != Some(scan) {
+        return Ok(());
+    }
+    if !state.settling && !state.settled {
+        state.settling = true;
+        let owner = scans.clone();
+        std::thread::spawn(move || {
+            let settled = platform.settle_scan().is_ok();
+            let mut state = owner.state();
+            if state.open == Some(scan) {
+                state.settling = false;
+                state.settled = settled;
+            }
+            owner.changed.notify_all();
+        });
+    }
+    let (state, _) = scans
+        .changed
+        .wait_timeout_while(state, SETTLE_FOR, |state| {
+            state.open == Some(scan) && state.settling
+        })
+        .unwrap_or_else(PoisonError::into_inner);
+    if state.open != Some(scan) || state.settled {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            "The camera is still closing. Try Scan again or type the code.",
+        ))
+    }
+}
+
+/// Releases only cleanup whose native barrier confirmed it cannot bind.
+fn retry_camera_cleanup(platform: Arc<dyn Platform>, scans: Arc<Scans>) -> Result<(), Failure> {
+    let pending = {
+        let state = scans.state();
+        state.open.filter(|_| state.cleanup)
+    };
+    if let Some(scan) = pending {
+        settle_camera(platform, scans.clone(), scan)?;
+        scans.end(scan);
+    }
+    Ok(())
+}
+
+/// Puts the camera away. It answers nothing, so it answers while the app
+/// is locked too.
+#[tauri::command]
+async fn pair_scan_cancel(phone: State<'_, Phone>) -> Result<(), Failure> {
+    let (platform, scans) = (phone.platform.clone(), phone.scans.clone());
+    blocking("pair_scan_cancel", move || {
+        put_the_camera_away(platform, scans);
+        Ok(())
+    })
+    .await
+}
+
+/// Cancels the scan under way. Its camera may not be up yet, and the
+/// platform loses a cancel that comes before, so it is put away again on
+/// a thread of its own until the scan ends. A scan still asking for the
+/// camera ends without showing it.
+fn put_the_camera_away(platform: Arc<dyn Platform>, scans: Arc<Scans>) {
+    let scan = {
+        let mut state = scans.state();
+        match state.open {
+            Some(scan) => {
+                state.cancelled = true;
+                if state.cancelling {
+                    return;
+                }
+                state.cancelling = true;
+                scan
+            }
+            _ => return,
+        }
+    };
+    std::thread::spawn(move || {
+        let since = Instant::now();
+        let mut state = scans.state();
+        while state.open == Some(scan) && since.elapsed() < CANCEL_FOR {
+            if state.showing {
+                let cleanup = state.cleanup;
+                drop(state);
+                platform.cancel_scan();
+                if cleanup {
+                    let _ = retry_camera_cleanup(platform.clone(), scans.clone());
+                }
+                state = scans.state();
+            }
+            state = scans
+                .changed
+                .wait_timeout_while(state, CANCEL_AGAIN, |state| state.open == Some(scan))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if state.open == Some(scan) {
+            state.cancelling = false;
+        }
+    });
+}
+
+/// What the app's lock tells as it changes: the page hears it in
+/// [`GATE_CHANGED`], and a scan under way is put away once the app is not
+/// open.
+fn gate_told(
+    platform: Arc<dyn Platform>,
+    scans: Arc<Scans>,
+    emit: impl Fn(View) + Send + Sync + 'static,
+) -> gate::Told {
+    Arc::new(move |view| {
+        if view.state != gate::State::Open && scans.is_open() {
+            put_the_camera_away(platform.clone(), scans.clone());
+        }
+        emit(view);
+    })
+}
+
+/// Ends a pairing before the desktop's Add.
+#[tauri::command]
+async fn pair_cancel(
+    phone: State<'_, Phone>,
+    pairing: State<'_, Pairing>,
+) -> Result<pairing::Seen, Failure> {
+    guarded(&phone, "pair_cancel", || {
+        pairing.cancel().map(|_| pairing.seen())
+    })
+    .await
+}
+
+/// Tries again what the phone is stuck on, on a thread that may wait.
+#[tauri::command]
+async fn pair_retry(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+) -> Result<pairing::Seen, Failure> {
+    guarded_blocking(&phone, "pair_retry", move || {
+        let pairing = app.state::<Pairing>();
+        pairing.retry().map(|_| pairing.seen())
+    })
+    .await
+}
+
+/// Deletes a damaged record and everything the phone keeps with it, once
+/// the page has said what that does.
+#[tauri::command]
+async fn pair_reset(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+) -> Result<pairing::Seen, Failure> {
+    guarded_blocking(&phone, "pair_reset", move || {
+        let pairing = app.state::<Pairing>();
+        pairing.reset().map(|_| pairing.seen())
+    })
+    .await
+}
+
+/// Follows the account of the paired phone with the sessions list, telling
+/// the page each list while the app is open.
+struct ListFollower(tauri::AppHandle);
+
+impl pairing::Follower for ListFollower {
+    fn follow(
+        &self,
+        client: chord_link::account_signin::Client,
+        label: String,
+        gone: pairing::Gone,
+    ) {
+        let folder = client.store().folder().to_path_buf();
+        let emit = sessions_emitter(self.0.clone());
+        self.0
+            .state::<sessions::Sessions>()
+            .follow(client, &folder, label, emit, gone);
+    }
+
+    fn stop(&self) -> bool {
+        let stopped = self.0.state::<sessions::Sessions>().stop();
+        sessions_emitter(self.0.clone())(&sessions::List::signed_out());
+        stopped
+    }
+}
+
+/// Hands `told` each view of the pairing while the app is open, and drops
+/// it otherwise: the page asks for the pairing each time the app opens.
+fn pairing_while_open(gate: Arc<Gate>, told: pairing::Told) -> pairing::Told {
+    Arc::new(move |view| {
+        if gate.is_open() {
+            told(view);
+        }
+    })
+}
+
+/// How the phone reaches the account service this build talks to, keeping
+/// what it keeps in the app's folder: none when the build talks to none,
+/// or the stores did not open.
+fn account(app: &tauri::AppHandle, platform: &dyn Platform) -> Option<pairing::Account> {
+    use chord_link::account_api::Api;
+    use chord_link::account_signin::device::SystemClock;
+    use chord_link::account_signin::http::Ureq;
+    use chord_link::account_signin::Client;
+    use chord_link::account_store::AccountStore;
+
+    let issuer = stage::configured().issuer?;
+    let keychain = platform.keychain().ok()?;
+    let folder = app.path().app_data_dir().ok()?;
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        eprintln!("chord-phone: the app's folder was not made: {error}");
+        return None;
+    }
+    let store = AccountStore::new(pairing::SharedKeychain(keychain), &folder);
+    let http = Arc::new(Ureq::new());
+    let api = Api::without_sign_in(&issuer, http.clone()).ok()?;
+    let client = Client::phone(&issuer, http, store.clone(), SystemClock).ok()?;
+    Some(pairing::Account { api, store, client })
+}
+
 /// Closes the connections a while after the app goes into the background,
 /// as the Activity pauses, and follows again as it resumes.
 fn follow_the_foreground(window: &tauri::Window, event: &tauri::WindowEvent) {
@@ -305,8 +781,7 @@ async fn probe_tls(
     host: String,
     port: u16,
 ) -> Result<Result<(), String>, Failure> {
-    require_open(&phone, "probe_tls").await?;
-    blocking("probe_tls", move || {
+    guarded_blocking(&phone, "probe_tls", move || {
         #[cfg(target_os = "android")]
         return Ok(probe::tls(&host, port));
         #[cfg(not(target_os = "android"))]
@@ -352,6 +827,13 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         conversation_since,
         conversation_call,
         session_action,
+        pairing,
+        pair_code,
+        pair_scan,
+        pair_scan_cancel,
+        pair_cancel,
+        pair_retry,
+        pair_reset,
         probe_key,
         probe_tls
     ];
@@ -367,7 +849,14 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         conversation_unfollow,
         conversation_since,
         conversation_call,
-        session_action
+        session_action,
+        pairing,
+        pair_code,
+        pair_scan,
+        pair_scan_cancel,
+        pair_cancel,
+        pair_retry,
+        pair_reset
     ]
 }
 
@@ -378,26 +867,45 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(tauri_plugin_biometric::init())
-        .plugin(android::plugin());
+        .plugin(android::plugin())
+        .plugin(android::scanner());
     builder
         .manage(sessions::Sessions::default())
         .on_window_event(follow_the_foreground)
         .setup(|app| {
             let platform = platform(app.handle());
+            let scans = Arc::new(Scans::default());
             let handle = app.handle().clone();
             let gate = Gate::new(
                 platform.clone(),
-                Arc::new(move |view| {
+                gate_told(platform.clone(), scans.clone(), move |view| {
                     let _ = handle.emit(GATE_CHANGED, view);
                 }),
             );
+            let (camera_platform, camera_scans) = (platform.clone(), scans.clone());
+            gate.on_foreground(Arc::new(move |foreground| {
+                scan_foreground(camera_platform.clone(), camera_scans.clone(), foreground);
+            }));
             let handle = app.handle().clone();
             gate.on_network(on_its_own_thread(move |network| {
                 handle.state::<sessions::Sessions>().network(network);
+                handle.state::<Pairing>().network(network);
             }));
+            let handle = app.handle().clone();
+            app.manage(Pairing::new(
+                pairing_while_open(
+                    gate.clone(),
+                    Arc::new(move |view| {
+                        let _ = handle.emit(pairing::PAIRING_CHANGED, view);
+                    }),
+                ),
+                Arc::new(ListFollower(app.handle().clone())),
+                pairing::Timing::default(),
+            ));
             app.manage(Phone {
                 platform: platform.clone(),
                 gate: gate.clone(),
+                scans,
             });
             app.state::<sessions::Sessions>()
                 .watch()
@@ -405,8 +913,13 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 gate.start();
-                let sessions = handle.state::<sessions::Sessions>();
-                sessions.starts_on(platform.network());
+                let network = platform.network();
+                handle.state::<sessions::Sessions>().starts_on(network);
+                if gate.view().state != gate::State::Unavailable {
+                    let account = account(&handle, &*platform);
+                    let name = platform.name();
+                    handle.state::<Pairing>().start(account, name, network);
+                }
             });
             Ok(())
         })
@@ -423,7 +936,11 @@ mod tests {
     fn phone(platform: Arc<StandIn>) -> Phone {
         let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
         gate.start();
-        Phone { platform, gate }
+        Phone {
+            platform,
+            gate,
+            scans: Arc::default(),
+        }
     }
 
     #[test]
@@ -446,6 +963,37 @@ mod tests {
             tauri::async_runtime::block_on(guarded(&phone, "stage", || Ok(7))),
             Ok(7)
         );
+    }
+
+    #[test]
+    fn lock_suppression_preserves_certainty_without_private_results() {
+        for (result, completed, unsure) in [
+            (Ok("private response"), true, false),
+            (Err(Failure::new("private refusal")), false, false),
+            (
+                Err({
+                    let mut failure = Failure::new("private error");
+                    failure.unsure = true;
+                    failure
+                }),
+                false,
+                true,
+            ),
+        ] {
+            let platform = Arc::new(StandIn::default());
+            let phone = phone(platform.clone());
+            platform.answer(Ok(Prompted::Passed));
+            phone.gate.unlock();
+            let failure =
+                tauri::async_runtime::block_on(guarded(&phone, "conversation_call", || {
+                    platform.set_lock(platform::Lock::Locked);
+                    result
+                }))
+                .unwrap_err();
+            assert_eq!(failure.completed, completed);
+            assert_eq!(failure.unsure, unsure);
+            assert!(!failure.message.contains("private"));
+        }
     }
 
     #[test]
@@ -547,5 +1095,36 @@ mod tests {
         let answer =
             tauri::async_runtime::block_on(guarded::<()>(&phone, "panics", || panic!("secret")));
         assert!(!answer.unwrap_err().message.contains("secret"));
+    }
+}
+
+#[cfg(test)]
+mod review842 {
+    use super::*;
+    use platform::{Lock, Prompted, StandIn};
+    #[test]
+    fn guarded_answer_is_refused_if_phone_locked_during_body() {
+        let platform = Arc::new(StandIn::default());
+        let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
+        gate.start();
+        platform.answer(Ok(Prompted::Passed));
+        gate.unlock();
+        let phone = Phone {
+            platform: platform.clone(),
+            gate,
+            scans: Arc::default(),
+        };
+        let answer = tauri::async_runtime::block_on(guarded(&phone, "pairing", || {
+            platform.set_lock(Lock::Locked);
+            Ok("pairing data")
+        }));
+        assert!(answer.is_err(), "locked command returned data");
+    }
+}
+
+fn scan_foreground(platform: Arc<dyn Platform>, scans: Arc<Scans>, foreground: bool) {
+    scans.state().background = !foreground;
+    if !foreground {
+        put_the_camera_away(platform, scans);
     }
 }

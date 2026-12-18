@@ -1,3 +1,4 @@
+import { accountPhone } from "./phone";
 /**
  * What the user wrote to a session and its agent has not taken yet, per
  * session: the draft in its composer, the messages on their way, waiting
@@ -30,7 +31,7 @@
 
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
-import { NO_CONVERSATION, NOT_RUNNING, words, type ConversationMethod, type Phone } from "./phone";
+import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone } from "./phone";
 import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
 
 /** What is picked and written so far for something the agent asked. */
@@ -270,7 +271,8 @@ export class Outbox {
   send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number): Promise<void> {
     const message: Unsent = { id, text, images, state: "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
-    const last = this.#last.then(() => this.#deliver(phone, message));
+    const scoped = accountPhone(phone);
+    const last = this.#last.then(() => this.#deliver(scoped, message));
     this.#last = last;
     return last;
   }
@@ -358,6 +360,13 @@ export class Outbox {
     return onceOpen(() => {
       if (this.#cleared) return Promise.reject({ message: "What was written is no longer kept." });
       return phone.conversationCall<T>(this.machine, this.token, method, params);
+    }).catch((error) => {
+      if (completed(error)) {
+        if (method === "integrated_send") return undefined as T;
+        // These are the destination we supplied, never a suppressed result.
+        if (method === "sessions_held_resume") return { machine: this.machine, token: this.token } as T;
+      }
+      throw error;
     });
   }
 

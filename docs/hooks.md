@@ -176,8 +176,19 @@ for the rest. Called with a file, a range of lines and a note, it opens the
 file in the changes pane's viewer, scrolled to the lines with them highlighted
 and the note above, in the project the agent runs in, brought forward if it
 was not on screen. The daemon tells the agent when to reach for it as it
-connects: when the user asks where something is, or an answer points at a
-place in a file, once, for the place being talked about. Claude Code is
+connects. It asks Claude Code to open the relevant lines when the user
+asks where something is or the answer points to a place in a file.
+
+Chord asks Codex to use prose for routine work, progress, status, summaries
+and questions. Mentioning a file or describing edits alone calls for
+neither opening the viewer nor pasting code or diffs. Codex is asked to
+use `show` when the user asks to see or locate code, `diff` when they ask
+to see changes and `present` for visuals and documents they ask to see
+or have made for them. Otherwise it should show only what the user needs
+to see to make a concrete decision, before asking the related question.
+These instructions guide the agent. The viewer still opens when called.
+
+Claude Code is
 pointed at the server in its own per-project state, the state file of
 every account in the settings as well as the harness's own, so a session
 under any of them has the tools; Codex in the project's

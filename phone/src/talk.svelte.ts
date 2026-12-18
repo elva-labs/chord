@@ -1,3 +1,4 @@
+import { accountPhone } from "./phone";
 /**
  * The conversation the phone shows: one session of one machine, built
  * from its events with the desktop's own `Conversation`.
@@ -32,7 +33,7 @@ import type { Part } from "$lib/conversation.svelte";
 import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, PermissionChoice } from "./core";
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
-import { ANOTHER_RUN, unsure, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
+import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
 
 /** Where reading the conversation stands. */
 export type Phase = "reading" | "open" | "failed";
@@ -97,7 +98,7 @@ export class Talk {
   #marked: number | null = null;
 
   constructor(phone: Phone, machine: string, token: string) {
-    this.#phone = phone;
+    this.#phone = accountPhone(phone);
     this.machine = machine;
     this.token = token;
     this.#outbox = outboxOf(machine, token);
@@ -408,6 +409,7 @@ export class Talk {
       await this.#phone.conversationCall(this.machine, this.token, "integrated_interrupt", { run });
     } catch (error) {
       if (this.#closed || this.run !== run) return;
+      if (completed(error)) return;
       if (unsure(error)) {
         this.stopError = "Checking whether Stop got there…";
         void this.#settleStop(run);
@@ -475,6 +477,11 @@ export class Talk {
       answer.state = "taken";
       this.#outbox.answered(key);
     } catch (error) {
+      if (completed(error)) {
+        answer.state = "taken";
+        this.#outbox.answered(key);
+        return;
+      }
       const why = words(error);
       if (this.#closed) {
         answer.state = unsure(error) ? "unsure" : "taken";
@@ -530,14 +537,16 @@ export class Talk {
 
   /** Sends the messages that wait for the running turn now. */
   async sendNow() {
-    await this.#call("integrated_send_now");
+    await this.#call("integrated_send_now").catch((error) => { if (!completed(error)) throw error; });
   }
 
   /** Takes a message that waits back into the composer, once the agent
       let go of it. */
   async takeBack(message: Message) {
     const { text, images } = message;
-    await this.#call("integrated_withdraw", { message: message.id });
+    await this.#call("integrated_withdraw", { message: message.id }).catch((error) => {
+      if (!completed(error)) throw error;
+    });
     this.#outbox.settle(message.id);
     this.#outbox.draft(text, images);
   }
@@ -549,7 +558,7 @@ export class Talk {
       const settings = await this.#call<IntegratedRunsOn>("integrated_configure", change);
       this.conversation.settings = { model: settings.model, mode: settings.mode, effort: settings.effort };
     } catch (error) {
-      this.configureError = words(error);
+      if (!completed(error)) this.configureError = words(error);
     }
   }
 
@@ -558,8 +567,8 @@ export class Talk {
   markRead(turn: number | null) {
     if (this.#closed || (turn !== null && this.#marked === turn)) return;
     this.#marked = turn;
-    void this.#call("sessions_held_read", { turn }).catch(() => {
-      this.#marked = null;
+    void this.#call("sessions_held_read", { turn }).catch((error) => {
+      if (!completed(error)) this.#marked = null;
     });
   }
 }

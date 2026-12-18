@@ -1960,3 +1960,55 @@ fn trusting_a_chain_end_without_keys_refuses_what_set_chain_refuses() {
     assert_eq!(read.highest_seen(), 4);
     assert!(read.epoch_keys().is_none());
 }
+
+#[test]
+fn a_phone_owned_namespace_wipes_records_without_an_index() {
+    struct PhoneOwned(MemoryKeychain);
+    impl Keychain for PhoneOwned {
+        fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError> {
+            self.0.set(name, value)
+        }
+        fn delete(&self, name: &str) -> Result<(), KeychainError> {
+            self.0.delete(name)
+        }
+        fn item_limit(&self) -> usize {
+            self.0.item_limit()
+        }
+        fn clear_service(&self, retain: &[&str]) -> Option<Result<(), KeychainError>> {
+            Some((|| {
+                for name in self.0.items().keys() {
+                    if !retain.contains(&name.as_str()) {
+                        self.0.delete(name)?;
+                    }
+                }
+                Ok(())
+            })())
+        }
+    }
+    for limit in LIMITS {
+        let (chain, store) = filled(limit);
+        chain.tamper(INDEX_ITEM, Some(b"damaged".to_vec()));
+        let phone = AccountStore::new(PhoneOwned(chain.clone()), store.folder());
+        phone.cancel_phone().unwrap();
+        phone.wipe_phone().unwrap();
+        assert_eq!(
+            chain.items().keys().cloned().collect::<Vec<_>>(),
+            ["phone-cancelling"]
+        );
+        phone.phone_cancelled().unwrap();
+        assert!(chain.items().is_empty());
+    }
+}
+
+#[test]
+fn a_missing_index_is_not_proof_that_an_unenumerable_phone_namespace_is_empty() {
+    let (chain, store) = filled(usize::MAX);
+    chain.tamper(INDEX_ITEM, None);
+    assert!(matches!(store.wipe_phone(), Err(Error::RecordsMayRemain)));
+    assert!(store.phone_unwiped().unwrap());
+    assert!(matches!(store.wipe_phone(), Err(Error::RecordsMayRemain)));
+    assert!(chain.items().len() > 1);
+}

@@ -1,9 +1,17 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { covered } from "../route.svelte";
-  import { phone, unsure, words, type ListedSession } from "../phone";
+  import { covered, current } from "../route.svelte";
+  import { pairing } from "../pairing.svelte";
+  import { phone, accountPhone, completed, unsure, words, type ListedSession } from "../phone";
   let { session, onClose, onOpen, top = false, onUnread }: { session: ListedSession; onClose: () => void; onOpen?: () => void; top?: boolean; onUnread?: () => void } = $props();
   const shown = untrack(() => ({ ...session }));
+  const account = accountPhone(phone());
+  const generation = untrack(() => pairing.view.account);
+  function done(method: string) {
+    onClose();
+    const route = current();
+    if (method === "sessions_held_unread" && pairing.view.state === "paired" && pairing.view.account === generation && route.screen === "session" && route.machine === shown.machine && route.token === shown.token) onUnread?.();
+  }
   let element = $state<HTMLElement | null>(null);
   let error = $state<string | null>(null);
   let busy = $state(false);
@@ -27,10 +35,13 @@
     busy = true;
     error = null;
     try {
-      await phone().sessionAction(shown.machine, shown.token, method, { run: shown.run, turn: shown.lastTurn });
-      onClose();
-      if (method === "sessions_held_unread") onUnread?.();
+      await account.sessionAction(shown.machine, shown.token, method, { run: shown.run, turn: shown.lastTurn });
+      done(method);
     } catch (failure) {
+      if (completed(failure)) {
+        done(method);
+        return;
+      }
       const why = words(failure);
       error = unsure(failure) ? "The result is unknown. Refresh the list to check before trying again." : /unknown method|not supported/i.test(why) ? "Chord there is too old. Update it on the machine." : why;
       if (!unsure(failure)) busy = false;

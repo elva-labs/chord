@@ -4,22 +4,33 @@ import { heard, installFakePhone, moveInsets } from "./fake";
 const box = async (locator: import("@playwright/test").Locator) => (await locator.boundingBox())!;
 
 for (const scheme of ["light", "dark"] as const) {
-  test(`Welcome sits in the middle of the phone, ${scheme}`, async ({ page }) => {
+  test(`Welcome holds what the app is for at the top and the ways in at the foot, ${scheme}`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
     await installFakePhone(page);
     await page.goto("/");
 
     const mark = page.getByTestId("welcome-mark");
-    const name = page.getByRole("heading", { name: "Chord" });
+    const title = page.getByRole("heading", { name: "Your sessions, on your phone" });
+    const scan = page.getByTestId("scan");
+    const typed = page.getByTestId("type-code");
     await expect(mark).toBeVisible();
-    await expect(name).toBeVisible();
+    await expect(title).toBeVisible();
+    await expect(page.getByTestId("welcome-steps").locator("li")).toHaveCount(3);
 
     const viewport = page.viewportSize()!;
     const markBox = await box(mark);
-    expect(Math.abs(markBox.x + markBox.width / 2 - viewport.width / 2)).toBeLessThan(1);
-    expect(markBox.y).toBeGreaterThan(viewport.height / 4);
-    expect((await box(name)).y).toBeGreaterThan(markBox.y + markBox.height);
-    expect((await box(name)).y + (await box(name)).height).toBeLessThan(viewport.height * 0.75);
+    expect(markBox.x).toBeCloseTo(24, 0);
+    expect(markBox.y).toBeLessThan(viewport.height / 8);
+    expect((await box(title)).y).toBeGreaterThan(markBox.y + markBox.height);
+
+    // The two ways in span the page at its foot, the scan over the typed
+    // code, where a thumb reaches them.
+    const scanBox = await box(scan);
+    const typedBox = await box(typed);
+    expect(scanBox.width).toBeCloseTo(viewport.width - 48, 0);
+    expect(typedBox.y).toBeGreaterThan(scanBox.y + scanBox.height);
+    expect(typedBox.y + typedBox.height).toBeCloseTo(viewport.height - 24, 0);
+    await expect(page.getByText(/account key/)).toHaveCount(0);
 
     // The page's ground is the desktop's for the scheme, and the bars are
     // told which.

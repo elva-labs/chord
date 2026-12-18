@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { relaySnapshot, relayHistory } from "../conversations";
 import type { SessionsList } from "../../src/phone";
 import { LAB, NOW, NUC, STUDIO, machine, mockupList, session } from "../lists";
 import { heard, installFakePhone, setSessions, tellGate } from "./fake";
@@ -394,3 +395,27 @@ test("long press opens only a cover, movement cancels it, and Back dismisses it"
   await expect(page.getByTestId("session-menu")).toHaveCount(0);
   await expect(row).toBeVisible();
 });
+
+for (const method of ["sessions_held_read", "sessions_held_unread", "integrated_interrupt"] as const) {
+  test(`row ${method} completed while locking stays done after unlock`, async ({ page }) => {
+    await page.clock.install({ time: NOW });
+    const unread = method === "sessions_held_read";
+    await installFakePhone(page, {
+      sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("one", "First", { unread, running: true, run: "run-2" })] },
+      conversations: { one: { snapshot: relaySnapshot(), history: relayHistory(), lockAfter: method } },
+    });
+    await page.goto("/");
+    await rowNamed(page, "First").focus();
+    await page.keyboard.press("Shift+F10");
+    await page.getByTestId(method === "integrated_interrupt" ? "menu-stop" : "mark-unread").click();
+    await expect(page.getByTestId("sessions")).toHaveCount(0);
+    await tellGate(page, { state: "open", ask: false });
+    await expect(rowNamed(page, "First")).toBeVisible();
+    await expect(page.getByTestId("session-menu")).toHaveCount(0);
+    expect((await heard(page)).calls.filter((call) => call.method === method)).toMatchObject([{ machine: STUDIO, token: "one", params: { run: "run-2" } }]);
+    const row = rowNamed(page, "First");
+    await row.focus();
+    await page.keyboard.press("Shift+F10");
+    if (method !== "integrated_interrupt") await expect(page.getByTestId("mark-unread")).toHaveText(unread ? "Mark as unread" : "Mark as read");
+  });
+}

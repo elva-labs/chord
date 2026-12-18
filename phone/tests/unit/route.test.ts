@@ -1,4 +1,4 @@
-import { back, covered, current, followHistory, push, resetRoute, route } from "../../src/route.svelte";
+import { back, covered, current, followHistory, home, push, replace, resetRoute, route } from "../../src/route.svelte";
 
 let stop: () => void = () => {};
 
@@ -98,5 +98,28 @@ describe("the back stack", () => {
       went.mockRestore();
       pushed.mockRestore();
     });
+  });
+
+  it("puts a screen in place of the one on top, as the same entry of the history", () => {
+    const replaced = vi.spyOn(history, "replaceState");
+    push({ screen: "scan" });
+    replace({ screen: "code" });
+    expect(route.stack).toEqual([{ screen: "sessions" }, { screen: "code" }]);
+    expect(replaced).toHaveBeenCalledWith({ depth: 1 }, "");
+    replaced.mockRestore();
+  });
+
+  it("goes home once, however often it is asked before the history moves", () => {
+    const went = vi.spyOn(history, "go").mockImplementation(() => {});
+    push({ screen: "code" });
+    push({ screen: "session", machine: "m", token: "t" });
+    home();
+    home();
+    expect(went).toHaveBeenCalledTimes(1);
+    expect(went).toHaveBeenCalledWith(-2);
+    expect(route.stack).toHaveLength(1);
+    popTo(0);
+    expect(route.stack).toHaveLength(1);
+    went.mockRestore();
   });
 });

@@ -60,6 +60,13 @@ pub trait Keychain: Send + Sync {
     /// Removes the item. Removing one that is not there succeeds.
     fn delete(&self, name: &str) -> Result<(), KeychainError>;
 
+    /// Clears this service without consulting its account index. Only an
+    /// application owning the service offers this. Recovery markers in
+    /// `retain` stay until the caller has confirmed deletion completed.
+    fn clear_service(&self, _retain: &[&str]) -> Option<Result<(), KeychainError>> {
+        None
+    }
+
     /// The most bytes one item holds.
     fn item_limit(&self) -> usize;
 }
@@ -319,6 +326,28 @@ mod system {
     }
 
     impl Keychain for SystemKeychain {
+        #[cfg(target_os = "android")]
+        fn clear_service(&self, retain: &[&str]) -> Option<Result<(), KeychainError>> {
+            Some((|| {
+                for entry in self
+                    .store
+                    .search(&std::collections::HashMap::new())
+                    .map_err(explain)?
+                {
+                    let (service, user) = entry.get_specifiers().ok_or_else(|| {
+                        KeychainError::Failed("a service item has no specifier".into())
+                    })?;
+                    if service == self.service && !retain.contains(&user.as_str()) {
+                        match entry.delete_credential() {
+                            Ok(()) | Err(Error::NoEntry) => {}
+                            Err(error) => return Err(explain(error)),
+                        }
+                    }
+                }
+                Ok(())
+            })())
+        }
+
         fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
             match self.entry(name)?.get_secret() {
                 Ok(value) => Ok(Some(Zeroizing::new(value))),
@@ -424,6 +453,8 @@ mod memory {
 
     struct State {
         items: BTreeMap<String, Vec<u8>>,
+        snapshots: Option<Vec<BTreeMap<String, Vec<u8>>>>,
+        owns_service: bool,
         limit: usize,
         /// How many more changes succeed before every one fails.
         changes_left: Option<usize>,
@@ -448,6 +479,8 @@ mod memory {
         pub fn with_limit(limit: usize) -> Self {
             MemoryKeychain(Arc::new(Mutex::new(State {
                 items: BTreeMap::new(),
+                snapshots: None,
+                owns_service: false,
                 limit,
                 changes_left: None,
                 refusal: None,
@@ -464,9 +497,42 @@ mod memory {
         /// A copy of everything held, with the same limit and nothing set
         /// to fail.
         pub fn copy(&self) -> Self {
-            let copy = Self::with_limit(self.state().limit);
-            copy.state().items = self.state().items.clone();
+            let state = self.state();
+            let copy = Self::with_limit(state.limit);
+            copy.state().items = state.items.clone();
+            copy.state().owns_service = state.owns_service;
             copy
+        }
+
+        /// Records the durable state after each successful mutation.
+        pub fn record_changes(&self) {
+            self.state().snapshots = Some(Vec::new());
+        }
+
+        pub fn snapshots(&self) -> Vec<Self> {
+            let state = self.state();
+            state
+                .snapshots
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|items| {
+                    let copy = Self::with_limit(state.limit);
+                    copy.state().items = items.clone();
+                    copy.state().owns_service = state.owns_service;
+                    copy
+                })
+                .collect()
+        }
+
+        pub fn service_owner() -> Self {
+            let chain = Self::default();
+            chain.set_service_owner(true);
+            chain
+        }
+
+        pub fn set_service_owner(&self, owns: bool) {
+            self.state().owns_service = owns;
         }
 
         pub fn items(&self) -> BTreeMap<String, Vec<u8>> {
@@ -528,6 +594,20 @@ mod memory {
     }
 
     impl Keychain for MemoryKeychain {
+        fn clear_service(&self, retain: &[&str]) -> Option<Result<(), KeychainError>> {
+            if !self.state().owns_service {
+                return None;
+            }
+            Some((|| {
+                for name in self.items().keys() {
+                    if !retain.contains(&name.as_str()) {
+                        self.delete(name)?;
+                    }
+                }
+                Ok(())
+            })())
+        }
+
         fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
             let (read, told) = {
                 let mut state = self.state();
@@ -553,11 +633,20 @@ mod memory {
                 return Err(KeychainError::Failed("the item is too long".into()));
             }
             state.items.insert(name.to_string(), value.to_vec());
+            let items = state.items.clone();
+            if let Some(snapshots) = &mut state.snapshots {
+                snapshots.push(items);
+            }
             Ok(())
         }
 
         fn delete(&self, name: &str) -> Result<(), KeychainError> {
-            self.change()?.items.remove(name);
+            let mut state = self.change()?;
+            state.items.remove(name);
+            let items = state.items.clone();
+            if let Some(snapshots) = &mut state.snapshots {
+                snapshots.push(items);
+            }
             Ok(())
         }
 

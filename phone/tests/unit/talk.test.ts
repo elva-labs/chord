@@ -875,3 +875,94 @@ test("an answered event settles an unsure answer before its snapshot returns", a
   expect(talk.answerNotice).not.toContain("did not get there");
   talk.close();
 });
+
+it("does not resend a send acknowledged as completed after locking", async () => {
+  const fake = fakePhone();
+  fake.answerCall("integrated_send", () => { throw { message: "Command completed while locked.", completed: true }; });
+  const box = outboxOf("studio", "tok-1");
+  await box.send(fake.phone, crypto.randomUUID(), "once", [], 0);
+  expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
+  expect(box.unsent[0]?.state).toBe("held");
+});
+
+it.each([false, true])("restores a completed locked withdrawal only in its original outbox (cleared: %s)", async (cleared) => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("Keep this text");
+  const message = Object.values(talk.conversation.messages).find((m) => m.text === "Keep this text")!;
+  message.images = [{ mediaType: "image/png", data: "saved" }] as typeof message.images;
+  fake.answerCall("integrated_withdraw", () => {
+    fake.tellItem({ event: { type: "message", id: "run", message: message.id, state: "withdrawn", error: null, text: null, images: [] } });
+    if (cleared) clearOutboxes();
+    throw { message: "Command completed while locked.", completed: true };
+  });
+  const box = outboxOf(MACHINE, TOKEN);
+  await talk.takeBack(message);
+  expect(box.text).toBe(cleared ? "" : "Keep this text");
+  expect(box.images).toEqual(cleared ? [] : message.images);
+  expect(outboxOf("other-account", TOKEN).text).toBe("");
+  expect(fake.calls.filter((c) => c.method === "integrated_withdraw")).toHaveLength(1);
+});
+
+it("acknowledges completed configuration and send-now without private results or a false failure", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  const settings = { ...talk.conversation.settings };
+  for (const method of ["integrated_configure", "integrated_send_now"] as const)
+    fake.answerCall(method, () => { throw { completed: true }; });
+  await talk.configure({ model: "sonnet" });
+  expect(talk.configureError).toBeNull();
+  expect(talk.conversation.settings).toEqual(settings);
+  await talk.sendNow();
+});
+
+it("continues a send after a completed locked resume without restarting it", async () => {
+  const fake = machine(null);
+  fake.answerCall("sessions_held_resume", () => {
+    fake.setRun(snapshot());
+    throw { completed: true };
+  });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  await talk.send("After starting");
+  expect(fake.calls.filter((c) => c.method === "integrated_send")).toHaveLength(2);
+  expect(outboxOf(MACHINE, TOKEN).unsent.at(-1)?.state).toBe("held");
+  expect(fake.calls.filter((c) => c.method === "sessions_held_resume")).toHaveLength(1);
+});
+
+for (const method of ["integrated_answer", "integrated_reply"] as const) {
+  test(`${method} completed across a lock clears its draft without a retry or failure`, async () => {
+    const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    const box = outboxOf(MACHINE, TOKEN);
+    box.keepAsk(talk.askKey("ask-1"), { own: ["saved words"], secret: [false] });
+    fake.answerCall(method, () => { throw { completed: true }; });
+    if (method === "integrated_reply") await talk.reply("ask-1", [["saved words"]]);
+    else await talk.answer("ask-1", "allow");
+    expect(box.asked).toHaveLength(0);
+    expect(talk.conversation.open[0].error).toBeNull();
+    expect(fake.calls.filter((call) => call.method === method)).toHaveLength(1);
+    fake.setRun(snapshot({ run: "run-2", requests: [] }));
+    await talk.retry();
+    expect(talk.conversation.open).toHaveLength(0);
+    expect(box.text).toBe("");
+    talk.close();
+  });
+}
+
+test("a completed Stop waits for the machine after unlock without claiming failure", async () => {
+  const fake = machine(snapshot({ run: "run-2", turn: true }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  fake.answerCall("integrated_interrupt", () => { throw { completed: true }; });
+  await talk.stop();
+  expect(talk.stopError).toBeNull();
+  fake.setRun(snapshot({ run: "run-2", turn: false }));
+  await talk.retry();
+  expect(talk.conversation.interrupting).toBe(false);
+  expect(fake.calls.filter((call) => call.method === "integrated_interrupt")).toHaveLength(1);
+  talk.close();
+});

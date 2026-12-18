@@ -7,24 +7,32 @@
 //! reached through the small Kotlin part of the platform verifier, which
 //! is given the app's context when the stores open.
 //!
-//! Whether the phone is locked or has a screen lock, the shield and the
-//! network come from the app's own Kotlin plugin, `SystemPlugin`, and the
-//! prompt from the biometric plugin, which allows the phone's code beside
-//! a fingerprint or face.
+//! Whether the phone is locked or has a screen lock, the shield, the
+//! network, the phone's name and whether it can scan come from the app's
+//! own Kotlin plugin, `SystemPlugin`, and the prompt from the biometric
+//! plugin, which allows the phone's code beside a fingerprint or face.
+//!
+//! The camera is the barcode scanner's Kotlin plugin, which this module
+//! registers and calls itself rather than through the scanner's Tauri
+//! plugin, so what it reads comes to the app's Rust and never to the page.
+//! It shows the camera behind the page, which it makes transparent, and
+//! needs Google services for its reader.
 
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
 
 use chord_link::account_store::keychain::SystemKeychain;
 use chord_link::account_store::{Keychain, KeychainError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{Manager, Wry};
 use tauri_plugin_biometric::{AuthOptions, Biometric, BiometricExt};
 use zeroize::Zeroizing;
 
-use crate::platform::{Heard, Lock, Network, Platform, PlatformError, Prompted, Standing, Wrapped};
+use crate::platform::{
+    Camera, Heard, Lock, Network, Platform, PlatformError, Prompted, Scanned, Standing, Wrapped,
+};
 use crate::reports::{kept_name, lock, network, prompted, Report, Reported, Told};
 
 /// The app's Kotlin plugin, once it is registered.
@@ -41,10 +49,27 @@ pub fn plugin() -> TauriPlugin<Wry> {
         .build()
 }
 
+/// The barcode scanner's Kotlin plugin, once it is registered.
+struct Scanner(PluginHandle<Wry>);
+
+/// The plugin that registers the barcode scanner's Kotlin plugin, which
+/// the page has no permission to call.
+pub fn scanner() -> TauriPlugin<Wry> {
+    Builder::new("chord-scanner")
+        .setup(|app, api| {
+            let handle =
+                api.register_android_plugin("app.tauri.barcodescanner", "BarcodeScannerPlugin")?;
+            app.manage(Scanner(handle));
+            Ok(())
+        })
+        .build()
+}
+
 pub struct Android {
     system: PluginHandle<Wry>,
+    scanner: Option<PluginHandle<Wry>>,
     app: tauri::AppHandle<Wry>,
-    keychain: OnceLock<SystemKeychain>,
+    keychain: OnceLock<Arc<SystemKeychain>>,
 }
 
 impl Android {
@@ -52,15 +77,24 @@ impl Android {
     /// register.
     pub fn new(app: &tauri::AppHandle<Wry>) -> Option<Self> {
         let system = app.try_state::<System>()?.0.clone();
+        let scanner = app.try_state::<Scanner>().map(|scanner| scanner.0.clone());
         Some(Android {
             system,
+            scanner,
             app: app.clone(),
             keychain: OnceLock::new(),
         })
     }
 
-    fn keychain(&self) -> Result<&SystemKeychain, PlatformError> {
-        self.keychain.get().ok_or(PlatformError::Unavailable)
+    fn opened(&self) -> Result<&SystemKeychain, PlatformError> {
+        self.keychain
+            .get()
+            .map(|keychain| &**keychain)
+            .ok_or(PlatformError::Unavailable)
+    }
+
+    fn device(&self) -> Option<Device> {
+        self.system.run_mobile_plugin("device", ()).ok()
     }
 
     fn state(&self) -> Option<Told> {
@@ -71,6 +105,32 @@ impl Android {
 #[derive(Serialize)]
 struct Follow {
     channel: Channel<serde_json::Value>,
+}
+
+/// What the Kotlin plugin says of the phone itself.
+#[derive(Deserialize)]
+struct Device {
+    name: String,
+    camera: bool,
+    services: bool,
+}
+
+/// What the scanner says of the camera's permission.
+#[derive(Deserialize)]
+struct Permissions {
+    camera: String,
+}
+
+#[derive(Serialize)]
+struct ScanOptions {
+    formats: [&'static str; 1],
+    windowed: bool,
+}
+
+/// What the scanner read. Only its content is taken.
+#[derive(Deserialize)]
+struct Read {
+    content: String,
 }
 
 #[derive(Serialize)]
@@ -155,7 +215,7 @@ impl Platform for Android {
             let keychain = SystemKeychain::new().map_err(refused)?;
             // A read shows the store and its Keystore key answer.
             keychain.get("phone-opened").map_err(refused)?;
-            let _ = self.keychain.set(keychain);
+            let _ = self.keychain.set(Arc::new(keychain));
         }
         open_trust_store()
     }
@@ -164,14 +224,14 @@ impl Platform for Android {
         let mut name = [0u8; 16];
         getrandom::fill(&mut name).map_err(|_| PlatformError::Refused("no random bytes".into()))?;
         let wrapped = Wrapped(name.to_vec());
-        self.keychain()?
+        self.opened()?
             .set(&kept_name(&wrapped), key)
             .map_err(refused)?;
         Ok(wrapped)
     }
 
     fn unwrap(&self, wrapped: &Wrapped) -> Result<Zeroizing<Vec<u8>>, PlatformError> {
-        self.keychain()?
+        self.opened()?
             .get(&kept_name(wrapped))
             .map_err(refused)?
             .ok_or(PlatformError::KeyGone)
@@ -265,5 +325,71 @@ impl Platform for Android {
         self.system
             .run_mobile_plugin::<()>("follow", Follow { channel })
             .map_err(|error| PlatformError::Refused(error.to_string()))
+    }
+
+    fn keychain(&self) -> Result<Arc<dyn Keychain>, PlatformError> {
+        let keychain = self.keychain.get().ok_or(PlatformError::Unavailable)?;
+        Ok(Arc::clone(keychain) as Arc<dyn Keychain>)
+    }
+
+    fn name(&self) -> String {
+        self.device()
+            .map(|device| device.name)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Android phone".to_string())
+    }
+
+    fn camera(&self) -> Camera {
+        match self.device() {
+            Some(device) if !device.camera => Camera::Missing,
+            Some(device) if !device.services => Camera::NoServices,
+            Some(_) if self.scanner.is_some() => Camera::Ready,
+            _ => Camera::Missing,
+        }
+    }
+
+    fn allow_camera(&self) -> Result<bool, PlatformError> {
+        let scanner = self.scanner.as_ref().ok_or(PlatformError::Unavailable)?;
+        let asked: Permissions = scanner
+            .run_mobile_plugin("requestPermissions", ())
+            .map_err(|_| PlatformError::Refused("the camera's permission was not asked".into()))?;
+        Ok(asked.camera == "granted")
+    }
+
+    /// The scanner's answer carries what it read; it is never logged.
+    fn scan(&self) -> Result<Scanned, PlatformError> {
+        let scanner = self.scanner.as_ref().ok_or(PlatformError::Unavailable)?;
+        let options = ScanOptions {
+            formats: ["QR_CODE"],
+            windowed: true,
+        };
+        match scanner.run_mobile_plugin::<Read>("scan", options) {
+            Ok(read) => Ok(Scanned::Read(Zeroizing::new(read.content))),
+            Err(tauri::plugin::mobile::PluginInvokeError::InvokeRejected(rejected))
+                if rejected.message.as_deref() == Some("cancelled") =>
+            {
+                Ok(Scanned::Cancelled)
+            }
+            Err(_) => Err(PlatformError::Refused("the scanner did not scan".into())),
+        }
+    }
+
+    fn settle_scan(&self) -> Result<(), PlatformError> {
+        self.system
+            .run_mobile_plugin::<()>("settleCamera", ())
+            .map_err(|_| PlatformError::Refused("the camera provider did not settle".into()))?;
+        self.scanner
+            .as_ref()
+            .ok_or(PlatformError::Unavailable)?
+            .run_mobile_plugin::<()>("cancel", ())
+            .map_err(|_| PlatformError::Refused("the camera did not close".into()))
+    }
+
+    fn cancel_scan(&self) {
+        if let Some(scanner) = &self.scanner {
+            if scanner.run_mobile_plugin::<()>("cancel", ()).is_err() {
+                eprintln!("chord-phone: the camera was not put away");
+            }
+        }
     }
 }

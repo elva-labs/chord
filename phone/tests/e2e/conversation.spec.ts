@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { SessionsList } from "../../src/phone";
 import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { endStarts, heard, installFakePhone, moveInsets, setSessions, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
+import { endStarts, heard, installFakePhone, moveInsets, setSessions, setPairing, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
 
 /** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
 async function shoot(page: Page, name: string) {
@@ -550,3 +550,60 @@ test("a long command scrolls with the permission heading and choices in reach", 
   const scrolls = await page.getByTestId("permission-object").evaluate((element) => element.scrollHeight > element.clientHeight);
   expect(scrolls).toBe(true);
 });
+
+test("pairing leaving an account clears its draft despite an old sessions list", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await page.getByTestId("composer-field").fill("Private draft from the first account");
+  await setPairing(page, { state: "unpaired", ended: "removed" });
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await setPairing(page, { state: "paired", login: "second-account", account: 2 });
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+  await expect(page.getByTestId("composer-field")).toHaveValue("");
+  await expect(page.getByTestId("send")).toHaveCount(0);
+  await expect(page.getByTestId("stop")).toBeVisible();
+});
+
+
+test("a withdrawal completed across a lock restores the composer after unlock", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory(), lockAfter: "integrated_withdraw" });
+  await page.getByTestId("composer-field").fill("Keep the withdrawn words");
+  await page.getByTestId("send").click();
+  await page.getByTestId("take-back").click();
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep the withdrawn words");
+  await expect(page.getByTestId("composer-field")).toBeVisible();
+  expect((await heard(page)).calls.filter((c) => c.method === "integrated_withdraw")).toHaveLength(1);
+});
+
+for (const method of ["integrated_reply", "integrated_answer", "integrated_interrupt", "sessions_held_unread"] as const) {
+  test(`${method} completed across a lock appears done after unlock`, async ({ page }) => {
+    const request = method === "integrated_reply"
+      ? { type: "questionAsked", request: "q1", call: null, parent: null, questions: [{ question: "Which?", header: "Scope", multiple: false, secret: false, other: true, options: [] }] }
+      : ASKS_TO_RUN;
+    await openConversation(page, { snapshot: { ...relaySnapshot(), requests: method.includes("reply") || method.includes("answer") ? [request as never] : [] }, history: relayHistory(), lockAfter: method });
+    if (method === "integrated_reply") {
+      await page.getByTestId("question-words").fill("Keep the cap configurable");
+      await page.clock.runFor(500);
+      await page.getByTestId("question-send").click();
+    } else if (method === "integrated_answer") {
+      await page.clock.runFor(500);
+      await page.getByTestId("choice-allow").click();
+    } else if (method === "integrated_interrupt") await page.getByTestId("stop").click();
+    else {
+      await page.getByTestId("top-menu").click();
+      await page.getByTestId("mark-unread").click();
+    }
+    await expect(page.getByTestId("conversation")).toHaveCount(0);
+    await tellGate(page, { state: "open", ask: false });
+    if (method === "sessions_held_unread") await expect(page.getByTestId("sessions")).toBeVisible();
+    else {
+      await expect(page.getByTestId("conversation")).toBeVisible();
+      if (method === "integrated_interrupt") await expect(page.getByTestId("stop")).toHaveCount(0);
+      else await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+    }
+    expect((await heard(page)).calls.filter((c) => c.method === method)).toHaveLength(1);
+    await expect(page.getByText(/Not sent|Stop was not sent/)).toHaveCount(0);
+  });
+}
