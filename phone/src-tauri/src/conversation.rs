@@ -134,6 +134,15 @@ pub struct Of<'a> {
     pub token: &'a str,
 }
 
+/// Refuses what was given of another life of the daemon, whose run ids
+/// begin anew. One too old to say which life it is in refuses nothing.
+fn check_instance(instance: Option<&str>, given: &Value) -> Result<(), Failure> {
+    if instance.is_some() && given["instance"].as_str() != instance {
+        return Err(Failure::new(ANOTHER_RUN));
+    }
+    Ok(())
+}
+
 /// Asks `machine`, the one `of` names, `method` of the session `of` names.
 pub fn call(
     watch: &Watch,
@@ -154,6 +163,10 @@ pub fn call(
     let (Some(machine), Some((opening, _))) = (machine, &told) else {
         return Err(Failure::new(AWAY));
     };
+    let instance = machine.instance();
+    if OF_THE_RUN_SHOWN.contains(&method) {
+        check_instance(instance.as_deref(), given)?;
+    }
     let params = shape(method, given, &followed, row)?;
     if params["account"].is_string() && !machine.reads_by_account() {
         return Err(Failure::new(UPDATE));
@@ -165,6 +178,7 @@ pub fn call(
         // The run the snapshot is of, for what acts on it to name.
         if method == "integrated_snapshot" && answer.is_object() {
             answer["run"] = json!(followed.run);
+            answer["instance"] = json!(instance);
         }
         return Ok(answer);
     }
@@ -213,6 +227,7 @@ pub fn listed_call(
         .find(|row| row.token == of.token)
         .ok_or_else(|| Failure::new("That session is no longer listed."))?;
     let params = if method == "integrated_interrupt" {
+        check_instance(machine.instance().as_deref(), given)?;
         let run = row
             .run
             .as_deref()
@@ -473,7 +488,7 @@ mod tests {
         };
         assert_eq!(
             ask("integrated_snapshot"),
-            Ok(json!({ "state": "asking", "run": "int-1" }))
+            Ok(json!({ "state": "asking", "run": "int-1", "instance": null }))
         );
         assert!(ask("integrated_answer").unwrap_err().unsure);
         assert!(!ask("integrated_reply").unwrap_err().unsure);
@@ -613,6 +628,68 @@ mod tests {
             Err(Failure::new(AWAY))
         );
     }
+
+    #[test]
+    fn a_reconnect_to_the_same_daemon_keeps_the_rows_capability() {
+        let mut hello = hello_ok().unwrap();
+        hello["instance"] = json!("daemon-a");
+        let (machine, _first) = machine_that_says(hello.clone(), Some("int-1"));
+        let (carried, far) = FarEnd::start(answers(hello, Some("int-1")));
+        machine.reopen(carried, "Pixel 9").unwrap();
+        machine.announce();
+        listed_call(
+            Some(&machine),
+            STUDIO,
+            "integrated_interrupt",
+            &json!({"instance": "daemon-a", "run": "int-1"}),
+        )
+        .unwrap();
+        assert_eq!(asked(&far).len(), 1);
+        machine.close();
+    }
+
+    #[test]
+    fn reused_run_and_request_ids_do_not_authorize_an_old_daemon_card() {
+        let mut hello = hello_ok().unwrap();
+        hello["instance"] = json!("daemon-new");
+        let (machine, far) = machine_that_says(hello, Some("int-1"));
+        let watch = Watch::default();
+        watch.follow("studio", "t-1", Some("int-1".into()));
+        for method in [
+            "integrated_answer",
+            "integrated_reply",
+            "integrated_interrupt",
+        ] {
+            let given = json!({"run": "int-1", "request": "ask-1", "instance": "daemon-old"});
+            assert_eq!(
+                call(&watch, Some(&machine), STUDIO, method, &given)
+                    .unwrap_err()
+                    .message,
+                ANOTHER_RUN
+            );
+        }
+        assert_eq!(
+            listed_call(
+                Some(&machine),
+                STUDIO,
+                "integrated_interrupt",
+                &json!({"run": "int-1", "instance": "daemon-old"})
+            )
+            .unwrap_err()
+            .message,
+            ANOTHER_RUN
+        );
+        assert!(asked(&far).is_empty());
+        listed_call(
+            Some(&machine),
+            STUDIO,
+            "integrated_interrupt",
+            &json!({"run": "int-1", "instance": "daemon-new"}),
+        )
+        .unwrap();
+        machine.close();
+    }
+
     #[test]
     fn listed_actions_refuse_another_run_and_unlisted_sessions_without_sending() {
         let (machine, far) = machine(Some("int-2"));

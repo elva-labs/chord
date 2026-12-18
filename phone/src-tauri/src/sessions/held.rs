@@ -24,6 +24,9 @@ pub enum Waits {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    /// The life of the daemon that told the row; see `Machine::instance`.
+    #[serde(default)]
+    pub instance: Option<String>,
     pub token: String,
     /// The project's folder on that machine.
     pub project: String,
@@ -140,6 +143,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![HeldRow {
+                instance: None,
                 token: "t-1".into(),
                 project: "/work/chord".into(),
                 title: Some("Fix it".into()),

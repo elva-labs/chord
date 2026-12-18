@@ -318,6 +318,7 @@ export const noopCore = (): Core => {
     gitRangeStatus: nothing,
     gitReviewTargets: nothing,
     integratedReview: nothing,
+    integratedMcpApp: async () => { throw new Error('App unavailable'); },
     integratedSignIn: nothing,
     manifestCheck: nothing,
     manifestFolder: nothing,

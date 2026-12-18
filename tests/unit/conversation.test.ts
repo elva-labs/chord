@@ -1615,3 +1615,17 @@ describe("a conversation read again from its machine", () => {
     expect(outline(conversation.entries).at(-1)).toBe("reread:Stopped for the update");
   });
 });
+
+it("attaches a live MCP view to its completed step and keeps the text result", () => {
+  const { fake, conversation, id, send } = played({}, "codex");
+  send(M1, "echo");
+  fake.startTurn(id);
+  const call = fake.startTool(id, "mcp__demo__echo", {}, { kind: "mcp" });
+  const app = { type: "mcpApp", call, token: "view", server: "demo" } as const;
+  conversation.apply(app);
+  expect(conversation.call(call)?.app).toBeUndefined();
+  fake.finishTool(id, call, "echoed");
+  fake.endTurn(id);
+  conversation.apply(app);
+  expect(conversation.call(call)).toMatchObject({ result: "echoed", app: { token: "view", server: "demo" } });
+});

@@ -292,6 +292,7 @@ const tauriCore: Core = {
   integratedCompact: (id, instructions) =>
     invoke<void>("integrated_compact", { id, instructions: instructions ?? null }),
   integratedReview: (id, target) => invoke<void>("integrated_review", { id, target }),
+  integratedMcpApp: (id, token, action) => invoke("integrated_mcp_app", { id, token, action }),
   integratedSignIn: (id, server) => invoke<string>("integrated_sign_in", { id, server }),
   integratedAnswer: (id, request, choice, message) =>
     invoke<void>("integrated_answer", {
@@ -1008,6 +1009,7 @@ const detachedCore: Core = {
   async integratedReview() {
     throw new Error("not connected to Chord's core");
   },
+  async integratedMcpApp() { throw new Error("App unavailable"); },
   async integratedSignIn() {
     throw new Error("not connected to Chord's core");
   },

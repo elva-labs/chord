@@ -90,6 +90,7 @@ export interface ListedSession {
   /** A run is up for it. */
   live: boolean;
   run?: string | null;
+  instance?: string | null;
   unread: boolean;
   terminal: boolean;
   waits: Waits | null;

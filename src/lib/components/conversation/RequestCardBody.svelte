@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
+  import { onDestroy, tick, type Snippet } from "svelte";
   import type { Conversation, Request } from "$lib/conversation.svelte";
   import type { IntegratedEventBody, PermissionOffer } from "$lib/core";
   import { cut, leftOut, long, type Asker, type RequestAnswers } from "$lib/requestAsk";
@@ -241,8 +241,10 @@
   /** Back from a deny's words to the choices. */
   function undeny() {
     denying = null;
-    words = "";
-    answers.keepDenyWords?.(request.request, null);
+    if (touch) {
+      words = "";
+      answers.keepDenyWords?.(request.request, null);
+    }
     void tick().then(() => element?.querySelector<HTMLButtonElement>("[data-choice]")?.focus());
   }
 
@@ -396,6 +398,11 @@
   const draft = draftOf();
   let picked = $state<string[][]>(draft?.picked ?? []);
   let own = $state<string[]>(draft?.own ?? []);
+  onDestroy(() => {
+    if (touch && request.asked.type === "questionAsked") {
+      request.asked.questions.forEach((question, at) => { if (question.secret) { own[at] = ""; picked[at] = []; } });
+    }
+  });
 
   /** One question with one option to pick, that must be answered, is
       answered by picking it; the rest are picked first and sent together. */
@@ -570,6 +577,7 @@
     bind:element
     role="group"
     aria-label="{askerLabel(asked.parent)} is waiting for you"
+    scroll={touch}
     data-testid="permission-dock"
     data-page="true"
     data-asker={who === null ? "own" : "started"}
@@ -641,14 +649,13 @@
     {/if}
   {/snippet}
   {#snippet permissionSaid()}{#if touch}{#each kept(asked) as each (each.label)}<span class="keeps" data-testid="choice-keeps"
-          ><b>{each.label}</b>: {each.means}</span
-        >{/each}{:else if pointed === "more"}{behindSaid(choices)}{:else if pointedOffer !== undefined}{#if who === null || whoName === null}{choiceMeans(
-          pointedOffer,
-        )}{:else}{@const said = choiceMeansIn(pointedOffer, whoName, who.where)}{said[0]}<Plain text={said[1]} />{said[2]}{/if}{/if}{/snippet}
+          ><b>{each.label}</b>: <Plain text={each.means} /></span
+        >{/each}{:else if pointed === "more"}{behindSaid(choices)}{:else if pointedOffer !== undefined}{#if who === null || whoName === null}<Plain text={choiceMeans(pointedOffer)} />{:else}{@const said = choiceMeansIn(pointedOffer, whoName, who.where)}<Plain text={said.join("")} />{/if}{/if}{/snippet}
   <AskCard
     bind:element
     role="group"
     aria-label="{askerLabel(asked.parent)} is waiting for you"
+    scroll={touch}
     data-testid="permission-dock"
     data-asker={who === null ? "own" : "started"}
     data-restarted={asked.beforeRestart === true ? "" : undefined}

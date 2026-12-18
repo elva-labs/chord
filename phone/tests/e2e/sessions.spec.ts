@@ -419,3 +419,17 @@ for (const method of ["sessions_held_read", "sessions_held_unread", "integrated_
     if (method !== "integrated_interrupt") await expect(page.getByTestId("mark-unread")).toHaveText(unread ? "Mark as unread" : "Mark as read");
   });
 }
+
+test("a row says its status to a screen reader, which can open its menu without a long press", async ({ page }) => {
+  await open(page, { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("one", "First", { waits: "question", waitsFor: "Choose a destination", projectName: "Project" })] });
+  const row = rowNamed(page, "First");
+  await expect(row).toHaveAccessibleDescription(/Project.*Choose a destination/);
+  const menu = page.getByRole("button", { name: "Session menu for First", exact: true });
+  expect((await box(menu)).width, "out of sight until a key reaches it").toBeLessThanOrEqual(1);
+  await row.focus();
+  await page.keyboard.press("Tab");
+  await expect(menu).toBeFocused();
+  expect((await box(menu)).width).toBe(40);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("session-menu")).toBeVisible();
+});
