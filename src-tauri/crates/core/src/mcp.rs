@@ -2795,35 +2795,29 @@ pub fn run_tools() -> Vec<Value> {
 
 /// The tools of the team's run the session is in: the lead writes the
 /// plan, adds gates, keeps approvals and records the hand-over, a member
-/// whose agent approves a gate gives verdicts, and each reads the gates. None for a session in no
-/// run, or a store that cannot be read.
+/// whose agent approves a gate gives verdicts, and each reads the gates.
+/// None for a session in no run. An agent goes without a server whose list
+/// takes it too long, so this reads the run's record alone and none of its
+/// folders. Where the record cannot be read every one is listed, and a
+/// call says why it is refused.
 fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
+    use crate::run::Part;
     let Some(token) = session else {
         return Vec::new();
     };
-    let Ok(Some(state)) = crate::run::state_of_at_once(home, token) else {
-        return Vec::new();
-    };
-    let mut listed = Vec::new();
-    if state.run.lead == token {
-        listed.extend([plan_tool(), gate_add_tool(), keep_tool(), hand_over_tool()]);
-    } else {
-        let member = crate::run::Runs::existing(home)
-            .ok()
-            .flatten()
-            .and_then(|runs| runs.member(token).ok().flatten());
-        let approves = member.is_some_and(|member| {
-            state
-                .gates
-                .iter()
-                .any(|gate| gate.gate.who.eq_ignore_ascii_case(&member.agent))
-        });
-        if approves {
-            listed.push(verdict_tool());
-        }
+    match crate::run::part_of(home, token) {
+        Ok(None) => Vec::new(),
+        Ok(Some(Part::Lead)) => vec![
+            plan_tool(),
+            gate_add_tool(),
+            keep_tool(),
+            hand_over_tool(),
+            gates_tool(),
+        ],
+        Ok(Some(Part::Approver)) => vec![verdict_tool(), gates_tool()],
+        Ok(Some(Part::Member)) => vec![gates_tool()],
+        Err(_) => run_tools(),
     }
-    listed.push(gates_tool());
-    listed
 }
 
 pub fn plan_tool() -> Value {
@@ -6555,6 +6549,55 @@ mod tests {
         );
         assert!(run_tools_of(Some("other")).is_empty());
         assert_eq!(listed_names(&home, Some("other")).len(), 33);
+    }
+
+    /// An agent gives its tool servers a set time to list their tools and
+    /// goes without a server that takes longer, so the list waits on no
+    /// folder, however large. Hashing a folder writes its files to the
+    /// repository's objects, which shows whether one was.
+    #[test]
+    fn a_runs_tools_are_listed_without_hashing_a_folder() {
+        let (home, folder) = in_a_run("run-list-unhashed");
+        std::fs::write(folder.join("large.txt"), "A file nobody hashed.\n").unwrap();
+        let object = git2::Oid::hash_object(
+            git2::ObjectType::Blob,
+            &std::fs::read(folder.join("large.txt")).unwrap(),
+        )
+        .unwrap();
+        let hashed = || {
+            let repo = git2::Repository::open(&folder).unwrap();
+            let there = repo.odb().unwrap().exists(object);
+            there
+        };
+        crate::run::went_on(&home, "sec", "sec-87654321").unwrap();
+        for (session, wanted) in [("sec", "verdict"), ("dev", "gates"), ("lead", "plan")] {
+            let listed = listed_names(&home, Some(session));
+            assert!(listed.iter().any(|name| name == wanted), "{session}");
+            assert!(!hashed(), "{session}");
+        }
+        called(&home, "sec", "gates", json!({}));
+        assert!(hashed(), "the gates are read from the folder as it stands");
+    }
+
+    #[test]
+    fn a_member_that_approves_a_gate_is_given_verdict_whatever_of_its_run_cannot_be_read() {
+        let (home, folder) = in_a_run("run-list-unread");
+        let given = || listed_names(&home, Some("sec")).contains(&"verdict".to_string());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(given(), "a folder is gone");
+        let store = crate::run::folder(&home).join(crate::run::FILE);
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute("UPDATE runs SET team = 'unread'", [])
+            .unwrap();
+        assert!(given(), "the team does not read");
+        for beside in ["runs.db-wal", "runs.db-shm"] {
+            let _ = std::fs::remove_file(store.with_file_name(beside));
+        }
+        std::fs::write(&store, "no database").unwrap();
+        assert!(given(), "the store does not read");
+        let told = called(&home, "sec", "gates", json!({}));
+        assert_eq!(told["isError"], true, "{told}");
     }
 
     #[test]

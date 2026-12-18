@@ -734,6 +734,11 @@ A session in a run has tools of the run beside
   went out of date, the lead's keep, whether the run stands handed over,
   and the agents the run may start now.
 
+Which of them a session is given is read from the run's record alone, with
+none of the run's folders, however large they are: an agent goes without
+every tool of a server that takes too long to list them. Where the record
+cannot be read all of them are listed, and a call says what is wrong.
+
 ## What a run holds
 
 The holds stop a session's mistakes, not a session set on getting round

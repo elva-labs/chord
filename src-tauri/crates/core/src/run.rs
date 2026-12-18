@@ -1372,6 +1372,18 @@ impl Runs {
         }))
     }
 
+    /// Whether a lead leads a run that has not ended.
+    fn goes_on(&self, lead: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM runs
+                 WHERE lead = ?1 AND lead NOT IN (SELECT lead FROM ended))",
+                params![lead],
+                |row| row.get(0),
+            )
+            .map_err(failed)
+    }
+
     /// What is known of the default branch the lead's run follows, keeping
     /// what was found out. The remote may be asked, so the caller holds no
     /// write. `patience` says how long its answer is waited for.
@@ -3179,6 +3191,42 @@ pub fn lead_of(home: &Path, token: &str) -> Result<Option<String>, String> {
         Some(runs) => runs.lead_of(token),
         None => Ok(None),
     }
+}
+
+/// What a session is in a run that has not ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Lead,
+    /// A member whose agent one of the run's gates waits on.
+    Approver,
+    Member,
+}
+
+/// What the session a token names is in its run, or none where it is in
+/// no run that goes on. Read from the run's record, with neither its team
+/// nor any of its folders, so it takes no longer for a large one.
+pub fn part_of(home: &Path, token: &str) -> Result<Option<Part>, String> {
+    let Some(runs) = Runs::existing(home)? else {
+        return Ok(None);
+    };
+    if runs.goes_on(token)? {
+        return Ok(Some(Part::Lead));
+    }
+    let Some(member) = runs.member(token)? else {
+        return Ok(None);
+    };
+    if !runs.goes_on(&member.lead)? {
+        return Ok(None);
+    }
+    let approves = runs
+        .gates(&member.lead)?
+        .iter()
+        .any(|gate| gate.who.eq_ignore_ascii_case(&member.agent));
+    Ok(Some(if approves {
+        Part::Approver
+    } else {
+        Part::Member
+    }))
 }
 
 /// Whether the session a token names is in a run that holds, as its lead
