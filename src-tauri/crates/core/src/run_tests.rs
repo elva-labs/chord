@@ -8085,6 +8085,32 @@ fn a_repository_put_where_a_member_joined_in_none_of_its_own_is_never_followed()
     }
 }
 
+/// A folder made a worktree of a repository the run already works in
+/// counts from that repository's confirmed branch, whatever its remote is
+/// changed to since.
+#[test]
+fn a_folder_made_a_worktree_of_a_repository_of_the_run_counts_as_one_of_it() {
+    let (home, _dir, other, _bare) = in_two_repositories("apart-later-linked");
+    builds_in(home.path(), &other);
+    let base = now_in(home.path(), &other).base;
+    assert!(base.is_some());
+    let folder = beside(&other, "late");
+    std::fs::create_dir_all(&folder).unwrap();
+    joins_as(home.path(), "late", &folder);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let path = folder.to_string_lossy().into_owned();
+    git(&other, &["worktree", "add", "-q", "-b", "late", &path]);
+    assert_eq!(now_in(home.path(), &folder).base, base);
+    assert!(!held_there(home.path(), &folder), "it holds no change");
+
+    followed_to_a_server_of_its_own(&folder);
+    let place = now_in(home.path(), &folder);
+    assert_eq!(place.base, base);
+    assert_eq!(place.changed, Ok(vec!["lib/unseen.txt".to_string()]));
+    assert!(held_there(home.path(), &folder));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn a_copy_of_a_repository_that_follows_nothing_counts_from_nothing() {
     let (home, _dir, other, _bare) = in_two_repositories("apart-copy-unfollowed");
