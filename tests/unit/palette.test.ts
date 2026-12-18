@@ -1014,7 +1014,7 @@ describe("how a new session runs, with agents and teams off", () => {
     expect(beginNew(A)).toEqual({ type: "stay" });
     const items = stepItems("");
     expect(items.map((item) => item.label)).toEqual(["New session"]);
-    expect(items[0].kind === "ready" && items[0].detail).toBe("Default account · Claude Code · Default login");
+    expect(items[0].kind === "ready" && items[0].detail).toBe("Claude Code");
     start();
     expect(sessions.all[0]).toMatchObject({ project: A, agent: "claude-code", workflow: null, model: null });
   });
@@ -1036,7 +1036,7 @@ describe("how a new session runs, with agents and teams off", () => {
     expect(stepsLeft([{ kind: "project", path: A }])).toEqual(["agent"]);
     beginNew(A);
     const [line] = stepItems("");
-    expect(line.kind === "ready" && line.detail).toBe("Default account · Build and review · Default login");
+    expect(line.kind === "ready" && line.detail).toBe("Build and review");
     choose("Change");
     const items = stepItems("");
     expect(items.map((item) => [item.group, item.label])).toEqual([
@@ -1108,7 +1108,7 @@ describe("how a new session runs, with agents and teams on", () => {
     adoptWorkflows({ list: [quick(), defaultWorkflow()], default: null, overrides: { [A]: "Build and review" } });
     beginNew(A);
     const [line] = stepItems("");
-    expect(line.kind === "ready" && line.detail).toBe("Default account · Claude Code · Default login");
+    expect(line.kind === "ready" && line.detail).toBe("Claude Code");
     // Typed on the line, a workflow's name finds nothing to change to.
     expect(stepItems("quick").filter((item) => item.kind === "choice")).toEqual([]);
     start();
@@ -1534,7 +1534,7 @@ describe("a Codex session's profile", () => {
     await readProfiles(A, null);
     beginNew(A);
     expect(stepsLeft(palette.steps)).toEqual(["profile"]);
-    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Default account · Codex · Default login" });
+    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex" });
 
     choose("Change");
     expect(nextStep(palette.steps)).toBe("profile");
@@ -1549,7 +1549,7 @@ describe("a Codex session's profile", () => {
     expect(sessions.all[0]).toMatchObject({ project: A, agent: "codex", profile: "fast", model: null });
 
     beginNew(A);
-    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Default account · Codex · fast · Default login" });
+    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex · fast" });
     choose("Change");
     expect(startingId()).toBe("profile:fast");
     expect(ends()[1]).toEqual(["fast", "fast.config.toml", "gpt-6.1-terra · low · last used here"]);
@@ -1623,7 +1623,7 @@ describe("a Codex session's profile", () => {
     listed.profiles = [fast];
     pickProfile(A, "fast");
     beginNew(A);
-    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Default account · Codex · Default login" });
+    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex" });
     expect(choose("New session")).toEqual({ type: "stay" });
     expect(sessions.all).toEqual([]);
     await heard();
@@ -1762,7 +1762,7 @@ describe("the agent a new session works as", () => {
   it("puts As under the line, naming no agent, and starts as none on Enter", () => {
     beginNew(A);
     expect(stepItems("")).toMatchObject([
-      { kind: "ready", detail: "Default account · Claude Code · Default login" },
+      { kind: "ready", detail: "Claude Code" },
       { kind: "as", label: "As", detail: "No agent", end: "", off: false },
     ]);
     start();
@@ -1892,7 +1892,7 @@ describe("the agent a new session works as", () => {
     pickAgentIn(A, "chord:Reviewer");
     beginNew(A);
     expect(stepItems("")).toMatchObject([
-      { kind: "ready", detail: "Default account · Claude Code · Reviewer · Default login" },
+      { kind: "ready", detail: "Claude Code · Reviewer" },
       { kind: "as", detail: "Reviewer", off: false },
     ]);
     expect(stepItems("")[1]).not.toMatchObject({ end: "under a workflow" });

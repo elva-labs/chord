@@ -42,10 +42,10 @@ function open() {
 }
 
 describe("the status bar's session words", () => {
-  it("names the Default login without saved accounts", async () => {
+  it("shows no login label without saved accounts", async () => {
     open();
     render(StatusBar);
-    expect(screen.getByTestId("account-readout")).toHaveTextContent("login: Default");
+    expect(screen.queryByTestId("account-readout")).toBeNull();
   });
 
   it("names the account when the user has accounts of their own", async () => {

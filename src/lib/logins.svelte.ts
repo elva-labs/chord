@@ -116,6 +116,19 @@ export function loginAccounts(project: string, agent: HarnessId, login: SessionL
   });
 }
 
+export function loginCount(project: string, agent: HarnessId): number {
+  const folders = new Set([folderForAccount(hostOf(project), agent, null)]);
+  for (const account of names()) {
+    if (harnessDescriptor(agent)?.dirVar === "" || Object.hasOwn(accounts.list[account], agent)) {
+      folders.add(folderForAccount(hostOf(project), agent, account));
+    }
+  }
+  for (const login of retainedLoginSources(project)) {
+    if (login.harness === agent) folders.add(login.folder);
+  }
+  return folders.size;
+}
+
 export function loginLabel(row: Row): string {
   const login = savedLogin(row) ?? loginForChoice(row.project, row.agent, row.account);
   if (!login) {

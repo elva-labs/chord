@@ -2842,7 +2842,9 @@
       {#if transcript.cwd}<span class="tag where" title={transcript.cwd} data-testid="session-where"
           >{lastSegment(transcript.cwd)}</span
         >{/if}
-      <span class="tag account" data-testid="past-account" title={transcript.account ?? "Default"}>login: {loginLabel({project:path, ...transcript})}</span>
+      {#if hasAccounts() && loginLabel({ project: path, ...transcript }) !== "Default"}
+        <span class="tag account" data-testid="past-account" title={transcript.account ?? "Default"}>login: {loginLabel({ project: path, ...transcript })}</span>
+      {/if}
       <span class="when">{since(turnAt(transcript), now)}</span>
     </button>
     {#if !isChatsFolder(path)}<span class="actions">

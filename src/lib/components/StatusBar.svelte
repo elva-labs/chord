@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { savedLogin, sessionDir, loginLabel, loginAccounts, resolveChoices } from "$lib/logins.svelte";
+  import { savedLogin, sessionDir, loginLabel, loginAccounts, loginCount, resolveChoices } from "$lib/logins.svelte";
 
   import { tick, untrack } from "svelte";
   import { accountLabel, dirFor, hasAccounts, ownDir } from "$lib/accounts.svelte";
@@ -129,7 +129,7 @@
   let machine = $derived(host === null ? null : machineName(host));
   let through = $derived(host !== null && isFromSsh(host) ? "ssh" : "the relay");
 
-  let account = $derived(session !== null ? loginLabel(session) : null);
+  let account = $derived(session !== null && hasAccounts() ? loginLabel(session) : null);
   let profile = $derived(session?.profile ?? null);
   /** The keys of the profile's settings the session is not given. */
   let leftOut = $derived(
@@ -377,10 +377,10 @@
     void refreshFor(session);
   }
 
-  let heading = $derived(account === null ? "" : `${account} login`);
+  let heading = $derived(account === null ? (session === null ? "" : harnessLabel(session.agent)) : `${account} login`);
   let subheading = $derived(
-    [session === null ? null : harnessLabel(session.agent),
-      session !== null && savedLogin(session) ? loginAccounts(session.project, session.agent, savedLogin(session)!).map(name => name ?? "Default").join(", ") : null,
+    [account === null || session === null ? null : harnessLabel(session.agent),
+      hasAccounts() && session !== null && savedLogin(session) ? loginAccounts(session.project, session.agent, savedLogin(session)!).map(name => name ?? "Default").join(", ") : null,
       planName(report?.plan ?? null)]
       .filter((part) => part !== null)
       .join(" · "),
@@ -547,7 +547,9 @@
           {/each}
         </div>
         {/if}
-        <p class="why" data-testid="allowance-login-details">{folder}. Sharing includes configuration and history. Different folders may still share a provider allowance.</p>
+        {#if hasAccounts()}
+          <p class="why" data-testid="allowance-login-details">{folder}{#if loginCount(session.project, session.agent) > 1}. Different folders may still share a provider allowance.{/if}</p>
+        {/if}
         {#if told?.why}<p class="why" data-testid="allowance-why">{told.why}</p>{/if}
         <span class="sr" role="status" aria-live="polite" data-testid="allowance-heard">{heard}</span>
         <div class="ft">

@@ -1143,11 +1143,11 @@ function readyLine(path: string, steps: Step[]): string {
   const chosen = accountOfSteps(steps, path);
   void resolveChoices(path, agent);
   return [
-    `${chosen ?? "Default"} account`,
+    ...(hasAccounts() ? [`${chosen ?? "Default"} account`] : []),
     how === undefined ? harnessLabel(defaultAgent(path)) : chipOf(how),
     ...(profile === undefined ? [] : [chipOf(profile)]),
     ...(as === undefined ? [] : [chipOf(as, path)]),
-    `${loginLabel({ project: path, agent, account: chosen })} login`,
+    ...(hasAccounts() ? [`${loginLabel({ project: path, agent, account: chosen })} login`] : account === undefined ? [] : [chipOf(account)]),
   ].join(" · ");
 }
 

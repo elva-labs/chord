@@ -166,7 +166,7 @@ test.describe("the session on screen", () => {
     expect(mark.x - (word.x + word.width)).toBeLessThan(20);
     expect(await placed()).toEqual(before);
     // Without accounts named the figures stand alone.
-    await expect(page.getByTestId("account-readout")).toHaveText("login: Default");
+    await expect(page.getByTestId("account-readout")).toHaveCount(0);
     await expect(page.getByTestId("limit-figure")).toHaveCount(3);
   });
 
@@ -624,7 +624,7 @@ test.describe("the allowance popover", () => {
     await open(page);
     await report(page, THREE, { age: 3 * HOUR + 60, plan: "max" });
     await page.getByTestId("account-group").click();
-    await expect(page.getByTestId("allowance-account")).toHaveText("Default login");
+    await expect(page.getByTestId("allowance-account")).toHaveText("Claude Code");
     await expect(page.getByTestId("allowance-plan")).toContainText("Max");
     await expect(page.getByTestId("allowance-updated")).toHaveText(
       "Figures from 3 hours ago",

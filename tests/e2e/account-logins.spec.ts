@@ -58,6 +58,8 @@ for (const look of ["modern", "terminal"]) for (const theme of ["light", "dark"]
     await page.getByTestId("account-group").click();
     await expect(page.getByTestId("allowance-popover")).toBeVisible();
     await expect(page.getByTestId("allowance-row")).toHaveCount(2);
+    await expect(page.getByTestId("allowance-login-details")).not.toContainText("Different folders");
+    await expect(page.getByTestId("allowance-login-details")).not.toContainText("Sharing includes");
     const pop = (await page.getByTestId("allowance-popover").boundingBox())!;
     const bar = (await page.getByTestId("account-group").boundingBox())!;
     expect(pop.y+pop.height).toBeLessThanOrEqual(bar.y+1);
