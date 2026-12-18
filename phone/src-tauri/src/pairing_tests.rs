@@ -235,8 +235,8 @@ struct Kept {
 
 impl Follower for Kept {
     fn follow(&self, _client: Client, label: String, gone: Gone) {
-        self.labels.lock().unwrap().push(label);
         *self.gone.lock().unwrap() = Some(gone);
+        self.labels.lock().unwrap().push(label);
     }
 
     fn stop(&self) -> bool {
@@ -431,6 +431,8 @@ fn paired() -> (Desk, Phone) {
     phone.digits();
     desk.add(&mut pairing);
     phone.paired();
+    // The page is told before the account is followed.
+    until("following", || phone.follower.followed() == 1);
     (desk, phone)
 }
 
@@ -1766,7 +1768,6 @@ fn review842_resumed_finish_can_be_cancelled() {
 #[test]
 fn conversation_operations_cannot_cross_an_account_generation() {
     let (desk, phone) = paired();
-    until("following", || phone.follower.followed() == 1);
     let before = phone.pairing.seen().account.unwrap();
     assert!(phone.pairing.in_account(before, || Ok(())).is_ok());
     phone.follower.removed();
@@ -1796,7 +1797,6 @@ fn conversation_operations_cannot_cross_an_account_generation() {
 #[test]
 fn a_wipe_waits_for_confirmed_quiescence() {
     let (_desk, phone) = paired();
-    until("following", || phone.follower.followed() == 1);
     phone.follower.blocked.store(true, Ordering::SeqCst);
     phone.follower.removed();
     phone.until("removal resolves", |v| {
