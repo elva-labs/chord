@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { quickChats } from "$lib/quickChats.svelte";
   import type { Snippet } from "svelte";
   import Corner from "$lib/components/Corner.svelte";
   import { core } from "$lib/core";
@@ -40,7 +41,7 @@
 
   let { id, title, tip, meta, mark, head, bare = false, titleWidth = null, cellEnd, children }: Props = $props();
 
-  let focused = $derived(layout.focus === id);
+  let focused = $derived(layout.focus === id && !quickChats.focused);
 
   // On macOS the window has no title bar of its own: the traffic lights sit
   // over the header at the left edge, and the headers are what you grab to

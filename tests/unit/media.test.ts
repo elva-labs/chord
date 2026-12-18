@@ -1,3 +1,4 @@
+import { quickChats } from "$lib/quickChats.svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   blobOf,
@@ -11,6 +12,7 @@ import {
   openItem,
   ownerFor,
   presented,
+  presentationTurn,
   resetMedia,
 } from "$lib/media.svelte";
 import {
@@ -44,7 +46,7 @@ import {
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { resetHeld, switched } from "$lib/show.svelte";
 import { resetGoingOn } from "$lib/goingOn.svelte";
-import type { Entry } from "$lib/conversation.svelte";
+import { Conversation, type Entry } from "$lib/conversation.svelte";
 
 /** A README naming images of its project, and what was read for it. */
 const project = vi.hoisted(() => ({
@@ -154,6 +156,8 @@ const request = (
 ) => ({ files, caption, cwd, session });
 
 beforeEach(() => {
+  quickChats.open = false;
+  quickChats.key = null;
   localStorage.clear();
   project.reads.length = 0;
   project.fetched.length = 0;
@@ -178,6 +182,16 @@ describe("a PDF's bytes", () => {
 });
 
 describe("whose media it is", () => {
+  it.each([true, false])("opens media only outside a floating chat, open=%s", (open) => {
+    const session = create("/one");
+    started(session.key, "pty-floating", "conversation-floating");
+    quickChats.key = session.key;
+    quickChats.open = open;
+    presented(request(["/one/a.png"], "/one", "A picture", session.token));
+    expect(media.items).toHaveLength(1);
+    expect(files.media === null).toBe(open);
+  });
+
   it("is the session the request's token names, kept by the agent's id", () => {
     const a = create("/one");
     started(a.key, "pty-1", "s1");
@@ -1893,4 +1907,16 @@ describe("a command the agent offered", () => {
     expect(offeredLast(entries, "npm login")).toBe(true);
     expect(offeredLast([...entries, said("Done.")], "npm login")).toBe(false);
   });
+});
+
+it("anchors a presentation to its original turn after later messages", () => {
+  const conversation = new Conversation(() => 1000);
+  conversation.apply({ type: "turnStarted", messages: [] });
+  conversation.apply({ type: "text", block: "first", parent: null, text: "Here is the page", done: true });
+  const first = conversation.entries.find(entry => entry.kind === "agent")!;
+  const item = { id: "page", owner: "conversation", project: "/one", files: ["/one/page.html"], caption: null, at: 1, after: first.key };
+  conversation.apply({ type: "turnEnded", outcome: "done", error: null, totalCostUsd: 0, durationMs: 1, usage: null });
+  conversation.apply({ type: "turnStarted", messages: [] });
+  conversation.apply({ type: "text", block: "second", parent: null, text: "A later answer", done: true });
+  expect(presentationTurn(item, conversation)).toBe(first.kind === "agent" ? first.turn : null);
 });

@@ -97,7 +97,7 @@ export const ACTIONS: ActionInfo[] = [
   { key: "session.next", label: "Next session or shell", group: "Sessions" },
   { key: "session.previous", label: "Previous session or shell", group: "Sessions" },
   { key: "session.attention", label: "Next session that needs you", group: "Sessions" },
-  { key: "chat.new", label: "New chat", group: "Sessions" },
+  { key: "chat.new", label: "Show or hide quick chats", group: "Sessions" },
   { key: "send.now", label: "Send waiting messages now", group: "Sessions" },
   { key: "review", label: "Open or close the file viewer", group: "Changes" },
   { key: "view", label: "Diff, whole file or rendered", group: "Changes" },

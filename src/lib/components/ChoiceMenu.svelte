@@ -63,6 +63,7 @@
 
   interface Props {
     label: string;
+    leadingChecks?: boolean;
     /** A heading over the choices, where the menu shows one. */
     heading?: string | null;
     choices: Choice[];
@@ -106,6 +107,7 @@
 
   let {
     label,
+    leadingChecks = false,
     heading = null,
     choices,
     note = null,
@@ -350,6 +352,7 @@
 <div
   bind:this={menu}
   class="menu"
+  class:leadingChecks
   class:fitted={!below && at === null}
   data-card
   class:placed={at !== null}
@@ -487,6 +490,12 @@
     max-width: min(330px, calc(var(--conv-width, 100vw) - 32px));
   }
 
+  .menu.leadingChecks { min-width: 228px; }
+  .leadingChecks .heading { font-weight: 400; margin: 6px 8px 4px; letter-spacing: normal; text-transform: none; }
+  .leadingChecks button:focus { background: var(--surface-2); }
+  .leadingChecks button { grid-template-columns: 16px minmax(0, 1fr); }
+  .leadingChecks .name { grid-column: 2; grid-row: 1; }
+  .leadingChecks .tick { grid-column: 1; grid-row: 1; }
   button {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 16px;

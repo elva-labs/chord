@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { quickChats, floatChat } from "$lib/quickChats.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import { offFor, offTurns, offWord } from "$lib/reconnect.svelte";
   import HooksNotice from "$lib/components/HooksNotice.svelte";
@@ -56,7 +57,6 @@
   import { pick, projectLabel, workspace } from "$lib/workspace.svelte";
   import { startsIn } from "$lib/orchestratorFolder.svelte";
   import { openChat, openNew } from "$lib/palette.svelte";
-  import { chordFor, describe } from "$lib/keys.svelte";
   import { openSetup } from "$lib/settings.svelte";
   import { sizeOf } from "$lib/zoom.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
@@ -274,6 +274,7 @@
 {/snippet}
 
 {#snippet head()}
+  {#if chat && current?.kind === "integrated"}<button class="float-chat" onclick={() => current && floatChat(current.key)} data-testid="float-chat"><Icon name="float" size={13}/>Float</button>{/if}
   {#if run !== null && tag !== null}
     <RunChip {run} rules={tag.rules} />
   {:else if tag !== null && current?.workflow === null}
@@ -327,7 +328,7 @@
       ? movedTag
       : subThread !== null
         ? subTag
-        : tag !== null || off !== null
+        : chat || tag !== null || off !== null
           ? head
           : undefined}
 >
@@ -381,7 +382,7 @@
           fontSize={sizeOf(session.key, session.id)}
           newlineOnShiftEnter
         />
-      {:else if session.status !== "dormant"}
+      {:else if session.status !== "dormant" && !(quickChats.open && quickChats.key === session.key)}
         <ConversationView
           {session}
           active={session.key === sessions.active && !heldAway(session.token)}
@@ -431,7 +432,7 @@
           <button class="primary" onclick={startAnother} data-testid="start-agent">New session</button>
           {#if chats.dir !== null}
             <button class="quiet" onclick={openChat} data-testid="start-chat"
-              >New chat <kbd>{describe(chordFor("chat.new"))}</kbd></button
+              >New chat</button
             >
           {/if}
         </div>
@@ -479,6 +480,8 @@
 </Pane>
 
 <style>
+  .float-chat { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: none; color: var(--ink-2); font: inherit; font-size: var(--btn-size); cursor: pointer; }
+  .float-chat:hover { color: var(--ink); background: var(--surface-2); }
   /* A subagent's conversation names its session first, as the way back. */
   .crumb-back {
     display: inline-flex;
@@ -681,13 +684,6 @@
   button.quiet:hover {
     background: var(--surface-2);
     color: var(--ink);
-  }
-
-  button.quiet kbd {
-    font-family: var(--chrome);
-    font-size: 10.5px;
-    line-height: 15px;
-    color: var(--ink-3);
   }
 
   button:disabled {
