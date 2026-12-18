@@ -10,6 +10,10 @@
 //! as the machine told it, never from the page. So the page reads no other
 //! conversation, and every method is one of the phone's.
 //!
+//! Nothing is asked over a connection before its rows have said which run
+//! each session has: a machine that restarted names its runs anew, and the
+//! run a session had before may be another's.
+//!
 //! A session that runs no process is started again from its conversation
 //! with `sessions_held_resume`, one start at a time: the watch refuses a
 //! second while the first is under way, and the machine refuses one for a
@@ -120,7 +124,8 @@ pub fn call(
     method: &str,
     given: &Value,
 ) -> Result<Value, Failure> {
-    let rows = machine.and_then(Machine::rows).unwrap_or_default();
+    let told = machine.and_then(Machine::told);
+    let rows = told.as_ref().map_or(&[][..], |(_, rows)| rows);
     let row = rows.iter().find(|row| row.token == of.token);
     let followed = if WRITES.contains(&method) {
         watch.writing(of.device, of.token, row.and_then(|row| row.run.as_deref()))
@@ -128,13 +133,17 @@ pub fn call(
         watch.following(of.device, of.token)
     }
     .ok_or_else(|| Failure::new(NOT_OPEN))?;
-    let machine = machine.ok_or_else(|| Failure::new(AWAY))?;
+    let (Some(machine), Some((opening, _))) = (machine, &told) else {
+        return Err(Failure::new(AWAY));
+    };
     let params = shape(method, given, &followed, row)?;
     if params["account"].is_string() && !machine.reads_by_account() {
         return Err(Failure::new(UPDATE));
     }
     if method != "sessions_held_resume" {
-        return machine.call(method, params).map_err(Failure::new);
+        return machine
+            .call_on(*opening, method, params)
+            .map_err(Failure::new);
     }
     if row.is_some_and(|row| row.run.is_some()) || followed.run.is_some() {
         return Err(Failure::new("The session runs already."));
@@ -142,7 +151,7 @@ pub fn call(
     if !watch.resuming(&followed.machine, &followed.token) {
         return Err(Failure::new("The session is being started already."));
     }
-    let started = machine.call(method, params);
+    let started = machine.call_on(*opening, method, params);
     let run = started
         .as_ref()
         .ok()
@@ -159,7 +168,7 @@ pub fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::machine::tests::{hello_ok, FarEnd};
+    use crate::sessions::machine::tests::{hello_ok, Answer, FarEnd};
     use crate::sessions::machine::{unheard, Said};
     use std::sync::{Arc, Mutex};
 
@@ -263,7 +272,14 @@ mod tests {
     /// A machine that answers `hello`, whose rows `t-1` and `t-2` run
     /// `run`, which starts either again as `int-2`.
     fn machine_that_says(hello: Value, run: Option<&'static str>) -> (Arc<Machine>, FarEnd) {
-        let (carried, far) = FarEnd::start(Box::new(move |method, _| match method {
+        let (carried, far) = FarEnd::start(answers(hello, run));
+        let machine = Machine::open(carried, "Pixel 9", Arc::new(|_| {}), unheard()).unwrap();
+        machine.announce();
+        (machine, far)
+    }
+
+    fn answers(hello: Value, run: Option<&'static str>) -> Answer {
+        Box::new(move |method, _| match method {
             "hello" => Ok(hello.clone()),
             "sessions_held" => {
                 let row = |token: &str| {
@@ -276,9 +292,7 @@ mod tests {
             "integrated_send" => Ok(Value::Null),
             "integrated_history" => Ok(json!({ "items": [], "cut": false })),
             _ => Err("no".into()),
-        }));
-        let machine = Machine::open(carried, "Pixel 9", Arc::new(|_| {}), unheard()).unwrap();
-        (machine, far)
+        })
     }
 
     fn machine(run: Option<&'static str>) -> (Arc<Machine>, FarEnd) {
@@ -430,6 +444,30 @@ mod tests {
                 assert!(asked(&far).is_empty(), "no folder is guessed");
             }
         }
+    }
+
+    /// A machine that restarted names its runs anew, so the run followed
+    /// before may be another session's there.
+    #[test]
+    fn a_message_waits_for_the_rows_of_a_new_connection_to_name_the_run() {
+        let (carried, far) = FarEnd::start(answers(hello_ok().unwrap(), Some("int-9")));
+        let watch = Arc::new(Watch::default());
+        let hears = Arc::clone(&watch);
+        let said = Arc::new(move |said| hears.heard("studio", said));
+        let machine = Machine::open(carried, "Pixel 9", Arc::new(|_| {}), said).unwrap();
+        watch.follow("studio", "t-1", Some("int-1".into()));
+        let sending = {
+            let (watch, machine) = (Arc::clone(&watch), Arc::clone(&machine));
+            std::thread::spawn(move || {
+                let given = json!({ "message": "m", "text": "hi" });
+                call(&watch, Some(&machine), STUDIO, "integrated_send", &given)
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(asked(&far).is_empty(), "{:?}", asked(&far));
+        machine.announce();
+        sending.join().unwrap().unwrap();
+        assert_eq!(asked(&far)[0].1["id"], "int-9");
     }
 
     #[test]

@@ -25,7 +25,7 @@
 //! say. What changes of the rows is told from there on.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chord_link::connection::{Carried, Connection, Peer, CLOSED};
@@ -42,6 +42,10 @@ use super::Link;
 
 /// How long the hello may take over a stream that is already up.
 pub const HELLO_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a call waits for a connection that opened to be announced,
+/// which comes as soon as its rows are told.
+const ANNOUNCE_WAIT: Duration = Duration::from_secs(5);
 
 /// How often `sessions_held` is asked before an answer is taken with
 /// events beside it.
@@ -95,6 +99,8 @@ enum Told {
 pub struct Machine {
     connection: Arc<Connection>,
     told: Arc<Mutex<Standing>>,
+    /// The connection was announced.
+    announced: Condvar,
     said: OnSaid,
     /// Every connection since it was last announced sent all that came
     /// since the one before.
@@ -150,6 +156,7 @@ impl Machine {
         let machine = Arc::new(Machine {
             connection,
             told,
+            announced: Condvar::new(),
             said,
             resumed: AtomicBool::new(false),
             by_account: AtomicBool::new(false),
@@ -183,6 +190,27 @@ impl Machine {
             rows: rows.clone(),
         });
         standing.announced = true;
+        self.announced.notify_all();
+    }
+
+    /// The connection that is up and the rows it told, once it was
+    /// announced: until then the rows have not said which run each session
+    /// has, and a run known from before may be another session's. None
+    /// where the connection is down or is not announced in time.
+    pub fn told(&self) -> Option<(u64, Vec<HeldRow>)> {
+        let standing = lock(&self.told);
+        let (standing, _) = self
+            .announced
+            .wait_timeout_while(standing, ANNOUNCE_WAIT, |standing| {
+                !standing.announced && self.connection.is_alive()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        match &standing.told {
+            Told::Held(rows) if standing.announced => {
+                Some((self.connection.opening(), rows.clone()))
+            }
+            _ => None,
+        }
     }
 
     /// Whether the machine reads a history by its account's name.
@@ -277,6 +305,14 @@ impl Machine {
             return Err(format!("the phone does not call {method}"));
         }
         self.connection.call(method, params)
+    }
+
+    /// The same, over the connection [`Machine::told`] named only.
+    pub fn call_on(&self, opening: u64, method: &str, params: Value) -> Result<Value, String> {
+        if !PHONE_METHODS.contains(&method) {
+            return Err(format!("the phone does not call {method}"));
+        }
+        self.connection.call_on(opening, method, params)
     }
 
     pub fn close(&self) {
@@ -565,6 +601,33 @@ pub(crate) mod tests {
         assert!(matches!(next(), Said::Rows(rows) if rows.len() == 1));
         assert!(machine.standing());
         assert_eq!(tokens(&machine), ["a"]);
+    }
+
+    #[test]
+    fn a_call_for_one_connection_does_not_go_over_the_next() {
+        let serve = || -> Answer {
+            Box::new(|method, _| match method {
+                "hello" => hello_ok(),
+                "sessions_held" => Ok(json!({ "rows": [row("a")] })),
+                _ => Ok(Value::Null),
+            })
+        };
+        let (carried, _first) = FarEnd::start(serve());
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
+        machine.announce();
+        let (before, _) = machine.told().unwrap();
+        let (carried, next) = FarEnd::start(serve());
+        machine.reopen(carried, "Pixel 9").unwrap();
+        machine.announce();
+        assert!(machine
+            .call_on(before, "integrated_send", json!({ "id": "int-1" }))
+            .is_err());
+        assert_eq!(*lock(&next.calls), ["hello", "sessions_held"]);
+        let (now, _) = machine.told().unwrap();
+        machine
+            .call_on(now, "integrated_send", json!({ "id": "int-9" }))
+            .unwrap();
+        assert_eq!(lock(&next.calls).last().unwrap(), "integrated_send");
     }
 
     #[test]
