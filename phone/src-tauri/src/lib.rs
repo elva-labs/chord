@@ -31,8 +31,8 @@ mod reports;
 pub mod sessions;
 pub mod stage;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use edge::{edge, Failure};
 use gate::{Gate, Unlocked, View};
@@ -51,8 +51,80 @@ pub struct Phone {
     pub platform: Arc<dyn Platform>,
     /// The app's lock.
     pub gate: Arc<Gate>,
-    /// A scan is under way, so the camera is put away when the app locks.
-    pub scanning: Arc<AtomicBool>,
+    /// The scan under way, which the app locking puts away.
+    pub scans: Arc<Scans>,
+}
+
+/// The scan under way, one at a time, and whether it was cancelled. A
+/// cancel is of one scan: a later scan opens the camera again.
+#[derive(Default)]
+pub struct Scans {
+    state: Mutex<Scanning>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Scanning {
+    /// Counts the scans.
+    count: u64,
+    /// The scan under way.
+    open: Option<u64>,
+    /// The scan under way was cancelled.
+    cancelled: bool,
+    /// The camera of the scan under way was asked to show.
+    showing: bool,
+}
+
+/// How often a cancelled scan's camera is put away again until the scan
+/// ends, and for how long at most.
+const CANCEL_AGAIN: Duration = Duration::from_millis(200);
+const CANCEL_FOR: Duration = Duration::from_secs(60);
+
+impl Scans {
+    fn state(&self) -> std::sync::MutexGuard<'_, Scanning> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens a scan, unless one is under way.
+    fn begin(&self) -> Option<u64> {
+        let mut state = self.state();
+        if state.open.is_some() {
+            return None;
+        }
+        state.count += 1;
+        *state = Scanning {
+            count: state.count,
+            open: Some(state.count),
+            ..Scanning::default()
+        };
+        Some(state.count)
+    }
+
+    /// The camera of `scan` is about to show, unless it was cancelled.
+    fn show(&self, scan: u64) -> bool {
+        let mut state = self.state();
+        if state.open != Some(scan) || state.cancelled {
+            return false;
+        }
+        state.showing = true;
+        true
+    }
+
+    /// Ends `scan`, answering whether it was cancelled.
+    fn end(&self, scan: u64) -> bool {
+        let mut state = self.state();
+        let cancelled = state.open != Some(scan) || state.cancelled;
+        if state.open == Some(scan) {
+            state.open = None;
+        }
+        self.changed.notify_all();
+        cancelled
+    }
+
+    /// Whether a scan is under way.
+    fn is_open(&self) -> bool {
+        self.state().open.is_some()
+    }
 }
 
 /// Runs a command's body once the app is open, at the edge. Whether it is
@@ -308,19 +380,32 @@ fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
         Camera::Missing => return Ok(ScanEnd::NoCamera),
         Camera::NoServices => return Ok(ScanEnd::NoServices),
     }
-    if phone.scanning.swap(true, Ordering::SeqCst) {
+    let Some(scan) = phone.scans.begin() else {
         return Err(Failure::new("The camera is already open."));
+    };
+    let allowed = phone.platform.allow_camera();
+    // The person may have left Scan, or the app locked, while the system
+    // asked for the camera.
+    let scanned = match allowed {
+        Ok(true) if phone.gate.require_open().is_ok() && phone.scans.show(scan) => {
+            phone.platform.scan()
+        }
+        Ok(_) => Ok(Scanned::Cancelled),
+        Err(ref error) => Err(error.clone()),
+    };
+    let cancelled = phone.scans.end(scan);
+    if matches!(allowed, Ok(false)) && !cancelled {
+        return Ok(ScanEnd::Refused);
     }
-    let scanned = phone.platform.scan();
-    phone.scanning.store(false, Ordering::SeqCst);
     match scanned {
+        // A code the camera saw after the scan was cancelled is dropped.
+        Ok(Scanned::Read(_)) if cancelled => Ok(ScanEnd::Cancelled),
         Ok(Scanned::Read(text)) => {
             // The app may have locked while the camera was up.
             phone.gate.require_open()?;
             pairing.enter(&text).map(|view| ScanEnd::Joined { view })
         }
         Ok(Scanned::Cancelled) => Ok(ScanEnd::Cancelled),
-        Ok(Scanned::Refused) => Ok(ScanEnd::Refused),
         Err(error) => {
             eprintln!("chord-phone: the camera did not scan: {error}");
             Err(Failure::new(
@@ -334,19 +419,61 @@ fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
 /// is locked too.
 #[tauri::command]
 async fn pair_scan_cancel(phone: State<'_, Phone>) -> Result<(), Failure> {
-    let (platform, scanning) = (phone.platform.clone(), phone.scanning.clone());
+    let (platform, scans) = (phone.platform.clone(), phone.scans.clone());
     blocking("pair_scan_cancel", move || {
-        put_the_camera_away(&*platform, &scanning);
+        put_the_camera_away(platform, scans);
         Ok(())
     })
     .await
 }
 
-/// Puts the camera away when a scan is under way.
-fn put_the_camera_away(platform: &dyn Platform, scanning: &AtomicBool) {
-    if scanning.load(Ordering::SeqCst) {
-        platform.cancel_scan();
-    }
+/// Cancels the scan under way. Its camera may not be up yet, and the
+/// platform loses a cancel that comes before, so it is put away again on
+/// a thread of its own until the scan ends. A scan still asking for the
+/// camera ends without showing it.
+fn put_the_camera_away(platform: Arc<dyn Platform>, scans: Arc<Scans>) {
+    let scan = {
+        let mut state = scans.state();
+        match state.open {
+            Some(scan) if !state.cancelled => {
+                state.cancelled = true;
+                scan
+            }
+            _ => return,
+        }
+    };
+    std::thread::spawn(move || {
+        let since = Instant::now();
+        let mut state = scans.state();
+        while state.open == Some(scan) && since.elapsed() < CANCEL_FOR {
+            if state.showing {
+                drop(state);
+                platform.cancel_scan();
+                state = scans.state();
+            }
+            state = scans
+                .changed
+                .wait_timeout_while(state, CANCEL_AGAIN, |state| state.open == Some(scan))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    });
+}
+
+/// What the app's lock tells as it changes: the page hears it in
+/// [`GATE_CHANGED`], and a scan under way is put away once the app is not
+/// open.
+fn gate_told(
+    platform: Arc<dyn Platform>,
+    scans: Arc<Scans>,
+    emit: impl Fn(View) + Send + Sync + 'static,
+) -> gate::Told {
+    Arc::new(move |view| {
+        if view.state != gate::State::Open && scans.is_open() {
+            put_the_camera_away(platform.clone(), scans.clone());
+        }
+        emit(view);
+    })
 }
 
 /// Ends a pairing before the desktop's Add.
@@ -544,16 +671,11 @@ pub fn run() {
         .on_window_event(follow_the_foreground)
         .setup(|app| {
             let platform = platform(app.handle());
-            let scanning = Arc::new(AtomicBool::new(false));
+            let scans = Arc::new(Scans::default());
             let handle = app.handle().clone();
-            let (away, scan) = (platform.clone(), scanning.clone());
             let gate = Gate::new(
                 platform.clone(),
-                Arc::new(move |view| {
-                    if view.state != gate::State::Open && scan.load(Ordering::SeqCst) {
-                        let (away, scan) = (away.clone(), scan.clone());
-                        std::thread::spawn(move || put_the_camera_away(&*away, &scan));
-                    }
+                gate_told(platform.clone(), scans.clone(), move |view| {
                     let _ = handle.emit(GATE_CHANGED, view);
                 }),
             );
@@ -576,7 +698,7 @@ pub fn run() {
             app.manage(Phone {
                 platform: platform.clone(),
                 gate: gate.clone(),
-                scanning,
+                scans,
             });
             app.state::<sessions::Sessions>()
                 .watch()
@@ -610,7 +732,7 @@ mod tests {
         Phone {
             platform,
             gate,
-            scanning: Arc::default(),
+            scans: Arc::default(),
         }
     }
 

@@ -80,8 +80,6 @@ pub enum Scanned {
     Read(Zeroizing<String>),
     /// The scan was put away before the camera saw a code.
     Cancelled,
-    /// The person at the phone did not let the app use the camera.
-    Refused,
 }
 
 impl fmt::Debug for Scanned {
@@ -89,7 +87,6 @@ impl fmt::Debug for Scanned {
         match self {
             Scanned::Read(_) => f.write_str("Read(..)"),
             Scanned::Cancelled => f.write_str("Cancelled"),
-            Scanned::Refused => f.write_str("Refused"),
         }
     }
 }
@@ -169,12 +166,16 @@ pub trait Platform: Send + Sync {
     fn name(&self) -> String;
     /// Whether the phone can scan a code.
     fn camera(&self) -> Camera;
-    /// Asks for the camera when the app may not use it yet, then shows it
-    /// behind the page, which draws its frame over it, until it sees a
-    /// code or [`Platform::cancel_scan`] puts it away. It blocks until then,
-    /// so it is not called on the main thread.
+    /// Asks for the camera when the app may not use it yet, and answers
+    /// whether it may. It blocks while the system asks the person at the
+    /// phone, so it is not called on the main thread.
+    fn allow_camera(&self) -> Result<bool, PlatformError>;
+    /// Shows the camera behind the page, which draws its frame over it,
+    /// until it sees a code or [`Platform::cancel_scan`] puts it away. It
+    /// blocks until then, so it is not called on the main thread.
     fn scan(&self) -> Result<Scanned, PlatformError>;
-    /// Puts the camera away, ending a scan under way as cancelled.
+    /// Puts the camera away, ending a scan under way as cancelled. A cancel
+    /// that comes before the camera is up may be lost.
     fn cancel_scan(&self);
 }
 
@@ -233,6 +234,10 @@ impl Platform for Unprovided {
         Camera::Missing
     }
 
+    fn allow_camera(&self) -> Result<bool, PlatformError> {
+        Err(PlatformError::Unavailable)
+    }
+
     fn scan(&self) -> Result<Scanned, PlatformError> {
         Err(PlatformError::Unavailable)
     }
@@ -258,6 +263,9 @@ mod stand_in {
     /// the app's screen is shielded. A wrapped key is a handle to the key
     /// it keeps, so a key wrapped by one stand-in is gone to another. A scan
     /// with no answer waiting blocks until one is given or it is cancelled.
+    /// The camera is allowed at once unless the tests hold its prompt, and
+    /// is up at once unless they have it bind late, when a cancel before
+    /// [`StandIn::bind`] is lost.
     pub struct StandIn {
         state: Mutex<State>,
         scanned: Condvar,
@@ -280,7 +288,13 @@ mod stand_in {
         camera: Camera,
         scans: Vec<Result<Scanned, PlatformError>>,
         scanning: u32,
+        scans_started: u32,
         scans_cancelled: u32,
+        holds_prompt: bool,
+        allows: Vec<Result<bool, PlatformError>>,
+        asking: u32,
+        binds_late: bool,
+        bound: bool,
     }
 
     impl Default for StandIn {
@@ -302,7 +316,13 @@ mod stand_in {
                     camera: Camera::Ready,
                     scans: Vec::new(),
                     scanning: 0,
+                    scans_started: 0,
                     scans_cancelled: 0,
+                    holds_prompt: false,
+                    allows: Vec::new(),
+                    asking: 0,
+                    binds_late: false,
+                    bound: true,
                 }),
                 scanned: Condvar::new(),
                 keychain: MemoryKeychain::default(),
@@ -424,6 +444,39 @@ mod stand_in {
         pub fn scans_cancelled(&self) -> u32 {
             self.state().scans_cancelled
         }
+
+        /// How many scans showed the camera.
+        pub fn scans_started(&self) -> u32 {
+            self.state().scans_started
+        }
+
+        /// The camera's prompt waits for [`StandIn::allow`] from now on.
+        pub fn hold_prompt(&self) {
+            self.state().holds_prompt = true;
+        }
+
+        /// The person's answer to the camera's prompt.
+        pub fn allow(&self, answer: Result<bool, PlatformError>) {
+            self.state().allows.push(answer);
+            self.scanned.notify_all();
+        }
+
+        /// How many prompts for the camera wait for an answer now.
+        pub fn asking(&self) -> u32 {
+            self.state().asking
+        }
+
+        /// Each scan from now on has its camera up only at
+        /// [`StandIn::bind`], and loses a cancel before.
+        pub fn bind_late(&self) {
+            self.state().binds_late = true;
+        }
+
+        /// The camera of the scan under way is up.
+        pub fn bind(&self) {
+            self.state().bound = true;
+            self.scanned.notify_all();
+        }
     }
 
     impl Platform for StandIn {
@@ -498,10 +551,28 @@ mod stand_in {
             self.state().camera
         }
 
+        fn allow_camera(&self) -> Result<bool, PlatformError> {
+            let mut state = self.state();
+            if !state.holds_prompt && state.allows.is_empty() {
+                return Ok(true);
+            }
+            state.asking += 1;
+            while state.allows.is_empty() {
+                state = self
+                    .scanned
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            state.asking -= 1;
+            state.allows.remove(0)
+        }
+
         fn scan(&self) -> Result<Scanned, PlatformError> {
             let mut state = self.state();
             let cancelled = state.scans_cancelled;
+            state.bound = !state.binds_late;
             state.scanning += 1;
+            state.scans_started += 1;
             loop {
                 if !state.scans.is_empty() {
                     state.scanning -= 1;
@@ -519,7 +590,11 @@ mod stand_in {
         }
 
         fn cancel_scan(&self) {
-            self.state().scans_cancelled += 1;
+            let mut state = self.state();
+            if state.scanning > 0 && !state.bound {
+                return;
+            }
+            state.scans_cancelled += 1;
             self.scanned.notify_all();
         }
     }

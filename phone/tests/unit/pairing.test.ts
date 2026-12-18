@@ -119,6 +119,20 @@ describe("scanning", () => {
     expect(pairing.said).toBeNull();
   });
 
+  it("asks the app to put the camera away each time Scan is left while it scans", async () => {
+    const fake = fakePhone();
+    // The first cancel is lost, as before the camera is up.
+    fake.phone.pairScanCancel = vi.fn(async () => {});
+    const scanned = scanCode(fake.phone);
+    leaveScan(fake.phone);
+    leaveScan(fake.phone);
+    expect(fake.phone.pairScanCancel).toHaveBeenCalledTimes(2);
+    fake.endScan({ ended: "cancelled" });
+    await scanned;
+    leaveScan(fake.phone);
+    expect(fake.phone.pairScanCancel).toHaveBeenCalledTimes(2);
+  });
+
   it("says why a scanned code did not go through, back on Welcome", async () => {
     const fake = fakePhone();
     fake.scanEnds(new Error("That code is not known or has run out."));

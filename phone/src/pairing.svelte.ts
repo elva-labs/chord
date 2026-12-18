@@ -24,9 +24,6 @@ export const pairing = $state<{
   why: string | null;
 }>({ view: { state: "starting" }, entering: false, scanning: false, said: null, why: null });
 
-/** The open scan was told to put the camera away. */
-let puttingAway = false;
-
 /** The words of a refusal from the app's Rust. */
 function words(error: unknown, otherwise: string): string {
   const message = (error as { message?: unknown } | null)?.message;
@@ -132,7 +129,6 @@ export async function scanCode(phone: Phone): Promise<void> {
   pairing.said = null;
   pairing.why = null;
   pairing.scanning = true;
-  puttingAway = false;
   push({ screen: "scan" });
   let end: ScanEnd;
   try {
@@ -158,10 +154,10 @@ export async function scanCode(phone: Phone): Promise<void> {
   if (scanning) back();
 }
 
-/** Puts the camera away as the person leaves Scan. */
+/** Puts the camera away as the person leaves Scan. The app's Rust keeps
+    putting it away until the scan ends, and each leave asks again. */
 export function leaveScan(phone: Phone) {
-  if (!pairing.scanning || puttingAway) return;
-  puttingAway = true;
+  if (!pairing.scanning) return;
   void phone.pairScanCancel().catch(() => {});
 }
 

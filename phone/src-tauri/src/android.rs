@@ -348,16 +348,17 @@ impl Platform for Android {
         }
     }
 
-    /// The scanner's answer carries what it read; neither it nor a refusal
-    /// is logged.
-    fn scan(&self) -> Result<Scanned, PlatformError> {
+    fn allow_camera(&self) -> Result<bool, PlatformError> {
         let scanner = self.scanner.as_ref().ok_or(PlatformError::Unavailable)?;
         let asked: Permissions = scanner
             .run_mobile_plugin("requestPermissions", ())
             .map_err(|_| PlatformError::Refused("the camera's permission was not asked".into()))?;
-        if asked.camera != "granted" {
-            return Ok(Scanned::Refused);
-        }
+        Ok(asked.camera == "granted")
+    }
+
+    /// The scanner's answer carries what it read; it is never logged.
+    fn scan(&self) -> Result<Scanned, PlatformError> {
+        let scanner = self.scanner.as_ref().ok_or(PlatformError::Unavailable)?;
         let options = ScanOptions {
             formats: ["QR_CODE"],
             windowed: true,

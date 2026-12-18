@@ -462,14 +462,18 @@ fn a_scanned_link_pairs_through_the_camera() {
 
 /// The app's lock and camera over `platform`, open.
 fn app_phone(platform: Arc<StandIn>) -> crate::Phone {
-    let gate = crate::gate::Gate::new(platform.clone(), Arc::new(|_| {}));
+    let scans = Arc::new(crate::Scans::default());
+    let gate = crate::gate::Gate::new(
+        platform.clone(),
+        crate::gate_told(platform.clone(), scans.clone(), |_| {}),
+    );
     gate.start();
     platform.answer(Ok(Prompted::Passed));
     gate.unlock();
     crate::Phone {
         platform,
         gate,
-        scanning: Arc::default(),
+        scans,
     }
 }
 
@@ -490,7 +494,7 @@ fn a_camera_that_cannot_scan_says_why_and_shows_nothing() {
         Ok(crate::ScanEnd::NoServices)
     );
     platform.set_camera(Camera::Ready);
-    platform.scan_answer(Ok(Scanned::Refused));
+    platform.allow(Ok(false));
     assert_eq!(
         crate::scan(&app, &phone.pairing),
         Ok(crate::ScanEnd::Refused)
@@ -509,25 +513,133 @@ fn the_phone_locking_puts_the_camera_away_and_drops_what_it_read() {
     let phone = Arc::new(Phone::new(&desk));
     let platform = Arc::new(StandIn::default());
     let app = Arc::new(app_phone(platform.clone()));
-    let (scanning, pairing) = (app.clone(), phone.clone());
-    let scan = std::thread::spawn(move || crate::scan(&scanning, &pairing.pairing));
+    let end = scanning(&app, &phone);
     until("the camera is up", || platform.scanning() == 1);
-    crate::put_the_camera_away(&*platform, &app.scanning);
-    assert_eq!(scan.join().unwrap(), Ok(crate::ScanEnd::Cancelled));
+    put_away(&app);
+    assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
     assert_eq!(platform.scans_cancelled(), 1);
 
     // A code read as the phone locks is not entered.
+    let end = scanning(&app, &phone);
+    until("the camera is up again", || platform.scanning() == 1);
+    platform.set_lock_unheard(Lock::Locked);
     let opened = desk.open();
     platform.scan_answer(Ok(Scanned::Read(Zeroizing::new(link_of(&opened)))));
-    platform.set_lock_unheard(Lock::Locked);
-    assert!(crate::scan(&app, &phone.pairing).is_err());
+    assert!(matches!(ending(&end), Some(Err(_))));
     assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
-    crate::put_the_camera_away(&*platform, &app.scanning);
+    put_away(&app);
     assert_eq!(
         platform.scans_cancelled(),
         1,
         "no camera was up to put away"
     );
+}
+
+/// Puts the camera away as leaving Scan does.
+fn put_away(app: &crate::Phone) {
+    crate::put_the_camera_away(app.platform.clone(), app.scans.clone());
+}
+
+/// A scan on a thread of its own, and how it ends.
+fn scanning(
+    app: &Arc<crate::Phone>,
+    phone: &Arc<Phone>,
+) -> std::sync::mpsc::Receiver<Result<crate::ScanEnd, Failure>> {
+    let (ended, end) = std::sync::mpsc::channel();
+    let (app, phone) = (app.clone(), phone.clone());
+    std::thread::spawn(move || {
+        let _ = ended.send(crate::scan(&app, &phone.pairing));
+    });
+    end
+}
+
+/// How the scan ended, or none when it did not within a while.
+fn ending(
+    end: &std::sync::mpsc::Receiver<Result<crate::ScanEnd, Failure>>,
+) -> Option<Result<crate::ScanEnd, Failure>> {
+    end.recv_timeout(Duration::from_secs(10)).ok()
+}
+
+#[test]
+fn a_cancel_during_the_camera_prompt_shows_no_camera() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    let app = Arc::new(app_phone(platform.clone()));
+    platform.hold_prompt();
+    let end = scanning(&app, &phone);
+    until("the prompt is up", || platform.asking() == 1);
+    put_away(&app);
+    platform.allow(Ok(true));
+    let ended = ending(&end);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert_eq!(ended, Some(Ok(crate::ScanEnd::Cancelled)));
+    assert_eq!(platform.scans_started(), 0);
+}
+
+#[test]
+fn the_phone_locking_during_the_camera_prompt_shows_no_camera() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    let app = Arc::new(app_phone(platform.clone()));
+    platform.hold_prompt();
+    let end = scanning(&app, &phone);
+    until("the prompt is up", || platform.asking() == 1);
+    platform.set_lock_unheard(Lock::Locked);
+    platform.allow(Ok(true));
+    let ended = ending(&end);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert!(matches!(
+        ended,
+        Some(Ok(crate::ScanEnd::Cancelled)) | Some(Err(_))
+    ));
+    assert_eq!(platform.scans_started(), 0);
+}
+
+#[test]
+fn leaving_scan_before_the_camera_is_up_puts_it_away_once_it_is() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    let app = Arc::new(app_phone(platform.clone()));
+    platform.bind_late();
+    let end = scanning(&app, &phone);
+    until("the scan is under way", || platform.scanning() == 1);
+    put_away(&app);
+    platform.bind();
+    let ended = ending(&end);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert_eq!(ended, Some(Ok(crate::ScanEnd::Cancelled)));
+}
+
+#[test]
+fn a_code_seen_after_a_cancel_is_never_joined() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    let app = Arc::new(app_phone(platform.clone()));
+    platform.bind_late();
+    let end = scanning(&app, &phone);
+    until("the scan is under way", || platform.scanning() == 1);
+    put_away(&app);
+    platform.scan_answer(Ok(Scanned::Read(Zeroizing::new(link_of(&desk.open())))));
+    assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+}
+
+#[test]
+fn the_app_locking_puts_the_camera_away_as_the_app_wires_it() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    let app = Arc::new(app_phone(platform.clone()));
+    platform.bind_late();
+    let end = scanning(&app, &phone);
+    until("the scan is under way", || platform.scanning() == 1);
+    platform.set_lock(Lock::Locked);
+    platform.bind();
+    assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
 }
 
 #[test]
