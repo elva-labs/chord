@@ -113,6 +113,39 @@ export function stuckWords(trouble: PairingTrouble): { title: string; body: stri
         title: "Not everything was deleted",
         body: "This phone left your account, but Chord could not delete all it kept of it. Try again; Chord also tries at its next start.",
       };
+    case "unreadable":
+      return {
+        title: "Chord could not read this phone's keys",
+        body: "The phone's keystore did not answer just now. Nothing was changed. Try again in a moment.",
+      };
+    case "damaged":
+      return {
+        title: "This phone's pairing is damaged",
+        body: "What Chord keeps of your account on this phone cannot be read. Try again, or reset the phone and add it again from a desktop.",
+      };
+    case "newer":
+      return {
+        title: "A newer Chord paired this phone",
+        body: "What Chord keeps on this phone was written by a later version. Update Chord, then try again.",
+      };
+  }
+}
+
+/** What resetting a damaged record does, said before it is done. */
+export const resetWords =
+  "Resetting deletes everything this phone keeps of your account, its keys included. Your machines and their sessions are not touched. Add the phone again from a desktop afterwards.";
+
+/** Deletes a damaged record and everything the phone keeps with it. */
+export async function resetPhone(phone: Phone): Promise<void> {
+  if (pairing.busy) return;
+  pairing.busy = true;
+  pairing.said = null;
+  try {
+    told(await phone.pairReset());
+  } catch (error) {
+    pairing.said = words(error, "That did not work. Try again.");
+  } finally {
+    pairing.busy = false;
   }
 }
 

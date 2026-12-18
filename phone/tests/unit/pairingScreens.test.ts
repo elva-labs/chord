@@ -114,6 +114,23 @@ describe("Stuck", () => {
     expect(fake.phone.pairRetry).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(pairing.view).toEqual({ state: "unpaired", ended: "removed" }));
   });
+
+  it("offers a reset only for a damaged record, and says what it deletes before it does", async () => {
+    const fake = fakePhone();
+    window.__CHORD_PHONE__ = fake.phone;
+    const view = render(Stuck, { trouble: "unreadable" });
+    expect(screen.queryByTestId("reset")).toBeNull();
+    await view.rerender({ trouble: "damaged" });
+    await fireEvent.click(screen.getByTestId("reset"));
+    expect(fake.phone.pairReset).not.toHaveBeenCalled();
+    expect(screen.getByTestId("reset-words")).toHaveTextContent("deletes everything this phone keeps");
+    await fireEvent.click(screen.getByTestId("reset-keep"));
+    expect(screen.queryByTestId("reset-words")).toBeNull();
+    await fireEvent.click(screen.getByTestId("reset"));
+    await fireEvent.click(screen.getByTestId("reset-confirm"));
+    expect(fake.phone.pairReset).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(pairing.view).toEqual({ state: "unpaired", ended: null }));
+  });
 });
 
 describe("Scan", () => {

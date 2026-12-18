@@ -175,8 +175,9 @@ export type PairingEnded =
   | "failed";
 
 /** Why the phone is stuck: part of what it kept of its account could not
-    be deleted. */
-export type PairingTrouble = "unwiped";
+    be deleted, what it keeps could not be read just now, its record is
+    damaged, or a later Chord wrote it. */
+export type PairingTrouble = "unwiped" | "unreadable" | "damaged" | "newer";
 
 /** Where the pairing with a desktop stands. No code, key or token is in
     it: only what the page draws. */
@@ -268,6 +269,8 @@ export interface Phone {
   pairCancel(): Promise<PairingView>;
   /** Tries again what the phone is stuck on. */
   pairRetry(): Promise<PairingView>;
+  /** Deletes a damaged record and everything the phone keeps with it. */
+  pairReset(): Promise<PairingView>;
   /** The insets as the system reports them now. */
   insets(): Insets;
   /** Calls `heard` each time the insets change, until the returned
@@ -329,6 +332,7 @@ const tauriPhone: Phone = {
   pairScanCancel: () => invoke<void>("pair_scan_cancel"),
   pairCancel: () => invoke<PairingView>("pair_cancel"),
   pairRetry: () => invoke<PairingView>("pair_retry"),
+  pairReset: () => invoke<PairingView>("pair_reset"),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
     const listener = () => heard(tauriPhone.insets());
@@ -384,6 +388,9 @@ const detachedPhone: Phone = {
     return { state: "no-service" };
   },
   async pairRetry() {
+    return { state: "no-service" };
+  },
+  async pairReset() {
     return { state: "no-service" };
   },
   insets: () => NO_INSETS,

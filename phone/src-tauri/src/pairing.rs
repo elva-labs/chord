@@ -36,7 +36,7 @@ use chord_link::account_crypto::wire::Platform as AccountPlatform;
 use chord_link::account_phone::phone::{self, Joining, Paired, Status};
 use chord_link::account_phone::Error;
 use chord_link::account_signin::{self, Client, UnkeptKey};
-use chord_link::account_store::{AccountStore, Keychain, KeychainError};
+use chord_link::account_store::{AccountStore, Error as StoreError, Keychain, KeychainError};
 use chord_link::relay_client::{map_path, removals_path};
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -171,6 +171,12 @@ pub enum View {
 pub enum Trouble {
     /// Part of what the phone kept of its account could not be deleted.
     Unwiped,
+    /// What the phone keeps could not be read just now.
+    Unreadable,
+    /// The account's record is damaged.
+    Damaged,
+    /// A later Chord wrote the account's record.
+    Newer,
 }
 
 /// What the commands share of the pairing.
@@ -283,6 +289,9 @@ impl Pairing {
                 let left = lock(&self.shared.state).left.take();
                 self.shared.wipe_then(run, &account, left);
             }
+            Trouble::Unreadable | Trouble::Damaged | Trouble::Newer => {
+                self.shared.read(run, &account)
+            }
         }
         Ok(self.view())
     }
@@ -300,6 +309,9 @@ impl Pairing {
                 }
                 View::Paired { .. } => {
                     return Err(Failure::new("This phone is already in an account."))
+                }
+                View::Stuck { .. } => {
+                    return Err(Failure::new("Chord could not read what this phone keeps."))
                 }
                 _ => return Err(Failure::new("A pairing is already under way.")),
             }
@@ -386,6 +398,28 @@ impl Pairing {
         Ok(view)
     }
 
+    /// Deletes a damaged record and everything the phone keeps with it,
+    /// which the person asked for knowing what it does.
+    pub fn reset(&self) -> Result<View, Failure> {
+        let (account, run) = {
+            let mut state = lock(&self.shared.state);
+            if state.view
+                != (View::Stuck {
+                    trouble: Trouble::Damaged,
+                })
+            {
+                return Err(Failure::new("Only a damaged record is reset."));
+            }
+            let Some(account) = state.account.clone() else {
+                return Err(Failure::new("Chord is still starting. Try again."));
+            };
+            state.run += 1;
+            (account, state.run)
+        };
+        self.shared.wipe_then(run, &account, None);
+        Ok(self.view())
+    }
+
     /// The platform reports the network the phone is on: a move onto one
     /// asks again at once what was waiting.
     pub fn network(&self, network: Network) {
@@ -448,12 +482,12 @@ impl Shared {
             Ok(Some(_)) => self.removed(run, account),
             Err(error) => {
                 eprintln!("chord-phone: the account's record did not read: {error}");
-                self.set_view(
-                    Some(run),
-                    View::Unpaired {
-                        ended: Some(Ended::Failed),
-                    },
-                );
+                let trouble = match error {
+                    StoreError::Corrupt(_) | StoreError::Missing(_) => Trouble::Damaged,
+                    StoreError::Newer(..) => Trouble::Newer,
+                    _ => Trouble::Unreadable,
+                };
+                self.set_view(Some(run), View::Stuck { trouble });
             }
         }
     }

@@ -495,6 +495,17 @@ async fn pair_retry(
     blocking("pair_retry", move || app.state::<Pairing>().retry()).await
 }
 
+/// Deletes a damaged record and everything the phone keeps with it, once
+/// the page has said what that does.
+#[tauri::command]
+async fn pair_reset(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+) -> Result<pairing::View, Failure> {
+    require_open(&phone, "pair_reset").await?;
+    blocking("pair_reset", move || app.state::<Pairing>().reset()).await
+}
+
 /// Follows the account of the paired phone with the sessions list, telling
 /// the page each list while the app is open.
 struct ListFollower(tauri::AppHandle);
@@ -645,6 +656,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_scan_cancel,
         pair_cancel,
         pair_retry,
+        pair_reset,
         probe_key,
         probe_tls
     ];
@@ -665,7 +677,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_scan,
         pair_scan_cancel,
         pair_cancel,
-        pair_retry
+        pair_retry,
+        pair_reset
     ]
 }
 

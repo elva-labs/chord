@@ -17,6 +17,7 @@ use chord_link::account_records::Reader;
 use chord_link::account_signin::http::{Failure as Unanswered, Http, Request, Response};
 use chord_link::account_signin::Client;
 use chord_link::account_store::keychain::MemoryKeychain;
+use chord_link::account_store::KeychainError;
 use chord_link::account_store::{AccountStore, Profile};
 use chord_link::scratch::Scratch;
 
@@ -1251,6 +1252,54 @@ fn a_phone_removed_before_its_finish_settled_starts_again() {
     assert_eq!(phone.unpaired(), Some(Ended::Unfinished));
     assert!(phone.keeps_nothing());
     assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn a_store_that_cannot_be_read_waits_for_a_try_again() {
+    let (desk, phone) = paired();
+    phone
+        .chain
+        .refuse(Some(KeychainError::Locked("locked".into())));
+    let phone = phone.restarted(&desk);
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unreadable
+        }
+    );
+    assert!(phone.pairing.enter("HX4F 9KQ2").is_err());
+    assert!(
+        phone.pairing.reset().is_err(),
+        "only a damaged record resets"
+    );
+    phone.chain.refuse(None);
+    phone.pairing.retry().unwrap();
+    phone.paired();
+}
+
+#[test]
+fn a_damaged_record_is_reset_only_when_asked() {
+    let (desk, phone) = paired();
+    let record = phone
+        .chain
+        .items()
+        .into_keys()
+        .find(|name| name != "index")
+        .unwrap();
+    phone.chain.tamper(&record, Some(b"not a record".to_vec()));
+    let phone = phone.restarted(&desk);
+    let damaged = View::Stuck {
+        trouble: Trouble::Damaged,
+    };
+    assert_eq!(phone.pairing.view(), damaged);
+    phone.pairing.retry().unwrap();
+    assert_eq!(
+        phone.pairing.view(),
+        damaged,
+        "trying again changes nothing"
+    );
+    assert_eq!(phone.pairing.reset(), Ok(View::Unpaired { ended: None }));
+    assert!(phone.keeps_nothing());
 }
 
 #[test]
