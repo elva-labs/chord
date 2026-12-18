@@ -1,3 +1,4 @@
+import { quickChats } from "$lib/quickChats.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { untrack } from "svelte";
 import { core, type HarnessId, type ProjectInfo, type Workflow } from "$lib/core";
@@ -271,7 +272,7 @@ function showFolder(path: string): boolean {
 /** The chats folder is never one of the open projects. Opened by its
     path it is in front with no chat on screen, where the empty chat state
     offers New chat: a chat comes on screen only when the user picks it,
-    from its row, the tray, go to or New chat. Already in front, it keeps
+    from its row, the bubble, go to or New chat. Already in front, it keeps
     what it shows. */
 function showChats(path: string): boolean {
   if (workspace.active !== path) activate(path);
@@ -378,10 +379,24 @@ export function hookedProjects(): string[] {
 export function goTo(key: string): boolean {
   const session = byKey(key);
   if (session === null) return false;
+  if (isChatsFolder(session.project) && !isChatsFolder(workspace.active)) {
+    quickChats.returnTo = sessions.active;
+    quickChats.returnProject = workspace.active;
+  }
   if (session.project !== workspace.active) activate(session.project);
   select(key);
+  if (isChatsFolder(session.project)) quickChats.key = key;
   touch(drawnIn(session));
   return true;
+}
+
+/** Restores what was behind a chat before it opened in the middle. */
+export function restoreChatBehind(key: string) {
+  if (sessions.active !== key) return;
+  const previous = quickChats.returnTo === null ? null : byKey(quickChats.returnTo);
+  if (previous !== null && !isChatsFolder(previous.project)) goTo(previous.key);
+  else if (quickChats.returnProject !== null && !isChatsFolder(quickChats.returnProject)) activate(quickChats.returnProject);
+  else leaveFront(chats.dir);
 }
 
 /** A past chat resumes in front, under the account it ran under. Null
@@ -389,8 +404,11 @@ export function goTo(key: string): boolean {
 export function resumeChat(transcript: HistoryEntry): Session | null {
   const dir = chats.dir;
   if (dir === null) return null;
+  if (!isChatsFolder(workspace.active)) { quickChats.returnTo = sessions.active; quickChats.returnProject = workspace.active; }
   if (workspace.active !== dir) activate(dir);
-  return create(dir, transcript.id, transcript.agent, null, null, null, transcript.account);
+  const session = create(dir, transcript.id, transcript.agent, null, null, null, transcript.account);
+  quickChats.key = session.key;
+  return session;
 }
 
 /** Starts a session in a project, brought forward, and gives it the
