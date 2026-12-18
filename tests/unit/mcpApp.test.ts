@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { bridge } from "$lib/mcpApp";
+import { appMessage, bridge } from "$lib/mcpApp";
 
 it("delivers the call once and refuses malformed, oversized and out-of-scope requests", () => {
   const send = vi.fn();
@@ -8,7 +8,7 @@ it("delivers the call once and refuses malformed, oversized and out-of-scope req
   const view = { html: "", tools: ["echo"], input: { x: 1 }, result: { content: [] } };
   const host = bridge(view, send, vi.fn(), resize, ask);
   const post = (method: string, params = {}, id?: number) =>
-    host.receive({ jsonrpc: "2.0", method, params, id });
+    host.receive({ jsonrpc: "2.0", method, params, ...(id === undefined ? {} : { id }) });
   const call = (args: object) => post("tools/call", { name: "echo", arguments: args }, 2);
   call({});
   post("ui/notifications/initialized");
@@ -35,4 +35,14 @@ it("delivers the call once and refuses malformed, oversized and out-of-scope req
   call({});
   expect(send.mock.lastCall?.[0].method).toBe("ui/resource-teardown");
   expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it("bounds and validates child messages before the relay forwards them", () => {
+  const request = (arguments_: unknown) => ({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "echo", arguments: arguments_ } });
+  expect(appMessage(request({ text: "hello" }))).toBe(true);
+  for (const value of ["x".repeat(16000), new Uint8Array(100), { invalid: undefined }, { invalid: NaN }])
+    expect(appMessage(request({ value }))).toBe(false);
+  const cycle = {}; Object.assign(cycle, { cycle });
+  expect(appMessage(request(cycle))).toBe(false);
+  expect(appMessage({ jsonrpc: "2.0", id: 2, method: "ui/open-link", params: {} })).toBe(false);
 });

@@ -18,7 +18,7 @@ pub(super) struct App {
 const UNAVAILABLE: &str = "MCP app unavailable";
 
 pub(super) fn tool_result(mut data: Value) -> Result<Value, String> {
-    if !data["content"].is_array() || data.to_string().len() > 256 * 1024 {
+    if !data["content"].is_array() || !crate::mcp_apps::fits(&data, 256 * 1024) {
         return Err(UNAVAILABLE.into());
     }
     for key in ["structuredContent", "_meta", "isError"] {
@@ -76,7 +76,15 @@ impl AppServer {
                 .filter(|s| matches!(s, Sent::Discover(_)))
                 .count()
                 >= 8
-            || server.len() + tool.len() + call.len() + item["arguments"].to_string().len() > 65536
+            || !crate::mcp_apps::fits(
+                &item["arguments"],
+                65536usize.saturating_sub(server.len() + tool.len() + call.len()),
+            )
+        {
+            return;
+        }
+        if !crate::mcp_apps::fits(&item["result"], 256 * 1024)
+            || !crate::mcp_apps::fits(&item["environmentId"], 4096)
         {
             return;
         }
@@ -182,7 +190,7 @@ impl AppServer {
             let name = action["name"].as_str().ok_or(UNAVAILABLE)?;
             if !a.tools.iter().any(|n| n == name)
                 || !action["arguments"].is_object()
-                || action.to_string().len() > 16384
+                || !crate::mcp_apps::fits(action, 16384)
             {
                 return Err(UNAVAILABLE.into());
             }
@@ -212,6 +220,8 @@ impl AppServer {
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 1024 * 1024)
             .ok_or(UNAVAILABLE)?;
-        Ok(json!({"html":html,"input":a.input,"result":a.result,"tools":if self.app_refusal().is_some() { &[][..] } else { &a.tools[..] }}))
+        Ok(
+            json!({"html":html,"input":a.input,"result":a.result,"tools":if self.app_refusal().is_some() { &[][..] } else { &a.tools[..] }}),
+        )
     }
 }

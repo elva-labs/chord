@@ -37,6 +37,42 @@ function bounded(value: unknown): boolean {
   return visit(value, 0);
 }
 
+/** Runs inside the relay too, before a child payload is copied to the window. */
+export function appMessage(data: unknown): boolean {
+  let left = 16000;
+  const seen = new Set<object>();
+  const object = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
+  function visit(v: unknown, depth: number): boolean {
+    if (--left < 0 || depth > 32) return false;
+    if (typeof v === "string") return (left -= v.length * 3) >= 0;
+    if (v === null || typeof v === "boolean" || typeof v === "number" && Number.isFinite(v)) return true;
+    if (!object(v) && !Array.isArray(v)) return false;
+    if (seen.has(v) || (Array.isArray(v) && v.length > left)) return false;
+    seen.add(v);
+    for (const key in v) {
+      if ((left -= key.length * 3) < 0 || !visit((v as Record<string, unknown>)[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  if (!object(data) || !visit(data, 0) || data.jsonrpc !== "2.0") return false;
+  if (data.id === "close" && data.method === undefined) return object(data.result);
+  if (data.id !== undefined && !(typeof data.id === "string" && data.id.length <= 128 ||
+    typeof data.id === "number" && Number.isSafeInteger(data.id))) return false;
+  const params = data.params;
+  switch (data.method) {
+    case "ui/initialize": return data.id !== undefined && object(params) &&
+      typeof params.protocolVersion === "string" && object(params.appInfo) &&
+      typeof params.appInfo.name === "string" && typeof params.appInfo.version === "string" && object(params.appCapabilities);
+    case "ui/notifications/initialized": return data.id === undefined;
+    case "ui/notifications/size-changed": return data.id === undefined && object(params) &&
+      typeof params.height === "number" && Number.isFinite(params.height);
+    case "tools/call": return data.id !== undefined && object(params) && typeof params.name === "string" &&
+      /^[A-Za-z0-9_.-]{1,128}$/.test(params.name) && (params.arguments === undefined || object(params.arguments));
+    default: return false;
+  }
+}
+
 export function bridge(view: View, send: (message: object) => void, ready: () => void,
   resize: (height: number) => void, ask: (request: Pending) => void) {
   let phase: "new" | "initializing" | "ready" | "closed" = "new";
@@ -48,7 +84,7 @@ export function bridge(view: View, send: (message: object) => void, ready: () =>
     send({ jsonrpc: "2.0", method: "ui/notifications/" + name, params });
   return {
     receive(data: unknown) {
-      if (!record(data) || data.jsonrpc !== "2.0" || phase === "closed") return;
+      if (!appMessage(data) || !record(data) || data.jsonrpc !== "2.0" || phase === "closed") return;
       const { id, method, params } = data;
       if (typeof method !== "string") return;
       if (id === undefined) {
@@ -109,14 +145,15 @@ export function appDocument(html: string): string {
     "frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
   const attribute = (text: string) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
   const head = `<meta http-equiv="Content-Security-Policy" content="${attribute(policy)}"><meta name="referrer" content="no-referrer">`;
-  const relay = `addEventListener("securitypolicyviolation", e=>{
+  const relay = `const valid = ${appMessage.toString()};
+  addEventListener("securitypolicyviolation", e=>{
     if(e.effectiveDirective==="frame-src")parent.postMessage("navigation-blocked","*");
   });
   addEventListener("message",e=>{
     const child=document.querySelector("iframe")?.contentWindow;
     if(!child)return;
     if(e.source===parent)child.postMessage(e.data,"*");
-    else if(e.source===child && e.origin==="null")parent.postMessage(e.data,"*");
+    else if(e.source===child && e.origin==="null" && valid(e.data))parent.postMessage(e.data,"*");
   });`;
   return `<!doctype html>${head}<style>body{margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style><script>${relay}</script><iframe sandbox="allow-scripts" title="MCP app" srcdoc="${attribute("<!doctype html>"+head+html)}"></iframe>`;
 }

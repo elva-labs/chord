@@ -7,6 +7,51 @@ const PRESENT: &str = "mcp__chord__present_app";
 const READY: &str = "MCP app ready. Open the tool step to use it.";
 pub(crate) const MIME: &str = "text/html;profile=mcp-app";
 
+/// Measures JSON without retaining a serialized copy. Rejects deep values first.
+pub(crate) fn fits(value: &Value, limit: usize) -> bool {
+    fn walk(value: &Value, left: &mut usize, depth: usize) -> bool {
+        if depth > 32 || *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        match value {
+            Value::String(s) => {
+                if s.len() > *left {
+                    return false;
+                }
+                *left -= s.len();
+                true
+            }
+            Value::Array(a) => a.len() <= *left && a.iter().all(|v| walk(v, left, depth + 1)),
+            Value::Object(o) => {
+                o.len() <= *left
+                    && o.iter().all(|(k, v)| {
+                        if k.len() > *left {
+                            return false;
+                        }
+                        *left -= k.len();
+                        walk(v, left, depth + 1)
+                    })
+            }
+            _ => true,
+        }
+    }
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| std::io::Error::other("JSON limit"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    walk(value, &mut { limit }, 0) && serde_json::to_writer(Counter(limit), value).is_ok()
+}
+
 pub(crate) fn tool() -> Value {
     json!({
         "name":"present_app",
@@ -48,6 +93,9 @@ pub(crate) fn valid_uri(uri: &str) -> bool {
 
 fn presentation(input: &Value) -> Option<Value> {
     let doc = html(&input["resource"])?;
+    if !fits(&input["arguments"], 65536) || !fits(&input["structuredContent"], 256 * 1024 - 64) {
+        return None;
+    }
     let args = input.get("arguments").cloned().unwrap_or(json!({}));
     let mut result = json!({"content":[]});
     if let Some(data) = input.get("structuredContent") {
@@ -60,8 +108,7 @@ fn presentation(input: &Value) -> Option<Value> {
 }
 
 fn view(doc: &str, args: &Value, result: Value) -> Option<Value> {
-    if !args.is_object() || args.to_string().len() > 65536 || result.to_string().len() > 256 * 1024
-    {
+    if !args.is_object() || !fits(args, 65536) || !fits(&result, 256 * 1024) {
         return None;
     }
     Some(json!({"html":doc,"input":args,"result":result,"tools":[]}))
@@ -89,6 +136,9 @@ impl Embedded {
         input: &Value,
         result: &Value,
     ) -> Option<Event> {
+        if !fits(input, 384 * 1024) || !fits(result, 512 * 1024) {
+            return None;
+        }
         let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
         if server.is_empty() || tool.is_empty() || server.len() > 256 || result["isError"] == true {
             return None;
@@ -103,6 +153,9 @@ impl Embedded {
             }
             presentation(input)?
         } else {
+            if !fits(input, 65536) {
+                return None;
+            }
             let blocks = result["content"].as_array()?;
             let mut resources = blocks
                 .iter()
@@ -131,5 +184,22 @@ impl Embedded {
             server: server.into(),
             token,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounds_json_before_copying_it() {
+        let escaped = json!({"text":"\\".repeat(100)});
+        assert!(!fits(&escaped, 150));
+        assert!(fits(&escaped, 256));
+        assert!(!fits(&json!({"text":"x".repeat(1024)}), 128));
+        let mut deep = Value::Null;
+        for _ in 0..34 {
+            deep = json!([deep]);
+        }
+        assert!(!fits(&deep, 4096));
     }
 }

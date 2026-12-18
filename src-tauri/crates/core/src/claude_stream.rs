@@ -1371,8 +1371,11 @@ const NOT_LOGGED_IN: &str =
     "This account is not signed in to Claude Code. Run claude auth login in a terminal to sign in.";
 
 /// Claude Code labels a flattened resource with its server and URI. Only
-/// restore one whose result metadata independently identifies that view.
+/// restore one whose label agrees with the result metadata.
 fn claude_result(name: &str, raw: &Value, content: &Value) -> Value {
+    if !crate::mcp_apps::fits(raw, 512 * 1024) || !crate::mcp_apps::fits(content, 512 * 1024) {
+        return Value::Null;
+    }
     let mut result = if raw.is_object() {
         raw.clone()
     } else {
@@ -2066,7 +2069,10 @@ impl Stream {
                     });
                     if parent.is_none()
                         && name.starts_with("mcp__")
-                        && name.len() + call.len() + block["input"].to_string().len() <= 384 * 1024
+                        && crate::mcp_apps::fits(
+                            &block["input"],
+                            (384usize * 1024).saturating_sub(name.len() + call.len()),
+                        )
                     {
                         if self.mcp_inputs.len() >= 16 {
                             self.mcp_inputs.pop_front();
