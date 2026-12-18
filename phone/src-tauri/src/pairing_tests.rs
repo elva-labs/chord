@@ -1560,3 +1560,138 @@ fn the_page_is_told_what_it_draws_and_nothing_more() {
         serde_json::json!({ "ended": "no-services" })
     );
 }
+
+#[test]
+fn review842_cancel_survives_process_death() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    hold.arm("/finish");
+    desk.add(&mut pairing);
+    until("finish is held", || hold.holding());
+    assert_eq!(phone.pairing.cancel().unwrap(), View::Cancelling);
+    // Snapshot the durable state at the exact process-death boundary.
+    let snapshot = phone.chain.copy();
+    let restarted = Phone::over(
+        &desk,
+        Scratch::new("review842-restarted"),
+        snapshot,
+        Canned::default(),
+        QUICK,
+    );
+    let result = restarted.until("restart resolves", |v| {
+        matches!(v, View::Paired { .. } | View::Unpaired { .. })
+    });
+    hold.release();
+    phone.unpaired();
+    assert!(
+        matches!(result, View::Unpaired { .. }),
+        "cancelled phone restarted as {result:?}"
+    );
+}
+
+#[test]
+fn cancellation_never_follows_after_a_crash_at_any_durable_write() {
+    for boundary in ["/poll", "/finish"] {
+        let desk = Desk::new();
+        let hold = Hold::over(&desk);
+        let phone = Phone::new(&desk);
+        let mut pairing = desk.open();
+        phone
+            .pairing
+            .enter(&typed(&pairing), Source::Typed)
+            .unwrap();
+        desk.request(&mut pairing);
+        phone.digits();
+        hold.arm(boundary);
+        if boundary == "/poll" {
+            until("poll held", || hold.holding());
+        }
+        desk.add(&mut pairing);
+        until("network boundary held", || hold.holding());
+        phone.chain.record_changes();
+        phone.pairing.cancel().unwrap();
+        hold.release();
+        phone.unpaired();
+        let snapshots = phone.chain.snapshots();
+        assert!(snapshots.len() > 2);
+        for snapshot in snapshots {
+            let restarted = Phone::over(
+                &desk,
+                Scratch::new("cancel-write-boundary"),
+                snapshot,
+                Canned::default(),
+                QUICK,
+            );
+            let view = restarted.until("restart resolves cancellation", |view| {
+                matches!(
+                    view,
+                    View::Unpaired { .. } | View::Paired { .. } | View::Stuck { .. }
+                )
+            });
+            assert!(!matches!(view, View::Paired { .. }));
+            assert_eq!(restarted.follower.followed(), 0);
+        }
+    }
+}
+
+#[test]
+fn cancel_before_the_poll_saves_survives_restart() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    hold.arm("/poll");
+    until("poll held before saving", || hold.holding());
+    desk.add(&mut pairing);
+    assert_eq!(phone.pairing.cancel().unwrap(), View::Cancelling);
+    let copy = phone.chain.copy();
+    let restarted = Phone::over(
+        &desk,
+        Scratch::new("cancel-before-save"),
+        copy,
+        Canned::default(),
+        QUICK,
+    );
+    restarted.unpaired();
+    assert_eq!(restarted.follower.followed(), 0);
+    hold.release();
+    phone.unpaired();
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn cancel_is_not_acknowledged_if_its_intent_cannot_be_saved() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    hold.arm("/poll");
+    until("poll held", || hold.holding());
+    phone.chain.stop_after(Some(0));
+    assert!(phone.pairing.cancel().is_err());
+    assert!(matches!(phone.pairing.view(), View::Joined { .. }));
+    phone.chain.stop_after(None);
+    phone.pairing.cancel().unwrap();
+    hold.release();
+    phone.unpaired();
+}

@@ -424,6 +424,7 @@ mod memory {
 
     struct State {
         items: BTreeMap<String, Vec<u8>>,
+        snapshots: Option<Vec<BTreeMap<String, Vec<u8>>>>,
         limit: usize,
         /// How many more changes succeed before every one fails.
         changes_left: Option<usize>,
@@ -448,6 +449,7 @@ mod memory {
         pub fn with_limit(limit: usize) -> Self {
             MemoryKeychain(Arc::new(Mutex::new(State {
                 items: BTreeMap::new(),
+                snapshots: None,
                 limit,
                 changes_left: None,
                 refusal: None,
@@ -467,6 +469,18 @@ mod memory {
             let copy = Self::with_limit(self.state().limit);
             copy.state().items = self.state().items.clone();
             copy
+        }
+
+        /// Records the durable state after each successful mutation.
+        pub fn record_changes(&self) { self.state().snapshots = Some(Vec::new()); }
+
+        pub fn snapshots(&self) -> Vec<Self> {
+            let state = self.state();
+            state.snapshots.as_ref().unwrap().iter().map(|items| {
+                let copy = Self::with_limit(state.limit);
+                copy.state().items = items.clone();
+                copy
+            }).collect()
         }
 
         pub fn items(&self) -> BTreeMap<String, Vec<u8>> {
@@ -553,11 +567,16 @@ mod memory {
                 return Err(KeychainError::Failed("the item is too long".into()));
             }
             state.items.insert(name.to_string(), value.to_vec());
+            let items = state.items.clone();
+            if let Some(snapshots) = &mut state.snapshots { snapshots.push(items); }
             Ok(())
         }
 
         fn delete(&self, name: &str) -> Result<(), KeychainError> {
-            self.change()?.items.remove(name);
+            let mut state = self.change()?;
+            state.items.remove(name);
+            let items = state.items.clone();
+            if let Some(snapshots) = &mut state.snapshots { snapshots.push(items); }
             Ok(())
         }
 

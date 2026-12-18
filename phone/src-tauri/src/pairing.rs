@@ -330,6 +330,12 @@ impl Pairing {
             state.run += 1;
             (account, state.run, trouble)
         };
+        if trouble == Trouble::Unwiped && account.store.phone_cancelling().unwrap_or(true) {
+            lock(&self.shared.state).cancelled = true;
+            self.shared.set_view(Some(run), View::Cancelling);
+            self.shared.undo(run, &account);
+            return Ok(self.view());
+        }
         match trouble {
             Trouble::Unwiped => {
                 let left = lock(&self.shared.state).left.take();
@@ -436,6 +442,16 @@ impl Pairing {
             View::Finishing { .. } | View::Cancelling if state.may_keep => {}
             _ => return Err(Failure::new("No pairing is waiting.")),
         }
+        if state.may_keep {
+            let account = state
+                .account
+                .as_ref()
+                .ok_or_else(|| Failure::new("Chord is still starting."))?;
+            account
+                .store
+                .cancel_phone()
+                .map_err(|_| Failure::new("The cancellation could not be saved. Try again."))?;
+        }
         state.wakes += 1;
         let seen = if state.may_keep {
             state.cancelled = true;
@@ -509,6 +525,25 @@ impl Shared {
     /// again: a pairing to finish is finished again, a paired phone follows
     /// its account, and a removal or a wipe an ended app left is done.
     fn read(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
+        match account.store.phone_cancelling() {
+            Ok(true) => {
+                lock(&self.state).cancelled = true;
+                self.set_view(Some(run), View::Cancelling);
+                let (shared, account) = (Arc::clone(self), Arc::clone(account));
+                std::thread::spawn(move || shared.undo(run, &account));
+                return;
+            }
+            Err(_) => {
+                self.set_view(
+                    Some(run),
+                    View::Stuck {
+                        trouble: Trouble::Unreadable,
+                    },
+                );
+                return;
+            }
+            Ok(false) => {}
+        }
         if leaving(account.store.folder()) {
             return self.wipe_then(run, account, Some(Ended::Removed));
         }
@@ -558,7 +593,12 @@ impl Shared {
             if run.is_some_and(|run| run != state.run) {
                 return false;
             }
-            if state.cancelled && !matches!(view, View::Unpaired { .. } | View::Cancelling) {
+            if state.cancelled
+                && !matches!(
+                    view,
+                    View::Unpaired { .. } | View::Cancelling | View::Stuck { .. }
+                )
+            {
                 return false;
             }
             if matches!(
@@ -708,25 +748,23 @@ impl Shared {
 
     /// Undoes a pairing the person cancelled while its answer may be kept:
     /// the phone removes itself from the account and wipes what it kept,
-    /// and is told Unpaired only once nothing is kept. A wipe that fails is
-    /// tried again after a wait that grows.
+    /// and is told Unpaired only once nothing is kept. A wipe that fails
+    /// retains the cancellation intent and waits for Try again.
     fn undo(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
-        let mut tries = 0;
-        loop {
-            let wakes = self.wakes();
-            if !matches!(account.store.load(), Ok(None)) {
-                if let Err(error) = account.client.sign_out(UnkeptKey::Delete) {
-                    eprintln!("chord-phone: the cancelled pairing did not sign out: {error}");
-                }
+        if !matches!(account.store.load(), Ok(None)) {
+            if let Err(error) = account.client.sign_out(UnkeptKey::Delete) {
+                eprintln!("chord-phone: the cancelled pairing did not sign out: {error}");
             }
-            if wipe(&account.store) {
-                self.set_view(Some(run), View::Unpaired { ended: None });
-                return;
-            }
-            if !self.wait(run, wakes, self.timing.wait_after(tries)) {
-                return;
-            }
-            tries += 1;
+        }
+        if wipe(&account.store) && account.store.phone_cancelled().is_ok() {
+            self.set_view(Some(run), View::Unpaired { ended: None });
+        } else {
+            self.set_view(
+                Some(run),
+                View::Stuck {
+                    trouble: Trouble::Unwiped,
+                },
+            );
         }
     }
 

@@ -587,6 +587,26 @@ impl AccountStore {
         write_account(keychain, built, &account)
     }
 
+    /// Whether a phone cancellation must finish before this store is used.
+    pub fn phone_cancelling(&self) -> Result<bool, Error> {
+        let held = self.lock()?;
+        Ok(held.keychain.get("phone-cancelling")?.is_some())
+    }
+
+    /// Records cancellation independently of the account index and record.
+    pub fn cancel_phone(&self) -> Result<(), Error> {
+        let held = self.lock()?;
+        held.keychain.set("phone-cancelling", b"1")?;
+        Ok(())
+    }
+
+    /// Clears cancellation after every writer stopped and all keys were wiped.
+    pub fn phone_cancelled(&self) -> Result<(), Error> {
+        let held = self.lock()?;
+        held.keychain.delete("phone-cancelling")?;
+        Ok(())
+    }
+
     /// Deletes everything kept for every account, for signing the machine
     /// out and for deleting the account. A wipe that fails partway leaves
     /// the machine in no account, and running it again finishes it.
