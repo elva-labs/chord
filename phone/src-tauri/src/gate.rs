@@ -1,0 +1,479 @@
+//! The app's lock.
+//!
+//! The app starts closed. It opens its stores first: when the keystore or
+//! the trust store cannot be opened it stays closed and says so. A phone
+//! with no screen lock keeps it closed until one is set, and so does
+//! removing the screen lock later. Otherwise it is locked until the person
+//! at the phone passes the prompt once, with their fingerprint, face or the
+//! phone's code, and then open until the phone locks. While it is anything
+//! but open, the app's screen is shielded from the recent apps, and every
+//! command that answers the page with data is refused. A platform that
+//! cannot report its changes keeps it closed, and each command that answers
+//! with data asks the platform again whether the phone is unlocked and has
+//! a screen lock, so a change whose word was lost still closes the app.
+//!
+//! The lock guards the app, not the keys: the keys stay wrapped by the
+//! keystore whether the app is open or not.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use serde::Serialize;
+
+use crate::edge::Failure;
+use crate::platform::{Change, Lock, Platform, Prompted};
+
+/// What the prompt says it is for.
+pub const REASON: &str = "Unlock Chord";
+
+/// Where the app's lock stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    /// The stores are being opened.
+    Starting,
+    /// The keystore or the trust store could not be opened.
+    Unavailable,
+    /// The phone has no screen lock.
+    NoScreenLock,
+    /// Waiting for the person at the phone to pass the prompt.
+    Locked,
+    Open,
+}
+
+/// What the page is told of the lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    pub state: State,
+    /// The app has just started locked, or the phone was just unlocked
+    /// while the app is locked: the page asks for the prompt.
+    pub ask: bool,
+}
+
+/// How an unlock ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unlocked {
+    Opened,
+    /// The prompt did not take what the person at the phone gave it.
+    Failed,
+    /// The prompt was put away, or the phone locked while it was up.
+    Cancelled,
+    /// The prompt could not be shown.
+    Unavailable,
+    /// The app was not locked, or a prompt was already up.
+    NotLocked,
+}
+
+/// Called with each change of the lock.
+pub type Told = Arc<dyn Fn(View) + Send + Sync>;
+
+pub struct Gate {
+    platform: Arc<dyn Platform>,
+    inner: Mutex<Inner>,
+    prompting: AtomicBool,
+    told: Told,
+}
+
+struct Inner {
+    state: State,
+    /// Counts the phone's locks and screen lock removals, so a prompt
+    /// passed across one does not open the app.
+    locks: u64,
+}
+
+impl Gate {
+    /// A gate that is starting. It calls nothing of the platform until
+    /// [`Gate::start`], since the platform may answer on the thread this is
+    /// made on.
+    pub fn new(platform: Arc<dyn Platform>, told: Told) -> Arc<Self> {
+        Arc::new(Gate {
+            platform,
+            inner: Mutex::new(Inner {
+                state: State::Starting,
+                locks: 0,
+            }),
+            prompting: AtomicBool::new(false),
+            told,
+        })
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Shields the app's screen, follows the platform's changes and opens
+    /// the stores. It blocks while the stores open, so it is not called on
+    /// the main thread.
+    pub fn start(self: &Arc<Self>) {
+        self.platform.shield(true);
+        let gate: Weak<Gate> = Arc::downgrade(self);
+        let followed = self.platform.follow(Arc::new(move |change| {
+            if let Some(gate) = gate.upgrade() {
+                gate.heard(change);
+            }
+        }));
+        let opened = followed
+            .map_err(|error| format!("the phone's changes cannot be followed: {error}"))
+            .and_then(|()| {
+                self.platform
+                    .open()
+                    .map_err(|error| format!("the stores did not open: {error}"))
+            });
+        let state = match opened {
+            Err(why) => {
+                eprintln!("chord-phone: {why}");
+                State::Unavailable
+            }
+            Ok(()) if !self.platform.secured() => State::NoScreenLock,
+            Ok(()) => State::Locked,
+        };
+        let view = {
+            let mut inner = self.inner();
+            if inner.state != State::Starting {
+                return;
+            }
+            self.set(&mut inner, state, state == State::Locked)
+        };
+        (self.told)(view);
+    }
+
+    /// Where the lock stands now.
+    pub fn view(&self) -> View {
+        View {
+            state: self.inner().state,
+            ask: false,
+        }
+    }
+
+    /// Refuses unless the app is open and the phone, asked now, is
+    /// unlocked and has a screen lock. A phone found otherwise closes the
+    /// app as its change would have.
+    pub fn require_open(&self) -> Result<(), Failure> {
+        let locked = || Err(Failure::new("Chord is locked."));
+        if self.inner().state != State::Open {
+            return locked();
+        }
+        let standing = self.platform.standing();
+        if !standing.secured {
+            self.heard(Change::Secured(false));
+            return locked();
+        }
+        if standing.lock != Lock::Unlocked {
+            self.heard(Change::Lock(Lock::Locked));
+            return locked();
+        }
+        if self.inner().state != State::Open {
+            return locked();
+        }
+        Ok(())
+    }
+
+    /// Shows the prompt and opens the app when the person at the phone
+    /// passes it. It blocks until they answer, so it is not called on the
+    /// main thread.
+    pub fn unlock(&self) -> Unlocked {
+        let locks = {
+            let mut inner = self.inner();
+            if inner.state != State::Locked {
+                return Unlocked::NotLocked;
+            }
+            if !self.platform.secured() {
+                inner.locks += 1;
+                let view = self.set(&mut inner, State::NoScreenLock, false);
+                drop(inner);
+                (self.told)(view);
+                return Unlocked::Unavailable;
+            }
+            if self.prompting.swap(true, Ordering::SeqCst) {
+                return Unlocked::NotLocked;
+            }
+            inner.locks
+        };
+        let answer = self.platform.prompt(REASON);
+        self.prompting.store(false, Ordering::SeqCst);
+        match answer {
+            Ok(Prompted::Passed) => {}
+            Ok(Prompted::Failed) => return Unlocked::Failed,
+            Ok(Prompted::Cancelled) => return Unlocked::Cancelled,
+            Err(_) => return Unlocked::Unavailable,
+        }
+        let view = {
+            let mut inner = self.inner();
+            let unchanged = inner.locks == locks && inner.state == State::Locked;
+            if !unchanged || self.platform.lock() != Lock::Unlocked || !self.platform.secured() {
+                return Unlocked::Cancelled;
+            }
+            self.set(&mut inner, State::Open, false)
+        };
+        (self.told)(view);
+        Unlocked::Opened
+    }
+
+    /// Opens the settings where a screen lock is set, when the phone has
+    /// none.
+    pub fn open_lock_settings(&self) -> Result<(), Failure> {
+        if self.inner().state != State::NoScreenLock {
+            return Err(Failure::new("The phone already has a screen lock."));
+        }
+        self.platform
+            .open_lock_settings()
+            .map_err(|_| Failure::new("Chord could not open the phone's settings."))
+    }
+
+    fn heard(&self, change: Change) {
+        let view = {
+            let mut inner = self.inner();
+            let state = inner.state;
+            match change {
+                Change::Lock(Lock::Locked) => {
+                    inner.locks += 1;
+                    if state != State::Open {
+                        return;
+                    }
+                    self.set(&mut inner, State::Locked, false)
+                }
+                Change::Lock(Lock::Unlocked) => {
+                    if state != State::Locked {
+                        return;
+                    }
+                    View { state, ask: true }
+                }
+                Change::Secured(false) => {
+                    inner.locks += 1;
+                    if !matches!(state, State::Locked | State::Open) {
+                        return;
+                    }
+                    self.set(&mut inner, State::NoScreenLock, false)
+                }
+                Change::Secured(true) => {
+                    if state != State::NoScreenLock {
+                        return;
+                    }
+                    self.set(&mut inner, State::Locked, true)
+                }
+                Change::Network(_) => return,
+            }
+        };
+        (self.told)(view);
+    }
+
+    /// Moves to `state`, shielding the app's screen unless it is open.
+    fn set(&self, inner: &mut Inner, state: State, ask: bool) -> View {
+        if state != State::Open {
+            self.platform.shield(true);
+        }
+        inner.state = state;
+        if state == State::Open {
+            self.platform.shield(false);
+        }
+        View { state, ask }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{PlatformError, StandIn};
+
+    struct Started {
+        platform: Arc<StandIn>,
+        gate: Arc<Gate>,
+        told: Arc<Mutex<Vec<View>>>,
+    }
+
+    impl Started {
+        fn told(&self) -> Vec<View> {
+            self.told.lock().unwrap().clone()
+        }
+
+        fn last(&self) -> View {
+            *self.told().last().expect("the gate told nothing")
+        }
+    }
+
+    fn started(platform: StandIn) -> Started {
+        let platform = Arc::new(platform);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let kept = told.clone();
+        let gate = Gate::new(
+            platform.clone(),
+            Arc::new(move |view| kept.lock().unwrap().push(view)),
+        );
+        gate.start();
+        Started {
+            platform,
+            gate,
+            told,
+        }
+    }
+
+    fn view(state: State, ask: bool) -> View {
+        View { state, ask }
+    }
+
+    fn opened() -> Started {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Passed));
+        assert_eq!(started.gate.unlock(), Unlocked::Opened);
+        started
+    }
+
+    #[test]
+    fn a_gate_not_started_refuses() {
+        let platform = Arc::new(StandIn::default());
+        let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
+        assert_eq!(gate.view(), view(State::Starting, false));
+        assert!(gate.require_open().is_err());
+        assert_eq!(gate.unlock(), Unlocked::NotLocked);
+        assert!(platform.reasons().is_empty());
+    }
+
+    #[test]
+    fn a_fresh_start_is_locked_and_asks() {
+        let started = started(StandIn::default());
+        assert_eq!(started.told(), vec![view(State::Locked, true)]);
+        assert!(started.platform.shielded());
+        assert!(started.platform.reasons().is_empty());
+        assert_eq!(
+            started.gate.require_open(),
+            Err(Failure::new("Chord is locked."))
+        );
+    }
+
+    #[test]
+    fn stores_that_do_not_open_keep_it_closed_for_good() {
+        let platform = StandIn::default();
+        platform.set_opens(Err(PlatformError::Refused("no keystore".into())));
+        let started = started(platform);
+        assert_eq!(started.told(), vec![view(State::Unavailable, false)]);
+        assert_eq!(started.gate.unlock(), Unlocked::NotLocked);
+        started.platform.set_secured(true);
+        started.platform.set_lock(Lock::Unlocked);
+        assert_eq!(started.gate.view().state, State::Unavailable);
+        assert!(started.platform.reasons().is_empty());
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_platform_that_cannot_report_its_changes_keeps_it_closed() {
+        let platform = StandIn::default();
+        platform.set_follows(Err(PlatformError::Unavailable));
+        let started = started(platform);
+        assert_eq!(started.told(), vec![view(State::Unavailable, false)]);
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_lock_whose_word_was_lost_still_closes_the_app() {
+        let started = opened();
+        started.platform.set_lock_unheard(Lock::Locked);
+        assert!(started.gate.require_open().is_err());
+        assert_eq!(started.last(), view(State::Locked, false));
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_screen_lock_removal_whose_word_was_lost_still_closes_the_app() {
+        let started = opened();
+        started.platform.set_secured_unheard(false);
+        assert!(started.gate.require_open().is_err());
+        assert_eq!(started.last(), view(State::NoScreenLock, false));
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn a_phone_with_no_screen_lock_is_asked_for_one_first() {
+        let platform = StandIn::default();
+        platform.set_secured(false);
+        let started = started(platform);
+        assert_eq!(started.told(), vec![view(State::NoScreenLock, false)]);
+        assert_eq!(started.gate.unlock(), Unlocked::NotLocked);
+        assert!(started.platform.reasons().is_empty());
+
+        started.gate.open_lock_settings().unwrap();
+        assert_eq!(started.platform.settings_opened(), 1);
+
+        started.platform.set_secured(true);
+        assert_eq!(started.last(), view(State::Locked, true));
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn passing_the_prompt_opens_the_app_and_lifts_the_shield() {
+        let started = opened();
+        assert_eq!(started.last(), view(State::Open, false));
+        assert_eq!(started.gate.require_open(), Ok(()));
+        assert!(!started.platform.shielded());
+        assert_eq!(started.platform.reasons(), vec![REASON]);
+    }
+
+    #[test]
+    fn a_prompt_that_fails_or_is_put_away_leaves_it_locked() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Failed));
+        assert_eq!(started.gate.unlock(), Unlocked::Failed);
+        assert_eq!(started.gate.unlock(), Unlocked::Cancelled);
+        started.platform.answer(Err(PlatformError::Unavailable));
+        assert_eq!(started.gate.unlock(), Unlocked::Unavailable);
+        assert_eq!(started.gate.view().state, State::Locked);
+        assert!(started.gate.require_open().is_err());
+        assert!(started.platform.shielded());
+    }
+
+    #[test]
+    fn the_phone_locking_locks_the_app_and_unlocking_it_asks() {
+        let started = opened();
+        started.platform.set_lock(Lock::Locked);
+        assert_eq!(started.last(), view(State::Locked, false));
+        assert!(started.platform.shielded());
+        assert!(started.gate.require_open().is_err());
+
+        started.platform.set_lock(Lock::Unlocked);
+        assert_eq!(started.last(), view(State::Locked, true));
+        assert!(started.gate.require_open().is_err());
+    }
+
+    #[test]
+    fn a_prompt_passed_across_a_phone_lock_does_not_open_the_app() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Passed));
+        started.platform.set_lock(Lock::Locked);
+        assert_eq!(started.gate.unlock(), Unlocked::Cancelled);
+        assert_eq!(started.gate.view().state, State::Locked);
+    }
+
+    #[test]
+    fn removing_the_screen_lock_closes_the_app_until_one_is_set() {
+        let started = opened();
+        started.platform.set_secured(false);
+        assert_eq!(started.last(), view(State::NoScreenLock, false));
+        assert!(started.platform.shielded());
+        assert!(started.gate.require_open().is_err());
+        started.platform.set_lock(Lock::Unlocked);
+        assert_eq!(started.gate.view().state, State::NoScreenLock);
+    }
+
+    #[test]
+    fn a_screen_lock_removed_before_its_change_arrives_closes_the_app() {
+        let started = started(StandIn::default());
+        started.platform.answer(Ok(Prompted::Passed));
+        started.platform.set_secured_unheard(false);
+        assert_eq!(started.gate.unlock(), Unlocked::Unavailable);
+        assert_eq!(started.last(), view(State::NoScreenLock, false));
+        assert!(started.platform.reasons().is_empty());
+    }
+
+    #[test]
+    fn the_page_is_told_the_state_and_nothing_more() {
+        assert_eq!(
+            serde_json::to_value(view(State::NoScreenLock, true)).unwrap(),
+            serde_json::json!({ "state": "no-screen-lock", "ask": true })
+        );
+        assert_eq!(
+            serde_json::to_value(Unlocked::NotLocked).unwrap(),
+            serde_json::json!("not-locked")
+        );
+    }
+}

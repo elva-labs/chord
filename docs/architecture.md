@@ -75,12 +75,23 @@ the desktop so both build from one lock file. Its Rust builds on the link
 alone, which the same CI check holds it to, and every command it answers
 catches a panic at its edge and answers with an error that says nothing of
 it. Keys and tokens stay in its Rust; no command hands one to the page. What
-the phone's system provides, the keystore that wraps the device's keys,
-whether the phone is locked, the prompt for a fingerprint or face and the
-network it is on, is behind one interface that the tests fill with a
-stand-in. A release build talks to the production account service; a debug
-build installs beside it under an id and a name of its own and talks to the
-development stage it was built for, never to production.
+the phone's system provides, the keystore that wraps the device's keys, the
+trust store, whether the phone is locked and has a screen lock, the prompt
+for the phone's code, fingerprint or face, the shield that keeps the screen
+out of the recent apps and screenshots, and the network it is on, is behind
+one interface that the tests fill with a stand-in.
+
+The app opens its secure storage and the trust store as it starts, and stays
+closed if either fails. It needs a screen lock on the phone and stays closed
+without one. It starts locked, and opens once the person at the phone passes
+the system's prompt; when the screen goes off it locks again and needs the
+prompt once more. Android may tell an app in the background of the screen
+only once it is back in front, so its page stays covered on the way back
+until the lock has caught up. Until it is open no command answers with data
+and its screen is shielded. Nothing it keeps goes into a backup or a
+transfer to another device. A release build talks to the production account
+service; a debug build installs beside it under an id and a name of its own
+and talks to the development stage it was built for, never to production.
 
 Its page is a Svelte app of its own on plain Vite that takes the desktop's
 style sheets, palettes, looks, fonts and components. A shared component

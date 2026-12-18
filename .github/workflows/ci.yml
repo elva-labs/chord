@@ -7,17 +7,22 @@ name: CI
 # lighter set: the same checks and builds and the core's tests on Linux,
 # and of the core on macOS and Windows only the lint, so what only those
 # platforms reject still fails on the pull request.
-# The core's tests on macOS and Windows and the real app on Linux run in the
-# queue and the release only. The real app's Windows job takes far longer,
-# so it runs when the release workflow calls this one before it builds,
-# where a failure blocks the release, or on request from the Actions tab.
+# The core's tests on macOS and Windows, the real app on Linux and the phone
+# app on an Android emulator run in the queue and the release only. The
+# queue builds the phone app for Android only for a group that changes what
+# it is built from, and runs it on the emulator for that or for a change to
+# the device check; the release does both always. The real app's Windows
+# job takes far longer, so it runs when the release workflow calls this one
+# before it builds, where a failure blocks the release, or on request from
+# the Actions tab.
 # Pull requests merge through the merge queue, which runs this on each
 # group before it lands on main; "CI passed" is the one check the queue
 # requires. A pull request skips the jobs its changed files cannot affect;
-# the queue and the release run all of them. A push to main runs no tests,
-# as the queue has tested that exact commit: it builds what the jobs build
-# and saves the caches that pull requests and the queue restore, since a
-# cache saved on a queue branch is not readable from any other branch.
+# the queue runs all of them but those two phone jobs, and the release all
+# of them. A push to main runs no tests, as the queue has tested that exact
+# commit: it builds what the jobs build and saves the caches that pull
+# requests and the queue restore, since a cache saved on a queue branch is
+# not readable from any other branch.
 # A pull request that adds or changes tests also runs those tests many
 # times over under load; the queue does not.
 on:
@@ -49,13 +54,13 @@ jobs:
   # a pull request. A pull request also learns here which areas its changed
   # files touch, so the jobs they cannot affect are skipped; every other
   # event, the merge queue and the release among them, runs everything, but
-  # the merge queue builds the phone's APK only when its merge commit
-  # changes what the APK is built from. A change to the shared frontend
-  # alone runs the phone's page job, which builds the page with the
-  # production bundler, and leaves the APK to the changes that reach its
-  # crate or its lock file. The gate also names the tests a pull request adds
-  # or changes, for the stress jobs.
-  # A push to main is a warming run, and the jobs read that from here.
+  # the merge queue builds the phone's APK and runs the phone on an emulator
+  # only when what the group changes, from the commit it is based on, can
+  # affect each. A change to the shared frontend alone runs the phone's page
+  # job, which builds the page with the production bundler, and leaves the
+  # APK to the changes that reach its crate or its lock file. The gate also
+  # names the tests a pull request adds or changes, for the stress jobs. A
+  # push to main is a warming run, and the jobs read that from here.
   gate:
     name: Gate
     runs-on: ubuntu-24.04
@@ -71,6 +76,7 @@ jobs:
       words: ${{ steps.areas.outputs.words }}
       phone: ${{ steps.areas.outputs.phone }}
       apk: ${{ steps.areas.outputs.apk }}
+      emulator: ${{ steps.areas.outputs.emulator }}
       stress_rust: ${{ steps.tests.outputs.rust_filter }}
       stress_rust_tests: ${{ steps.tests.outputs.rust_tests }}
       stress_unit: ${{ steps.tests.outputs.unit_files }}
@@ -83,7 +89,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # The merge commit and its first parent, the base it merges into.
+          # The merge commit and its first parent, which a pull request's
+          # changed tests are read against.
           fetch-depth: 2
       - id: decide
         run: |
@@ -108,6 +115,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           PULL: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
             # Both names of a renamed file count, and the listing is paged
@@ -117,12 +125,13 @@ jobs:
             echo "Changed files: $(wc -l < changed.txt)"
             scripts/ci-areas.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
           elif [ "$EVENT" = "merge_group" ]; then
-            # Everything runs apart from the APK build, which runs when the
-            # merge commit changes what the APK is built from.
-            git diff --name-only --no-renames HEAD^1 HEAD > changed.txt
-            echo "Changed files: $(wc -l < changed.txt)"
-            apk=$(scripts/ci-areas.sh < changed.txt | grep '^apk=')
-            { scripts/ci-areas.sh --all | grep -v '^apk='; echo "$apk"; } | tee -a "$GITHUB_OUTPUT"
+            # Everything runs apart from the phone's two Android jobs, which
+            # run when the files the group changes affect them.
+            git fetch --depth=1 origin "$BASE"
+            git diff --name-only --no-renames "$BASE" HEAD > changed.txt
+            echo "Files the group changes: $(wc -l < changed.txt)"
+            android=$(scripts/ci-areas.sh < changed.txt | grep -E '^(apk|emulator)=')
+            { scripts/ci-areas.sh --all | grep -vE '^(apk|emulator)='; echo "$android"; } | tee -a "$GITHUB_OUTPUT"
           else
             scripts/ci-areas.sh --all | tee -a "$GITHUB_OUTPUT"
           fi
@@ -614,7 +623,9 @@ jobs:
   # in the release profile, unsigned, which talks to production. It runs
   # when the phone, chord-link or the workspace's lock file changes. The
   # NDK is the one the app is built with, installed where the runner's
-  # image does not carry it. A warming run builds it too, saving the caches.
+  # image does not carry it. The crate is linted for Android first, the only
+  # lint that reads the code built only there, debug code included. A warming
+  # run lints and builds it too, saving the caches.
   phone-apk:
     name: Phone APK (arm64)
     runs-on: ubuntu-24.04
@@ -635,6 +646,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -646,6 +658,19 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
           fi
           echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      # wry writes its Kotlin where the Tauri CLI would have it, which for a
+      # lint is a folder of no use to the build.
+      - name: Lint for Android
+        working-directory: src-tauri
+        run: |
+          bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android30-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export WRY_ANDROID_PACKAGE=com.elvalabs.chord
+          export WRY_ANDROID_LIBRARY=chord_phone_lib
+          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$RUNNER_TEMP/wry-kotlin"
+          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
+          cargo clippy -p chord-phone --lib --locked --target aarch64-linux-android -- -D warnings
       - run: npm ci
       - run: npm run phone:tauri -- android build --apk --target aarch64 --ci
       - uses: actions/upload-artifact@v7
@@ -654,6 +679,115 @@ jobs:
           if-no-files-found: error
           name: phone-apk
           path: phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          retention-days: 7
+
+  # The phone app on an Android emulator: a debug x86_64 APK installed on an
+  # x86_64 image under KVM, driven by the device check through adb and the
+  # WebView's debugging port. The check's TLS step reaches github.com and a
+  # server it starts itself. A pull request does not run it; the merge queue
+  # does when the group changes what the APK is built from or the device
+  # check, and the release does always. The emulator boots from a snapshot
+  # kept in the cache, made on the first run that finds none. A warming run
+  # builds the APK and the snapshot and stops there, saving the caches. The
+  # runner's image carries command-line tools whose avdmanager names a 37.0
+  # image's platform android-0, and an emulator started from such an AVD
+  # never comes online, so the snapshot is made with the latest tools and
+  # each run checks the AVD's platform before it starts the emulator.
+  phone-emulator:
+    name: Phone on an emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: gate
+    if: github.event_name != 'pull_request' && needs.gate.outputs.emulator == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: phone-emulator
+      - name: NDK 30
+        run: |
+          ndk="$ANDROID_HOME/ndk/30.0.16248370"
+          if [ ! -d "$ndk" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" > /dev/null
+          fi
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run phone:tauri -- android build --apk --debug --target x86_64 --ci
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: The emulator's snapshot
+        uses: actions/cache@v6
+        id: avd
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-37.0-google_apis-x86_64-2
+      # sdkmanager installs a newer copy of the tools beside the one there
+      # is, under latest-2, and the emulator's action uses latest.
+      - name: The latest command-line tools
+        if: steps.avd.outputs.cache-hit != 'true'
+        run: |
+          tools="$ANDROID_HOME/cmdline-tools"
+          yes | "$tools/latest/bin/sdkmanager" --install "cmdline-tools;latest" > /dev/null
+          if [ -d "$tools/latest-2" ]; then
+            rm -rf "$tools/latest"
+            mv "$tools/latest-2" "$tools/latest"
+          fi
+          "$tools/latest/bin/sdkmanager" --version
+      - name: Make the emulator's snapshot
+        if: steps.avd.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: "37.0"
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          pre-emulator-launch-script: |
+            grep -x 'target=android-37.0' ~/.android/avd/test.ini
+            adb start-server
+          script: echo "The snapshot is made."
+      - if: needs.gate.outputs.warm != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          CHORD_SCREENSHOTS: ${{ github.workspace }}/phone-screenshots
+        with:
+          api-level: "37.0"
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          pre-emulator-launch-script: |
+            grep -x 'target=android-37.0' ~/.android/avd/test.ini
+            adb start-server
+          script: |
+            adb install -r phone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+            node phone/tests/device/check.mjs
+      - uses: actions/upload-artifact@v7
+        if: always() && needs.gate.outputs.warm != 'true'
+        with:
+          name: phone-screenshots
+          path: phone-screenshots
+          if-no-files-found: ignore
           retention-days: 7
 
   # The real binary under WebKitGTK, driven over WebDriver: the pty, the
@@ -763,13 +897,14 @@ jobs:
   # the merge queue, the release and a manual run, the jobs that always run
   # there must have passed too: a skip would otherwise let the gate pass
   # without them. The stress jobs and the Windows lint exist for pull
-  # requests, and the Windows app runs only when asked. On a push to main it
-  # says the warming builds succeeded and their caches are saved.
+  # requests, the Windows app runs only when asked, and the phone's APK and
+  # the phone on an emulator only when the gate says so. On a push to main
+  # it says the warming builds succeeded and their caches are saved.
   passed:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, phone, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, phone-apk, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, phone, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, link-mobile, phone-apk, phone-emulator, driver, driver-windows]
     if: always()
     steps:
       - env:
@@ -778,6 +913,7 @@ jobs:
           WARM: ${{ needs.gate.outputs.warm }}
           OTHER: ${{ needs.gate.outputs.other }}
           APK: ${{ needs.gate.outputs.apk }}
+          EMULATOR: ${{ needs.gate.outputs.emulator }}
         run: |
           results=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS")
           echo "$results"
@@ -790,6 +926,7 @@ jobs:
             required="gate signing frontend words browser phone core core-windows account-contract daemon link-mobile driver"
             [ "$APK" = "true" ] && required="$required phone-apk"
             [ "$OTHER" = "true" ] && required="$required driver-windows"
+            [ "$EMULATOR" = "true" ] && required="$required phone-emulator"
             for job in $required; do
               if ! grep -qx "$job success" <<< "$results"; then
                 echo "::error::$job must run here and did not pass."

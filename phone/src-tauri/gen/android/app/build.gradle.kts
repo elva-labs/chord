@@ -73,7 +73,39 @@ rust {
     rootDirRel = "../../../"
 }
 
+// The Kotlin part of rustls-platform-verifier, which the app's Rust checks
+// TLS through. Its version is the one in the workspace's lock file, since
+// the two halves must match.
+repositories {
+    maven {
+        url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
+        content { includeGroup("org.rustls") }
+    }
+}
+
+abstract class RustlsVersion : ValueSource<String, RustlsVersion.Params> {
+    interface Params : ValueSourceParameters {
+        val lockFile: RegularFileProperty
+    }
+
+    override fun obtain(): String {
+        val lines = parameters.lockFile.get().asFile.readLines()
+        val name = lines.indexOfFirst { it.trim() == "name = \"rustls-platform-verifier-android\"" }
+        return lines.drop(name + 1)
+            .takeIf { name >= 0 }
+            ?.firstOrNull { it.trimStart().startsWith("version = ") }
+            ?.substringAfter('"')
+            ?.substringBefore('"')
+            ?: error("rustls-platform-verifier-android is not in the lock file")
+    }
+}
+
+val rustlsVersion = providers.of(RustlsVersion::class.java) {
+    parameters.lockFile.set(layout.projectDirectory.file("../../../../../src-tauri/Cargo.lock"))
+}
+
 dependencies {
+    implementation(rustlsVersion.map { "org.rustls:rustls-platform-verifier:$it" })
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.activity:activity-ktx:1.13.0")

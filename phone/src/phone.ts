@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 /**
  * What only a phone does, beside the core it shares with the desktop.
@@ -7,6 +8,9 @@ import { invoke } from "@tauri-apps/api/core";
  * activity answers what the page needs of the screen, the system bars'
  * insets and their appearance, through a small bridge it puts on the
  * window as `ChordSystem`. Neither ever hands the page a key or a token.
+ *
+ * The app's lock is Rust's: until it is open, every call that answers with
+ * data is refused, and the page shows the lock's own screens.
  */
 
 /** The account service a build talks to. A debug build talks to a
@@ -15,6 +19,23 @@ export interface Stage {
   issuer: string | null;
   production: boolean;
 }
+
+/** Where the app's lock stands: its stores opening, its stores that did not
+    open, a phone with no screen lock, locked, or open. */
+export type GateState = "starting" | "unavailable" | "no-screen-lock" | "locked" | "open";
+
+export interface GateView {
+  state: GateState;
+  /** The app has just started locked, or the phone was just unlocked: the
+      page asks for the prompt. */
+  ask: boolean;
+}
+
+/** How an unlock ended. */
+export type Unlocked = "opened" | "failed" | "cancelled" | "unavailable" | "not-locked";
+
+/** The event the app's Rust sends each change of the lock in. */
+export const GATE_CHANGED = "chord-gate";
 
 /** Where the system's bars and the display's cutout cover the page, in CSS
     pixels. The page is drawn under them, edge to edge. */
@@ -28,6 +49,15 @@ export interface Insets {
 export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 export interface Phone {
+  gate(): Promise<GateView>;
+  /** Calls `heard` with each change of the lock, until the function it
+      resolves to is called. It resolves once it is listening. */
+  onGate(heard: (view: GateView) => void): Promise<() => void>;
+  /** Shows the prompt for a fingerprint, face or the phone's code, and
+      opens the app when it is passed. */
+  unlock(): Promise<Unlocked>;
+  /** Opens the system's settings where a screen lock is set. */
+  openLockSettings(): Promise<void>;
   stage(): Promise<Stage>;
   /** The insets as the system reports them now. */
   insets(): Insets;
@@ -64,6 +94,10 @@ function bridge(): ChordSystem | undefined {
 }
 
 const tauriPhone: Phone = {
+  gate: () => invoke<GateView>("gate"),
+  onGate: (heard) => listen<GateView>(GATE_CHANGED, (event) => heard(event.payload)),
+  unlock: () => invoke<Unlocked>("unlock"),
+  openLockSettings: () => invoke<void>("open_lock_settings"),
   stage: () => invoke<Stage>("stage"),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
@@ -76,8 +110,16 @@ const tauriPhone: Phone = {
   },
 };
 
-/** A page outside the app: no bars, no account service. */
+/** A page outside the app: open, with no bars and no account service. */
 const detachedPhone: Phone = {
+  async gate() {
+    return { state: "open", ask: false };
+  },
+  onGate: async () => () => {},
+  async unlock() {
+    return "not-locked";
+  },
+  async openLockSettings() {},
   async stage() {
     return { issuer: null, production: false };
   },

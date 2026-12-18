@@ -6,37 +6,231 @@
 //! panic at its edge, so a fault in one answers the page with an error and
 //! leaves the app running. Keys and tokens stay in Rust: no command
 //! answers the page with one.
+//!
+//! The app's lock, [`gate::Gate`], opens the keystore and the trust store
+//! when the app starts. Until it is open, every command that answers the
+//! page with data refuses; only the lock's own commands answer.
+//!
+//! Every command is async, so none runs on the main thread: on Android a
+//! call into the platform's Kotlin waits on that thread.
 
+#[cfg(target_os = "android")]
+mod android;
 pub mod edge;
+pub mod gate;
 pub mod platform;
+#[cfg(debug_assertions)]
+pub mod probe;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod reports;
 pub mod stage;
 
 use std::sync::Arc;
 
 use edge::{edge, Failure};
+use gate::{Gate, Unlocked, View};
 use platform::Platform;
+use tauri::{Emitter, Manager, State};
+
+/// The event the page hears each change of the lock in.
+pub const GATE_CHANGED: &str = "chord-gate";
 
 /// What the commands share.
 pub struct Phone {
     /// What the phone's operating system provides.
     pub platform: Arc<dyn Platform>,
+    /// The app's lock.
+    pub gate: Arc<Gate>,
+}
+
+/// Runs a command's body once the app is open, at the edge. Whether it is
+/// open is asked of the phone off the main thread, which answers it.
+async fn guarded<T>(
+    phone: &Phone,
+    command: &'static str,
+    body: impl FnOnce() -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    require_open(phone, command).await?;
+    edge(command, body)
+}
+
+/// Refuses unless the app is open, asked off the main thread.
+async fn require_open(phone: &Phone, command: &'static str) -> Result<(), Failure> {
+    let gate = phone.gate.clone();
+    blocking(command, move || gate.require_open()).await
+}
+
+/// Runs a body that blocks, as the prompt does, off the main thread.
+async fn blocking<T: Send + 'static>(
+    command: &'static str,
+    body: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
+    tauri::async_runtime::spawn_blocking(move || edge(command, body))
+        .await
+        .unwrap_or_else(|_| Err(Failure::new("Something went wrong in Chord. Try again.")))
+}
+
+/// Where the app's lock stands.
+#[tauri::command]
+async fn gate(phone: State<'_, Phone>) -> Result<View, Failure> {
+    edge("gate", || Ok(phone.gate.view()))
+}
+
+/// Shows the prompt, and opens the app when it is passed.
+#[tauri::command]
+async fn unlock(phone: State<'_, Phone>) -> Result<Unlocked, Failure> {
+    let gate = phone.gate.clone();
+    blocking("unlock", move || Ok(gate.unlock())).await
+}
+
+/// Opens the settings where a screen lock is set.
+#[tauri::command]
+async fn open_lock_settings(phone: State<'_, Phone>) -> Result<(), Failure> {
+    let gate = phone.gate.clone();
+    blocking("open_lock_settings", move || gate.open_lock_settings()).await
 }
 
 /// The account service this build talks to.
 #[tauri::command]
-fn stage() -> Result<stage::Stage, Failure> {
-    edge("stage", || Ok(stage::configured()))
+async fn stage(phone: State<'_, Phone>) -> Result<stage::Stage, Failure> {
+    guarded(&phone, "stage", || Ok(stage::configured())).await
+}
+
+/// Finds the probe key again, or wraps and keeps one.
+#[cfg(debug_assertions)]
+#[tauri::command]
+async fn probe_key(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+) -> Result<probe::KeyProbe, Failure> {
+    guarded(&phone, "probe_key", || {
+        let folder = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| Failure::new("No app folder."))?;
+        probe::key(phone.platform.as_ref(), &folder.join("probe"))
+            .map_err(|error| Failure::new(format!("{error:?}")))
+    })
+    .await
+}
+
+/// Makes a TLS connection checked against the trust store: `Ok` when it
+/// verified, the reason when it did not.
+#[cfg(debug_assertions)]
+#[tauri::command]
+async fn probe_tls(
+    phone: State<'_, Phone>,
+    host: String,
+    port: u16,
+) -> Result<Result<(), String>, Failure> {
+    require_open(&phone, "probe_tls").await?;
+    blocking("probe_tls", move || {
+        #[cfg(target_os = "android")]
+        return Ok(probe::tls(&host, port));
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (host, port);
+            Ok(Err("no trust store here".to_string()))
+        }
+    })
+    .await
+}
+
+/// What the phone's system provides this build.
+fn platform(_app: &tauri::AppHandle) -> Arc<dyn Platform> {
+    #[cfg(target_os = "android")]
+    if let Some(android) = android::Android::new(_app) {
+        return Arc::new(android);
+    }
+    Arc::new(platform::Unprovided)
+}
+
+/// The commands the page may call. A debug build has the probes besides.
+fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    #[cfg(debug_assertions)]
+    return tauri::generate_handler![
+        gate,
+        unlock,
+        open_lock_settings,
+        stage,
+        probe_key,
+        probe_tls
+    ];
+    #[cfg(not(debug_assertions))]
+    tauri::generate_handler![gate, unlock, open_lock_settings, stage]
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     edge::log_panics_by_location();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .manage(Phone {
-            platform: Arc::new(platform::Unprovided),
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    #[cfg(target_os = "android")]
+    let builder = builder
+        .plugin(tauri_plugin_biometric::init())
+        .plugin(android::plugin());
+    builder
+        .setup(|app| {
+            let platform = platform(app.handle());
+            let handle = app.handle().clone();
+            let gate = Gate::new(
+                platform.clone(),
+                Arc::new(move |view| {
+                    let _ = handle.emit(GATE_CHANGED, view);
+                }),
+            );
+            app.manage(Phone {
+                platform,
+                gate: gate.clone(),
+            });
+            std::thread::spawn(move || gate.start());
+            Ok(())
         })
-        .invoke_handler(tauri::generate_handler![stage])
+        .invoke_handler(commands())
         .run(tauri::generate_context!())
         .expect("the phone app could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform::{Prompted, StandIn};
+
+    fn phone(platform: Arc<StandIn>) -> Phone {
+        let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
+        gate.start();
+        Phone { platform, gate }
+    }
+
+    #[test]
+    fn a_guarded_command_refuses_until_the_app_is_open() {
+        let platform = Arc::new(StandIn::default());
+        let phone = phone(platform.clone());
+        let mut ran = false;
+        assert_eq!(
+            tauri::async_runtime::block_on(guarded(&phone, "stage", || {
+                ran = true;
+                Ok(())
+            })),
+            Err(Failure::new("Chord is locked."))
+        );
+        assert!(!ran);
+
+        platform.answer(Ok(Prompted::Passed));
+        assert_eq!(phone.gate.unlock(), Unlocked::Opened);
+        assert_eq!(
+            tauri::async_runtime::block_on(guarded(&phone, "stage", || Ok(7))),
+            Ok(7)
+        );
+    }
+
+    #[test]
+    fn a_guarded_command_that_panics_answers_with_a_failure() {
+        let platform = Arc::new(StandIn::default());
+        let phone = phone(platform.clone());
+        platform.answer(Ok(Prompted::Passed));
+        phone.gate.unlock();
+        let answer =
+            tauri::async_runtime::block_on(guarded::<()>(&phone, "panics", || panic!("secret")));
+        assert!(!answer.unwrap_err().message.contains("secret"));
+    }
 }
