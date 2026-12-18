@@ -6346,6 +6346,20 @@ describe("starting in a workflow's shape", () => {
       expect(allowedProjects(tok("orch"))).toEqual([B]);
     });
 
+    it("refuses an explicit account without the step's harness before asking", async () => {
+      const workflow = defaultWorkflow();
+      workflow.steps[0].models = [{ agent: "codex", model: "default" }];
+      orchestratingAs("Work", workflow);
+      const answering = handle(from({ step: "Work", account: "Work" }));
+      await settle();
+      expect(conductor.asking).toBeNull();
+      await answering;
+      expect(last().error).toContain(
+        "The account Work has no Codex directory. Choose Home, or Default",
+      );
+      expect(forProject(B)).toHaveLength(0);
+    });
+
     it("is checked against the agent the step chooses", async () => {
       // The step runs Codex, which Work keeps no directory for, while the
       // project's own agent is Claude Code. Work is the project's account

@@ -105,6 +105,8 @@ import {
   byToken,
   runningByToken,
   wake,
+  pickedForStart,
+  toldAtStart,
   markUnread,
   markRead,
   onScreenNow,
@@ -4234,4 +4236,13 @@ describe("a row moved into Earlier keeps its move as its id changes", () => {
     close(kept.key);
     expect(inEarlier({ key: "another", id: "kept" }, 500)).toBe(true);
   });
+});
+
+it("refuses an explicit window account without a harness entry before starting", async () => {
+  adoptAccounts({ list: { Studio: { directories: { "claude-code": "~/.claude-studio" } } }, everywhere: null, overrides: {} });
+  const row = create(A, null, "codex", null, null, null, "Studio");
+  pickedForStart(row.key);
+  expect(await toldAtStart(row.key)).toBeNull();
+  expect(row.error).toContain("The account Studio has no Codex directory");
+  expect(row.status).toBe("failed");
 });

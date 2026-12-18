@@ -963,6 +963,10 @@ means the harness's own, so an account can be for one harness alone. Nothing
 exists until Add. Remove takes an account away; the projects that named
 it follow the rest again.
 
+An explicit account choice for a new session requires an entry for its harness.
+A missing entry is refused with the available accounts and Default; a blank
+directory deliberately uses the harness’s own login.
+
 Naming an account does not log anything in. The directory is empty until
 the harness has been run with it once: in a terminal, with
 `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, or `HOME` for

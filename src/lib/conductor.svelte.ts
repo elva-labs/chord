@@ -44,6 +44,7 @@ import {
   accountOf,
   accounts,
   dirFor,
+  missingHarness,
   dirsOf,
   hasAccounts,
   names,
@@ -3034,6 +3035,8 @@ async function startFitted(
   // The caller waits on the session's turns and is answered through
   // Chord's tools, so a harness whose turns are not heard is not started.
   if (!capsOf(agent).heard) return refused(unheardReason(agent));
+  const missing = wanted === null ? null : missingHarness(wanted.account, agent);
+  if (missing !== null) return refused(missing);
   const under = underFor(request, project, agent, wanted);
   // On another machine the account is one that machine has.
   const askedThere = asksThere(project, agent, under.account);

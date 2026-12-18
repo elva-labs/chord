@@ -316,7 +316,10 @@ start does there is in [harness
 accounts](reference/settings.md#harness-accounts). An
 account handed on that keeps no directory for the harness being started runs
 that harness on its own directory, as a blank directory does anywhere. A
-session resumed comes back under the account it ran under.
+session resumed comes back under the account it ran under. An explicit account
+choice with no entry for the harness is refused before starting, naming
+the account, harness and accounts with a directory, including Default.
+A blank directory deliberately uses the harness’s own login, as in the window.
 
 A start names no [Codex profile](reference/sessions.md#codex-profiles). A
 session started runs under its starter's when both run Codex under the
