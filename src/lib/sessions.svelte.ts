@@ -2921,6 +2921,8 @@ export function takeUpTerminal(key: string, ptyId: string) {
   const session = byKey(key);
   if (session?.status !== "dormant") return;
   takingUp.set(key, { ptyId, woken: false });
+  session.error = null;
+  session.exitCode = null;
   session.status = "starting";
 }
 
@@ -2994,11 +2996,15 @@ export function wake(key: string) {
   const kept = takingUp.get(key);
   if (kept !== undefined) {
     kept.woken = true;
+    session.error = null;
+    session.exitCode = null;
     session.status = "starting";
     return;
   }
   // It went on on another machine: it starts there, not here.
   if (heldHere(session) !== null) return;
+  session.error = null;
+  session.exitCode = null;
   waking(session);
   session.activeAt = knownActive(session);
   renewToken(session);
@@ -3274,6 +3280,11 @@ export async function launch(
   rows: number,
   onOutput: (bytes: Uint8Array) => void,
 ): Promise<boolean> {
+  const starting = byKey(key);
+  if (starting?.status === "starting") {
+    starting.error = null;
+    starting.exitCode = null;
+  }
   const kept = takingUp.get(key);
   if (kept !== undefined) {
     takingUp.delete(key);

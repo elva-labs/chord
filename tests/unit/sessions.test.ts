@@ -105,6 +105,7 @@ import {
   byToken,
   runningByToken,
   wake,
+  takeUpTerminal,
   pickedForStart,
   toldAtStart,
   markUnread,
@@ -4245,4 +4246,36 @@ it("refuses an explicit window account without a harness entry before starting",
   expect(await toldAtStart(row.key)).toBeNull();
   expect(row.error).toContain("The account Studio has no Codex directory");
   expect(row.status).toBe("failed");
+});
+
+describe("a new start forgets the previous start's error", () => {
+  it("clears a terminal error before awaiting the start and keeps its new failure", async () => {
+    const row = create(A);
+    row.error = "The previous start failed";
+    spawnsFailing = 1;
+    const starting = launch(row.key, 80, 24, () => {});
+    expect(row.error).toBeNull();
+    expect(await starting).toBe(false);
+    expect(row.error).toContain("the agent would not start");
+  });
+
+  it.each([A, "chord://lab/srv/project"])("clears a dormant row as it wakes in %s", (project) => {
+    const row = reopened(project, "retry-error", "claude-code", null, null, null);
+    row.error = "The previous start failed";
+    row.exitCode = 1;
+    wake(row.key);
+    expect(row.status).toBe("starting");
+    expect(row.error).toBeNull();
+    expect(row.exitCode).toBeNull();
+    failed(row.key, "The new start failed");
+    expect(row.error).toBe("The new start failed");
+  });
+
+  it("clears the old error when taking up a remote terminal", () => {
+    const row = reopened(A, "remote-retry", "claude-code", null, null, null);
+    row.error = "The previous machine could not be reached";
+    takeUpTerminal(row.key, "remote-pty");
+    expect(row.status).toBe("starting");
+    expect(row.error).toBeNull();
+  });
 });

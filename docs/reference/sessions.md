@@ -277,6 +277,10 @@ open on the machine until it is back. Update there does so only for
 projects opened through the relay; see
 [remote](../remote.md#updating-it).
 
+A new start clears the previous start’s error as it begins, whether started
+by hand, by a tool or on another machine. Only a failure of the new start
+is shown.
+
 A row that came back from an earlier start and was never started since stays as
 it was, starting when it is selected. Sessions on another machine run on
 there through the restart and are taken up again; see

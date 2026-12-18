@@ -130,7 +130,9 @@ turn of its own, which a dev server or a watch may never do. A session in
 Chord that ended its turn with a wake-up of its own set says so, and that
 it takes its work up again when it wakes. A session whose run could not
 start "failed to start", with the error quoted, and where a line sent to it
-while it started never reached it, the answer says so. Claude Code reports
+while it started never reached it, the answer says so. A resume by `start` or
+`send` follows the [session start error behaviour](reference/sessions.md).
+Claude Code reports
 a turn an error ended through its hooks. Where nothing reports how a turn ended, as
 when only the agent's idle notice says it is waiting, and the window saw
 that turn begin, the last lines of its screen are read for the lines
