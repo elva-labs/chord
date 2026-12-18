@@ -1031,8 +1031,6 @@ fn this_platform() -> AccountPlatform {
     }
 }
 
-/// Whether a later call may get past `error`: the account could not be
-/// reached, or asked the phone to wait.
 /// A desktop's name as the phone shows it: what the desktop says it is
 /// called, with nothing in it that is drawn as something else or not at
 /// all, its spaces single, cut to [`DESKTOP_NAME_LONGEST`] characters, and
@@ -1096,6 +1094,8 @@ fn hidden(c: char) -> bool {
     )
 }
 
+/// Whether a later call may get past `error`: the account could not be
+/// reached, or asked the phone to wait.
 fn passing(error: &Error) -> bool {
     matches!(
         error,

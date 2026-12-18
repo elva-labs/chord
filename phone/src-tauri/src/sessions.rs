@@ -250,8 +250,8 @@ impl Sessions {
 
     /// Follows as `start` does, now and each time the app comes back.
     /// Following started in the background closes after a while, as any
-    /// following does there.
-    /// No conversation of the account before is followed on.
+    /// following does there. No conversation of the account before is
+    /// followed on.
     pub fn follow_with(&self, start: Start) {
         self.watch.forget();
         let moved = {
