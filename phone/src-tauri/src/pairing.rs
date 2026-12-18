@@ -46,6 +46,14 @@ use crate::platform::Network;
 use crate::sessions::NetworkWatch;
 
 /// The event the page hears each change of the pairing in.
+/// Where a code came from: the camera, which reads only a full pairing
+/// link, or the person typing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Scanned,
+    Typed,
+}
+
 /// The most characters of a desktop's name the phone shows, its cut
 /// included.
 pub const DESKTOP_NAME_LONGEST: usize = 32;
@@ -334,10 +342,10 @@ impl Pairing {
         Ok(self.view())
     }
 
-    /// Reads, looks up and joins the code in `text`, scanned or typed. It
-    /// reaches the network, so it is not called on the main thread. The
-    /// failure's words say why, never what the code was.
-    pub fn enter(&self, text: &str) -> Result<View, Failure> {
+    /// Reads, looks up and joins the code in `text`, scanned or typed as
+    /// `source` says. It reaches the network, so it is not called on the
+    /// main thread. The failure's words say why, never what the code was.
+    pub fn enter(&self, text: &str, source: Source) -> Result<View, Failure> {
         let (account, name, run) = {
             let mut state = lock(&self.shared.state);
             match state.view {
@@ -359,7 +367,7 @@ impl Pairing {
             state.entering = true;
             (account, state.name.clone(), state.run)
         };
-        let entered = self.join(&account, &name, text);
+        let entered = self.join(&account, &name, text, source);
         let mut state = lock(&self.shared.state);
         state.entering = false;
         let (joining, trouble) = entered?;
@@ -392,6 +400,7 @@ impl Pairing {
         account: &Arc<Account>,
         name: &str,
         text: &str,
+        source: Source,
     ) -> Result<(Joining, bool), Failure> {
         let me = PhoneSelf {
             platform: this_platform(),
@@ -400,6 +409,13 @@ impl Pairing {
         };
         let entered =
             phone::read_code(text, account.api.base()).map_err(|error| entering(&error))?;
+        // A code the camera read is only ever a desktop's whole link, which
+        // carries the commitment the look-up checks.
+        if source == Source::Scanned && !entered.scanned() {
+            return Err(Failure::new(
+                "That is not a pairing code. Scan the code your desktop shows.",
+            ));
+        }
         let mut joining = phone::look_up(&account.api, &account.store, entered, &me)
             .map_err(|refused| entering(&refused.error))?;
         match joining.join(&account.api) {

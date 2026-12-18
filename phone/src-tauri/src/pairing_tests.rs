@@ -421,7 +421,10 @@ fn paired() -> (Desk, Phone) {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     desk.add(&mut pairing);
@@ -436,7 +439,10 @@ fn a_typed_code_pairs_once_the_desktop_adds_it() {
     assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
     let mut pairing = desk.open();
 
-    let view = phone.pairing.enter(&typed(&pairing)).unwrap();
+    let view = phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     assert!(matches!(view, View::Joined { digits: None, .. }));
     let shown = desk.request(&mut pairing);
     assert_eq!(phone.digits(), shown);
@@ -479,6 +485,32 @@ fn a_scanned_link_pairs_through_the_camera() {
     phone.digits();
     desk.add(&mut pairing);
     phone.paired();
+}
+
+#[test]
+fn the_camera_takes_only_a_full_link_never_a_bare_code() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let pairing = desk.open();
+    let platform = Arc::new(StandIn::default());
+    platform.scan_answer(Ok(Scanned::Read(Zeroizing::new(typed(&pairing)))));
+    let app = app_phone(platform);
+    let said = crate::scan(&app, &phone.pairing).unwrap_err();
+    assert!(
+        said.message.contains("not a pairing code"),
+        "{}",
+        said.message
+    );
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    assert!(phone
+        .told()
+        .iter()
+        .all(|view| !matches!(view, View::Joined { .. })));
+    // Typed, the same code joins.
+    assert!(matches!(
+        phone.pairing.enter(&typed(&pairing), Source::Typed),
+        Ok(View::Joined { .. })
+    ));
 }
 
 /// The app's lock and camera over `platform`, open.
@@ -667,13 +699,13 @@ fn the_app_locking_puts_the_camera_away_as_the_app_wires_it() {
 fn a_wrong_code_says_why_and_changes_nothing() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
-    let short = phone.pairing.enter("HX4F 9KQ").unwrap_err();
+    let short = phone.pairing.enter("HX4F 9KQ", Source::Typed).unwrap_err();
     assert!(short.message.starts_with("That is not a pairing code."));
-    let unknown = phone.pairing.enter("HX4F 9KQ2").unwrap_err();
+    let unknown = phone.pairing.enter("HX4F 9KQ2", Source::Typed).unwrap_err();
     assert!(unknown.message.starts_with("That code is not known"));
     let other = phone
         .pairing
-        .enter("https://other.example/phone#1.HX4F9KQ2.AAAA")
+        .enter("https://other.example/phone#1.HX4F9KQ2.AAAA", Source::Typed)
         .unwrap_err();
     assert!(other.message.contains("another Chord account service"));
     for failure in [&short, &unknown, &other] {
@@ -689,8 +721,14 @@ fn a_code_another_phone_used_first_is_refused() {
     let first = Phone::new(&desk);
     let second = Phone::new(&desk);
     let pairing = desk.open();
-    first.pairing.enter(&typed(&pairing)).unwrap();
-    let refused = second.pairing.enter(&typed(&pairing)).unwrap_err();
+    first
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    let refused = second
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap_err();
     assert!(refused
         .message
         .starts_with("Another phone used that code first."));
@@ -701,7 +739,10 @@ fn a_pairing_that_runs_out_ends_on_the_phone() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     desk.server.state().now += 3_600;
@@ -715,7 +756,10 @@ fn not_me_on_the_desktop_ends_the_pairing_on_the_phone() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     pairing.not_me(&desk.world.client).unwrap();
@@ -729,7 +773,10 @@ fn cancel_on_the_phone_before_add_keeps_nothing() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     assert_eq!(phone.pairing.cancel(), Ok(View::Unpaired { ended: None }));
@@ -748,7 +795,10 @@ fn a_cancel_while_the_answer_is_on_its_way_signs_the_phone_out_and_keeps_nothing
     let hold = Hold::over(&desk);
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     hold.arm("/poll");
@@ -802,7 +852,7 @@ fn a_join_that_comes_back_after_the_pairing_moved_on_is_dropped() {
     let code = typed(&pairing);
     hold.arm("/join");
     let entering = phone.clone();
-    let entered = std::thread::spawn(move || entering.pairing.enter(&code));
+    let entered = std::thread::spawn(move || entering.pairing.enter(&code, Source::Typed));
     until("the join is under way", || hold.holding());
     phone.start(&desk);
     hold.release();
@@ -819,8 +869,14 @@ fn a_code_cannot_be_entered_while_a_pairing_waits() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
-    let busy = phone.pairing.enter(&typed(&desk.open())).unwrap_err();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    let busy = phone
+        .pairing
+        .enter(&typed(&desk.open()), Source::Typed)
+        .unwrap_err();
     assert_eq!(busy.message, "A pairing is already under way.");
 }
 
@@ -830,7 +886,10 @@ fn the_network_lost_at_the_look_up_says_so() {
     let phone = Phone::new(&desk);
     let pairing = desk.open();
     desk.server.state().offline = true;
-    let lost = phone.pairing.enter(&typed(&pairing)).unwrap_err();
+    let lost = phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap_err();
     assert!(lost
         .message
         .starts_with("Chord could not reach your account."));
@@ -844,7 +903,10 @@ fn the_network_lost_at_the_join_is_sent_again_by_the_polls() {
     let mut pairing = desk.open();
     let join = format!("phone-pairings/{}/join", pairing.pairing());
     desk.server.state().unreachable.insert(join.clone());
-    let view = phone.pairing.enter(&typed(&pairing)).unwrap();
+    let view = phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     assert!(matches!(view, View::Joined { trouble: true, .. }));
     desk.server.state().unreachable.remove(&join);
     desk.request(&mut pairing);
@@ -859,7 +921,10 @@ fn the_network_lost_while_waiting_shows_trouble_and_goes_on() {
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
     let poll = format!("phone-pairings/{}/poll", pairing.pairing());
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.server.state().unreachable.insert(poll.clone());
     phone.until("the phone shows the trouble", |view| {
         matches!(view, View::Joined { trouble: true, .. })
@@ -891,7 +956,10 @@ fn a_finish_whose_answer_was_lost_is_settled_by_a_ticket() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
@@ -922,7 +990,10 @@ fn finishing_waits_while_the_ticket_cannot_tell_and_goes_on_when_the_network_ret
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
@@ -966,7 +1037,10 @@ fn the_network_returning_during_a_try_is_not_missed() {
         },
     );
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     desk.server
@@ -1002,7 +1076,10 @@ fn desktop_shown_as(name: &str) -> Option<String> {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desktop::open(&desk.world.client, name).unwrap();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     match phone.until("the phone shows the digits", |view| {
         matches!(
@@ -1047,7 +1124,10 @@ fn an_app_ended_before_add_starts_over() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     phone.pairing.cancel().unwrap();
@@ -1061,7 +1141,10 @@ fn an_app_ended_after_add_finishes_at_its_next_start() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
@@ -1087,7 +1170,10 @@ fn added(before: impl FnOnce(&Desk, &DesktopPairing, &Phone)) -> (Desk, Phone) {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     before(&desk, &pairing, &phone);
@@ -1327,7 +1413,10 @@ fn a_phone_removed_before_its_finish_settled_starts_again() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    phone.pairing.enter(&typed(&pairing)).unwrap();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
     desk.request(&mut pairing);
     phone.digits();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
@@ -1362,7 +1451,7 @@ fn a_store_that_cannot_be_read_waits_for_a_try_again() {
             trouble: Trouble::Unreadable
         }
     );
-    assert!(phone.pairing.enter("HX4F 9KQ2").is_err());
+    assert!(phone.pairing.enter("HX4F 9KQ2", Source::Typed).is_err());
     assert!(
         phone.pairing.reset().is_err(),
         "only a damaged record resets"
@@ -1423,7 +1512,7 @@ fn a_build_with_no_account_service_pairs_nothing() {
     let pairing = Pairing::new(Arc::new(|_| {}), Arc::new(Kept::default()), QUICK);
     pairing.start(None, "Pixel 9".into(), Network::Offline);
     assert_eq!(pairing.view(), View::NoService);
-    assert!(pairing.enter("HX4F 9KQ2").is_err());
+    assert!(pairing.enter("HX4F 9KQ2", Source::Typed).is_err());
 }
 
 #[test]

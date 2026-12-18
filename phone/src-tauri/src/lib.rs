@@ -341,7 +341,9 @@ async fn pair_code(
     require_open(&phone, "pair_code").await?;
     blocking("pair_code", move || {
         let pairing = app.state::<Pairing>();
-        pairing.enter(&code).map(|_| pairing.seen())
+        pairing
+            .enter(&code, pairing::Source::Typed)
+            .map(|_| pairing.seen())
     })
     .await
 }
@@ -407,9 +409,11 @@ fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
         Ok(Scanned::Read(text)) => {
             // The app may have locked while the camera was up.
             phone.gate.require_open()?;
-            pairing.enter(&text).map(|_| ScanEnd::Joined {
-                view: pairing.seen(),
-            })
+            pairing
+                .enter(&text, pairing::Source::Scanned)
+                .map(|_| ScanEnd::Joined {
+                    view: pairing.seen(),
+                })
         }
         Ok(Scanned::Cancelled) => Ok(ScanEnd::Cancelled),
         Err(error) => {
