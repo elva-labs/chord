@@ -12,10 +12,20 @@ workflow does (see [orchestrator](orchestrator.md)). When no builder is
 named, the lead builds the change itself. When a member is named to plan,
 the lead hands it the task and records the plan itself with the `plan`
 tool. Whoever drafted the plan, the lead first checks it against what the
-user asked for before the gates. The lead is told to do the small steps
-that change no file itself, such as checking CI, asking a member a
-question, or marking a pull request ready and commenting on it, and to ask
-the user rather than start a session when its sandbox refuses one.
+user asked for before the gates. The lead handles small steps itself, such
+as checking CI, asking a member a question or marking a pull request ready
+and commenting on it. When its sandbox refuses a step, the lead asks the
+user rather than starting a session.
+
+The lead is told to prefer trusted read-only GitHub tools for issues and
+repository details. Neither read needs a `git fetch`, which can update
+local references. The lead runs reads separately from writes unless the
+task needs both a fetch and a GitHub read, both need approval and the
+policy allows one request for both.
+
+In a Codex team run, even a separate
+`gh issue view` or `gh repo view` can still ask for approval to use the
+network. See [permissions](integrated.md#permissions).
 
 ## What a team holds
 
