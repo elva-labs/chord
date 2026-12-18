@@ -2,7 +2,7 @@ import type { InactiveAfter, Settings } from "$lib/core";
 import type { ProjectSort } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
 import { persist } from "$lib/persist";
-import { isLive, knownActive, sessions, transcriptAt, turnAt, type Session } from "$lib/sessions.svelte";
+import { isLive, knownActive, restIsTold, sessions, transcriptAt, turnAt, type Session } from "$lib/sessions.svelte";
 import { isChatsFolder } from "$lib/chats.svelte";
 
 /**
@@ -155,12 +155,17 @@ interface Drawing {
   ownFor: (project: string) => Session[];
   childrenOf: (session: Session) => Session[];
   parentOf: (session: Session) => Session | null;
+  /** What a live session is up to that only the modules that hold its
+      conversation and its asks know: a turn, a compaction or a message
+      waiting for one, or a question or secret open. */
+  doing: (session: Session) => "working" | "asking" | null;
 }
 
 let drawing: Drawing = {
   ownFor: rowsOf,
   childrenOf: () => [],
   parentOf: () => null,
+  doing: () => null,
 };
 
 export function drawnWith(how: Drawing) {
@@ -241,19 +246,65 @@ export function holdsActive(path: string): boolean {
   return drawnUnder(path).some((session) => isLive(session) || session.unread);
 }
 
+/** What keeps a session from being at rest: it works (a turn, a message
+    waiting for one, something in its background, or sessions it started),
+    it waits for an answer, it is unread, or it runs in a terminal whose
+    turns are only guessed from the screen, where a still one may be thinking.
+    Null for a session at rest, and for one not running that is read. */
+export type Holding = "working" | "asking" | "unread" | "unsure";
+
+export function holding(session: Session): Holding | null {
+  if (isLive(session)) {
+    const doing = drawing.doing(session);
+    if (session.needs === "permission" || doing === "asking") return "asking";
+    if (
+      session.working ||
+      session.delegated ||
+      session.background.length > 0 ||
+      session.status === "starting" ||
+      doing === "working"
+    )
+      return "working";
+    if (session.unread) return "unread";
+    return restIsTold(session) ? null : "unsure";
+  }
+  return session.unread ? "unread" : null;
+}
+
+/** How many sessions drawn under the project hold it, by what holds them. */
+export function holdings(path: string): Record<Holding, number> {
+  const count: Record<Holding, number> = { working: 0, asking: 0, unread: 0, unsure: 0 };
+  for (const session of drawnUnder(path)) {
+    const held = holding(session);
+    if (held !== null) count[held] += 1;
+  }
+  return count;
+}
+
+/** Whether anything under the project is not at rest, which is what keeps
+    a project filed by hand under Inactive from being filed at all, and
+    brings it out again. */
+export function holdsFiled(path: string): boolean {
+  return drawnUnder(path).some((session) => holding(session) !== null);
+}
+
 /** Whether a project is active: a session drawn under it is live or
     waiting for the user, it is the one on screen, or something happened
-    in it within the span, and since it was filed if it was. With the span
+    in it within the span, and since it was filed if it was. Once filed, a
+    session keeps it active only while it is not at rest. With the span
     set to never, every project not filed since its last activity is. */
 export function isActive(
   path: string,
   current: string | null,
   now = Date.now(),
 ): boolean {
-  if (path === current || holdsActive(path)) return true;
+  if (path === current) return true;
   const at = lastActive(path);
   const filed = projects.filed[path];
-  if (filed !== undefined && (at === null || at <= filed)) return false;
+  // Filed by hand and untouched since, only a session not at rest brings it
+  // back: one at rest goes on running under Inactive.
+  if (filed !== undefined && (at === null || at <= filed)) return holdsFiled(path);
+  if (holdsActive(path)) return true;
   const span = INACTIVE_AFTER.find(
     (choice) => choice.choice === projects.inactiveAfter,
   )?.ms;

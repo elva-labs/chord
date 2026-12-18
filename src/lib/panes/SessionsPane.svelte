@@ -151,7 +151,7 @@
     type PaneId,
     type ProjectSort,
   } from "$lib/layout.svelte";
-  import { holdsActive, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
+  import { holdings, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
   import { keptElsewhereFold, setElsewhereFold } from "$lib/elsewhereFolds.svelte";
@@ -519,6 +519,7 @@
     const { path, other, fileable } = projectMenu;
     const agent = defaultAgent(path);
     const syncState = accountSyncAvailable() && startsIn(path) ? projectSyncMenuState(path) : null;
+    const heldBy = fileable ? holdingWords(path) : null;
     return [
       ...(startsIn(path)
         ? [{ id: "project-menu-new", label: "New session", disabled: !isReady(), run: () => startIn(path) }]
@@ -544,7 +545,8 @@
             {
               id: "project-menu-inactive",
               label: "Make inactive",
-              disabled: holdsActive(path),
+              disabled: heldBy !== null,
+              ...(heldBy === null ? {} : { detail: heldBy }),
               run: () => {
                 makeInactive(path);
                 nav?.focus();
@@ -625,11 +627,24 @@
     return host === null ? null : othersNamed(host);
   }
 
-  /** Whether the project's menu offers filing it under Inactive: only a
-      project in the list that nothing running or waiting holds there. The
-      orchestrator folder is listed by its own rule and is never filed. */
+  /** Whether the project's menu offers filing it under Inactive: any
+      project in the list. The orchestrator folder is listed by its own rule
+      and is never filed. */
   function canFile(path: string): boolean {
-    return startsIn(path) && split.active.some((project) => project.path === path) && !holdsActive(path);
+    return startsIn(path) && split.active.some((project) => project.path === path);
+  }
+
+  /** What keeps the project from being filed, in a line, or null when every
+      session under it is at rest: the first of working, waiting for an
+      answer, unread, or a terminal session whose turns are only guessed. */
+  function holdingWords(path: string): string | null {
+    const held = holdings(path);
+    const many = (count: number, one: string, more: string) => (count === 1 ? `A ${one}` : `${count} ${more}`);
+    if (held.working > 0) return `${many(held.working, "session is", "sessions are")} working`;
+    if (held.asking > 0) return `${many(held.asking, "session waits", "sessions wait")} for your answer`;
+    if (held.unread > 0) return `${many(held.unread, "session is", "sessions are")} unread`;
+    if (held.unsure > 0) return `${many(held.unsure, "terminal session may be", "terminal sessions may be")} working`;
+    return null;
   }
 
   /** What the project's menu holds, as the ⋯ names it. */
@@ -2999,7 +3014,7 @@
             data-testid={item.id}
           >
             <span>{item.label}</span>
-            {#if item.detail !== undefined}<small class="detail">{item.detail}</small>{/if}
+            {#if item.detail !== undefined}<small class="detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
           </button>
         {/if}
       {/each}
