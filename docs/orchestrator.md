@@ -970,8 +970,9 @@ started from Plan.
 A start there on another harness or under another account runs under
 another login and other settings, and is asked about as a start anywhere
 else is. A [team](teams.md) lead starting one of its team's agents in its
-own project without naming an account is an exception. The window allows
-that start across harnesses and accounts under the same mode checks.
+own project is an exception, where it names neither an account nor another
+harness than the agent is set to. The window allows that start across
+harnesses and accounts under the same mode checks.
 A start on a harness or a model its workflow's step does not allow
 is refused before anything is asked. The session's row and the answer to
 the starter say what was started either way.

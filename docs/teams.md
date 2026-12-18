@@ -814,8 +814,9 @@ call is asked about where the mode asks for it.
 
 In the lead's project the window lets the lead start a member of its team
 without asking, even on another harness, when the lead leaves the account
-to Chord. A start that names an account or goes to another project follows
-the [usual rules](orchestrator.md#what-the-user-is-asked). The setting to
+to Chord. A start that names an account, or another harness than the
+member's agent is set to, or goes to another project follows the [usual
+rules](orchestrator.md#what-the-user-is-asked). The setting to
 ask before every start still applies. Resuming a member needs no new
 permission. A gate that waits for the user still asks before
 [another round](#another-round), on a start or a resume.

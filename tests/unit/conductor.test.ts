@@ -8570,6 +8570,24 @@ describe("a start of an agent whose team gate waits for the user", () => {
     await answer;
   });
 
+  it("asks about a teammate on another harness than the user set its agent to", async () => {
+    teamRun = waiting({ atLimit: false });
+    accounts.list = { Work: { codex: "~/.work" } };
+    accounts.overrides[A] = "Work";
+    sessionKinds.integrated = ["codex"];
+    const lead = create(A, null, "claude-code", null, null, null, null);
+    started(lead.key, "pty-lead", "caller-1");
+    byKey(lead.key)!.team = "Quick fix";
+    byKey(lead.key)!.modeSeen = "bypassPermissions";
+    const answer = handle(
+      call("start", { project: A, prompt: "Check it", agent: "Reviewer", harness: "codex" }, { session: "caller-1" }),
+    );
+    await settle();
+    expect(conductor.asking).not.toBeNull();
+    refuse();
+    await answer;
+  });
+
   it("refuses a command in an unasked teammate's prompt", async () => {
     teamRun = waiting({ atLimit: false });
     await review({ prompt: "/permissions" });

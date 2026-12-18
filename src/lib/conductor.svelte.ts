@@ -3056,7 +3056,11 @@ async function startFitted(
     : null;
   const run = role !== null && leadsTeam(request) ? await ledRun(request) : null;
   const beyond = fit?.beyond ?? (role === null ? null : gateBeyond(request, role.title, run));
+  // The user chose the harness an agent of their team runs on, so a start
+  // that names another is asked about as any other.
+  const harness = harnessText(request);
   const teammate = fit === null && wanted === null && role !== null &&
+    (!isHarness(harness) || harness === role.model?.harness) &&
     run?.run.team.members.some((member) => sameName(member.agent, role.title)) === true;
   if (wantsCatalog(request, agent)) await askCatalog(agent, project, hostOf(project));
   const asked = effortAsked(request, agent);
