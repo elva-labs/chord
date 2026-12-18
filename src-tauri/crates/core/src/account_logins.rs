@@ -12,8 +12,8 @@ pub struct Login {
     #[serde(default = "recorded_folder_existed")]
     pub existed: bool,
     pub harness: String,
-    /// The absolute configuration directory, or home for a harness moved by HOME.
-    pub directory: String,
+    /// The chosen launch directory, with no override for Default.
+    pub directory: Option<String>,
     /// The canonical folder containing the harness's configuration and history.
     pub folder: String,
     pub default_folder: String,
@@ -142,15 +142,13 @@ fn resolve_at(
         None,
         &environment.vars,
     ));
-    let directory = if described.moves_home() {
-        account::directory_identity(&account::run_home(described, home, directory))
-    } else {
-        folder.clone()
-    };
+    let directory = directory
+        .filter(|directory| described.takes_account_dir() && !directory.trim().is_empty())
+        .map(str::to_string);
     Ok(Login {
         existed: folder.is_dir(),
         harness: harness.into(),
-        directory: directory.to_string_lossy().into_owned(),
+        directory,
         folder: folder.to_string_lossy().into_owned(),
         default_folder: default_folder.to_string_lossy().into_owned(),
         account: account.map(str::to_string),
@@ -448,7 +446,7 @@ mod tests {
         let login = Login {
             existed: false,
             harness: "codex".into(),
-            directory: home.join("login").display().to_string(),
+            directory: Some(home.join("login").display().to_string()),
             folder: home.join("login").display().to_string(),
             default_folder: home.join("default").display().to_string(),
             account: Some("Work".into()),
@@ -479,14 +477,14 @@ mod tests {
         let login = Login {
             existed: false,
             harness: "codex".into(),
-            directory: "first".into(),
+            directory: Some("first".into()),
             folder: "first".into(),
             default_folder: "default".into(),
             account: Some("Work".into()),
         };
         store.keep_login("codex:conversation", &login).unwrap();
         let moved = Login {
-            directory: "second".into(),
+            directory: Some("second".into()),
             folder: "second".into(),
             account: None,
             ..login.clone()

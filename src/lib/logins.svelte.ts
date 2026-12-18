@@ -26,13 +26,14 @@ export function savedLogin(row: Row): SessionLogin | undefined {
 }
 
 export function sessionDir(row: Row): string | undefined {
-  return savedLogin(row)?.directory || dirFor(row.account, row.agent);
+  const login = savedLogin(row);
+  return login ? login.directory ?? undefined : row.directory ?? dirFor(row.account, row.agent);
 }
 
 export async function captureLogin(row: Row, resume = false): Promise<SessionLogin> {
   const login = await core().sessionLogin(row.project, {
     harness: row.agent, id: row.id, token: row.token,
-    directory: savedLogin(row)?.directory ?? row.directory ?? dirFor(row.account, row.agent),
+    directory: sessionDir(row),
     account: row.account, resume,
   });
   row.login = login;

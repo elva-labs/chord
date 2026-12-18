@@ -63,6 +63,7 @@ struct Bench {
     folder: PathBuf,
     core: Core,
     starts: usize,
+    token: Option<String>,
     /// The figure the next start is given to wrap up at.
     wrap_up_at: Option<u64>,
     /// The harness's own agent the next start runs as.
@@ -92,6 +93,7 @@ impl Bench {
             folder,
             core,
             starts: 0,
+            token: None,
             wrap_up_at: None,
             harness_agent: None,
         }
@@ -128,7 +130,7 @@ impl Bench {
             &self.folder,
             None,
             session.map(str::to_string),
-            None,
+            self.token.as_deref(),
             model,
             None,
             None,
@@ -196,7 +198,7 @@ const SESSION: &str = "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
 #[test]
 fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     let mut bench = Bench::new();
-    let home = bench.home.path().canonicalize().unwrap();
+    let home = bench.home.path().to_path_buf();
     let account = |name: &str| -> PathBuf { home.join(name) };
 
     // Claude Code under an account whose settings give a compaction figure
@@ -244,11 +246,10 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     // is told to wrap up at the figure it was given.
     bench.wrap_up_at = Some(200_000);
     let plain = bench.account(".claude-plain", &[]);
-    let plain_session = "6f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
     let (started, run) = bench
         .start(
             "claude-code",
-            Some(plain_session),
+            Some(SESSION),
             Some("sonnet"),
             Some(&plain),
             None,
@@ -278,7 +279,7 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     let (_, run) = bench
         .start(
             "claude-code",
-            Some(plain_session),
+            Some(SESSION),
             Some("claude-3-opus-20240229"),
             Some(&plain),
             None,
@@ -287,7 +288,7 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
             None,
         )
         .unwrap();
-    assert!(has_pair(&run.args, "--resume", plain_session));
+    assert!(has_pair(&run.args, "--resume", SESSION));
     assert!(!run.args.contains(&"--system-prompt-snapshot".to_string()));
     assert!(!run.env.contains_key("ENABLE_TOOL_SEARCH"));
     assert!(!run.env.contains_key("CLAUDE_CODE_PROMPT_CACHE_TTL"));
@@ -427,4 +428,80 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
         .unwrap();
     assert!(refused.contains("an agent of the project's"), "{refused}");
     assert_eq!(bench.starts, before);
+
+    // Default keeps the absence of an override through resume and an account edit.
+    let default_session = "7f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
+    for (harness, variable) in [
+        ("claude-code", "CLAUDE_CONFIG_DIR"),
+        ("codex", "CODEX_HOME"),
+    ] {
+        bench.token = Some(format!("default-{harness}"));
+        bench
+            .core
+            .session_login(
+                harness,
+                Some(default_session),
+                bench.token.as_deref(),
+                None,
+                Some("Work"),
+                false,
+            )
+            .unwrap();
+        let (_, first) = bench
+            .start(
+                harness,
+                Some(default_session),
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            !first.env.contains_key(variable),
+            "{harness}: {:?}",
+            first.env
+        );
+        bench.core.settings_set(&serde_json::json!({"accounts":{"list":{"Work":{"directories":{"claude-code":"~/.claude-plain","codex":"~/.codex-own"}}}}})).unwrap();
+        let (_, resumed) = bench
+            .start(
+                harness,
+                Some(default_session),
+                None,
+                Some(&plain),
+                None,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            !resumed.env.contains_key(variable),
+            "{harness}: {:?}",
+            resumed.env
+        );
+    }
+
+    // The path's spelling is part of the harness's credential identity.
+    let alias = bench.home.join("linked-login");
+    std::os::unix::fs::symlink(bench.home.join(".claude-plain"), &alias).unwrap();
+    bench.token = Some("linked-login".into());
+    let (_, linked) = bench
+        .start(
+            "claude-code",
+            None,
+            None,
+            Some("~/linked-login"),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        linked.env.get("CLAUDE_CONFIG_DIR"),
+        Some(&alias.display().to_string())
+    );
 }

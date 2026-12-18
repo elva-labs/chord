@@ -6,8 +6,8 @@ const kept = new Map<string, SessionLogin>();
 export function withLoginCore<T extends object>(given: T): T & Pick<Core, "sessionLogin" | "sessionLoginsCapture" | "sessionStoreGet"> {
   return {
     async sessionLogin(project: string, request: SessionLoginRequest) {
-      const directory = request.directory ?? "";
-      const login: SessionLogin = { harness: request.harness, directory, folder: directory, defaultFolder: "", account: request.account ?? null };
+      const directory = request.directory ?? null;
+      const login: SessionLogin = { harness: request.harness, directory, folder: directory ?? "", defaultFolder: "", account: request.account ?? null };
       const key = request.id ? `${project}:${request.harness}:${request.id}` : request.token ? `${project}:token:${request.token}` : null;
       if (key === null) return login;
       if (!kept.has(key)) kept.set(key, login);

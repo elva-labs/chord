@@ -3968,7 +3968,7 @@ export interface StoredSettings {
 export interface SessionLogin {
   existed?: boolean;
   harness: HarnessId;
-  directory: string;
+  directory: string | null;
   folder: string;
   defaultFolder: string;
   account: string | null;

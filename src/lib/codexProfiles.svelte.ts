@@ -95,7 +95,7 @@ export function readProfiles(project: string, account: string | null, agent: Har
     if (shared !== undefined && shared !== read) return shared;
     reading.set(resolvedKey, read);
     try {
-      const listed: unknown = await core().harnessProfiles(agent, project, login?.directory ?? dirFor(account, agent));
+      const listed: unknown = await core().harnessProfiles(agent, project, login ? login.directory ?? undefined : dirFor(account, agent));
       profiles.byKey[resolvedKey] = Array.isArray(listed) ? listed.map(readable).filter(profile => profile !== null) : [];
     } catch { profiles.byKey[resolvedKey] = []; }
   }).finally(() => {

@@ -8,8 +8,8 @@ import type { HarnessId, SessionLogin, SessionLoginRequest } from "$lib/core";
 const held = vi.hoisted(() => new Map<string, SessionLogin>());
 vi.mock("$lib/core", () => ({ core: () => withLoginCore({
   sessionLogin: async (_project: string, request: SessionLoginRequest) => {
-    const directory = request.directory || "/scratch/default";
-    const login = { harness: request.harness, directory, folder: directory, defaultFolder: "/scratch/default", account: request.account ?? null };
+    const directory = request.directory ?? null;
+    const login = { harness: request.harness, directory, folder: directory ?? "/scratch/default", defaultFolder: "/scratch/default", account: request.account ?? null };
     const key = request.id ?? request.token;
     if (!key) return login;
     if (!held.has(key)) held.set(key, login);
@@ -53,4 +53,14 @@ it("compares inherited profiles and approvals by login after an account edit", a
   expect(sharesLogin(row, row.project, "codex", "Personal")).toBe(true);
   expect(sharesLogin(row, row.project, "codex", "Work")).toBe(false);
   expect(sharesLogin(row, "chord://other/scratch/project", "codex", "Personal")).toBe(false);
+});
+
+it("keeps Default as no launch override after its account changes", async () => {
+  adoptAccounts({ list: { Work: { directories: { "claude-code": "/scratch/claude" }, own: ["codex"] } }, everywhere: null, overrides: {} });
+  const row = { project: "/scratch/project", agent: "codex" as HarnessId, account: "Work", id: "default" };
+  await captureLogin(row);
+  accounts.list.Work.codex = "/scratch/new";
+  expect(sessionDir(row)).toBeUndefined();
+  await captureLogin(row, true);
+  expect(sessionDir(row)).toBeUndefined();
 });

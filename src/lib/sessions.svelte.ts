@@ -723,7 +723,7 @@ export async function loadHistories(projects: string[]) {
       const sources = [...distinct.values()];
       for (const login of retainedLoginSources(group[0])) {
         if (!distinct.has(`${login.harness}:${login.folder}`))
-          sources.push({ agent: login.harness, account: login.account !== null && names().includes(login.account) ? login.account : null, dir: login.directory });
+          sources.push({ agent: login.harness, account: login.account !== null && names().includes(login.account) ? login.account : null, dir: login.directory ?? undefined });
       }
       const before = group.map((project) => sessions.history[project] ?? []);
       /** Each source's answer by project, or null where it could not be

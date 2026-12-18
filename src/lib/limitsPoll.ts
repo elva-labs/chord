@@ -163,7 +163,7 @@ async function take(use: InUse, read: boolean): Promise<void> {
     const answer = await core().accountLimits({
       project: use.project,
       agent: use.agent,
-      configDir: use.directory ?? dirFor(use.account, use.agent),
+      configDir: use.folder ? use.directory : use.directory ?? dirFor(use.account, use.agent),
       read,
       worked: read && workedSince(use),
       ...turnsOf(use),
@@ -210,7 +210,7 @@ export async function refreshFor(session: Session): Promise<void> {
     const answer = await core().refreshLimits({
       project: use.project,
       agent: use.agent,
-      configDir: use.directory ?? dirFor(use.account, use.agent),
+      configDir: use.folder ? use.directory : use.directory ?? dirFor(use.account, use.agent),
       ...turnsOf(use),
     });
     heardAnswer(use.host, use.agent, use.account, answer, use.folder);
@@ -220,7 +220,7 @@ export async function refreshFor(session: Session): Promise<void> {
       const now = await core().accountLimits({
         project: use.project,
         agent: use.agent,
-        configDir: use.directory ?? dirFor(use.account, use.agent),
+        configDir: use.folder ? use.directory : use.directory ?? dirFor(use.account, use.agent),
         read: false,
         worked: false,
         ...turnsOf(use),

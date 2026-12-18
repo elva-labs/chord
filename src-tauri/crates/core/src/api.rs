@@ -1990,7 +1990,7 @@ impl Core {
         rows: u16,
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
-        let login = if (token.is_some() || session.is_some()) && self.home().is_some() {
+        let login = if token.is_some() && self.home().is_some() {
             Some(self.session_login(
                 agent,
                 session.as_deref(),
@@ -2002,10 +2002,10 @@ impl Core {
         } else {
             None
         };
-        let config_dir = login
-            .as_ref()
-            .map(|login| login.directory.as_str())
-            .or(config_dir);
+        let config_dir = match &login {
+            Some(login) => login.directory.as_deref(),
+            None => config_dir,
+        };
         let Prepared {
             command,
             files,
@@ -2378,7 +2378,7 @@ impl Core {
         agent_settings: crate::integrated::AgentValues,
     ) -> Result<crate::integrated::Started, String> {
         crate::integrated::agent_values_ok(&agent_settings)?;
-        let login = if (token.is_some() || session.is_some()) && self.home().is_some() {
+        let login = if token.is_some() && self.home().is_some() {
             Some(self.session_login(
                 agent,
                 session.as_deref(),
@@ -2390,10 +2390,10 @@ impl Core {
         } else {
             None
         };
-        let config_dir = login
-            .as_ref()
-            .map(|login| login.directory.as_str())
-            .or(config_dir);
+        let config_dir = match &login {
+            Some(login) => login.directory.as_deref(),
+            None => config_dir,
+        };
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
             agent: agent.to_string(),
@@ -10092,10 +10092,7 @@ pub(crate) mod tests {
         let run = core.run(&started.id).unwrap();
         assert_eq!(run.session.as_deref(), Some("c-1"));
         assert_eq!(run.token.as_deref(), Some("t-held"));
-        assert_eq!(
-            run.config_dir.as_deref(),
-            home.join(".reforking-work").to_str()
-        );
+        assert_eq!(run.config_dir.as_deref(), Some("~/.reforking-work"));
         assert_eq!(run.effort.as_deref(), Some("high"));
         assert_eq!(run.profile.as_deref(), Some("deep"));
         assert!(run.reads_only);
