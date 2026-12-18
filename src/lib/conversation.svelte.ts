@@ -1513,8 +1513,16 @@ export class Conversation {
    * what the agent offers, the requests still open and the messages no
    * turn has taken. It reflects every event before it, so it is laid over
    * whatever was heard before it, and the events after it follow as usual.
+   *
+   * `heard` are the events played just before it, heard while it was on
+   * its way. The core sends it once every event before it went out, so
+   * those events hold all that came before it and may hold some that came
+   * after. Where they say what the session waits on, whether a turn runs
+   * or which requests are open, the last of them that says so wins over
+   * the snapshot: one from before it agrees with it, and one from after it
+   * is newer. So every request the core holds open is open here.
    */
-  restore(snapshot: IntegratedSnapshot) {
+  restore(snapshot: IntegratedSnapshot, heard: readonly IntegratedEventBody[] = []) {
     this.#changed();
     const now = this.#clock();
     this.late = true;
@@ -1527,17 +1535,25 @@ export class Conversation {
     this.readsOnly = readsOnly ?? false;
     this.efforts = [...snapshot.efforts];
     this.agentSettings = snapshot.agentSettings ?? [];
-    this.state = snapshot.state;
-    if (snapshot.turn && this.current === null) this.#adoptTurn();
-    else if (!snapshot.turn && this.current !== null) this.#closeTurn(now);
-    if (!snapshot.turn)
+    let state = snapshot.state;
+    let turn = snapshot.turn;
+    const open = new Map(snapshot.requests.map((asked) => [asked.request, asked]));
+    for (const event of heard)
+      if (event.type === "state") state = event.state;
+      else if (event.type === "turnStarted") turn = true;
+      else if (event.type === "turnEnded") turn = false;
+      else if (event.type === "permissionAsked" || event.type === "questionAsked") open.set(event.request, event);
+      else if (event.type === "answered" || event.type === "withdrawn") open.delete(event.request);
+    this.state = state;
+    if (turn && this.current === null) this.#adoptTurn();
+    else if (!turn && this.current !== null) this.#closeTurn(now);
+    if (!turn)
       for (const entry of this.entries)
         if (entry.kind === "agent" && this.#loose.has(entry.turn)) this.#closeParts(entry.parts, now);
-    const open = new Set(snapshot.requests.map((asked) => asked.request));
     for (const request of this.requests)
       if (request.state === "open" && !open.has(request.request))
         this.#withdraw(request.request, now);
-    for (const asked of snapshot.requests) this.#asked(asked, null);
+    for (const asked of open.values()) this.#asked(asked, null);
     // The tasks still running, which no transcript holds: one whose call
     // is not heard of yet joins it when it comes.
     for (const started of snapshot.tasks ?? []) this.apply(started, now);
@@ -2015,8 +2031,15 @@ export class Conversation {
     return null;
   }
 
+  /** A request the agent waits on, open as the core holds it: asked again
+      under an id this window already settled, it opens again, since the
+      core holds whatever it was last asked under an id. */
   #asked(asked: Asked, now: number | null) {
-    if (this.requests.some((known) => known.request === asked.request)) return;
+    const known = this.requests.find((request) => request.request === asked.request);
+    if (known !== undefined) {
+      if (known.state !== "open") this.#reopen(known, asked);
+      return;
+    }
     this.requests.push({
       request: asked.request,
       asked,
@@ -2028,6 +2051,41 @@ export class Conversation {
     });
     if (asked.type === "questionAsked") {
       const at = now ?? this.#clock();
+      this.#container(asked.parent, at).push({
+        kind: "question",
+        request: asked.request,
+        questions: asked.questions,
+        answers: null,
+        outcome: "open",
+        at,
+        until: at,
+      });
+    }
+  }
+
+  /** Opens a settled request again, as `asked` puts it: no answer, and
+      its step or its question waiting again. */
+  #reopen(request: Request, asked: Asked) {
+    request.asked = asked;
+    request.state = "open";
+    request.answer = null;
+    request.answering = false;
+    request.error = null;
+    if (asked.type === "permissionAsked" && asked.call !== null) {
+      const call = this.#calls.get(asked.call);
+      if (call !== undefined) {
+        call.answer = null;
+        call.withdrawn = false;
+      }
+    }
+    const question = this.#question(asked.request);
+    if (question !== null) {
+      if (asked.type === "questionAsked") question.questions = asked.questions;
+      question.outcome = "open";
+      question.answers = null;
+      delete question.by;
+    } else if (asked.type === "questionAsked") {
+      const at = this.#clock();
       this.#container(asked.parent, at).push({
         kind: "question",
         request: asked.request,

@@ -2102,8 +2102,10 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       session.status = "running";
       for (const body of held) deliver(key, link, body);
       const before = link.conversation.state;
-      link.conversation.restore(snapshot);
-      if (snapshot.turn || snapshot.state !== "idle") link.worked = true;
+      link.conversation.restore(snapshot, held);
+      // The state as the snapshot and the events heard with it leave it.
+      const state = link.conversation.state ?? snapshot.state;
+      if (snapshot.turn || state !== "idle") link.worked = true;
       if (snapshot.limits !== null) heardLimits(hostOf(session.project), session.account, snapshot.limits);
       // Only a session that was spoken to has earlier messages to point
       // at, where they could not be read.
@@ -2123,8 +2125,8 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       if (session.id !== null) rejoinedRun(key, session.id);
       // What the run still has going in its background holds the rest as
       // its turn's end did before the reload.
-      if (snapshot.state === "idle") session.background = leftRunning(link.conversation.tasks);
-      settle(session, snapshot.state, before, link, true);
+      if (state === "idle") session.background = leftRunning(link.conversation.tasks);
+      settle(session, state, before, link, true);
       // A fresh run whose briefing had not gone before the reload is
       // briefed with its next message still.
       if (snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);

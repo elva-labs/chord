@@ -1877,16 +1877,26 @@ export async function installFakeCore(
         ) => integrated().configure(id, settings),
         // A test that sets `__snapshotsAsked` reads there the runs asked
         // for, those the core no longer runs among them, and one that sets
-        // `__snapshotGate` holds the answers until it resolves.
+        // `__snapshotGate` holds the answers until it resolves. One that
+        // sets `__afterSnapshot` has the session do that, once, after the
+        // snapshot is taken and before it answers, as a core's session may.
         integratedSnapshot: async (id: string) => {
-          const w = window as unknown as { __snapshotsAsked?: string[]; __snapshotGate?: Promise<void> };
+          const w = window as unknown as {
+            __snapshotsAsked?: string[];
+            __snapshotGate?: Promise<void>;
+            __afterSnapshot?: (f: FakeIntegrated) => void;
+          };
           w.__snapshotsAsked?.push(id);
           if (w.__snapshotGate !== undefined) await w.__snapshotGate;
           const unreached = unreachable();
           if (unreached !== null) throw new Error(unreached);
           const away = awayHost();
           if (away !== null) throw new Error(`Reconnecting to ${away}.`);
-          return integrated().snapshot(id);
+          const snapshot = integrated().snapshot(id);
+          const after = w.__afterSnapshot;
+          w.__afterSnapshot = undefined;
+          after?.(integrated());
+          return snapshot;
         },
         integratedHistory: async (options: Parameters<FakeIntegrated["history"]>[0]) =>
           integrated().history(options),

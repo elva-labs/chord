@@ -2125,7 +2125,13 @@ has to do itself:
   no transcript holds: the state, the settings and what the harness offers,
   the requests waiting for an answer, which it can still answer, the
   messages that wait for a turn, the tasks still running, and the
-  account's limits. What both the
+  account's limits. The events heard meanwhile hold every event from
+  before the snapshot and may hold some from after it, so where they say
+  the session's state, whether a turn runs or that a request was asked,
+  answered or withdrawn, the last of them that says so counts over the
+  snapshot. Every request the core waits on is then open in the window,
+  also one asked while the snapshot was on its way, and a request asked
+  again under an id the window had settled opens again. What both the
   history and the events hold, a call, a block of text or a message, has
   the same id in each, so it is drawn once. The part of a turn still
   running that the transcript does not hold yet, such as a block still

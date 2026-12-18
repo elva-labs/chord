@@ -659,6 +659,103 @@ describe("a conversation a window comes to late", () => {
     expect(late.current).toBeNull();
   });
 
+  it("keeps open a request asked after the snapshot and heard before it was laid", () => {
+    const { fake, id, send } = played({}, "codex");
+    send(M1, "check the toolchain");
+    fake.startTurn(id);
+    const late = new Conversation(() => 5_000);
+    const heard: Parameters<Conversation["apply"]>[0][] = [];
+    fake.subscribe((event) => {
+      const { id: _id, ...body } = event;
+      heard.push(body as never);
+    });
+    const snapshot = fake.snapshot(id);
+    // Asked a moment after the snapshot was taken, as Codex asks to run a
+    // command outside a sandbox that reads only, and heard first.
+    const call = fake.startTool(id, "commandExecution", { command: "/bin/zsh -lc 'swift --version'" });
+    const request = fake.ask(
+      id,
+      "commandExecution",
+      { command: "/bin/zsh -lc 'swift --version'", cwd: "/repo", actions: [] },
+      { call },
+    );
+    for (const event of heard) late.apply(event);
+    late.restore(snapshot, heard);
+    expect(late.open.map((open) => open.request)).toEqual([request]);
+    expect(late.state).toBe("asking");
+    expect(late.current).not.toBeNull();
+  });
+
+  it("opens again a request asked under an id it had settled, as the core holds it", () => {
+    const { fake, conversation, id, send } = played({}, "codex");
+    send(M1, "go");
+    fake.startTurn(id);
+    const request = fake.ask(id, "commandExecution", { command: "ls" });
+    fake.emit(id, { type: "withdrawn", request });
+    expect(conversation.open).toEqual([]);
+    const again = fake.events.find((event) => event.type === "permissionAsked")!;
+    const { id: _id, ...asked } = again;
+    fake.emit(id, { ...(asked as Extract<typeof asked, { type: "permissionAsked" }>), input: { command: "swift --version" } });
+    expect(conversation.open.map((open) => [open.request, open.answer])).toEqual([[request, null]]);
+    const open = conversation.open[0].asked;
+    expect(open.type === "permissionAsked" && open.input).toEqual({ command: "swift --version" });
+  });
+
+  it("holds open every request the core holds, however the snapshot falls among the events heard with it", () => {
+    // A small generator, so a failing run can be named by its seed.
+    const random = (seed: number) => () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+      return seed / 2 ** 31;
+    };
+    for (let seed = 1; seed <= 300; seed++) {
+      const next = random(seed);
+      const { fake, id, send } = played({}, "codex");
+      send(M1, "go");
+      const late = new Conversation(() => 5_000);
+      let heard: Parameters<Conversation["apply"]>[0][] | null = null;
+      fake.subscribe((event) => {
+        const { id: _id, ...body } = event;
+        if (heard === null) late.apply(body as never);
+        else heard.push(body as never);
+      });
+      const settled: Extract<Parameters<Conversation["apply"]>[0], { type: "permissionAsked" }>[] = [];
+      const step = () => {
+        const open = fake.snapshot(id).requests;
+        const pick = next();
+        if (pick < 0.15) fake.startTurn(id);
+        else if (pick < 0.25) fake.endTurn(id);
+        else if (pick < 0.5) fake.ask(id, "commandExecution", { command: `step ${seed}` });
+        else if (pick < 0.6) fake.question(id, [{ header: "Which", question: "Which one?", options: [], multiple: false }]);
+        else if (pick < 0.85 && open.length > 0) {
+          const asked = open[Math.floor(next() * open.length)];
+          fake.emit(id, next() < 0.5 ? { type: "withdrawn", request: asked.request } : { type: "answered", request: asked.request, choice: "allow", answers: null, message: null });
+          if (asked.type === "permissionAsked") settled.push(asked);
+        } else if (settled.length > 0) {
+          // Asked again under an id already settled.
+          fake.emit(id, settled[Math.floor(next() * settled.length)]);
+        }
+      };
+      const before = Math.floor(next() * 6);
+      const between = Math.floor(next() * 6);
+      const after = Math.floor(next() * 6);
+      for (let n = 0; n < before; n++) step();
+      // The window begins to hold what it hears and asks for the snapshot.
+      heard = [];
+      for (let n = 0; n < between; n++) step();
+      const snapshot = fake.snapshot(id);
+      for (let n = 0; n < after; n++) step();
+      for (const event of heard) late.apply(event);
+      late.restore(snapshot, heard);
+      const core = fake.snapshot(id);
+      expect([seed, late.open.map((open) => open.request).sort()]).toEqual([
+        seed,
+        core.requests.map((asked) => asked.request).sort(),
+      ]);
+      expect([seed, late.state]).toEqual([seed, core.state]);
+      expect([seed, late.current !== null]).toEqual([seed, core.turn]);
+    }
+  });
+
   it("is told of a message no window of its own sent", () => {
     const { fake, id } = played();
     const other = new Conversation(() => 7_000);

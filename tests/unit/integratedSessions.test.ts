@@ -3001,6 +3001,40 @@ describe("a session the core still runs after a reload", () => {
     expect(session.needs).toBeNull();
   });
 
+  it("draws a request asked after the core took its snapshot and heard before the window laid it", async () => {
+    const before = await started();
+    send(before.key, "check the toolchain");
+    fake.startTurn(before.handle);
+    resetSessions();
+    resetIntegrated();
+    stopListening();
+    stopListening = await listenIntegrated();
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const taken = seam.integratedSnapshot;
+    let request = "";
+    // The core answers once every event before the snapshot went out; one
+    // the agent asks a moment later can reach the window first. Shaped as
+    // Codex asks to run a command outside a sandbox that reads only.
+    seam.integratedSnapshot = async (id: string) => {
+      const snapshot = await taken(id);
+      request = fake.ask(id, "commandExecution", {
+        command: "/bin/zsh -lc 'swift --version'",
+        cwd: "/repo",
+        actions: [{ type: "unknown", command: "swift --version" }],
+      });
+      return snapshot;
+    };
+    const row = reopened(PROJECT, "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, before.handle)).toBe("up");
+    const conversation = conversationOf(row.key);
+    expect(conversation.open.map((open) => open.request)).toEqual([request]);
+    expect(byKey(row.key)!.needs).toBe("permission");
+    // It is answered as any other.
+    await answer(row.key, request, "allow");
+    expect(conversation.open).toEqual([]);
+  });
+
   it("keeps what it left running in its background, so a later turn's end with it still running keeps it so", async () => {
     const before = await started();
     send(before.key, "run the suite");
