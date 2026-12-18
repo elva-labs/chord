@@ -277,11 +277,17 @@ struct Phone {
 
 impl Phone {
     fn new(desk: &Desk) -> Self {
+        Self::timed(desk, QUICK)
+    }
+
+    /// A phone whose waits are `timing`'s.
+    fn timed(desk: &Desk, timing: Timing) -> Self {
         Self::over(
             desk,
             Scratch::new("phone-pairing"),
             MemoryKeychain::default(),
             Canned::default(),
+            timing,
         )
     }
 
@@ -293,17 +299,23 @@ impl Phone {
             canned,
             ..
         } = self;
-        Self::over(desk, home, chain, canned)
+        Self::over(desk, home, chain, canned, QUICK)
     }
 
-    fn over(desk: &Desk, home: Scratch, chain: MemoryKeychain, canned: Canned) -> Self {
+    fn over(
+        desk: &Desk,
+        home: Scratch,
+        chain: MemoryKeychain,
+        canned: Canned,
+        timing: Timing,
+    ) -> Self {
         let views = Arc::new(Mutex::new(Vec::new()));
         let told = views.clone();
         let follower = Arc::new(Kept::default());
         let pairing = Pairing::new(
             Arc::new(move |seen: &Seen| told.lock().unwrap().push(seen.clone())),
             follower.clone(),
-            QUICK,
+            timing,
         );
         let store = AccountStore::new(chain.clone(), home.path());
         let phone = Phone {
@@ -938,6 +950,35 @@ fn finishing_waits_while_the_ticket_cannot_tell_and_goes_on_when_the_network_ret
     desk.server.state().unreachable.clear();
     phone.pairing.network(Network::Offline);
     phone.pairing.network(Network::Online { metered: true });
+    phone.paired();
+}
+
+#[test]
+fn the_network_returning_during_a_try_is_not_missed() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Phone::timed(
+        &desk,
+        Timing {
+            poll: QUICK.poll,
+            first_wait: Duration::from_secs(600),
+            longest_wait: Duration::from_secs(600),
+        },
+    );
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    desk.server
+        .state()
+        .lose
+        .insert(format!("phone-pairings/{}/finish", pairing.pairing()));
+    hold.arm("/finish");
+    desk.add(&mut pairing);
+    until("the finish is under way", || hold.holding());
+    phone.pairing.network(Network::Offline);
+    phone.pairing.network(Network::Online { metered: false });
+    hold.release();
     phone.paired();
 }
 

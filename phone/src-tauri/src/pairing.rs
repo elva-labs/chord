@@ -500,7 +500,7 @@ impl Shared {
             Ok(Some(record)) if record.phone_finish().is_some() => {
                 self.set_view(Some(run), View::Finishing { trouble: false });
                 let (shared, account) = (Arc::clone(self), Arc::clone(account));
-                std::thread::spawn(move || shared.finish(run, &account, Finish::Resume, None));
+                std::thread::spawn(move || shared.finish(run, &account, Finish::Resume, None, 0));
             }
             Ok(Some(record))
                 if record.key().is_some()
@@ -557,11 +557,16 @@ impl Shared {
         true
     }
 
-    /// Waits `wait`, or less when woken. Answers whether `run` is still
-    /// the one under way.
-    fn wait(&self, run: u64, wait: Duration) -> bool {
+    /// Counts the wakes so far. It is read before a try, so a wake that
+    /// comes during the try ends the wait after it.
+    fn wakes(&self) -> u64 {
+        lock(&self.state).wakes
+    }
+
+    /// Waits `wait`, or less when woken since `wakes` was read. Answers
+    /// whether `run` is still the one under way.
+    fn wait(&self, run: u64, wakes: u64, wait: Duration) -> bool {
         let state = lock(&self.state);
-        let wakes = state.wakes;
         let (state, _) = self
             .woken
             .wait_timeout_while(state, wait, |state| {
@@ -582,10 +587,12 @@ impl Shared {
     /// once the poll is back, whatever it came to.
     fn poll(self: Arc<Self>, run: u64, account: &Arc<Account>, mut joining: Joining) {
         let name = lock(&self.state).name.clone();
+        let mut wakes = self.wakes();
         loop {
-            if !self.wait(run, self.timing.poll) || !self.polling(run) {
+            if !self.wait(run, wakes, self.timing.poll) || !self.polling(run) {
                 return;
             }
+            wakes = self.wakes();
             let polled = joining.poll(&account.api, &account.store);
             if self.polled(joining.kept()) {
                 drop(joining);
@@ -594,7 +601,7 @@ impl Shared {
             if joining.kept() {
                 return match polled {
                     Ok(Status::Paired(paired)) => self.paired_as(run, account, &paired),
-                    Ok(_) => self.finish(run, account, Finish::Resume, None),
+                    Ok(_) => self.finish(run, account, Finish::Resume, None, wakes),
                     Err(error) => {
                         self.set_view(Some(run), View::Finishing { trouble: false });
                         let how = match error {
@@ -602,7 +609,7 @@ impl Shared {
                             _ => Finish::Resume,
                         };
                         drop(joining);
-                        self.finish(run, account, how, Some(error))
+                        self.finish(run, account, how, Some(error), wakes)
                     }
                 };
             }
@@ -636,7 +643,7 @@ impl Shared {
                     // Nothing is kept before the answer, so whatever a keep
                     // that failed part of the way left goes.
                     if !matches!(account.store.load(), Ok(None)) && !wipe(&account.store) {
-                        return self.finish(run, account, Finish::Resume, Some(error));
+                        return self.finish(run, account, Finish::Resume, Some(error), wakes);
                     }
                     self.set_view(
                         Some(run),
@@ -686,6 +693,7 @@ impl Shared {
     fn undo(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
         let mut tries = 0;
         loop {
+            let wakes = self.wakes();
             if !matches!(account.store.load(), Ok(None)) {
                 if let Err(error) = account.client.sign_out(UnkeptKey::Delete) {
                     eprintln!("chord-phone: the cancelled pairing did not sign out: {error}");
@@ -695,7 +703,7 @@ impl Shared {
                 self.set_view(Some(run), View::Unpaired { ended: None });
                 return;
             }
-            if !self.wait(run, self.timing.wait_after(tries)) {
+            if !self.wait(run, wakes, self.timing.wait_after(tries)) {
                 return;
             }
             tries += 1;
@@ -703,7 +711,8 @@ impl Shared {
     }
 
     /// Tells a finish that was kept, until it is told: paired, or ended.
-    /// `first` is what the call before this one came to. While the phone
+    /// `first` is what the call before this one came to, made once the
+    /// wakes counted `wakes`. While the phone
     /// holds the account's key the page is told Finishing, and every try
     /// that cannot tell yet is made again after a wait that grows. A finish
     /// that ends wipes what was kept before the page is told it ended, and
@@ -714,12 +723,16 @@ impl Shared {
         account: &Arc<Account>,
         mut how: Finish,
         mut first: Option<Error>,
+        mut wakes: u64,
     ) {
         let mut tries = 0;
         let mut ending = None;
         loop {
             if self.cancelled() {
                 return self.undo(run, account);
+            }
+            if first.is_none() {
+                wakes = self.wakes();
             }
             let outcome = match ending {
                 Some(ended) => Outcome::End(ended),
@@ -780,7 +793,7 @@ impl Shared {
                 Outcome::Retry => {}
             }
             self.set_view(Some(run), View::Finishing { trouble: true });
-            if !self.wait(run, self.timing.wait_after(tries)) {
+            if !self.wait(run, wakes, self.timing.wait_after(tries)) {
                 return;
             }
             tries += 1;
