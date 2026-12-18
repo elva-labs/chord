@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { addedDate, settingsStore } from '../../src/settings.svelte';
+import { addedDate, computersOf, computerSummary, profilePicture, settingsStore } from '../../src/settings.svelte';
 import { fakePhone } from './fakePhone';
 
 describe('settings', () => {
@@ -36,4 +36,33 @@ describe('registration dates', () => {
   it('includes the year for an older registration', () => {
     expect(addedDate(seconds(2025), now)).toBe('15 Dec 2025');
   });
+});
+
+it('clears a failed load after a successful retry', async () => {
+  const { phone } = fakePhone();
+  const data = { name: 'Sample', login: null, picture: null, devices: [] };
+  phone.settings = vi.fn().mockRejectedValueOnce({ message: 'Unavailable.' }).mockResolvedValue(data);
+  const store = settingsStore(phone);
+  await store.load();
+  expect(store.state.error).toBe('Unavailable.');
+  await store.load();
+  expect(store.state.error).toBeNull();
+  expect(store.state.data).toEqual(data);
+});
+
+it('counts and describes computers without either phone', () => {
+  const device = (id: string, platform: string) => ({ id, platform, name: id, current: false, added: 0, lastSeen: 0, addedBy: null });
+  const devices = [device('studio', 'macos'), device('lab', 'linux'), device('nuc', 'windows'), device('phone', 'android'), device('other phone', 'ios')];
+  const followed = devices.slice(0, 3).map((d, i) => ({ device: d.id, name: d.name, platform: d.platform, state: i === 2 ? 'asleep' as const : 'online' as const, lastSeen: 0, follows: 'held' as const }));
+  const computers = computersOf(devices, followed);
+  expect(computers).toHaveLength(3);
+  expect(computerSummary(computers)).toBe('studio and lab online, nuc asleep');
+});
+
+it('restricts pictures to GitHub avatars and raster data URLs', () => {
+  expect(profilePicture('https://avatars.githubusercontent.com/u/123')).toBe('https://avatars.githubusercontent.com/u/123');
+  expect(profilePicture('https://unrelated.example/avatar')).toBeNull();
+  expect(profilePicture('https://avatars.githubusercontent.com.evil.example/a')).toBeNull();
+  expect(profilePicture('data:image/svg+xml,<svg/>')).toBeNull();
+  expect(profilePicture('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA');
 });

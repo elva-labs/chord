@@ -42,6 +42,7 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
   /** What the next typed code is answered with. */
   let codeAnswer: PairingView | Error = { state: "joined", digits: null, desktop: null, phone: "Pixel 9", trouble: false };
   const phone: Phone = {
+    onAppearance: async () => () => {},
     async appearance() { return { look: null, themes: [] }; },
     async settings() { return { name: "Sample Person", login: "sample", picture: null, devices: [] }; },
     async rename() {},

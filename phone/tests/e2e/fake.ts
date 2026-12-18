@@ -84,6 +84,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
   await page.addInitScript((options: FakePhone) => {
     const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
+    const appearanceListeners = new Set<() => void>();
     const items: ConversationItem[] = [];
     const itemListeners = new Set<(item: ConversationItem) => void>();
     let machine = "";
@@ -212,6 +213,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       },
     };
     const phone: Phone = {
+    onAppearance: async (heard) => { appearanceListeners.add(heard); return () => { appearanceListeners.delete(heard); }; },
     async appearance() { requireOpen(); return options.appearance ?? { look: null, themes: [] }; },
     async settings() { requireOpen(); return options.accountSettings ?? { name: "Sample Person", login: "sample", picture: null, devices: [] }; },
     async rename(name) { requireOpen(); const current = options.accountSettings?.devices.find(d => d.current); if (current) current.name = name; },
@@ -381,6 +383,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
     page.__END_STARTS__ = () => starts.splice(0).forEach((end) => end());
     page.__SET_PAIRING__ = tellPairing;
+    page.__SET_APPEARANCE__ = (value: AccountAppearance) => {
+      options.appearance = value;
+      if (gate === 'open') for (const listener of appearanceListeners) listener();
+    };
     page.__MOVE_INSETS__ = (next: Insets) => {
       insets = next;
       for (const listener of listeners) listener(next);
@@ -434,4 +440,8 @@ export async function endStarts(page: Page) {
     is told nothing. */
 export async function setPairing(page: Page, view: PairingView) {
   await page.evaluate((view) => (window as unknown as { __SET_PAIRING__: (v: PairingView) => void }).__SET_PAIRING__(view), view);
+}
+
+export async function setAppearance(page: Page, value: AccountAppearance) {
+  await page.evaluate(value => (window as unknown as { __SET_APPEARANCE__: (v: AccountAppearance) => void }).__SET_APPEARANCE__(value), value);
 }

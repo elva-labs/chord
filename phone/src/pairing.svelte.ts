@@ -1,3 +1,4 @@
+import { clearAppearance } from "./appearance.svelte";
 import { closeTalk } from "./talk.svelte";
 import { clearOutboxes } from "./outbox.svelte";
 import { completed, setAccountGeneration } from "./phone";
@@ -45,6 +46,7 @@ function told(view: PairingView) {
   if (pairing.view.state === "paired" && (view.state !== "paired" || view.account !== pairing.view.account)) {
     closeTalk();
     clearOutboxes();
+    clearAppearance();
   }
   setAccountGeneration(view.state === "paired" ? view.account ?? null : null);
   const moved = view.state !== pairing.view.state;

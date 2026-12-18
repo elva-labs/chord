@@ -267,6 +267,7 @@ export interface Phone {
   signOut(): Promise<void>;
   settings(): Promise<AccountSettings>;
   appearance(): Promise<AccountAppearance>;
+  onAppearance(heard: () => void): Promise<() => void>;
   rename(name: string): Promise<void>;
   gate(): Promise<GateView>;
   /** Calls `heard` with each change of the lock, until the function it
@@ -381,6 +382,9 @@ function scopedPhone(account: number | null): Phone {
   return {
     ...tauriPhone,
     forAccount: () => scopedPhone(account),
+    onAppearance: (heard) => listen<number>("chord-appearance", (event) => {
+      if (event.payload === account && account === accountGeneration) heard();
+    }),
     appearance: () => ask<AccountAppearance>("account_appearance", {}),
     settings: () => ask<AccountSettings>("account_settings", {}),
     rename: (name) => ask<void>("account_rename", { name }),
@@ -395,6 +399,7 @@ function scopedPhone(account: number | null): Phone {
 
 const tauriPhone: Phone = {
   forAccount: () => scopedPhone(accountGeneration),
+  onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
   appearance: () => scopedPhone(accountGeneration).appearance(),
   settings: () => scopedPhone(accountGeneration).settings(),
   rename: (name) => scopedPhone(accountGeneration).rename(name),
@@ -434,6 +439,7 @@ const tauriPhone: Phone = {
 
 /** A page outside the app: open, with no bars and no account service. */
 const detachedPhone: Phone = {
+  onAppearance: async () => () => {},
   async appearance() { return { look: null, themes: [] }; },
   async settings() { throw new Error("No account."); },
   async rename() {},

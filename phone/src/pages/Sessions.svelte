@@ -10,6 +10,7 @@
    */
   import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
+  import AccountGlyph from "$lib/components/AccountGlyph.svelte";
   import Chevron from "$lib/components/Chevron.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import AwayCard from "../components/AwayCard.svelte";
@@ -57,7 +58,7 @@
 <main class="sessions" data-testid="sessions">
   <header class="top">
     <h1>Projects &amp; sessions</h1>
-    <button class="ib" aria-label="Settings" data-testid="settings-button" onclick={() => push({ screen: "settings" })}>◉</button>
+    <button class="ib" aria-label="Settings" data-testid="settings-button" onclick={() => push({ screen: "settings" })}><AccountGlyph name="person" size={20} /></button>
     <button
       class="ib"
       class:open={menuOpen}

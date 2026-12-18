@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { installFakePhone } from './fake';
-import { mockupList } from '../lists';
+import { installFakePhone, setAppearance, setPairing, tellGate } from './fake';
+import { LAB, NUC, STUDIO, mockupList } from '../lists';
 
 for (const look of ['modern', 'terminal'] as const) {
 for (const mode of ['light', 'dark', 'dusk'] as const) {
@@ -12,8 +12,11 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
       insets: { top: 24, bottom: 24, left: 0, right: 0 },
       appearance: { look: { look, palette: mode === 'dusk' ? 'indigo' : 'teal', ...(mode === 'dusk' ? { backgrounds: { indigo: { dots: [{ hue: 282, chroma: .85 }, { hue: 352, chroma: .8 }], harmony: 'free', strength: .6, grain: .3 } }, cards: { indigo: .2 } } : {}) }, themes: [] },
       accountSettings: { name: 'Sample Person', login: 'sample', picture: null, devices: [
-        { id: 'phone', name: 'Sample Pixel', current: true, added: 1797292800, lastSeen: 0, addedBy: 'studio', platform: 'android' },
-        { id: 'studio', name: 'studio', current: false, added: 0, lastSeen: 0, addedBy: null, platform: 'macos' },
+        { id: 'phone', name: 'Sample Pixel', current: true, added: 1797292800, lastSeen: 0, addedBy: STUDIO, platform: 'android' },
+        { id: STUDIO, name: 'studio', current: false, added: 0, lastSeen: 0, addedBy: null, platform: 'macos' },
+        { id: LAB, name: 'lab', current: false, added: 0, lastSeen: 0, addedBy: null, platform: 'linux' },
+        { id: NUC, name: 'nuc', current: false, added: 0, lastSeen: 0, addedBy: null, platform: 'windows' },
+        { id: 'phone2', name: 'Other phone', current: false, added: 0, lastSeen: 0, addedBy: null, platform: 'ios' },
       ] },
       signOutOffline: true,
     });
@@ -23,9 +26,22 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
       await expect(page.locator('html')).toHaveAttribute('data-background-rested', /.*/);
       if (process.env.CHORD_PHONE_SHOTS) await page.screenshot({ path: `${process.env.CHORD_PHONE_SHOTS}/${look}-background-dusk.png`, scale: 'css' });
     }
-    await page.getByTestId('settings-button').click();
+    const settingsButton = page.getByTestId('settings-button');
+    const viewButton = page.getByTestId('view-button');
+    const [settingsBox, viewBox] = await Promise.all([settingsButton.boundingBox(), viewButton.boundingBox()]);
+    expect(settingsBox!.width).toBe(viewBox!.width);
+    expect(settingsBox!.height).toBe(viewBox!.height);
+    await expect(settingsButton.locator('svg')).toHaveAttribute('width', '20');
+    await settingsButton.click();
     await expect(page.getByTestId('settings')).toBeVisible();
     await expect(page.getByTestId('rename-phone')).toContainText('Sample Pixel');
+    const machines = page.getByTestId('settings-machines');
+    await expect(machines).toContainText('studio and lab online, nuc asleep');
+    await expect(machines.locator('.value')).toHaveText('3');
+    await machines.click();
+    await expect(page.getByTestId('settings-computer')).toHaveCount(3);
+    await expect(page.getByRole('dialog')).not.toContainText('Other phone');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
     await expect(page.getByTestId('settings')).toContainText('15 Dec, from studio.');
     const following = page.getByTestId('follow-desktop');
     await expect(following).not.toContainText('On');
@@ -52,3 +68,19 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
   });
 }
 }
+
+test('account appearance follows cache events and survives locking', async ({ page }) => {
+  await installFakePhone(page, { sessions: mockupList(), appearance: { look: { palette: 'indigo', appearance: 'dark' }, themes: [] } });
+  await page.goto('/');
+  const root = page.locator('html');
+  await expect(root).toHaveAttribute('data-palette', 'indigo');
+  await tellGate(page, { state: 'locked', ask: false });
+  await expect(page.getByTestId('sessions')).not.toBeVisible();
+  await expect(root).toHaveAttribute('data-palette', 'indigo');
+  await tellGate(page, { state: 'open', ask: false });
+  await expect(root).toHaveAttribute('data-palette', 'indigo');
+  await setAppearance(page, { look: { palette: 'rose', look: 'terminal' }, themes: [] });
+  await expect(root).toHaveAttribute('data-palette', 'rose');
+  await setPairing(page, { state: 'unpaired', ended: 'removed' });
+  await expect(root).not.toHaveAttribute('data-palette');
+});

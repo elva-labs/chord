@@ -15,21 +15,34 @@ export function adoptAppearance(value: AccountAppearance) {
   paintTheme();
 }
 
-/** Reads the sealed cache while the account reader follows its feed. */
+/** Paints the phone's defaults after leaving an account. */
+export function clearAppearance() {
+  adoptAppearance({ look: null, themes: [] });
+}
+
+/** Reads on unlock and after the follower changes the sealed cache. */
 export function followAppearance(source: Phone): () => void {
   const phone = accountPhone(source);
   let stopped = false;
-  let pending = false;
+  let stop = () => {};
+  let requested = 0;
   async function read() {
-    if (pending || stopped) return;
-    pending = true;
+    if (stopped) return;
+    const request = ++requested;
     try {
       const value = await phone.appearance();
-      if (!stopped) adoptAppearance(value);
-    } catch { /* The next unlocked read retries the account cache. */ }
-    finally { pending = false; }
+      if (!stopped && request === requested) adoptAppearance(value);
+    } catch {
+      // Unlock or the next cache change tries again.
+    }
   }
-  void read();
-  const timer = setInterval(() => void read(), 2000);
-  return () => { stopped = true; clearInterval(timer); adoptAppearance({ look: null, themes: [] }); };
+  void phone.onAppearance(() => void read()).then((unlisten) => {
+    if (stopped) return unlisten();
+    stop = unlisten;
+    void read();
+  });
+  return () => {
+    stopped = true;
+    stop();
+  };
 }
