@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { RelayMachine, RelayStanding } from "./core";
+import type { IntegratedEventBody, RelayMachine, RelayStanding } from "./core";
 
 /**
  * What only a phone does, beside the core it shares with the desktop.
@@ -45,6 +45,9 @@ export interface Insets {
   right: number;
   bottom: number;
   left: number;
+  /** Where the keyboard covers the bottom while it is up, the navigation
+      bar under it included; 0 or absent while it is down. */
+  keyboard?: number;
 }
 
 export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -106,6 +109,37 @@ export interface SessionsList {
 /** The event the list comes in each time it changes. */
 export const SESSIONS_CHANGED = "chord-sessions";
 
+/** One of the followed session's events, with its run's id and, from a
+    core that numbers them, its place among the session's events. */
+export type FollowedEvent = IntegratedEventBody & { id: string; seq?: number };
+
+/** What the app tells of the conversation the page follows, numbered from
+    one follow to the next: one of its events, or that it is to be read
+    again, because what came while the connection was down was missed, or
+    because the session went on another run or ended. */
+export interface ConversationItem {
+  n: number;
+  token: string;
+  event?: FollowedEvent;
+  again?: "missed" | "run";
+}
+
+/** The event the conversation's items come in. */
+export const CONVERSATION_CHANGED = "chord-conversation";
+
+/** What the page may ask of the session it follows, with what is the
+    page's own to give; the app fills in the run, the token and where its
+    history is kept. */
+export type ConversationMethod =
+  | "integrated_snapshot"
+  | "integrated_history"
+  | "integrated_send"
+  | "integrated_send_now"
+  | "integrated_withdraw"
+  | "integrated_configure"
+  | "sessions_held_read"
+  | "sessions_held_resume";
+
 export interface Phone {
   gate(): Promise<GateView>;
   /** Calls `heard` with each change of the lock, until the function it
@@ -124,6 +158,19 @@ export interface Phone {
   onSessions(heard: (list: SessionsList) => void): Promise<() => void>;
   /** Tries every machine of the account again now. */
   tryNow(): Promise<void>;
+  /** Follows the conversation of `token` on `machine`, and no other.
+      Resolves to the number of the last item told, after which its items
+      come. */
+  conversationFollow(machine: string, token: string): Promise<number>;
+  conversationUnfollow(): Promise<void>;
+  /** The items after `n`, or null where they are no longer kept and the
+      conversation is to be read again. */
+  conversationSince(n: number): Promise<ConversationItem[] | null>;
+  /** Calls `heard` with each item while the app is open, until the
+      function it resolves to is called. */
+  onConversation(heard: (item: ConversationItem) => void): Promise<() => void>;
+  /** Asks the followed session's machine `method`. */
+  conversationCall<T = unknown>(method: ConversationMethod, params?: Record<string, unknown>): Promise<T>;
   /** The insets as the system reports them now. */
   insets(): Insets;
   /** Calls `heard` each time the insets change, until the returned
@@ -148,7 +195,13 @@ export function readInsets(raw: unknown): Insets {
   try {
     const parsed = JSON.parse(raw) as Partial<Record<keyof Insets, unknown>>;
     const side = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
-    return { top: side(parsed.top), right: side(parsed.right), bottom: side(parsed.bottom), left: side(parsed.left) };
+    return {
+      top: side(parsed.top),
+      right: side(parsed.right),
+      bottom: side(parsed.bottom),
+      left: side(parsed.left),
+      keyboard: side(parsed.keyboard),
+    };
   } catch {
     return NO_INSETS;
   }
@@ -167,6 +220,11 @@ const tauriPhone: Phone = {
   sessions: () => invoke<SessionsList>("sessions"),
   onSessions: (heard) => listen<SessionsList>(SESSIONS_CHANGED, (event) => heard(event.payload)),
   tryNow: () => invoke("sessions_try_now"),
+  conversationFollow: (machine, token) => invoke<number>("conversation_follow", { machine, token }),
+  conversationUnfollow: () => invoke("conversation_unfollow"),
+  conversationSince: (n) => invoke<ConversationItem[] | null>("conversation_since", { n }),
+  onConversation: (heard) => listen<ConversationItem>(CONVERSATION_CHANGED, (event) => heard(event.payload)),
+  conversationCall: (method, params = {}) => invoke("conversation_call", { method, params }),
   insets: () => readInsets(bridge()?.insets()),
   onInsets(heard) {
     const listener = () => heard(tauriPhone.insets());
@@ -196,6 +254,17 @@ const detachedPhone: Phone = {
   },
   onSessions: async () => () => {},
   async tryNow() {},
+  async conversationFollow() {
+    return 0;
+  },
+  async conversationUnfollow() {},
+  async conversationSince() {
+    return [];
+  },
+  onConversation: async () => () => {},
+  async conversationCall() {
+    throw { message: "The machine is not reachable." };
+  },
   insets: () => NO_INSETS,
   onInsets: () => () => {},
   systemBars() {},

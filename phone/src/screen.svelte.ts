@@ -7,7 +7,8 @@ import { NO_INSETS, type Insets, type Phone } from "./phone";
  * The page is drawn edge to edge, under the bars, and pads itself by the
  * insets the system reports; `env(safe-area-inset-*)` is 0 in Android's
  * WebView. The insets are stamped on `<html>` as `--inset-top`,
- * `--inset-right`, `--inset-bottom` and `--inset-left`. The page follows
+ * `--inset-right`, `--inset-bottom` and `--inset-left`, and where the keyboard covers the
+ * bottom while it is up as `--inset-keyboard`. The page follows
  * the system's appearance unless `data-theme` on `<html>` says otherwise,
  * and the bars' icons follow the page.
  */
@@ -19,6 +20,7 @@ function stamp(insets: Insets) {
   screen.insets = insets;
   const style = document.documentElement.style;
   for (const side of SIDES) style.setProperty(`--inset-${side}`, `${insets[side]}px`);
+  style.setProperty("--inset-keyboard", `${insets.keyboard ?? 0}px`);
 }
 
 /** Whether the page is drawn dark: by its stamp, or else by the system. */

@@ -16,16 +16,25 @@ import type { Core as DesktopCore } from "$lib/coreTypes";
 
 export * from "$lib/coreTypes";
 
-/** The calls a phone has, each with the desktop's own signature. */
-export type Core = Pick<DesktopCore, "openUrl">;
+/** The calls a phone has, each with the desktop's own signature.
+    `historyImages` reads the images of the conversation the phone
+    follows, whatever history it names: the app's Rust reads them where
+    that session's row says its history is kept. */
+export type Core = Pick<DesktopCore, "openUrl" | "copyText" | "historyImages">;
 
 const tauriCore: Core = {
   openUrl: (url) => invoke("plugin:opener|open_url", { url }),
+  copyText: (text) => navigator.clipboard.writeText(text),
+  historyImages: (_of, refs) => invoke("conversation_call", { method: "history_images", params: { refs } }),
 };
 
 /** A page outside the app, with no core behind it. */
 const detachedCore: Core = {
   async openUrl() {},
+  async copyText() {},
+  async historyImages(_of, refs) {
+    return refs.map(() => null);
+  },
 };
 
 declare global {
