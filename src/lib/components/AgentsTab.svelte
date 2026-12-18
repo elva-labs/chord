@@ -22,6 +22,7 @@
    */
   import { tick, untrack } from "svelte";
   import type { HarnessId, InstalledAgent, OwnAgent } from "$lib/core";
+  import AgentFallbacks from "$lib/components/AgentFallbacks.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import UnreadEntries from "$lib/components/UnreadEntries.svelte";
@@ -36,6 +37,7 @@
     agentByKey,
     agentEfforts,
     agentFacts,
+    fallbackProblem,
     agents,
     changeOf,
     initials,
@@ -506,6 +508,8 @@
       </div>
     {/if}
 
+    <AgentFallbacks bind:draft />
+
     {#if problem !== null}
       <p class="error" role="alert" data-testid="agent-problem">{problem}</p>
     {/if}
@@ -543,7 +547,7 @@
           <button type="button" class="btn quiet" onclick={() => void show({ kind: "list" })} data-testid="agent-cancel"
             >Cancel</button
           >
-          <button type="button" class="btn pri" onclick={save} data-testid="agent-save">Save</button>
+          <button type="button" class="btn pri" onclick={save} disabled={fallbackProblem(draft) !== null} data-testid="agent-save">Save</button>
         </span>
       </div>
     {/if}

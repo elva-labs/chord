@@ -327,6 +327,10 @@ export function agentProblem(draft: OwnAgent, editing: string | null): string | 
   if (draft.shipped === undefined && editing === null && ownCount() >= MOST_AGENTS) {
     return `The settings hold ${MOST_AGENTS} agents of your own at most.`;
   }
+  return fallbackProblem(draft);
+}
+
+export function fallbackProblem(draft: OwnAgent): string | null {
   const identities = new Set<string>();
   const identity = (harness: string, model: string, account?: string | null) => JSON.stringify([harness, model, account ?? null]);
   if (draft.model) identities.add(identity(draft.model.harness, draft.model.model));
