@@ -1921,6 +1921,14 @@ export function byKey(key: string): Session | null {
   return keyed.get(key) ?? null;
 }
 
+/** Whether the app knows when the session is at rest: an integrated
+    session's events say so, and so do the hooks of a terminal session they
+    report the turns of. Where activity is guessed from the screen, a
+    still one may be an agent thinking. */
+export function restIsTold(session: Session): boolean {
+  return session.kind === "integrated" || (session.exact && capsOf(session.agent).turnSource === "hooks");
+}
+
 export function isLive(session: Session): boolean {
   return session.status === "starting" || session.status === "running";
 }
@@ -4000,7 +4008,7 @@ export function statusLabel(session: Session | null): string {
         ? "working"
         : session.unread
           ? "waiting for you"
-          : session.kind === "integrated" || (session.exact && capsOf(session.agent).turnSource === "hooks")
+          : restIsTold(session)
             ? "idle"
             : "running";
     case "exited":
