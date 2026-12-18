@@ -334,8 +334,10 @@ impl Sessions {
                 return;
             }
             if let Some(following) = state.following.take() {
-                following.stop();
+                // Read while it still follows, since a machine let go of
+                // has no sessions open.
                 state.kept = Some(following.list());
+                following.stop();
             }
         });
     }
