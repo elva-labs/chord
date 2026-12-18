@@ -188,6 +188,9 @@ export type PairingView =
   | { state: "joined"; digits: string | null; desktop: string | null; phone: string; trouble: boolean }
   /** Added on the desktop; the account is being told. */
   | { state: "finishing"; trouble: boolean }
+  /** Cancelled while the desktop's answer may be kept: the phone signs
+      out of the account and wipes what it kept. */
+  | { state: "cancelling" }
   | { state: "paired"; login: string | null };
 
 /** The event each change of the pairing comes in. */

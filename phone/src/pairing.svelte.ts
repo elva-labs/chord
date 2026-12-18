@@ -179,12 +179,13 @@ export async function enterCode(phone: Phone, code: string): Promise<void> {
   }
 }
 
-/** Ends a pairing before Add on the desktop. */
+/** Ends the pairing under way. A cancel is final: an answer the desktop
+    sent meanwhile is undone. */
 export async function cancelPairing(phone: Phone): Promise<void> {
   try {
     told(await phone.pairCancel());
   } catch {
-    // Too late: the desktop's Add came first, and the pairing goes on.
+    // No pairing was under way any more: it had ended or finished.
   }
 }
 

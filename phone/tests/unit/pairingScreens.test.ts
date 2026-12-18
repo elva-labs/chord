@@ -94,6 +94,13 @@ describe("Finishing", () => {
     await view.rerender({ trouble: true });
     expect(screen.getByTestId("finishing-fine")).toHaveTextContent("as soon as the network is back");
   });
+
+  it("says a cancel is being undone while the phone signs out", () => {
+    render(Finishing, { trouble: false, cancelling: true });
+    expect(screen.getByTestId("cancelling")).toBeInTheDocument();
+    expect(screen.getByRole("heading")).toHaveTextContent("Cancelling the pairing");
+    expect(screen.getByTestId("finishing-fine")).toHaveTextContent("Cancelling");
+  });
 });
 
 describe("Scan", () => {

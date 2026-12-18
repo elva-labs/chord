@@ -90,6 +90,8 @@
   <CheckDigits digits={paired.digits} desktop={paired.desktop} name={paired.phone} trouble={paired.trouble} />
 {:else if open && paired.state === "finishing"}
   <Finishing trouble={paired.trouble} />
+{:else if open && paired.state === "cancelling"}
+  <Finishing trouble={false} cancelling />
 {:else if open && paired.state !== "paired" && top.screen === "scan"}
   <Scan />
 {:else if open && paired.state !== "paired" && top.screen === "code"}

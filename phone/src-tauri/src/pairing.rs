@@ -35,7 +35,7 @@ use chord_link::account_crypto::phone_pairing::PhoneSelf;
 use chord_link::account_crypto::wire::Platform as AccountPlatform;
 use chord_link::account_phone::phone::{self, Joining, Paired, Status};
 use chord_link::account_phone::Error;
-use chord_link::account_signin::{self, Client};
+use chord_link::account_signin::{self, Client, UnkeptKey};
 use chord_link::account_store::{AccountStore, Keychain, KeychainError};
 use chord_link::relay_client::{map_path, removals_path};
 use serde::Serialize;
@@ -154,6 +154,9 @@ pub enum View {
     },
     /// The answer is kept and the finish is being told.
     Finishing { trouble: bool },
+    /// The person cancelled while the desktop's answer may be kept: the
+    /// phone signs out of the account and wipes what it kept.
+    Cancelling,
     /// In the account, named by its login.
     Paired { login: Option<String> },
 }
@@ -182,6 +185,13 @@ struct State {
     wakes: u64,
     /// A code is being looked up.
     entering: bool,
+    /// The worker of the pairing under way may hold the account's key: a
+    /// poll that may keep the desktop's answer is under way, or the answer
+    /// is kept and the finish not told.
+    may_keep: bool,
+    /// The person cancelled while `may_keep`: the worker signs the phone
+    /// out and wipes what it kept, and nothing but that moves the view.
+    cancelled: bool,
     account: Option<Arc<Account>>,
     /// The phone's name, which it joins and follows with.
     name: String,
@@ -200,6 +210,8 @@ impl Pairing {
                     run: 0,
                     wakes: 0,
                     entering: false,
+                    may_keep: false,
+                    cancelled: false,
                     account: None,
                     name: String::new(),
                 }),
@@ -271,7 +283,7 @@ impl Pairing {
     /// reaches the network, so it is not called on the main thread. The
     /// failure's words say why, never what the code was.
     pub fn enter(&self, text: &str) -> Result<View, Failure> {
-        let (account, name) = {
+        let (account, name, run) = {
             let mut state = lock(&self.shared.state);
             match state.view {
                 View::Unpaired { .. } if !state.entering => {}
@@ -287,12 +299,19 @@ impl Pairing {
                 return Err(Failure::new("Chord is still starting. Try again."));
             };
             state.entering = true;
-            (account, state.name.clone())
+            (account, state.name.clone(), state.run)
         };
         let entered = self.join(&account, &name, text);
         let mut state = lock(&self.shared.state);
         state.entering = false;
         let (joining, trouble) = entered?;
+        // The phone may have moved on while the code was looked up and
+        // joined: that pairing is dropped, and runs out on the desktop.
+        if state.run != run || !matches!(state.view, View::Unpaired { .. }) {
+            return Err(Failure::new(
+                "The pairing did not go through. Try again with a new code.",
+            ));
+        }
         state.run += 1;
         let run = state.run;
         state.view = View::Joined {
@@ -333,16 +352,25 @@ impl Pairing {
         }
     }
 
-    /// Ends a pairing before the desktop's answer is kept. The desktop's
-    /// pairing runs out there.
+    /// Ends the pairing under way, which is final: the desktop's pairing
+    /// runs out there, and an answer kept meanwhile is undone, the phone
+    /// signing out of the account and wiping what it kept. Until that is
+    /// done the page is told Cancelling.
     pub fn cancel(&self) -> Result<View, Failure> {
         let mut state = lock(&self.shared.state);
-        if !matches!(state.view, View::Joined { .. }) {
-            return Err(Failure::new("No pairing is waiting."));
+        match state.view {
+            View::Joined { .. } => {}
+            View::Finishing { .. } | View::Cancelling if state.may_keep => {}
+            _ => return Err(Failure::new("No pairing is waiting.")),
         }
-        state.run += 1;
         state.wakes += 1;
-        state.view = View::Unpaired { ended: None };
+        if state.may_keep {
+            state.cancelled = true;
+            state.view = View::Cancelling;
+        } else {
+            state.run += 1;
+            state.view = View::Unpaired { ended: None };
+        }
         let view = state.view.clone();
         drop(state);
         self.shared.woken.notify_all();
@@ -397,6 +425,13 @@ impl Shared {
             if run.is_some_and(|run| run != state.run) {
                 return false;
             }
+            if state.cancelled && !matches!(view, View::Unpaired { .. } | View::Cancelling) {
+                return false;
+            }
+            if matches!(view, View::Unpaired { .. } | View::Paired { .. }) {
+                state.may_keep = false;
+                state.cancelled = false;
+            }
             if state.view == view {
                 return true;
             }
@@ -427,17 +462,20 @@ impl Shared {
     /// Polls a pairing every [`Timing::poll`] until it is paired, ends or
     /// is cancelled. Once the desktop's answer is kept the phone holds the
     /// account's key, so whatever the poll came to is left to
-    /// [`Shared::finish`]. A cancel that comes after the keep is too late:
-    /// the phone is a device of the account by then, and goes on as one.
+    /// [`Shared::finish`]. A cancel during a poll is undone by this worker
+    /// once the poll is back, whatever it came to.
     fn poll(self: Arc<Self>, run: u64, account: &Arc<Account>, mut joining: Joining) {
         let name = lock(&self.state).name.clone();
         loop {
-            if !self.wait(run, self.timing.poll) {
+            if !self.wait(run, self.timing.poll) || !self.polling(run) {
                 return;
             }
             let polled = joining.poll(&account.api, &account.store);
+            if self.polled(joining.kept()) {
+                drop(joining);
+                return self.undo(run, account);
+            }
             if joining.kept() {
-                let run = self.adopt(run);
                 return match polled {
                     Ok(Status::Paired(paired)) => self.paired_as(run, account, &paired),
                     Ok(_) => self.finish(run, account, Finish::Resume, None),
@@ -501,14 +539,51 @@ impl Shared {
         lock(&self.state).view.clone()
     }
 
-    /// Makes `run` the one under way again, after a cancel that came too
-    /// late, and answers it.
-    fn adopt(&self, run: u64) -> u64 {
+    /// A poll that may keep the answer starts, while `run` is under way.
+    fn polling(&self, run: u64) -> bool {
         let mut state = lock(&self.state);
         if state.run != run {
-            state.run += 1;
+            return false;
         }
-        state.run
+        state.may_keep = true;
+        true
+    }
+
+    /// A poll is back, `kept` saying whether the answer is kept now.
+    /// Answers whether the person cancelled meanwhile.
+    fn polled(&self, kept: bool) -> bool {
+        let mut state = lock(&self.state);
+        if !kept && !state.cancelled {
+            state.may_keep = false;
+        }
+        state.cancelled
+    }
+
+    fn cancelled(&self) -> bool {
+        lock(&self.state).cancelled
+    }
+
+    /// Undoes a pairing the person cancelled while its answer may be kept:
+    /// the phone removes itself from the account and wipes what it kept,
+    /// and is told Unpaired only once nothing is kept. A wipe that fails is
+    /// tried again after a wait that grows.
+    fn undo(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
+        let mut tries = 0;
+        loop {
+            if !matches!(account.store.load(), Ok(None)) {
+                if let Err(error) = account.client.sign_out(UnkeptKey::Delete) {
+                    eprintln!("chord-phone: the cancelled pairing did not sign out: {error}");
+                }
+            }
+            if wipe(&account.store) {
+                self.set_view(Some(run), View::Unpaired { ended: None });
+                return;
+            }
+            if !self.wait(run, self.timing.wait_after(tries)) {
+                return;
+            }
+            tries += 1;
+        }
     }
 
     /// Tells a finish that was kept, until it is told: paired, or ended.
@@ -527,6 +602,9 @@ impl Shared {
         let mut tries = 0;
         let mut ending = None;
         loop {
+            if self.cancelled() {
+                return self.undo(run, account);
+            }
             let outcome = match ending {
                 Some(ended) => Outcome::End(ended),
                 None => match &how {
@@ -567,6 +645,9 @@ impl Shared {
                     }
                 },
             };
+            if self.cancelled() {
+                return self.undo(run, account);
+            }
             match outcome {
                 Outcome::Paired => return self.paired(run, account),
                 Outcome::Removed => return self.removed(run, account),
@@ -614,6 +695,9 @@ impl Shared {
     fn follow(self: &Arc<Self>, run: u64, account: &Arc<Account>, login: Option<String>) {
         let name = lock(&self.state).name.clone();
         if !self.set_view(Some(run), View::Paired { login }) {
+            if self.cancelled() {
+                self.undo(run, account);
+            }
             return;
         }
         let shared = Arc::downgrade(self);

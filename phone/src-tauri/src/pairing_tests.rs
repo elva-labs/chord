@@ -163,6 +163,66 @@ impl Http for Wire {
     }
 }
 
+/// Holds the next request to the fake account service whose path ends
+/// with the one armed, until it is released.
+#[derive(Clone, Default)]
+struct Hold(Arc<(Mutex<HoldState>, std::sync::Condvar)>);
+
+#[derive(Default)]
+struct HoldState {
+    armed: Option<String>,
+    held: bool,
+    released: bool,
+}
+
+impl Hold {
+    /// Holds the requests to `desk` as armed.
+    fn over(desk: &Desk) -> Self {
+        let hold = Hold::default();
+        let holding = hold.clone();
+        desk.world
+            .fake
+            .before(move |sent| holding.before(sent.path()));
+        hold
+    }
+
+    fn before(&self, path: &str) {
+        let (state, changed) = &*self.0;
+        let mut state = state.lock().unwrap();
+        if !state
+            .armed
+            .as_deref()
+            .is_some_and(|armed| path.ends_with(armed))
+        {
+            return;
+        }
+        state.armed = None;
+        state.held = true;
+        changed.notify_all();
+        while !state.released {
+            state = changed.wait(state).unwrap();
+        }
+    }
+
+    /// Holds the next request whose path ends with `path`.
+    fn arm(&self, path: &str) {
+        let mut state = self.0 .0.lock().unwrap();
+        *state = HoldState {
+            armed: Some(path.into()),
+            ..HoldState::default()
+        };
+    }
+
+    fn holding(&self) -> bool {
+        self.0 .0.lock().unwrap().held
+    }
+
+    fn release(&self) {
+        self.0 .0.lock().unwrap().released = true;
+        self.0 .1.notify_all();
+    }
+}
+
 /// A follower that keeps what it was handed.
 #[derive(Default)]
 struct Kept {
@@ -547,6 +607,78 @@ fn cancel_on_the_phone_before_add_keeps_nothing() {
     assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
     assert!(phone.keeps_nothing());
     assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn a_cancel_while_the_answer_is_on_its_way_signs_the_phone_out_and_keeps_nothing() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    hold.arm("/poll");
+    until("a poll is under way", || hold.holding());
+    desk.add(&mut pairing);
+
+    let cancelled = phone.pairing.cancel().unwrap();
+    assert_eq!(cancelled, View::Cancelling);
+    hold.release();
+    assert_eq!(phone.unpaired(), None);
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+    assert_eq!(
+        desk.phone_device(),
+        None,
+        "the device the finish made is removed"
+    );
+    assert!(
+        !phone
+            .told()
+            .iter()
+            .any(|view| matches!(view, View::Paired { .. })),
+        "{:?}",
+        phone.told()
+    );
+}
+
+#[test]
+fn a_cancel_while_finishing_signs_the_phone_out_and_keeps_nothing() {
+    let (desk, phone) = added(|desk, pairing, _| {
+        let path = format!("phone-pairings/{}/finish", pairing.pairing());
+        desk.server.state().unreachable.insert(path);
+    });
+    phone.until("the phone is finishing", |view| {
+        matches!(view, View::Finishing { .. })
+    });
+    assert!(phone.pairing.cancel().is_ok());
+    assert_eq!(phone.unpaired(), None);
+    assert!(phone.keeps_nothing());
+    desk.server.state().unreachable.clear();
+    let phone = phone.restarted(&desk);
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+}
+
+#[test]
+fn a_join_that_comes_back_after_the_pairing_moved_on_is_dropped() {
+    let desk = Desk::new();
+    let hold = Hold::over(&desk);
+    let phone = Arc::new(Phone::new(&desk));
+    let pairing = desk.open();
+    let code = typed(&pairing);
+    hold.arm("/join");
+    let entering = phone.clone();
+    let entered = std::thread::spawn(move || entering.pairing.enter(&code));
+    until("the join is under way", || hold.holding());
+    phone.start(&desk);
+    hold.release();
+    assert!(entered.join().unwrap().is_err());
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    assert!(phone
+        .told()
+        .iter()
+        .all(|view| !matches!(view, View::Joined { .. })));
 }
 
 #[test]
@@ -953,6 +1085,10 @@ fn the_page_is_told_what_it_draws_and_nothing_more() {
     assert_eq!(
         to(View::Paired { login: None }),
         serde_json::json!({ "state": "paired", "login": null })
+    );
+    assert_eq!(
+        to(View::Cancelling),
+        serde_json::json!({ "state": "cancelling" })
     );
     assert_eq!(
         to(View::NoService),

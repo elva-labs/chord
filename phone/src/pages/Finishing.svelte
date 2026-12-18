@@ -4,24 +4,33 @@
    * account is being told the pairing is finished. It goes on to the
    * sessions list by itself once that is done, after a wait that grows
    * while the account cannot tell, and at once when the network returns.
+   * A pairing cancelled while the desktop's answer may be kept shows here
+   * too, while the phone signs out and wipes what it kept.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import Page from "./Page.svelte";
   import "../pairing/pairing.css";
 
-  let { trouble }: { trouble: boolean } = $props();
+  let { trouble, cancelling = false }: { trouble: boolean; cancelling?: boolean } = $props();
 </script>
 
-<Page testid="finishing">
+<Page testid={cancelling ? "cancelling" : "finishing"}>
   <div class="hero">
     <span class="ic" aria-hidden="true"><Icon name="wait" size={24} /></span>
-    <h1>Finishing the pairing</h1>
-    <p>This phone was added to your account. Chord is finishing the pairing, and opens your sessions once it has.</p>
+    {#if cancelling}
+      <h1>Cancelling the pairing</h1>
+      <p>Chord is taking this phone out of your account again and deleting what it was handed.</p>
+    {:else}
+      <h1>Finishing the pairing</h1>
+      <p>This phone was added to your account. Chord is finishing the pairing, and opens your sessions once it has.</p>
+    {/if}
   </div>
   <p class="pair-fine" data-testid="finishing-fine">
     {trouble
       ? "Chord cannot reach your account just now. It tries again by itself, and as soon as the network is back."
-      : "Finishing"}
+      : cancelling
+        ? "Cancelling"
+        : "Finishing"}
   </p>
 </Page>
 
