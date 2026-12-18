@@ -19,6 +19,7 @@
   import Thread from "$lib/components/conversation/Thread.svelte";
   import type { Message } from "$lib/conversation.svelte";
   import type { RequestAnswers } from "$lib/requestAsk";
+  import SessionMenu from "../components/SessionMenu.svelte";
   import Composer from "../components/Composer.svelte";
   import { outboxOf } from "../outbox.svelte";
   import { phone } from "../phone";
@@ -43,6 +44,7 @@
   const harness = $derived(session?.harness == null ? null : (HARNESSES[session.harness] ?? { agent: session.harness, product: session.harness }));
   const agent = $derived(harness?.agent ?? "the agent");
 
+  let menu = $state(false);
   let talk = $state<Talk | null>(null);
 
   // The conversation is followed once its machine can tell it, and kept
@@ -113,6 +115,7 @@
       <b dir="auto" data-testid="conversation-title">{session?.title ?? harness?.product ?? "Session"}</b>
       <small>{[session?.projectName, place, harness?.product].filter(Boolean).join(" · ")}</small>
     </span>
+    <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (menu = true)}>···</button>
   </header>
 
   {#if session === undefined}
@@ -177,6 +180,8 @@
     </div>
   {/if}
 </main>
+
+{#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
 
 <style>
   .conversation {
@@ -250,6 +255,8 @@
     unicode-bidi: plaintext;
     text-align: start;
   }
+
+  .more { font-size: 24px; font-weight: 600; }
 
   .ib :global(svg) {
     transform: rotate(-90deg);

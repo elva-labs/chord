@@ -23,6 +23,7 @@ export function push(next: Route) {
 
 /** Goes back one screen, as the system's back does. */
 export function back() {
+  if (leaving) { afterCover = true; return; }
   if (route.stack.length > 1) history.back();
 }
 
@@ -31,6 +32,7 @@ let cover: { close: () => void; pushed: boolean } | null = null;
 /** The entry of a cover put away by the page is being left: the history
     goes back on its own time. */
 let leaving = false;
+let afterCover = false;
 
 function pushCover() {
   if (cover === null || leaving) return;
@@ -59,6 +61,7 @@ export function followHistory(): () => void {
   const popped = (event: PopStateEvent) => {
     if (leaving) {
       leaving = false;
+      if (afterCover) { afterCover = false; back(); return; }
       pushCover();
       return;
     }
@@ -79,5 +82,6 @@ export function followHistory(): () => void {
 export function resetRoute() {
   cover = null;
   leaving = false;
+  afterCover = false;
   route.stack = [{ screen: "sessions" }];
 }

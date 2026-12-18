@@ -7,7 +7,8 @@ import { endStarts, heard, installFakePhone, moveInsets, setSessions, tellAgain,
 /** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
 async function shoot(page: Page, name: string) {
   const folder = process.env.CHORD_PHONE_SHOTS;
-  if (folder) await page.screenshot({ path: `${folder}/${name}.png` });
+  if (folder) await page.evaluate(() => document.fonts.ready);
+  if (folder) await page.screenshot({ scale: "css", path: `${folder}/${name}.png` });
 }
 
 const RELAY = "relay";
@@ -382,7 +383,7 @@ test("a short model and effort stand beside each other at their own widths", asy
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   const model = await box(page, "model-pill");
   const effort = await box(page, "effort-pill");
-  const send = await box(page, "stop");
+  const send = await box(page, "send");
   expect(Math.round(effort.x - model.x - model.width)).toBe(6);
   expect(Math.abs(send.y + send.height / 2 - model.y - model.height / 2)).toBeLessThan(1);
   expect(await page.getByTestId("model-pill").locator(".name").evaluate((name) => name.scrollWidth <= name.clientWidth)).toBe(true);
@@ -506,3 +507,46 @@ for (const scheme of ["light", "dark"] as const) {
     expect((await heard(page)).calls.filter((call) => call.method === "integrated_interrupt")).toHaveLength(1);
   });
 }
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`top menu marks unread and leaves the conversation, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, { scheme });
+    await page.getByTestId("top-menu").click();
+    await expect(page.getByTestId("menu-stop")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Fork/ })).toHaveCount(0);
+    await shoot(page, `top-menu-${scheme}`);
+    await page.getByTestId("mark-unread").click();
+    await expect(page.getByTestId("conversation")).toHaveCount(0);
+    await expect(page.getByTestId("sessions")).toBeVisible();
+    expect((await heard(page)).calls.filter((call) => call.method === "sessions_held_unread")).toHaveLength(1);
+  });
+}
+
+test("half-written answers survive a lock and several questions send all choices", async ({ page }) => {
+  const question = { question: "Choose destinations", header: "Scope", multiple: true, secret: false, other: true, options: [{ label: "Host", description: "" }, { label: "Relay", description: "" }] };
+  await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [{ type: "questionAsked", request: "q1", call: null, parent: null, questions: [question, { ...question, question: "Why?", multiple: false, options: [] }] }] }, history: relayHistory() });
+  await page.clock.runFor(500);
+  await page.getByTestId("question-option").nth(0).click();
+  await page.getByTestId("question-option").nth(1).click();
+  await page.getByTestId("question-words").nth(1).fill("Keep both bounded");
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("question-words").nth(1)).toHaveValue("Keep both bounded");
+  await page.clock.runFor(500);
+  await page.getByTestId("question-send").click();
+  const replies = (await heard(page)).calls.filter((call) => call.method === "integrated_reply");
+  expect(replies).toHaveLength(1);
+  expect(replies[0].params.answers).toEqual([["Host", "Relay"], ["Keep both bounded"]]);
+});
+
+test("a long command scrolls with the permission heading and choices in reach", async ({ page }) => {
+  const command = Array.from({ length: 60 }, (_, at) => `printf 'line ${at}'`).join("\n");
+  await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [{ ...ASKS_TO_RUN, input: { command } }] }, history: relayHistory() });
+  await page.clock.runFor(500);
+  const allow = await box(page, "choice-allow");
+  expect(allow.y + allow.height).toBeLessThan(915);
+  await expect(page.getByTestId("permission-object")).toContainText("line 59");
+  const scrolls = await page.getByTestId("permission-object").evaluate((element) => element.scrollHeight > element.clientHeight);
+  expect(scrolls).toBe(true);
+});
