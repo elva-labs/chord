@@ -1915,7 +1915,10 @@ impl AcpDriver {
             "tool_call_update" if self.late_tool(update, out) => return,
             // The agent works only on a prompt, so this is what is left of
             // a turn that is over, and begins none.
-            _ if self.turn.is_none() => return,
+            _ if self.turn.is_none() => {
+                self.skipped_kind(kind, " that came with no prompt running");
+                return;
+            }
             _ => {}
         }
         match kind {
@@ -1936,13 +1939,16 @@ impl AcpDriver {
                     steps: steps(&update["entries"]),
                 });
             }
-            other => {
-                if self.skipped_kinds.len() < SKIPPED_KINDS_KEEP
-                    && self.skipped_kinds.insert(other.to_string())
-                {
-                    self.log(&format!("skipped updates of kind {other:?}"));
-                }
-            }
+            other => self.skipped_kind(other, ""),
+        }
+    }
+
+    /// Logs that updates of a kind are skipped, once for each kind.
+    fn skipped_kind(&mut self, kind: &str, why: &str) {
+        if self.skipped_kinds.len() < SKIPPED_KINDS_KEEP
+            && self.skipped_kinds.insert(kind.to_string())
+        {
+            self.log(&format!("skipped updates of kind {kind:?}{why}"));
         }
     }
 

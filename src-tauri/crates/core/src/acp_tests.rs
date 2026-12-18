@@ -524,6 +524,24 @@ fn update_kinds_never_seen_are_logged_up_to_a_bound() {
 }
 
 #[test]
+fn updates_with_no_prompt_running_are_dropped_and_each_kind_logged_once() {
+    let mut driver = in_turn();
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    for _ in 0..2 {
+        for late in [
+            r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Late"}}"#,
+            r#"{"sessionUpdate":"plan","entries":[]}"#,
+        ] {
+            assert!(update(&mut driver, late).events.is_empty(), "{late}");
+        }
+    }
+    assert!(driver
+        .skipped_kinds
+        .iter()
+        .eq(["agent_message_chunk", "plan"]));
+}
+
+#[test]
 fn a_mode_the_agent_raises_itself_to_is_not_kept_and_one_it_lowers_to_is() {
     let mut driver = driver();
     open(&mut driver);
