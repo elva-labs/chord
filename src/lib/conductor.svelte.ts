@@ -1,3 +1,4 @@
+import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 /**
  * The tools a session gets for directing other sessions.
  *
@@ -1737,6 +1738,8 @@ export async function handle(request: ConductRequest): Promise<void> {
     if (oldest !== undefined) seen.delete(oldest);
   }
   if (request.tool === "review_takeover") {
+    const token = request.arguments.token;
+    if (typeof token === "string") reviewTakeovers.add(token);
     calling.set(request.id, request);
     const work = Promise.resolve().then(() => run(request)).catch((error: unknown) => refused(String(error)));
     later(request, { caller: request.session ?? outsideCaller(request.cwd), same: request.id, what: "review takeover", work });
@@ -2176,6 +2179,7 @@ function observe(session: Session) {
     if (!session.exact || mark.told !== "quiet") mark.told = null;
   } else if (!mark.worked) mark.rest = null;
   else mark.rest = session.turnEnd === "cut" ? "cut" : "quiet";
+  if (reviewTakeovers.has(session.token)) { mark.rest = null; mark.told = null; }
   if (mark.rest !== was) mark.restAt = mark.rest === null ? null : Date.now();
   if (mark.rest === null) mark.seen = true;
   const { id } = session;
@@ -2225,6 +2229,7 @@ function observeAll() {
 
 /** Whether a session has stopped and the caller has not been told. */
 function untold(session: Session): boolean {
+  if (reviewTakeovers.has(session.token)) return false;
   observe(session);
   return unheardMark(stops.get(session.key));
 }
@@ -2915,6 +2920,7 @@ export function placeText(place: Place): string {
 
 /** What a session is doing, in the words the tools answer in. */
 export function stateOf(session: Session): string {
+  if (reviewTakeovers.has(session.token)) return "continued by the gate";
   switch (session.status) {
     case "dormant":
       return "not running since Chord was restarted";
@@ -4798,6 +4804,7 @@ function restWay(session: Session): RestWay {
 
 /** What a session at rest is doing, in the words a wait answers with. */
 function restText(session: Session, rest: RestWay = restWay(session)): string {
+  if (reviewTakeovers.has(session.token)) return `${namedAs(session)}: the gate manages continuation on a saved reviewer choice. See the gate for its state.`;
   const name = namedAs(session);
   const last = lastLine(session);
   switch (rest.way) {

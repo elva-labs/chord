@@ -271,3 +271,20 @@ test("goes on by itself from its notes once the usage reads open after the reset
   await expect(page.locator("[data-testid='thread']:visible")).not.toContainText("End of the user's unanswered messages.");
   await expect(page.locator("[data-testid='thread']:visible").getByText("Build the thing", { exact: true })).toHaveCount(1);
 });
+
+test("ordinary Codex usage refusal is said once without a second error and can wait for reset", async({page})=>{
+  await installFakeCore(page,{open:[PROJECT],agents:["codex"],integrable:["codex"],settings:{integrated:["codex"]}});
+  await page.goto("/"); await page.getByTestId("start-agent").click(); await startNew(page);
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+  await expect.poll(async()=> (await calls(page)).filter(c=>c.method==="start").length).toBe(1);
+  expect(await page.evaluate(()=>((window as unknown as {__integrated:{calls:{method:string;options?:{agent:string}}[]}}).__integrated.calls.find(c=>c.method==="start")?.options?.agent))).toBe("codex");
+  await windowed(page,H,100); await refused(page,3600);
+  const notice=page.locator("[data-testid='usage-limit-notice']:visible");
+  await expect(notice).toHaveCount(1);
+  await expect(page.getByTestId("turn-outcome")).toHaveText("Stopped at the usage limit");
+  await expect(page.locator("[data-testid='turn-outcome'].bad")).toHaveCount(0);
+  await expect(page.getByText("The turn failed",{exact:false})).toHaveCount(0);
+  await notice.getByTestId("usage-limit-continue").click();
+  await expect(chip(page)).toHaveText(/^Resumes /);
+  await expect(notice.locator("button")).toHaveText(["Cancel"]);
+});

@@ -1279,7 +1279,7 @@ export type IntegratedEventBody =
       apart, a spend cap among them; `resetsAt` is when it starts over, in
       seconds since the epoch, where the agent says. Sent just before the
       turn's end. */
-  | { type: "limitReached"; window: IntegratedLimitWindow["kind"] | null; resetsAt: number | null }
+  | { type: "limitReached"; reviewTakeover?: boolean; window: IntegratedLimitWindow["kind"] | null; resetsAt: number | null }
   /** Something the agent says that is neither an error nor part of a
       turn. */
   | { type: "notice"; level: "info" | "warning"; message: string }
@@ -2624,6 +2624,7 @@ export interface AgentFallback {
 }
 
 export interface ReviewAttempt {
+  limitedAt?: number | null;
   token: string;
   lead: string;
   review: string;

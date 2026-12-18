@@ -1,3 +1,4 @@
+import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
 import { describeMadeUp, madeUp } from "../madeUpHarness";
 import { heardCatalog, resetCatalogs } from "$lib/modelCatalog.svelte";
@@ -7274,6 +7275,17 @@ describe("what a starter is told of a session its hooks report", () => {
     flushSync();
     await answering;
     expect(last().content).toBe(done('Session sid-1 stopped working. Its last line: "Done: suite green"'));
+  });
+
+  it("does not report the old reviewer at its limit when the gate owns continuation", async () => {
+    const row=hooked("pty-1","sid-1");
+    reviewTakeovers.add(row.token);
+    exact("sid-1","failed","You've hit your 5-hour limit · resets 4pm (Europe/Stockholm)",false,{error:"rate_limit"});
+    flushSync();
+    await handle(call("sessions"));
+    expect(last().content).toContain("continued by the gate");
+    expect(last().content).not.toContain("is at its usage limit until");
+    expect(last().content).not.toContain("at its usage limit until 4pm");
   });
 
   it("is told a usage limit for what it is, with when it lifts", async () => {

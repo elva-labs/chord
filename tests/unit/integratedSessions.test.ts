@@ -1,3 +1,4 @@
+import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { Conversation, type Part } from "$lib/conversation.svelte";
 import { describeMadeUp } from "../madeUpHarness";
 import { madeUp } from "../madeUpHarness";
@@ -205,11 +206,11 @@ const userTextsOf = (key: string) =>
     .filter((text) => text !== undefined);
 
 /** An integrated row, started, with its conversation's id known. */
-async function started(options: { prompt?: string; resumedFrom?: string } = {}) {
+async function started(options: { prompt?: string; resumedFrom?: string; agent?: "claude-code" | "codex" } = {}) {
   const session = create(
     PROJECT,
     options.resumedFrom ?? null,
-    "claude-code",
+    options.agent ?? "claude-code",
     null,
     options.prompt ?? null,
     null,
@@ -921,7 +922,7 @@ describe("a session the usage limit cut short", () => {
 
   /** A core that reads the session window as open since the reset, and
       briefs a conversation asked to go on from its notes. */
-  function core(briefing: string | null = "BRIEFING") {
+  function core(briefing: string | null = "BRIEFING", agent = "claude-code") {
     const asked: { always?: boolean }[] = [];
     const own = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     own.goingOn = async (options: { always?: boolean }) => {
@@ -930,7 +931,7 @@ describe("a session the usage limit cut short", () => {
     };
     own.accountLimits = async () => ({
       type: "limits",
-      agent: "claude-code",
+      agent,
       plan: "max",
       readAt: Math.floor(Date.now() / 1000),
       takenAt: Math.floor(Date.now() / 1000),
@@ -940,8 +941,8 @@ describe("a session the usage limit cut short", () => {
   }
 
   /** A row with the choice on whose account has a session window. */
-  async function chosen() {
-    const row = await started();
+  async function chosen(agent: "claude-code" | "codex" = "claude-code") {
+    const row = await started({agent});
     fake.limits(row.handle, [{ kind: "session", percent: 100 }], { takenAt: 1_000 });
     chooseResume(row.key, true);
     return row;
@@ -955,9 +956,9 @@ describe("a session the usage limit cut short", () => {
     fake.endTurn(handle, "failed", "You've hit your limit");
   }
 
-  it("goes on by itself from its notes once the limit has reset, and says so", async () => {
-    const asked = core();
-    const { key, handle, session } = await chosen();
+  it.each(["claude-code", "codex"] as const)("%s goes on by itself from its notes once the limit has reset, and says so", async (agent) => {
+    const asked = core("BRIEFING",agent);
+    const { key, handle, session } = await chosen(agent);
     refused(key, handle);
     await settled();
     expect(resumesWords(session)).toMatch(/^resumes /);
@@ -965,7 +966,7 @@ describe("a session the usage limit cut short", () => {
     await look();
     await settled();
     // Small and warm, it still goes on from its notes, never whole.
-    expect(asked).toMatchObject([{ always: true, session: "integrated-session-1" }]);
+    expect(asked).toMatchObject([{ always: true, session: agent === "codex" ? "agent-thread-1" : "integrated-session-1" }]);
     expect(handleOf(key)).not.toBe(handle);
     expect(fake.calls.filter((call) => call.method === "stop")).toHaveLength(1);
     expect(fake.calls.filter((call) => call.method === "start").at(-1)).toMatchObject({
@@ -980,6 +981,21 @@ describe("a session the usage limit cut short", () => {
     // Looked at again, nothing more is sent.
     await look(Date.now() + MARGIN);
     expect(fake.calls.filter((call) => call.method === "send")).toHaveLength(2);
+  });
+
+  it("a reviewer handed to the gate never resumes its limited conversation", async () => {
+    core();
+    const {key, handle, session}=await chosen();
+    send(key,"Review it."); fake.startTurn(handle);
+    fake.emit(handle,{type:"limitReached",window:"session",resetsAt:reset(),reviewTakeover:true});
+    fake.endTurn(handle,"failed","You've hit your limit");
+    await settled();
+    expect(reviewTakeovers.has(session.token)).toBe(true);
+    expect(resumesWords(session)).toBeNull();
+    await look(); await settled();
+    expect(handleOf(key)).toBe(handle);
+    expect(fake.calls.filter(c=>c.method==="start")).toHaveLength(1);
+    expect(fake.calls.filter(c=>c.method==="send")).toHaveLength(1);
   });
 
   const sends = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string; images: IntegratedImage[] }[];
