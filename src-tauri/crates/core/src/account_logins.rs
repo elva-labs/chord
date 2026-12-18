@@ -256,39 +256,6 @@ pub(crate) fn capture_at(
         }
     }
     store.keep_logins(&proposed.into_iter().collect::<Vec<_>>())?;
-    let after = store.get()?;
-    for id in stored
-        .data
-        .mine
-        .values()
-        .flatten()
-        .chain(stored.data.tokens.keys())
-    {
-        let known = after
-            .data
-            .extra
-            .get("sessionLogins")
-            .and_then(|value| value.as_object())
-            .is_some_and(|logins| {
-                logins.keys().any(|key| {
-                    !key.starts_with("token:")
-                        && key.split_once(':').is_some_and(|(_, saved)| saved == id)
-                })
-            });
-        let token_known = stored.data.tokens.get(id).is_some_and(|token| {
-            after
-                .data
-                .extra
-                .get("sessionLogins")
-                .and_then(|logins| logins.get(format!("token:{}", token.token)))
-                .is_some()
-        });
-        if !known && !token_known {
-            return Err(format!(
-                "The login for conversation {id} cannot be recovered. Accounts have not changed."
-            ));
-        }
-    }
     Ok(())
 }
 
@@ -390,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn an_account_change_is_refused_when_an_old_login_cannot_be_recovered() {
+    fn an_account_change_leaves_out_conversations_without_records() {
         let home = Scratch::new("login-unrecoverable");
         let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
         core.settings_set(
@@ -403,8 +370,40 @@ mod tests {
             vec!["missing-conversation".into()],
         );
         core.session_store_hand_over(data).unwrap();
+        core.settings_set(
+            &serde_json::json!({"accounts":{"list":{"Work":{"directories":{"codex":"~/second"}}}}}),
+        )
+        .unwrap();
+        assert!(core
+            .session_store()
+            .unwrap()
+            .get()
+            .unwrap()
+            .data
+            .extra
+            .get("sessionLogins")
+            .is_none());
+        assert_eq!(
+            crate::settings::read_from(core.registry(), &home)
+                .accounts
+                .list["Work"]
+                .directories
+                .of("codex"),
+            Some("~/second")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_store_refuses_an_account_change() {
+        let home = Scratch::new("login-unreadable");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        core.settings_set(
+            &serde_json::json!({"accounts":{"list":{"Work":{"directories":{"codex":"~/first"}}}}}),
+        )
+        .unwrap();
+        std::fs::write(core.session_store().unwrap().path(), "{").unwrap();
         let error = core.settings_set(&serde_json::json!({"accounts":{"list":{"Work":{"directories":{"codex":"~/second"}}}}})).unwrap_err();
-        assert!(error.contains("cannot be recovered"), "{error}");
+        assert!(error.contains("cannot be read"), "{error}");
         assert_eq!(
             crate::settings::read_from(core.registry(), &home)
                 .accounts
