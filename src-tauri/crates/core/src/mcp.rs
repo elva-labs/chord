@@ -2793,7 +2793,10 @@ pub fn run_tools() -> Vec<Value> {
     ]
 }
 
-/// A session outside a run or with an unreadable store has no run tools.
+/// Every session in the run gets `gates`. The lead also gets `plan`,
+/// `gate_add`, `keep` and `hand_over`. A member whose agent approves a gate
+/// also gets `verdict`. A session outside a run or with an unreadable
+/// store has no run tools.
 fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
     use crate::run::ToolRole;
     let Some(token) = session else {
@@ -6529,8 +6532,16 @@ mod tests {
         let runs = rusqlite::Connection::open(&file).unwrap();
         runs.execute("UPDATE members SET agent = lower(agent)", [])
             .unwrap();
-        runs.pragma_update(None, "journal_mode", "DELETE").unwrap();
-        drop(runs);
+        let journal_mode = || {
+            runs.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+                .unwrap()
+        };
+        let data_version = || {
+            runs.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(journal_mode(), "wal");
+        let before = data_version();
         let run_tools_of = |session| {
             listed_names(&home, session)
                 .into_iter()
@@ -6550,11 +6561,12 @@ mod tests {
         assert!(run_tools_of(Some("other")).is_empty());
         assert_eq!(listed_names(&home, Some("other")).len(), 33);
 
-        let runs = rusqlite::Connection::open(&file).unwrap();
-        let mode: String = runs
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .unwrap();
-        assert_eq!(mode, "delete", "listing leaves the store as it found it");
+        assert_eq!(journal_mode(), "wal");
+        assert_eq!(
+            data_version(),
+            before,
+            "listing writes nothing to the store"
+        );
         drop(runs);
         assert!(crate::run::end(&home, "lead").unwrap());
         assert!(run_tools_of(Some("lead")).is_empty());

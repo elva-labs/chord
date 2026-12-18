@@ -3172,13 +3172,14 @@ pub fn state_of_at_once(home: &Path, token: &str) -> Result<Option<State>, Strin
     }
 }
 
+/// The role that determines which run tools a session can use.
 pub(crate) enum ToolRole {
     Lead,
     Member { approves: bool },
 }
 
-/// Tool discovery needs only the active run and gate assignments. Reading
-/// the full state also checks the worktrees and remote and records the tip.
+/// Reads the session's role from the store's rows alone. Returns None
+/// unless the session leads or belongs to a run that has not ended.
 pub(crate) fn tool_role(home: &Path, token: &str) -> Result<Option<ToolRole>, String> {
     let file = folder(home).join(FILE);
     if !file.is_file() {

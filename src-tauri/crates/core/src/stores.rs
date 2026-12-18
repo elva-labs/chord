@@ -152,8 +152,10 @@ impl Store {
 
     /// Reads an existing store without changing its journal mode or migrating it.
     pub(crate) fn open_read_only(&self, file: &Path) -> Result<Connection, String> {
+        let failed = |error: rusqlite::Error| format!("{}: {error}", self.failed);
         let conn = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| format!("{}: {error}", self.failed))?;
+            .map_err(failed)?;
+        conn.busy_timeout(BUSY).map_err(failed)?;
         self.refuse_later(&conn, file)?;
         Ok(conn)
     }
