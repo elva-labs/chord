@@ -558,3 +558,15 @@ test.describe("a started session's row", () => {
     expect(await ink("started-account")).toBe(await ink("started-model"));
   });
 });
+
+test("refuses an explicit account without the chosen harness", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT], agents: ["claude-code", "codex"],
+    settings: { accounts: WORK, ...NO_WORKFLOW },
+  });
+  await page.goto("/");
+  await page.getByTestId("project-new-session").click();
+  await startWith(page, "Work", "Codex");
+  await expect(page.getByText("The account Work has no Codex directory. Choose Default for Codex.", { exact: true })).toBeVisible();
+  expect(await spawns(page)).toHaveLength(0);
+});

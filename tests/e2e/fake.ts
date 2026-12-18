@@ -1862,6 +1862,7 @@ export async function installFakeCore(
           forkSaid(id);
           return asked;
         },
+        integratedMcpApp: async () => { throw new Error('App unavailable'); },
         integratedSignIn: async (id: string, server: string) => integrated().serverSignIn(id, server),
         integratedAnswer: async (
           id: string,

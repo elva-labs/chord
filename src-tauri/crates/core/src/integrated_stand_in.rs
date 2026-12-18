@@ -4162,3 +4162,32 @@ fn said_once(dir: &Scratch, count: usize) -> Vec<String> {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+#[test]
+fn claude_session_opens_a_present_app_call_with_a_text_result() {
+    let args = json!({"resource":{"uri":"ui://demo/app","mimeType":"text/html;profile=mcp-app","text":"<button>View</button>"},"arguments":{"n":3}});
+    let answer = crate::mcp_apps::present(&args).unwrap();
+    let scenario=[
+        READY, r#"expect "type":"user""#, TAKE, INIT,
+        &format!("say {}",json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"c","name":"mcp__chord__present_app","input":args}]},"parent_tool_use_id":null})),
+        &format!("say {}",json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":answer["content"][0]["text"]}]},"parent_tool_use_id":null})),
+        DONE, "drain",
+    ].join("\n");
+    let h = start("present-app", &scenario);
+    h.until_type("ready");
+    h.send("show");
+    let events = h.until_type("turnEnded");
+    let app = events.iter().find(|e| e["type"] == "mcpApp").unwrap();
+    let view = control(
+        &h.sessions,
+        &h.id,
+        &Control::McpApp {
+            token: app["token"].as_str().unwrap().into(),
+            action: json!("read"),
+        },
+    )
+    .unwrap();
+    assert_eq!(view["input"]["n"], 3);
+    assert_eq!(view["tools"], json!([]));
+    h.stop();
+}
