@@ -163,9 +163,9 @@ mode, a rename, a deletion and the contents of a binary file count as
 well. The lead's checkout counts from the commit the run began at, and a
 member's own folder or worktree from the newest commit it shares with
 that one. A folder in [another repository](#work-in-another-repository)
-counts from a commit of its own. A folder nothing changed in is left out, and so are the folders
-of members that only read, and a member's folder that no longer exists,
-which `gates` names. So is a folder whose work is all merged into the
+counts from a commit of its own. A folder nothing changed in is left out,
+and so are the folders of members that only read, and a member's folder
+that no longer exists, which `gates` names. So is a folder whose work is all merged into the
 default branch of the remote its repository follows, as far as Chord knows that
 branch (see [the remote a run follows](#the-remote-a-run-follows)): with
 nothing uncommitted, its commit is on that branch, comes before it, or has
@@ -451,25 +451,47 @@ measured by its own remote and never by the lead's:
   merged;
 - a clean worktree on that branch has no change and holds nothing.
 
-Chord knows that branch as [it knows the lead's](#the-remote-a-run-follows),
-for each repository on its own. The remote, its address and its settings are
-recorded when the first member joins there, and hold for every member that
-joins there later. The commit the branch was at is the one it had when the
-run began, by git's log of it, so a push or a fetch between the run's start
-and the joining is asked about too. What Chord does not take of that branch
-is named by `gates` while a gate is open on a folder there.
+The run's sessions were at work before that member joined, so nothing the
+repository says of itself by then is taken on its word: not where its
+remote's branch is, and no date in git's log. The remote, its address and
+its settings are recorded when the first member joins there, and hold for
+every member that joins there later. The branch counts once the remote at
+that address has the commit the branch is at here, and git's log shows no
+push to it from a repository of the run. The joining waits for none of
+this. The next reading of the run asks the remote, with the same limits as
+for [the lead's](#the-remote-a-run-follows), and once it has confirmed the
+branch that is kept, and the branch is followed on from there as the lead's
+is.
 
-A repository that follows no such branch, having no remote or one whose
-address is a path, counts from the commit checked out when the first member
-joined there. One with no commit yet counts from none: every file is new.
+Until then, or where the remote cannot confirm it, every file in the folder
+counts as new, and `gates` says why and what clears it. These hold until
+the gate's agent approves the change:
 
-A member recorded with no commit to count from, as a Chord that measured only
-the lead's repository recorded one, is given one once the branch is known for
-sure: by git's log from before the run began, or by the remote having the
-commit while no repository of the run pushed it there. Until then every file
-in its folder counts as new, and `gates` says why and what clears it. An
-approval or waiver given on every file as new does not cover the change
-counted from that commit.
+- a push to that branch in git's log, whenever it was made, since the log
+  takes any date. A repository whose owner pushes to its default branch
+  from the same clone has one;
+- a remote whose address is a path, or one whose default branch was never
+  fetched;
+- a remote that was there when a member joined and has been removed since
+  before it confirmed the branch, or a copy without a remote of a repository
+  the run already works in.
+
+For a branch that was confirmed, `gates` names the branch and the remote's
+address beside the commit the change counts from. Check the address: one
+changed before the first member joined there is the one Chord asks.
+
+A repository with no remote at all counts from the commit checked out when
+the first member joined there, also where a remote is added later. Nothing
+says which commits were there before the run, so `gates` and the gate's own
+line say that earlier commits are not in the change. One with no commit yet
+counts from none: every file is new.
+
+A member recorded by a Chord that measured only the lead's repository has no
+commit to count from. It is given one in the same way, with the remote
+recorded when the run is first read. With no remote it is given none.
+
+An approval or waiver given on every file as new does not cover the change
+counted from a commit found later.
 
 ### Another round
 
@@ -979,12 +1001,22 @@ What the holds do not see:
   session of the run works in, one made through the host's API, and one whose
   record was edited out before Chord next read the run leave none. The work is
   then on the remote's default branch as if merged there, and is left out of
-  the change once fetched;
+  the change once fetched. Neither does one made after the remote-tracking
+  branch was moved by hand to the commit pushed;
+- commits made in another repository with no remote before the first member
+  joins there. A session can take the remote away first. The change counts
+  from the commit checked out at the joining, and `gates` and the gate's
+  line say that earlier commits are not in it;
+- another address given to the remote of another repository, or other git
+  settings for reaching it, before the first member joins there. Chord then
+  asks that server, and `gates` names the address as git has it, which a
+  setting such as `url.<base>.insteadOf` can still send elsewhere;
 - a change to how the remote is reached that is not in git's settings: in
   `~/.ssh/config` or the SSH keys, in the `PATH` that git and `ssh` are found
   on, in those programs themselves, or in the machine's name lookup. A
   session that makes one can have another server answer for the remote.
 
-The real check for these two is branch protection on the remote. With a
-default branch that takes no direct push and only reviewed pull requests, no
-work gets there unreviewed, whatever the gate was led to believe.
+The real check for pushes to the default branch is branch protection on the
+remote. With a default branch that takes no direct push and only reviewed
+pull requests, no work gets there unreviewed, whatever the gate was led to
+believe.

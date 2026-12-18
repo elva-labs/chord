@@ -3351,7 +3351,14 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
                 "The change in {} is {change}, counted from {}.",
                 place.folder.display(),
                 match &place.base {
-                    Some(base) => format!("the commit {base}"),
+                    Some(base) => match &place.by {
+                        Some(crate::run::CountedBy::Branch(branch)) =>
+                            format!("the commit {base}, by {branch}"),
+                        Some(crate::run::CountedBy::Joining) => format!(
+                            "the commit {base}, the one it was at when the first member joined there: earlier commits are not in the change"
+                        ),
+                        None => format!("the commit {base}"),
+                    },
                     None => "no commit, every file being new".to_string(),
                 }
             ),

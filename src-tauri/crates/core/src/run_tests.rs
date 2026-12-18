@@ -2243,6 +2243,7 @@ fn a_place_that_cannot_be_read_says_why_in_its_own_field() {
         counted: Err("no such folder".into()),
         tip: None,
         unsure: None,
+        by: None,
     };
     let value = serde_json::to_value(&place).unwrap();
     assert_eq!(
@@ -7187,18 +7188,9 @@ fn in_two_repositories(label: &str) -> (Scratch, Scratch, Scratch, PathBuf) {
     let at = bare.to_string_lossy().into_owned();
     git(&other, &["init", "-q", "--bare", "-b", "main", &at]);
     follows(&other, &bare);
-    // Git's log of the branch begins an hour before the run does.
-    let pushed = Command::new("git")
-        .args([
-            "-c",
-            &format!("url.{at}.insteadOf=https://example.invalid/p.git"),
-        ])
-        .args(["push", "-q", "origin", "main"])
-        .env("GIT_COMMITTER_DATE", format!("@{} +0000", now() - 3600))
-        .current_dir(&other)
-        .output()
-        .unwrap();
-    assert!(pushed.status.success(), "{pushed:?}");
+    // Put there by its address, so nothing here says it was pushed.
+    git(&other, &["push", "-q", &at, "main"]);
+    at_remote(&other, &bare, &["fetch", "-q", "origin"]);
     let (home, dir) = on_a_branch(label, &[("src/main.rs", "fn main() {}\n")]);
     (home, dir, other, bare)
 }
@@ -7314,6 +7306,7 @@ fn a_pushed_or_forged_default_branch_moves_no_base_in_another_repository() {
     let begun = git(&other, &["rev-parse", "main"]);
     let tree_dir = worktree(&other, "work");
     builds_in(home.path(), &tree_dir);
+    assert_eq!(now_in(home.path(), &tree_dir).base.as_ref(), Some(&begun));
     write(&tree_dir, "lib/unseen.txt", "x\n");
     commit(&tree_dir);
     let held = |why: &str| {
@@ -7334,8 +7327,8 @@ fn a_pushed_or_forged_default_branch_moves_no_base_in_another_repository() {
     at_remote(&tree_dir, &bare, &["push", "-q", "origin", "work:main"]);
     held("was pushed there from a repository of the run");
 
-    // A second member there is held by what the first one's joining
-    // recorded, not by what the branch was made since.
+    // A second member there is held by what the remote confirmed before,
+    // not by what the branch was made since.
     let second = worktree(&tree_dir, "second");
     join(
         home.path(),
@@ -7352,19 +7345,258 @@ fn a_pushed_or_forged_default_branch_moves_no_base_in_another_repository() {
     assert!(held_there(home.path(), &second));
 }
 
+/// Asserts that the developer's hidden work is in a change counted from no
+/// commit and held, also once everything is read again, and that the gates
+/// tool and the refusal say `why`.
+fn counts_from_nothing(home: &Path, tree_dir: &Path, why: &str) {
+    for _ in 0..2 {
+        let place = now_in(home, tree_dir);
+        assert_eq!(place.base, None, "{why}");
+        assert!(!place.merged, "{why}");
+        let changed = place.changed.unwrap();
+        assert!(changed.contains(&"lib/unseen.txt".to_string()), "{why}");
+        assert!(held_there(home, tree_dir), "{why}");
+        for said in [gates_say(home), refusal(home)] {
+            assert!(said.contains("every file there counts as new"), "{said}");
+            assert!(said.contains(why), "{why}: {said}");
+        }
+    }
+}
+
+/// Work committed in a worktree of the other repository, which the agent
+/// then hides by `hides`, and its member, recorded by this build as it
+/// joins, or before by one that knows nothing of other repositories.
+fn hidden_work(label: &str, older: bool, why: &str, hides: impl Fn(&Path, &Path)) {
+    let label = format!("{label}-{}", if older { "older" } else { "joins" });
+    let (home, _dir, other, bare) = in_two_repositories(&label);
+    let tree_dir = worktree(&other, "work");
+    if older {
+        builds_in(home.path(), &tree_dir);
+        recorded_by_an_older_build(home.path());
+    }
+    write(&tree_dir, "lib/unseen.txt", "x\n");
+    commit(&tree_dir);
+    hides(&tree_dir, &bare);
+    if !older {
+        builds_in(home.path(), &tree_dir);
+    }
+    counts_from_nothing(home.path(), &tree_dir, why);
+}
+
+/// Runs git in the folder with its dates an hour before now, when the run
+/// had not begun.
+fn dated_before_the_run(dir: &Path, bare: &Path, args: &[&str]) {
+    let instead = format!(
+        "url.{}.insteadOf=https://example.invalid/p.git",
+        bare.display()
+    );
+    let out = Command::new("git")
+        .args(["-c", &instead])
+        .args(args)
+        .env("GIT_COMMITTER_DATE", format!("@{} +0000", now() - 3600))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
 #[test]
-fn what_moved_the_branch_between_the_start_and_the_joining_is_asked_about() {
-    let (home, _dir, other, bare) = in_two_repositories("apart-between");
+fn a_forged_date_hides_no_work_in_another_repository() {
+    for older in [false, true] {
+        hidden_work("apart-dated", older, "was pushed there", |dir, bare| {
+            dated_before_the_run(dir, bare, &["push", "-q", "origin", "work:main"]);
+        });
+        hidden_work(
+            "apart-dated-ref",
+            older,
+            "is not what the remote origin has",
+            |dir, bare| {
+                let main = "refs/remotes/origin/main";
+                git(dir, &["update-ref", "-d", main]);
+                dated_before_the_run(
+                    dir,
+                    bare,
+                    &["update-ref", "--create-reflog", "-m", "fetch", main, "work"],
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn a_moved_default_branch_hides_no_work_in_another_repository() {
+    for older in [false, true] {
+        hidden_work(
+            "apart-moved",
+            older,
+            "is not what the remote origin has",
+            |dir, _| {
+                git(dir, &["update-ref", "refs/remotes/origin/main", "work"]);
+            },
+        );
+    }
+}
+
+#[test]
+fn a_changed_address_hides_no_work_in_another_repository() {
+    const FORGED: &str = "https://example.invalid/forged.git";
+    // Another address that has the work, put there by a push git records.
+    let forged = |dir: &Path, push: bool| {
+        let theirs = beside(dir, "forged.git");
+        let _ = std::fs::remove_dir_all(&theirs);
+        let theirs = theirs.to_string_lossy().into_owned();
+        git(dir, &["init", "-q", "--bare", "-b", "main", &theirs]);
+        git(dir, &["remote", "set-url", "origin", FORGED]);
+        git(
+            dir,
+            &["config", &format!("chordtest.{FORGED}.remote"), &theirs],
+        );
+        let instead = format!("url.{theirs}.insteadOf={FORGED}");
+        if push {
+            git(dir, &["-c", &instead, "push", "-q", "origin", "work:main"]);
+        } else {
+            git(dir, &["push", "-q", &theirs, "work:main"]);
+        }
+        git(dir, &["-c", &instead, "fetch", "-q", "origin"]);
+    };
+    for older in [false, true] {
+        hidden_work("apart-address", older, "was pushed there", |dir, _| {
+            forged(dir, true)
+        });
+        // A path can be asked nothing, and is no missing remote.
+        hidden_work(
+            "apart-path",
+            older,
+            "follows no remote whose default branch Chord can read",
+            |dir, _| {
+                git(dir, &["remote", "set-url", "origin", "."]);
+            },
+        );
+    }
+
+    // Changed once the member joined, it is asked at the address it had.
+    let (home, _dir, other, _bare) = in_two_repositories("apart-readdressed");
+    let tree_dir = worktree(&other, "work");
+    write(&tree_dir, "lib/unseen.txt", "x\n");
+    commit(&tree_dir);
+    builds_in(home.path(), &tree_dir);
+    forged(&tree_dir, false);
+    counts_from_nothing(home.path(), &tree_dir, "is not what the remote origin has");
+}
+
+#[test]
+fn the_gates_name_the_address_that_confirmed_the_branch() {
+    let (home, _dir, other, _bare) = in_two_repositories("apart-named");
+    git(
+        &other,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://me:secret@example.invalid/p.git?token=secret",
+        ],
+    );
+    let tree_dir = worktree(&other, "work");
+    builds_in(home.path(), &tree_dir);
+    let said = gates_say(home.path());
+    assert!(
+        said.contains(", by main of https://example.invalid/p.git."),
+        "{said}"
+    );
+    assert!(!said.contains("secret"), "{said}");
+}
+
+#[test]
+fn a_joining_asks_no_remote_and_the_next_reading_does() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-asks");
     let begun = git(&other, &["rev-parse", "main"]);
+    let tree_dir = worktree(&other, "work");
+    git(&other, &["config", default_branch::STANDS_IN, "/nowhere"]);
+    builds_in(home.path(), &tree_dir);
+    let kept = || {
+        let member = Runs::open(home.path()).unwrap().member("dev");
+        member.unwrap().unwrap()
+    };
+    assert_eq!(kept().base, None);
+    let place = now_in(home.path(), &tree_dir);
+    assert_eq!(place.base, None);
+    let why = place.unsure.unwrap();
+    assert!(why.contains("could not reach the remote origin"), "{why}");
+    assert!(held_there(home.path(), &tree_dir));
+
+    answers(&other, &bare);
+    at_remote(&tree_dir, &bare, &["fetch", "-q", "origin"]);
+    assert_eq!(now_in(home.path(), &tree_dir).base.as_ref(), Some(&begun));
+    assert!(kept().apart.unwrap().sure);
+    assert_eq!(kept().base.as_ref(), Some(&begun));
+
+    // What was confirmed needs no remote for the next to join there.
+    git(&other, &["config", default_branch::STANDS_IN, "/nowhere"]);
+    let second = worktree(&other, "second");
+    join(
+        home.path(),
+        "lead",
+        "dev2",
+        "Developer",
+        &second,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    assert_eq!(now_in(home.path(), &second).base, Some(begun));
+    assert!(!held_there(home.path(), &second));
+}
+
+#[test]
+fn a_remote_taken_away_in_the_run_holds_instead_of_counting_from_the_joining() {
+    let (home, _dir, other, bare) = in_two_repositories("apart-taken");
     let tree_dir = worktree(&other, "work");
     write(&tree_dir, "lib/unseen.txt", "x\n");
     commit(&tree_dir);
     at_remote(&tree_dir, &bare, &["push", "-q", "origin", "work:main"]);
     builds_in(home.path(), &tree_dir);
-    let place = now_in(home.path(), &tree_dir);
-    assert_eq!(place.base, Some(begun));
-    assert_eq!(place.changed, Ok(vec!["lib/unseen.txt".to_string()]));
-    assert!(held_there(home.path(), &tree_dir));
+    git(&other, &["remote", "remove", "origin"]);
+    counts_from_nothing(home.path(), &tree_dir, "has it no more");
+    let second = worktree(&tree_dir, "second");
+    join(
+        home.path(),
+        "lead",
+        "dev2",
+        "Developer",
+        &second,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    counts_from_nothing(home.path(), &second, "has it no more");
+
+    // A clone without the remote is no new repository either.
+    let clone = beside(&other, "clone");
+    let _ = std::fs::remove_dir_all(&clone);
+    git(&tree_dir, &["clone", "-q", ".", &clone.to_string_lossy()]);
+    git(&clone, &["remote", "remove", "origin"]);
+    join(
+        home.path(),
+        "lead",
+        "dev3",
+        "Developer",
+        &clone,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    counts_from_nothing(home.path(), &clone, "follows no remote");
+
+    // Put back, with the log of the push gone, the push is still known.
+    git(
+        &other,
+        &["remote", "add", "origin", "https://example.invalid/p.git"],
+    );
+    at_remote(&other, &bare, &["fetch", "-q", "origin"]);
+    counts_from_nothing(home.path(), &tree_dir, "was pushed there");
 }
 
 #[test]
@@ -7372,6 +7604,7 @@ fn a_file_that_alters_another_repository_s_history_holds_only_there() {
     let (home, dir, other, _bare) = in_two_repositories("apart-grafts");
     let tree_dir = worktree(&other, "work");
     builds_in(home.path(), &tree_dir);
+    assert!(now_in(home.path(), &tree_dir).base.is_some());
     write(&tree_dir, "lib/work.txt", "x\n");
     commit(&tree_dir);
     write(&dir, "src/new.rs", "fn new() {}\n");
@@ -7398,12 +7631,34 @@ fn a_repository_with_no_remote_counts_from_its_commit_as_the_member_joined() {
     builds_in(home.path(), &other);
     assert_eq!(now_in(home.path(), &other).changed, Ok(vec![]));
     assert!(!held_there(home.path(), &other));
+    // The gates tool's line of the folder and the gate's own both say so,
+    // with nothing there for the gate to judge too.
+    let left_out = "earlier commits are not in the change";
+    let says_so = || {
+        let gate = change_gate(home.path());
+        assert!(gate.reason.contains(left_out), "{}", gate.reason);
+        let said = gates_say(home.path());
+        let counted = format!("counted from the commit {joined}, the one it was at when");
+        assert!(said.contains(&counted), "{said}");
+    };
+    says_so();
     write(&other, "c.txt", "c\n");
     commit(&other);
     let place = now_in(home.path(), &other);
     assert_eq!(place.base.as_ref(), Some(&joined));
     assert_eq!(place.changed, Ok(vec!["c.txt".to_string()]));
     assert!(held_there(home.path(), &other));
+    says_so();
+    given_in(home.path(), Some(&other)).unwrap();
+    assert!(!held_there(home.path(), &other));
+    says_so();
+
+    // A remote added since, with all of it, changes nothing.
+    follows(&other, &other);
+    git(&other, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let place = now_in(home.path(), &other);
+    assert_eq!(place.base.as_ref(), Some(&joined));
+    assert!(!place.merged);
 
     // The work of the first is still the run's for one that joins on it.
     let second = worktree(&other, "second");
@@ -7446,8 +7701,6 @@ fn a_member_recorded_with_no_base_is_given_one_of_its_own_repository() {
     let tree_dir = worktree(&other, "work");
     builds_in(home.path(), &tree_dir);
     recorded_by_an_older_build(home.path());
-    // Known from git's log of before the run, with the remote out of reach.
-    git(&other, &["config", default_branch::STANDS_IN, "/nowhere"]);
     let place = now_in(home.path(), &tree_dir);
     assert_eq!(place.base.as_ref(), Some(&begun), "{:?}", place.unsure);
     assert_eq!(place.changed, Ok(vec![]));
@@ -7455,15 +7708,11 @@ fn a_member_recorded_with_no_base_is_given_one_of_its_own_repository() {
 
     // Committed work that is not on the default branch is never hidden, a
     // push of the run's own among it.
-    answers(&other, &bare);
     write(&tree_dir, "lib/unseen.txt", "x\n");
     commit(&tree_dir);
     at_remote(&tree_dir, &bare, &["push", "-q", "origin", "work:main"]);
     recorded_by_an_older_build(home.path());
-    let place = now_in(home.path(), &tree_dir);
-    assert_eq!(place.base.as_ref(), Some(&begun));
-    assert_eq!(place.changed, Ok(vec!["lib/unseen.txt".to_string()]));
-    assert!(held_there(home.path(), &tree_dir));
+    counts_from_nothing(home.path(), &tree_dir, "was pushed there");
 }
 
 #[test]
@@ -7473,7 +7722,7 @@ fn a_member_recorded_with_no_base_is_held_while_none_is_known() {
     let tree_dir = worktree(&other, "work");
     builds_in(home.path(), &tree_dir);
     recorded_by_an_older_build(home.path());
-    // With no log of the branch, only the remote can say.
+    // A clone has no log of the branch.
     std::fs::remove_file(other.join(".git/logs/refs/remotes/origin/main")).unwrap();
     git(&other, &["config", default_branch::STANDS_IN, "/nowhere"]);
     let place = now_in(home.path(), &tree_dir);
