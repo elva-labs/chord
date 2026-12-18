@@ -10,6 +10,7 @@ import {
   ownLoginHarnesses,
   adoptAccounts,
   dirFor,
+  missingHarness,
   dirsOf,
   loadPicked,
   names,
@@ -337,4 +338,15 @@ describe("a harness the window learns of from the core", () => {
       JSON.parse(JSON.stringify(given.list.Work.directories)),
     );
   });
+});
+
+it("refuses an absent harness entry but keeps intentional Default logins", () => {
+  accounts.list = { Studio: { "claude-code": "~/.claude-studio" }, Lab: { codex: "~/.codex-lab" } };
+  expect(missingHarness("Studio", "codex")).toBe(
+    "The account Studio has no Codex directory. Choose Lab, or Default for Codex.",
+  );
+  accounts.list.Studio.codex = "";
+  expect(missingHarness("Studio", "codex")).toBeNull();
+  expect(missingHarness("Lab", "codex")).toBeNull();
+  expect(missingHarness(null, "codex")).toBeNull();
 });

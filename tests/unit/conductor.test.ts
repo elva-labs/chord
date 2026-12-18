@@ -6346,6 +6346,20 @@ describe("starting in a workflow's shape", () => {
       expect(allowedProjects(tok("orch"))).toEqual([B]);
     });
 
+    it("refuses an explicit account without the step's harness before asking", async () => {
+      const workflow = defaultWorkflow();
+      workflow.steps[0].models = [{ agent: "codex", model: "default" }];
+      orchestratingAs("Work", workflow);
+      const answering = handle(from({ step: "Work", account: "Work" }));
+      await settle();
+      expect(conductor.asking).toBeNull();
+      await answering;
+      expect(last().error).toContain(
+        "The account Work has no Codex directory. Choose Home, or Default",
+      );
+      expect(forProject(B)).toHaveLength(0);
+    });
+
     it("is checked against the agent the step chooses", async () => {
       // The step runs Codex, which Work keeps no directory for, while the
       // project's own agent is Claude Code. Work is the project's account
@@ -7556,19 +7570,23 @@ describe("a session the user closed or the app lost", () => {
     await handle(call("wait", { session: "sid-1" }, as));
     expect(last().content).toContain("it has not run since Chord was restarted");
 
+    first.error = "The previous start failed";
     const sending = handle(call("send", { session: "sid-1", text: "Go on with the test" }, as));
     await settle();
     expect(first.status).toBe("starting");
     expect(first.prompt).toContain("Go on with the test");
+    expect(first.error).toBeNull();
     started(first.key, "pty-9", "sid-1");
     flushSync();
     await sending;
     expect(last().error).toBeNull();
     expect(last().content).toContain("Your line resumed it.");
 
+    second.error = "The previous start failed";
     const starting = handle(call("start", { session: "sid-2", prompt: "Go on with the deps" }, as));
     await settle();
     expect(second.status).toBe("starting");
+    expect(second.error).toBeNull();
     started(second.key, "pty-10", "sid-2");
     flushSync();
     await starting;
