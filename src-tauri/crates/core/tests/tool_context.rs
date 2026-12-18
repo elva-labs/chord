@@ -125,7 +125,7 @@ fn kinds() -> Vec<(String, Variables, &'static [&'static str])> {
         (
             "conversation, run reviewer",
             "reviewer",
-            &["verdict", "gates"],
+            &["verdict", "review_notes", "gates"],
         ),
         ("conversation, run member", "member", &["gates"]),
     ];

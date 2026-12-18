@@ -209,7 +209,7 @@
       "goesBack": true,
       "filesBack": false,
       "restartsOnGoingBack": false,
-      "goesOnAfterLimit": false,
+      "goesOnAfterLimit": true,
       "goesOnFromNotes": true,
       "hasProfiles": true,
       "listsModels": true,

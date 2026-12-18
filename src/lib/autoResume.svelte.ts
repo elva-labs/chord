@@ -1,3 +1,4 @@
+import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 /**
  * A conversation the usage limit cut short goes on by itself once the
  * limit resets, where the user chose so on its composer.
@@ -8,7 +9,7 @@
  * started has no choice of its own: it follows the session that started
  * it, for as long as the window has that one.
  *
- * It is offered only to a Claude Code conversation whose account has a
+ * It is offered to Claude Code and Codex conversations whose account has a
  * session window, the five hours a plan meters work over, in its usage
  * figures. An account with none is offered nothing, and a conversation
  * moved to one stops waiting.
@@ -170,13 +171,14 @@ export function followed(session: Session): Session | null {
     whose account's figures hold a session window. */
 export function offered(session: Session): boolean {
   const caps = capsOf(session.agent);
-  if (session.kind !== "integrated" || !caps.goesOnAfterLimit || !caps.restartsOnGoingBack) return false;
+  if (session.kind !== "integrated" || !caps.goesOnAfterLimit || !(caps.restartsOnGoingBack || caps.goesOnFromNotes)) return false;
   const report = limitsOf(hostOf(session.project), session.agent, session.account);
   return report !== null && report.windows.some((window) => window.kind === "session");
 }
 
 /** Whether the conversation goes on by itself, as chosen for it. */
 export function isOn(session: Session): boolean {
+  if (reviewTakeovers.has(session.token)) return false;
   if (!offered(session)) return false;
   return autoResume.rows[chooser(session).key] ?? autoResume.next;
 }

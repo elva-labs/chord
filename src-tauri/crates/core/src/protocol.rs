@@ -540,6 +540,15 @@ struct RunParams {
 }
 
 #[derive(Deserialize)]
+struct ReviewParams {
+    token: String,
+    #[serde(default)]
+    held: bool,
+    #[serde(default)]
+    retry: bool,
+}
+
+#[derive(Deserialize)]
 struct TeamCheckParams {
     draft: Value,
     #[serde(default)]
@@ -1743,6 +1752,19 @@ fn run(
         "team_check" => {
             let p: TeamCheckParams = parse(params)?;
             value(core.team_check(&p.draft, p.editing.as_deref(), &p.folders)?)
+        }
+        "review_next" => {
+            let p: ReviewParams = parse(params)?;
+            value(if p.held {
+                core.review_hold(&p.token)?;
+                None
+            } else {
+                if p.retry {
+                    core.review_retry(&p.token)?
+                } else {
+                    core.review_next(&p.token)?
+                }
+            })
         }
         "run_state" => {
             let p: RunParams = parse(params)?;

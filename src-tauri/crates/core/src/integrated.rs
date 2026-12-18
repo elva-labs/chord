@@ -6253,6 +6253,23 @@ pub fn stop(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Stops the process and waits for its tools and final event before takeover.
+pub fn stop_for_takeover(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
+    let Ok(live) = sessions.get(id) else {
+        return Ok(());
+    };
+    stop(sessions, id)?;
+    if live.wait_gone(Instant::now() + live.deadlines.stop_grace) {
+        return Ok(());
+    }
+    live.kill();
+    if live.wait_gone(Instant::now() + Duration::from_secs(5)) {
+        Ok(())
+    } else {
+        Err("The limited reviewer has not stopped; takeover is held.".into())
+    }
+}
+
 /// Stops every session, and waits, a little longer than one stop takes,
 /// for them to be gone: for the end of the app or of the daemon, so that
 /// no agent outlives either. The requests each waits on the user for are
@@ -8647,6 +8664,30 @@ pub(crate) mod tests {
             assert_eq!(json["sessionId"], serde_json::json!(said));
             stop(&sessions, &started.id).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn takeover_waits_until_the_old_process_and_ending_callback_are_done() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let sessions = Arc::new(Sessions::default());
+        let ended = Arc::new(AtomicBool::new(false));
+        let mark = ended.clone();
+        let vars = HashMap::new();
+        let started = start(
+            Arc::new(crate::events::testing::Recorder::default()),
+            sessions.clone(),
+            &Minting,
+            &bare(&vars),
+            Box::new(|_| {}),
+            Box::new(move |_| {
+                mark.store(true, Ordering::SeqCst);
+            }),
+        )
+        .unwrap();
+        stop_for_takeover(&sessions, &started.id).unwrap();
+        assert!(ended.load(Ordering::SeqCst));
+        assert!(!sessions.holds(&started.id));
     }
 
     /// A sink that takes nothing until it is opened.

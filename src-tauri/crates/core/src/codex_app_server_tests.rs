@@ -8989,6 +8989,73 @@ fn a_web_search_changed_mid_session_waits_for_the_next_start() {
 }
 
 #[test]
+fn only_a_structured_exhausted_usage_error_emits_limit_reached() {
+    for (info, retry, expected) in [
+        ("usageLimitExceeded", false, true),
+        ("usageLimitExceeded", true, false),
+        ("httpConnectionFailed", false, false),
+        ("unauthorized", false, false),
+        ("modelRefusal", false, false),
+    ] {
+        let mut driver = ready();
+        turn(&mut driver, "Check it.");
+        let out = read(
+            &mut driver,
+            notification(
+                "error",
+                json!({"threadId":THREAD,"turnId":"turn-1","willRetry":retry,"error":{"message":"You've hit your usage limit.","codexErrorInfo":info}}),
+            ),
+        );
+        assert_eq!(
+            out.events
+                .iter()
+                .any(|e| matches!(e, Event::LimitReached { .. })),
+            expected,
+            "{info}"
+        );
+    }
+    let mut driver = ready();
+    let out = read(
+        &mut driver,
+        notification(
+            "error",
+            json!({"willRetry":false,"error":{"codexErrorInfo":"usageLimitExceeded"}}),
+        ),
+    );
+    assert!(!out
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::LimitReached { .. })));
+}
+
+#[test]
+fn exhausted_aggregate_readings_do_not_refuse_a_turn() {
+    let (mut driver, id) = ready_reading();
+    let out = read(&mut driver, rate_limits_read(&id, rate_limits(100, 100)));
+    assert!(!out
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::LimitReached { .. })));
+}
+
+#[test]
+fn a_structured_usage_refusal_in_the_completed_turn_is_reported_once() {
+    let mut driver = ready();
+    turn(&mut driver, "Review it.");
+    let mut end = completed("failed");
+    end["params"]["turn"]["error"] =
+        json!({"message":"No usage left.","codexErrorInfo":"usageLimitExceeded"});
+    let out = read(&mut driver, end);
+    assert_eq!(
+        out.events
+            .iter()
+            .filter(|e| matches!(e, Event::LimitReached { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn full_access_reading_only_asks_the_user_and_keeps_the_selected_mode() {
     let (mut driver, start, out) =
         ready_in("full-access", "user", |launch| launch.reads_only = true);
@@ -9222,4 +9289,37 @@ fn codex_present_app_is_local_even_without_discovery() {
         panic!()
     };
     assert_eq!(reply["html"], "<button>Open</button>");
+}
+
+#[test]
+fn exhausted_codex_windows_reset_when_the_last_one_opens() {
+    for (session, week, reset, kind) in [
+        (100, 100, 1_900_500_000, LimitKind::Weekly),
+        (100, 20, 1_900_000_000, LimitKind::Session),
+    ] {
+        let (mut driver, id) = ready_reading();
+        read(
+            &mut driver,
+            rate_limits_read(&id, rate_limits(session, week)),
+        );
+        turn(&mut driver, "Review it.");
+        let out = read(
+            &mut driver,
+            notification(
+                "error",
+                json!({"threadId":THREAD,"turnId":"turn-1","willRetry":false,"error":{"message":"No usage left","codexErrorInfo":"usageLimitExceeded"}}),
+            ),
+        );
+        assert_eq!(
+            out.events
+                .iter()
+                .filter_map(|e| if let Event::LimitReached { window, resets_at } = e {
+                    Some((*window, *resets_at))
+                } else {
+                    None
+                })
+                .collect::<Vec<_>>(),
+            vec![(Some(kind), Some(reset))]
+        );
+    }
 }

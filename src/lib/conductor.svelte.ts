@@ -1,3 +1,4 @@
+import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 /**
  * The tools a session gets for directing other sessions.
  *
@@ -1736,6 +1737,15 @@ export async function handle(request: ConductRequest): Promise<void> {
     const oldest = seen.values().next().value;
     if (oldest !== undefined) seen.delete(oldest);
   }
+  if (request.tool === "review_takeover") {
+    const token = request.arguments.token;
+    if (typeof token === "string") reviewTakeovers.add(token);
+    calling.set(request.id, request);
+    const work = Promise.resolve().then(() => run(request)).catch((error: unknown) => refused(String(error)));
+    later(request, { caller: request.session ?? outsideCaller(request.cwd), same: request.id, what: "review takeover", work });
+    try { await work; } finally { calling.delete(request.id); callEnded(request); }
+    return;
+  }
   let answered: Answered;
   calling.set(request.id, request);
   try {
@@ -1766,6 +1776,7 @@ function run(request: ConductRequest): Answered | Promise<Answered> {
   // The prompt hook asks for a note, and is given none for a call it
   // cannot hold to a session; it never fails the user's message.
   if (request.tool === "prompt") return promptNote(request);
+  if (request.tool === "review_takeover") return continueReview({ ...request, caller: request.session ?? outsideCaller(request.cwd) });
   const refusal = unplaced(request);
   if (refusal !== null) return refused(refusal);
   const call = wholeIds({ ...request, caller: request.session ?? outsideCaller(request.cwd) });
@@ -2168,6 +2179,7 @@ function observe(session: Session) {
     if (!session.exact || mark.told !== "quiet") mark.told = null;
   } else if (!mark.worked) mark.rest = null;
   else mark.rest = session.turnEnd === "cut" ? "cut" : "quiet";
+  if (reviewTakeovers.has(session.token)) { mark.rest = null; mark.told = null; }
   if (mark.rest !== was) mark.restAt = mark.rest === null ? null : Date.now();
   if (mark.rest === null) mark.seen = true;
   const { id } = session;
@@ -2217,6 +2229,7 @@ function observeAll() {
 
 /** Whether a session has stopped and the caller has not been told. */
 function untold(session: Session): boolean {
+  if (reviewTakeovers.has(session.token)) return false;
   observe(session);
   return unheardMark(stops.get(session.key));
 }
@@ -2907,6 +2920,7 @@ export function placeText(place: Place): string {
 
 /** What a session is doing, in the words the tools answer in. */
 export function stateOf(session: Session): string {
+  if (reviewTakeovers.has(session.token)) return "continued by the gate";
   switch (session.status) {
     case "dormant":
       return "not running since Chord was restarted";
@@ -2921,6 +2935,51 @@ export function stateOf(session: Session): string {
       if (session.needs === "permission") return "asking for permission";
       return session.working ? "working" : "waiting";
   }
+}
+
+/** Tries the saved choices of a review that waits, as the user asked. */
+export function retryReview(project: string, lead: string, token: string): Promise<void> {
+  return handle({ id: crypto.randomUUID(), tool: "review_takeover", session: lead, cwd: project, arguments: { project, token, retry: true } });
+}
+
+/** Dispatches the replacement reserved by the core, without transferring a transcript. */
+async function continueReview(request: Placed): Promise<Answered> {
+  const givenProject = text(request, "project");
+  const project = givenProject === null ? null : besideProject(request.cwd, givenProject);
+  const token = text(request, "token");
+  if (!project || !token) return refused("The review has no saved start.");
+  const attempt = await core().reviewNext(project, token, false, flag(request,"retry"));
+  if (!attempt?.launch) return said("The review stays pending until a saved choice is available.");
+  const launch = attempt.launch;
+  const signature = attempt.signature;
+  const account = signature.account === "Default" ? null : signature.account;
+  const role = agentByTitle(attempt.role, project);
+  if (!role || role.runsAs !== undefined) return refused("The review role is unavailable.");
+  const prompt = `${attempt.brief}\n\nRecorded findings and evidence:\n${attempt.findings || "None saved. Read the whole scope again."}\n\nContinue the same review of ${attempt.scope.on} in ${attempt.scope.folder}. This is round ${attempt.scope.round}. Change no files. Give a verdict only on this scope.`;
+  const agent = signature.harness;
+  const mode = launch.mode === null ? narrowestMode(agent) : fitMode(launch.harness, launch.mode, agent);
+  if (mode === null) return refused("No permission mode preserves this review's hold.");
+  const start = { ...request, arguments: { project, prompt, harness: agent, model: signature.model, role: attempt.role, ...(signature.account ? { account: account } : {}) } };
+  if (startAsk.every || launch.askEveryStart) {
+    const answer = await askUser(start, project, prompt, false, { account: account, bare: null }, { label: accountLabel(account), projects: false, bare: null }, null, true);
+    if (answer === "no") { await core().reviewNext(project, attempt.token, true); return refused("The user did not allow the review to continue."); }
+  }
+  const worktree = besideProject(project, attempt.worktree);
+  const looking = sessions.active;
+  const session = create(project, null, agent, worktree, `${agentNote(attempt.role, launch.instructions, true)}\n\n${prompt}`, signature.model, account, null);
+  session.token = attempt.token;
+  // A reserved attempt starts under the token it was asked for by.
+  reviewTakeovers.delete(attempt.token);
+  accountSettled(session.key);
+  session.modeGiven = mode;
+  session.title = `Review ${attempt.role}`;
+  startAs(session.key, { ...role, readsOnly: true }, signature.effort);
+  conductor.startedBy[session.key] = request.caller;
+  sessions.active = looking;
+  const id = await idFor(session.key);
+  if (id === null) { await core().reviewNext(project, attempt.token, true); return refused("The replacement review could not start."); }
+  remember(request.caller, { id, project, worktree: worktree, agent, name: session.title, account: account, ...(!startAsk.every && !launch.askEveryStart ? { unasked: true as const } : {}) });
+  return said(`${attempt.role} continues the same review on ${signature.harness} · ${signature.model}${signature.effort ? ` · ${signature.effort}` : ""}. ${attempt.reason ?? "The previous choice reached its usage limit."} Round ${attempt.scope.round} is unchanged. Account: ${signature.account ?? "Default"}.`);
 }
 
 /** Starts a session for the caller, once the user allows it. With a
@@ -4749,6 +4808,7 @@ function restWay(session: Session): RestWay {
 
 /** What a session at rest is doing, in the words a wait answers with. */
 function restText(session: Session, rest: RestWay = restWay(session)): string {
+  if (reviewTakeovers.has(session.token)) return `${namedAs(session)}: the gate manages continuation on a saved reviewer choice. See the gate for its state.`;
   const name = namedAs(session);
   const last = lastLine(session);
   switch (rest.way) {
@@ -5291,11 +5351,12 @@ function askUser(
   login: Login | null,
   named: Named | null,
   round: Beyond | null = null,
+  every = false,
 ): Promise<Choice> {
   // Handed to another computer before it came to asking: that one asks.
   if (handed.has(request.id)) return Promise.resolve("no");
   const outside = outsideFolder(callerOf(request));
-  const once = outside !== null || startAsk.every;
+  const once = outside !== null || startAsk.every || every;
   if (
     !once &&
     round === null &&

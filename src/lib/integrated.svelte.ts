@@ -1,3 +1,4 @@
+import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
@@ -810,6 +811,10 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       heardLimits(hostOf(session.project), session.account, body);
       break;
     case "limitReached":
+      if (body.reviewTakeover) {
+        reviewTakeovers.add(session.token);
+        runOver(key);
+      }
       link.limitReached = { window: body.window, resetsAt: body.resetsAt };
       break;
     case "state":
@@ -828,6 +833,8 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     case "turnStarted":
       session.turnEnd = null;
       link.limitReached = null;
+      // A reviewer taken up again after its limit answers for itself.
+      reviewTakeovers.delete(session.token);
       turnMoved(key, true);
       beganTurn(session);
       break;
@@ -844,7 +851,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       });
       // Only the agent's own word that the usage limit refused the turn
       // is taken as that: the event just before a turn that failed.
-      if (body.outcome === "failed" && link.limitReached !== null)
+      if (body.outcome === "failed" && link.limitReached !== null && !reviewTakeovers.has(session.token))
         limitEnded(key, link.limitReached.window, link.limitReached.resetsAt);
       else turnMoved(key, false);
       link.limitReached = null;
@@ -3134,7 +3141,7 @@ function resting(key: string): { session: Session; link: Link } | null {
  * run at rest goes on as it is, on the whole of its conversation.
  */
 export async function goOnAfterLimit(key: string, resetAt: number): Promise<boolean> {
-  const found = atRest(key);
+  const found = resting(key);
   if (found === null || found.link.restarting) return false;
   if (!switches.notes) return true;
   // A run that went on and has not been briefed yet goes on as it is: its
@@ -3151,7 +3158,7 @@ export async function goOnAfterLimit(key: string, resetAt: number): Promise<bool
   } catch {
     resume = id;
   }
-  const row = atRest(key)?.session ?? null;
+  const row = resting(key)?.session ?? null;
   if (resume !== null || row === null || link.handle !== handle || row.id !== id) {
     if (resume === null) forgetWent(key);
     upAgain(link);
