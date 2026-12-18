@@ -10,7 +10,7 @@
 
   const PATHS: Record<string, string> = {
     expand: "M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9",
-    float: "M10 10h3.5v3.5M13.5 13.5 9 9M6 6H2.5V2.5M2.5 2.5 7 7",
+    float: "M9.5 2.5v4h4M9.5 6.5l4-4M6.5 13.5v-4h-4M6.5 9.5l-4 4",
     back: "m10 4-4 4 4 4",
     chev: "m6 4 4 4-4 4",
     down: "m4 6 4 4 4-4",
