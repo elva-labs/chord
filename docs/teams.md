@@ -675,7 +675,8 @@ A takeover uses no round. A completed verdict is not retried on another
 choice. Its reviewer may revise or withdraw it, as with any other review.
 An owning attempt follows the ordinary reread rules when the plan or change
 moves; its recorded scope follows the accepted verdict. A limited, held or
-replaced attempt cannot give a verdict. Ownership and takeover are decided
+replaced attempt cannot give a verdict; a limited one the user takes up
+again before another starts owns its review once more. Ownership and takeover are decided
 atomically. The record signs the verdict with the harness, model, effort
 and account that actually gave it. Opening or continuing any conversation
 remains possible, including on another model, with the read-only hold.

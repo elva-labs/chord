@@ -74,7 +74,7 @@ for (const look of ["modern","terminal"] as const) for (const appearance of ["li
     await page.keyboard.press("Escape"); await putState(page,lead,true);
     await expect(page.getByTestId("gate-line-why")).toContainText("Earliest reset");
     await page.getByTestId("gate-row").getByTestId("gate-open").click();
-    await expect(page.getByTestId("gate-attempts")).toContainText("Reset:");
+    await expect(page.getByTestId("gate-attempts")).toContainText("· Reset ");
     await page.screenshot({path:test.info().outputPath(`pending-${look}-${appearance}.png`)});
     await expect(page.getByTestId("conduct-allow")).toBeHidden();
     await page.keyboard.press("Escape"); await putState(page,lead,false,true);

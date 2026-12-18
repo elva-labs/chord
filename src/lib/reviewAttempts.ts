@@ -18,7 +18,7 @@ export function gateAttempts(run: RunState | null, gate: RunGateState): ReviewAt
 export function resetTime(seconds: number): string {
   const date = new Date(seconds * 1000);
   const now = new Date();
-  return date.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", timeZoneName: "short", ...(date.toDateString() === now.toDateString() ? {} : { month: "short", day: "numeric" }), ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
+  return date.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", ...(date.toDateString() === now.toDateString() ? {} : { month: "short", day: "numeric" }), ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
 }
 
 export function attemptSignature(attempt: ReviewAttempt): string {

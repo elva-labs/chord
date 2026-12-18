@@ -632,6 +632,9 @@ impl Sink for Tap {
         }
         self.sink.emit(event, payload.clone());
         if event == crate::integrated::INTEGRATED_EVENT {
+            if payload.get("event").unwrap_or(&payload)["type"] == "turnStarted" {
+                let _ = attempts::taken_up(&self.home, &self.token);
+            }
             if let Some(register) = &self.register {
                 register(payload.get("event").unwrap_or(&payload));
             }

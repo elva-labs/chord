@@ -967,18 +967,18 @@
       {#if gateAttempts(run, shown).length > 0}
         {@const attempts = gateAttempts(run, shown)}
         {@const current = attempts.at(-1)!}
+        {@const waits = current.state === "limited" || current.state === "held"}
         <section class="review-record" data-testid="gate-attempts">
-          <p><b>{current.state === "completed" ? "Reviewed by" : "Reviewing"} {attemptSignature(current)}</b></p>
-          <p>Round {current.scope.round} · Reads only</p>
-          {#if continuedAfter(attempts)}<p>{continuedAfter(attempts)}</p>{/if}
-          {#if current.state !== "completed"}
-            <p>{reviewLine(attempts)}</p>
-            {#each attempts.filter((a) => a.resetsAt !== null || a.state === "limited" || a.state === "superseded") as attempt (attempt.token)}
-              <p data-testid="gate-attempt">{attemptSignature(attempt)} · {attempt.resetsAt === null ? "Reset time unknown" : `Reset: ${resetTime(attempt.resetsAt)}`}</p>
+          {#if waits}
+            <p><b>{reviewLine(attempts)}</b></p>
+            {#each attempts.filter((a) => a.limitedAt != null || a.state === "limited" || a.state === "superseded") as attempt (attempt.token)}
+              <p data-testid="gate-attempt">{attemptSignature(attempt)} · {attempt.resetsAt === null ? "Reset time unknown" : `Reset ${resetTime(attempt.resetsAt)}`}</p>
             {/each}
-          {/if}
-          {#if ["limited", "held"].includes(gateAttempts(run, shown).at(-1)?.state ?? "")}
-            <button type="button" class="btn" data-testid="gate-retry-review" onclick={() => { const attempt=gateAttempts(run,shown!).at(-1); const row=byKey(sessionKey); if (attempt && row) void retryReview(row.project,attempt.lead,attempt.token); }}>Retry review</button>
+            <button type="button" class="btn" data-testid="gate-retry-review" onclick={() => { const row = byKey(sessionKey); if (row) void retryReview(row.project, current.lead, current.token); }}>Retry review</button>
+          {:else}
+            <p><b>{current.state === "completed" ? "Reviewed by" : "Reviewing on"} {attemptSignature(current)}</b></p>
+            <p>Round {current.scope.round} · Reads only</p>
+            {#if continuedAfter(attempts)}<p>{continuedAfter(attempts)}</p>{/if}
           {/if}
         </section>
       {/if}
@@ -1002,6 +1002,7 @@
 <style>
   .review-record { border-top: 1px solid var(--rule); padding-top: 12px; color: var(--ink-2); font-size: 12px; line-height: 1.5; }
   .review-record p { margin: 0; }
+  .review-record .btn { margin-top: 10px; }
   .gbox {
     position: relative;
     max-width: 740px;

@@ -2937,10 +2937,9 @@ export function stateOf(session: Session): string {
   }
 }
 
-/** Starts a session for the caller, once the user allows it. With a
-    session named, resumes one of the caller's own instead. */
+/** Tries the saved choices of a review that waits, as the user asked. */
 export function retryReview(project: string, lead: string, token: string): Promise<void> {
-  return handle({ id: crypto.randomUUID(), tool:"review_takeover", session:lead, cwd:project, arguments:{ project, token, retry:true } });
+  return handle({ id: crypto.randomUUID(), tool: "review_takeover", session: lead, cwd: project, arguments: { project, token, retry: true } });
 }
 
 /** Dispatches the replacement reserved by the core, without transferring a transcript. */
@@ -2969,6 +2968,8 @@ async function continueReview(request: Placed): Promise<Answered> {
   const looking = sessions.active;
   const session = create(project, null, agent, worktree, `${agentNote(attempt.role, launch.instructions, true)}\n\n${prompt}`, signature.model, account, null);
   session.token = attempt.token;
+  // A reserved attempt starts under the token it was asked for by.
+  reviewTakeovers.delete(attempt.token);
   accountSettled(session.key);
   session.modeGiven = mode;
   session.title = `Review ${attempt.role}`;
@@ -2981,6 +2982,8 @@ async function continueReview(request: Placed): Promise<Answered> {
   return said(`${attempt.role} continues the same review on ${signature.harness} · ${signature.model}${signature.effort ? ` · ${signature.effort}` : ""}. ${attempt.reason ?? "The previous choice reached its usage limit."} Round ${attempt.scope.round} is unchanged. Account: ${signature.account ?? "Default"}.`);
 }
 
+/** Starts a session for the caller, once the user allows it. With a
+    session named, resumes one of the caller's own instead. */
 async function startSession(request: Placed): Promise<Answered> {
   const resuming = text(request, "session");
   if (resuming !== null) return resumeSession(request, resuming);

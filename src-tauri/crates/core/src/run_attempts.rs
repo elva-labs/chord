@@ -179,6 +179,24 @@ pub fn begin(home: &Path, attempt: &Attempt) -> Result<(), String> {
     })
 }
 
+/// A limited attempt whose conversation goes on before another took over
+/// owns its review again.
+pub fn taken_up(home: &Path, token: &str) -> Result<(), String> {
+    let Some(runs) = Runs::existing(home)? else {
+        return Ok(());
+    };
+    runs.at_once(|runs| {
+        if let Some(mut attempt) = get(runs, token)? {
+            if attempt.state == "limited" {
+                attempt.state = "active".into();
+                attempt.resets_at = None;
+                put(runs, &attempt)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Records an exhausted attempt before any replacement is allowed to start.
 pub fn limited(home: &Path, token: &str, resets_at: Option<u64>) -> Result<bool, String> {
     let runs = Runs::open(home)?;
@@ -462,6 +480,19 @@ mod tests {
             .unwrap();
         assert!(!limited(&home, "review-b", None).unwrap());
         assert!(replace(&home, "review-b", "review-c", signature, 2).is_err());
+    }
+
+    #[test]
+    fn a_limited_attempt_the_user_takes_up_again_owns_its_review_until_replaced() {
+        let home = Scratch::new("review-attempts-taken-up");
+        let a = seed(&home);
+        assert!(limited(&home, &a.token, Some(1234)).unwrap());
+        taken_up(&home, &a.token).unwrap();
+        assert!(replace(&home, &a.token, "review-b", a.signature.clone(), 1).is_err());
+        assert!(limited(&home, &a.token, Some(1234)).unwrap());
+        replace(&home, &a.token, "review-b", a.signature.clone(), 1).unwrap();
+        taken_up(&home, &a.token).unwrap();
+        assert_eq!(read(&home, &a.token).unwrap().unwrap().state, "superseded");
     }
 
     #[test]

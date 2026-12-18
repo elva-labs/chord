@@ -996,6 +996,10 @@ describe("a session the usage limit cut short", () => {
     expect(handleOf(key)).toBe(handle);
     expect(fake.calls.filter(c=>c.method==="start")).toHaveLength(1);
     expect(fake.calls.filter(c=>c.method==="send")).toHaveLength(1);
+    // Taken up again by the user, it answers for itself.
+    send(key, "Go on.");
+    fake.startTurn(handle);
+    expect(reviewTakeovers.has(session.token)).toBe(false);
   });
 
   const sends = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string; images: IntegratedImage[] }[];

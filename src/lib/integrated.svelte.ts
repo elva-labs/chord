@@ -808,6 +808,8 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     case "turnStarted":
       session.turnEnd = null;
       link.limitReached = null;
+      // A reviewer taken up again after its limit answers for itself.
+      reviewTakeovers.delete(session.token);
       turnMoved(key, true);
       beganTurn(session);
       break;

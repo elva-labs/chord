@@ -46,7 +46,7 @@
 </script>
 
 <div data-testid="agent-fallbacks">
-  <button type="button" class="fold" aria-expanded={!folded} onclick={() => folded = !folded} data-testid="agent-fallback-fold"><span class="chev" class:rot={!folded}><Icon name="chev" size={12} /></span><span>When at its limit{#if choices.length > 0} · {choices.length} choices{/if}</span></button>
+  <button type="button" class="fold" aria-expanded={!folded} onclick={() => folded = !folded} data-testid="agent-fallback-fold"><span class="chev" class:rot={!folded}><Icon name="chev" size={12} /></span><span>When at its limit{choices.length === 0 ? "" : ` · ${choices.length} ${choices.length === 1 ? "choice" : "choices"}`}</span></button>
   {#if !folded}<div class="body">
   <p>Tried in order when a usage limit stops a review.</p>
   <ol>
@@ -86,7 +86,7 @@
   .choice { min-width: 0; }
   small { display: block; margin-top: 4px; }
   .fields { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
-  label { font-size: 11.5px; color: var(--ink-2); }
+  label { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); }
   select { box-sizing: border-box; height: 28px; border: 1px solid var(--field-border); border-radius: var(--radius); background: var(--surface-2); padding: 0 6px 0 8px; color: var(--ink); font-family: var(--chrome); font-size: 12.5px; max-width: 180px; }
   button { border: 0; background: transparent; padding: 2px 5px; color: var(--ink-2); cursor: pointer; font: inherit; }
   button:disabled { opacity: .4; cursor: default; }
@@ -95,7 +95,6 @@
   .add button { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; border-radius: var(--radius); background: none; font-family: var(--chrome); font-size: var(--btn-size); font-weight: var(--btn-weight); letter-spacing: var(--label-track-tight); text-transform: var(--label-case); }
   .error { color: var(--del); }
   .add { flex-wrap: wrap; }
-  .live:empty { min-height: 0; }
   .live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 </style>
