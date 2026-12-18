@@ -3172,6 +3172,41 @@ pub fn state_of_at_once(home: &Path, token: &str) -> Result<Option<State>, Strin
     }
 }
 
+pub(crate) enum ToolRole {
+    Lead,
+    Member { approves: bool },
+}
+
+/// Tool discovery needs only the active run and gate assignments. Reading
+/// the full state also checks the worktrees and remote and records the tip.
+pub(crate) fn tool_role(home: &Path, token: &str) -> Result<Option<ToolRole>, String> {
+    let file = folder(home).join(FILE);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let conn = RUNS.open_read_only(&file)?;
+    conn.query_row(
+        "SELECT r.lead = ?1 AS is_lead,
+                EXISTS (SELECT 1 FROM gates WHERE lead = r.lead AND who = m.agent COLLATE NOCASE)
+         FROM runs r LEFT JOIN members m ON m.lead = r.lead AND m.token = ?1
+         WHERE r.lead IN (?1, (SELECT lead FROM members WHERE token = ?1))
+           AND r.lead NOT IN (SELECT lead FROM ended)
+         ORDER BY is_lead DESC LIMIT 1",
+        params![token],
+        |row| {
+            Ok(if row.get(0)? {
+                ToolRole::Lead
+            } else {
+                ToolRole::Member {
+                    approves: row.get(1)?,
+                }
+            })
+        },
+    )
+    .optional()
+    .map_err(failed)
+}
+
 /// The lead of the run the session a token names is in, as its lead or a
 /// member, or none.
 pub fn lead_of(home: &Path, token: &str) -> Result<Option<String>, String> {

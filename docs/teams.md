@@ -710,8 +710,10 @@ through. Nothing is deleted. See
 
 ## The run's tools
 
-A session in a run has tools of the run beside
-[Chord's](hooks.md#the-agents-tools), listed only to the run's sessions:
+Chord lists the run's tools alongside [its other tools](hooks.md#the-agents-tools)
+only for sessions in the run. It reads the stored roles and gates to list
+them, so the list is available even when a run folder is missing or the
+remote is unreachable.
 
 - `plan`, for the lead: writes the plan, in Markdown, with the paths it
   touches, in place of the one before, which puts the approvals of the one
