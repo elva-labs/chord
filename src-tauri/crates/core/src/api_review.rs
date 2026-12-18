@@ -593,7 +593,7 @@ impl Sink for Tap {
     fn emit(&self, event: &str, payload: Value) {
         if event == crate::integrated::INTEGRATED_EVENT {
             if let Some(register) = &self.register {
-                register(&payload);
+                register(payload.get("event").unwrap_or(&payload));
             }
         }
         self.sink.emit(event, payload.clone());
@@ -722,12 +722,16 @@ mod tests {
 
         attempts::notes(&home, &a.token, "Evidence checked; tests remain.").unwrap();
         let recorder = Arc::new(Recorder::default());
+        let registered = Arc::new(Mutex::new(Vec::new()));
+        let registered_events = registered.clone();
         let tap = Tap {
             sink: recorder.clone(),
             home: home.to_path_buf(),
             token: a.token.clone(),
             limit: Mutex::new(None),
-            register: None,
+            register: Some(Arc::new(move |event| {
+                registered_events.lock().unwrap().push(event.clone());
+            })),
         };
         for event in [
             json!({"type":"textDelta","text":"usage limit reached"}),
@@ -754,8 +758,13 @@ mod tests {
         );
         tap.emit(
             crate::integrated::INTEGRATED_EVENT,
-            json!({"type":"configured","model":"sonnet","effort":"medium"}),
+            json!({"id":"review-session","seq":1,"event":{"type":"configured","model":"sonnet","effort":"medium"}}),
         );
+        assert!(registered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "configured"));
         tap.emit(
             crate::integrated::INTEGRATED_EVENT,
             json!({"type":"limitReached","resetsAt":1234}),
