@@ -338,12 +338,12 @@ fn a_paused_agy_goal_finishes_its_turn_and_goes_on_only_once_resumed() {
     h.until_type("ready");
     assert!(goals.start(&h.id, SESSION, &seat.kept()));
     // Paused while the turn asks the user; the turn still finishes.
-    h.asked("permissionAsked", "acp-ask-1");
+    h.asked("permissionAsked", 1);
     seat.set(|goal| {
         goal.pause(2);
     });
     let reports = seat.reports();
-    h.answer("acp-ask-1", Choice::Allow);
+    h.answer(&h.key(1), Choice::Allow);
     h.until_type("turnEnded");
     eventually(|| seat.reports() > reports && goals.settled());
     assert!(seat.judged().is_empty(), "a paused goal is not judged");
@@ -378,10 +378,10 @@ fn an_agy_turn_held_by_an_open_gate_is_judged_once_it_clears() {
     let (h, goals) = begin_with_goals("goal-gate", &scenario, &seat);
     h.until_type("ready");
     assert!(goals.start(&h.id, SESSION, &seat.kept()));
-    h.asked("permissionAsked", "acp-ask-1");
+    h.asked("permissionAsked", 1);
     *seat.gate.lock().unwrap() = true;
     let reports = seat.reports();
-    h.answer("acp-ask-1", Choice::Allow);
+    h.answer(&h.key(1), Choice::Allow);
     h.until_type("turnEnded");
     eventually(|| seat.reports() > reports && goals.settled());
     assert!(seat.judged().is_empty(), "not judged at an open gate");

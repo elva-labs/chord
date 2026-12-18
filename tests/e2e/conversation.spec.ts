@@ -2236,6 +2236,36 @@ test("takes up a session the core still runs when the window is reloaded", async
   await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "idle");
 });
 
+test("draws a request the session asks while a reloaded window takes it up", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] }, keepIntegrated: true });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await page.getByTestId("composer-input").fill("Check the Swift toolchain");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.startTurn("${H}"); f.startTool("${H}", "commandExecution", { command: "/bin/zsh -lc 'swift --version'" }, { kind: "command" });`);
+  // Asked once the core took the snapshot the reloaded window catches up
+  // from, as Codex asks to run a command outside a sandbox that reads only.
+  await page.addInitScript(
+    ([handle]) => {
+      (window as unknown as { __afterSnapshot?: (f: { ask: (...args: unknown[]) => string }) => void }).__afterSnapshot = (f) => {
+        f.ask(handle, "commandExecution", { command: "/bin/zsh -lc 'swift --version'", cwd: "/repo", actions: [] });
+      };
+    },
+    [H],
+  );
+  await page.reload();
+  const dock = page.getByTestId("permission-dock");
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText("swift --version");
+  const box = await dock.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThan(0);
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "waits for permission");
+  await page.getByTestId("choice-allow").click();
+  expect((await calls(page)).at(-1)).toMatchObject({ method: "answer", id: H, choice: "allow" });
+  await expect(dock).toHaveCount(0);
+});
+
 test.describe("a resumed conversation", () => {
   const PAST = "past-1";
   /** The past conversation as its transcript reads back, an hour ago: a

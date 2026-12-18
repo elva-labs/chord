@@ -313,7 +313,7 @@ impl Harness {
             .unwrap()
             .iter()
             .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == self.id)
-            .map(|(_, payload)| payload.clone())
+            .map(|(_, payload)| without_seq(payload))
             .collect()
     }
 
@@ -361,7 +361,7 @@ impl Harness {
             .unwrap()
             .iter()
             .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == id)
-            .map(|(_, payload)| payload.clone())
+            .map(|(_, payload)| without_seq(payload))
             .collect()
     }
 
@@ -425,6 +425,13 @@ impl Harness {
     fn then(&self, run: usize, scenario: &str) {
         std::fs::write(self.dir.join(format!("scenario.{run}")), scenario).unwrap();
     }
+}
+
+/// An event as the session said it, without its place among the session's events.
+fn without_seq(payload: &Value) -> Value {
+    let mut event = payload.clone();
+    event.as_object_mut().unwrap().remove("seq");
+    event
 }
 
 fn kinds(events: &[Value]) -> Vec<String> {
@@ -3481,7 +3488,7 @@ fn heard(
                 .unwrap()
                 .iter()
                 .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == id)
-                .map(|(_, payload)| payload.clone())
+                .map(|(_, payload)| without_seq(payload))
                 .collect()
         },
         what,

@@ -2322,7 +2322,8 @@ on the whole old conversation, at once when the row is on screen. It is
 offered only until the fresh run is spoken to, by a message or by a
 command the agent answered or used a tool for: the old
 conversation would not hold what was said after it, while the row still
-drew it.
+drew it. While the agent works, or waits on an answer, it cannot be
+picked, and while it waits the menu says to answer the agent first.
 
 The notes go once the session cannot come back. For a session another
 session started, that is when its starter stops it, or when the starter

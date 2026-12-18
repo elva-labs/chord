@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/svelte";
+import Parts from "$lib/components/conversation/Parts.svelte";
 import { Conversation, type Entry, type ToolCall } from "$lib/conversation.svelte";
 import { fakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
 import { carriedBy, carries, typedWords, unansweredNote } from "$lib/instructions";
@@ -657,6 +659,226 @@ describe("a conversation a window comes to late", () => {
     expect(late.requests.find((known) => known.request === gone)?.state).toBe("withdrawn");
     expect(late.state).toBe("idle");
     expect(late.current).toBeNull();
+  });
+
+  it("keeps open a request asked after the snapshot and heard before it was laid", () => {
+    const { fake, id, send } = played({}, "codex");
+    send(M1, "check the toolchain");
+    fake.startTurn(id);
+    const late = new Conversation(() => 5_000);
+    const heard: Parameters<Conversation["apply"]>[0][] = [];
+    fake.subscribe((event) => {
+      const { id: _id, ...body } = event;
+      heard.push(body as never);
+    });
+    const snapshot = fake.snapshot(id);
+    // Asked a moment after the snapshot was taken, as Codex asks to run a
+    // command outside a sandbox that reads only, and heard first.
+    const call = fake.startTool(id, "commandExecution", { command: "/bin/zsh -lc 'swift --version'" });
+    const request = fake.ask(
+      id,
+      "commandExecution",
+      { command: "/bin/zsh -lc 'swift --version'", cwd: "/repo", actions: [] },
+      { call },
+    );
+    for (const event of heard) late.apply(event);
+    late.restore(snapshot, heard);
+    expect(late.open.map((open) => open.request)).toEqual([request]);
+    expect(late.state).toBe("asking");
+    expect(late.current).not.toBeNull();
+  });
+
+  it("takes the new content of a request asked again under the id of one still open, as the core does", () => {
+    const { fake, conversation, id, send } = played({}, "codex");
+    send(M1, "go");
+    fake.startTurn(id);
+    const request = fake.ask(id, "commandExecution", { command: "ls" });
+    const asked = fake.events.findLast((event) => event.type === "permissionAsked")!;
+    const { id: _id, seq: _seq, ...body } = asked;
+    fake.emit(id, { ...(body as Extract<typeof body, { type: "permissionAsked" }>), input: { command: "rm -rf build" } });
+    expect(conversation.open.map((open) => [open.request, open.asked.type === "permissionAsked" && open.asked.input])).toEqual([
+      [request, { command: "rm -rf build" }],
+    ]);
+  });
+
+  it("asks a settled id again as a request of its own, and an answer reaches only the request shown", () => {
+    const { fake, conversation, id, send } = played({}, "codex");
+    send(M1, "go");
+    fake.startTurn(id);
+    const old = fake.startTool(id, "commandExecution", { command: "ls" }, { kind: "command" });
+    const request = fake.ask(id, "commandExecution", { command: "ls" }, { call: old });
+    fake.answer(id, request, "allow");
+    const asked = fake.events.findLast((event) => event.type === "permissionAsked")!;
+    const { id: _id, seq: _seq, ...body } = asked;
+    const now = fake.startTool(id, "commandExecution", { command: "rm -rf build" }, { kind: "command" });
+    fake.emit(id, { ...(body as Extract<typeof body, { type: "permissionAsked" }>), call: now, input: { command: "rm -rf build" } });
+    // The window shows the command now asked, never the one answered.
+    expect(conversation.open.map((open) => open.asked.type === "permissionAsked" && open.asked.input)).toEqual([
+      { command: "rm -rf build" },
+    ]);
+    fake.answer(id, request, "deny");
+    const step = (call: string) => {
+      const tools = conversation.entries.flatMap((entry) => (entry.kind === "agent" ? entry.parts : []));
+      const found = tools.find((part) => part.kind === "tool" && part.call === call);
+      return found?.kind === "tool" ? found.answer?.choice : undefined;
+    };
+    expect([step(old), step(now)]).toEqual(["allow", "deny"]);
+    expect(conversation.open).toEqual([]);
+  });
+
+  it("leaves a settled question and its answers as they were when its id is asked again", () => {
+    const { fake, conversation, id, send } = played({}, "codex");
+    send(M1, "go");
+    fake.startTurn(id);
+    const request = fake.question(id, [{ header: "Old", question: "Keep it?", options: [], multiple: false }]);
+    fake.reply(id, request, [["yes"]]);
+    const asked = fake.events.findLast((event) => event.type === "questionAsked")!;
+    const { id: _id, seq: _seq, ...body } = asked;
+    const questions = [{ header: "New", question: "Drop it?", options: [], multiple: false, secret: false, other: true }];
+    fake.emit(id, { ...(body as Extract<typeof body, { type: "questionAsked" }>), questions });
+    const drawn = () =>
+      conversation.entries
+        .flatMap((entry) => (entry.kind === "agent" ? entry.parts : []))
+        .flatMap((part) => (part.kind === "question" ? [[part.questions[0].question, part.outcome, part.answers]] : []));
+    expect(drawn()).toEqual([
+      ["Keep it?", "answered", [["yes"]]],
+      ["Drop it?", "open", null],
+    ]);
+    fake.reply(id, request, [["no"]]);
+    expect(drawn()).toEqual([
+      ["Keep it?", "answered", [["yes"]]],
+      ["Drop it?", "answered", [["no"]]],
+    ]);
+  });
+
+  it("leaves a settled question as it was when a permission asked under its id is answered", () => {
+    const conversation = new Conversation(() => 1_000);
+    conversation.apply({ type: "turnStarted", messages: [] } as never);
+    conversation.apply({
+      type: "questionAsked",
+      request: "0",
+      call: null,
+      parent: null,
+      questions: [{ header: "Keep", question: "Keep it?", options: [], multiple: false, secret: false, other: true }],
+    });
+    conversation.apply({ type: "answered", request: "0", choice: "allow", answers: [["yes"]], message: null });
+    for (const choice of ["deny", "allow"] as const) {
+      conversation.apply({
+        type: "permissionAsked",
+        request: "0",
+        call: null,
+        parent: null,
+        tool: "commandExecution",
+        input: { command: "rm x" },
+        truncated: false,
+        description: null,
+        path: null,
+        readsOnly: false,
+        choices: [{ choice: "allow", remembers: null, message: false }],
+      } as never);
+      conversation.apply({ type: "answered", request: "0", choice, answers: null, message: null });
+    }
+    const questions = conversation.entries
+      .flatMap((entry) => (entry.kind === "agent" ? entry.parts : []))
+      .flatMap((part) => (part.kind === "question" ? [[part.outcome, part.answers]] : []));
+    expect(questions).toEqual([["answered", [["yes"]]]]);
+  });
+
+  it("draws a question the core put back after each of two restarts in one run of the agent", () => {
+    const conversation = new Conversation(() => 1_000);
+    const asked = (request: string, beforeRestart: boolean) =>
+      conversation.apply({
+        type: "questionAsked",
+        request,
+        call: null,
+        parent: null,
+        beforeRestart,
+        questions: [{ header: "Which", question: "Which one?", options: [], multiple: false, secret: false, other: true }],
+      });
+    conversation.apply({ type: "turnStarted", messages: [] } as never);
+    asked("a1b2-0", false);
+    for (let restart = 0; restart < 2; restart++) {
+      conversation.endedUnheard();
+      conversation.ended = null;
+      asked("restored:a1b2-0", true);
+    }
+    conversation.apply({ type: "answered", request: "restored:a1b2-0", choice: "allow", answers: [["yes"]], message: null });
+    const runs = conversation.entries.flatMap((entry) => (entry.kind === "agent" ? [entry.parts] : []));
+    const questions = runs.flat().filter((part) => part.kind === "question");
+    expect(new Set(questions.map((part) => part.key)).size).toBe(questions.length);
+    expect(questions.map((part) => [part.request, part.outcome])).toEqual([
+      ["a1b2-0", "withdrawn"],
+      ["restored:a1b2-0", "withdrawn"],
+      ["restored:a1b2-0", "answered"],
+    ]);
+    for (const parts of runs) render(Parts, { props: { parts, root: null } });
+    expect(screen.getAllByText("Which one?")).toHaveLength(3);
+  });
+
+  it("withdraws what it waits on when the window lets the run go", () => {
+    const { fake, conversation, id, send } = played({}, "codex");
+    send(M1, "go");
+    fake.startTurn(id);
+    fake.ask(id, "commandExecution", { command: "ls" });
+    fake.question(id, [{ header: "Which", question: "Which one?", options: [], multiple: false }]);
+    conversation.letGo();
+    expect(conversation.open).toEqual([]);
+    expect(conversation.requests.map((request) => request.state)).toEqual(["withdrawn", "withdrawn"]);
+  });
+
+  it("holds open every request the core holds, however the snapshot falls among the events heard with it", () => {
+    // A small generator, so a failing run can be named by its seed.
+    const random = (seed: number) => () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+      return seed / 2 ** 31;
+    };
+    for (let seed = 1; seed <= 300; seed++) {
+      const next = random(seed);
+      const { fake, id, send } = played({}, "codex");
+      send(M1, "go");
+      const late = new Conversation(() => 5_000);
+      let heard: Parameters<Conversation["apply"]>[0][] | null = null;
+      fake.subscribe((event) => {
+        const { id: _id, ...body } = event;
+        if (heard === null) late.apply(body as never);
+        else heard.push(body as never);
+      });
+      const settled: Extract<Parameters<Conversation["apply"]>[0], { type: "permissionAsked" }>[] = [];
+      const step = () => {
+        const open = fake.snapshot(id).requests;
+        const pick = next();
+        if (pick < 0.15) fake.startTurn(id);
+        else if (pick < 0.25) fake.endTurn(id);
+        else if (pick < 0.5) fake.ask(id, "commandExecution", { command: `step ${seed}` });
+        else if (pick < 0.6) fake.question(id, [{ header: "Which", question: "Which one?", options: [], multiple: false }]);
+        else if (pick < 0.85 && open.length > 0) {
+          const asked = open[Math.floor(next() * open.length)];
+          fake.emit(id, next() < 0.5 ? { type: "withdrawn", request: asked.request } : { type: "answered", request: asked.request, choice: "allow", answers: null, message: null });
+          if (asked.type === "permissionAsked") settled.push(asked);
+        } else if (settled.length > 0) {
+          // Asked again under an id already settled.
+          fake.emit(id, settled[Math.floor(next() * settled.length)]);
+        }
+      };
+      const before = Math.floor(next() * 6);
+      const between = Math.floor(next() * 6);
+      const after = Math.floor(next() * 6);
+      for (let n = 0; n < before; n++) step();
+      // The window begins to hold what it hears and asks for the snapshot.
+      heard = [];
+      for (let n = 0; n < between; n++) step();
+      const snapshot = fake.snapshot(id);
+      for (let n = 0; n < after; n++) step();
+      for (const event of heard) late.apply(event);
+      late.restore(snapshot, heard);
+      const core = fake.snapshot(id);
+      expect([seed, late.open.map((open) => open.request).sort()]).toEqual([
+        seed,
+        core.requests.map((asked) => asked.request).sort(),
+      ]);
+      expect([seed, late.state]).toEqual([seed, core.state]);
+      expect([seed, late.current !== null]).toEqual([seed, core.turn]);
+    }
   });
 
   it("is told of a message no window of its own sent", () => {

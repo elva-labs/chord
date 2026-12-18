@@ -224,6 +224,9 @@ export interface PlanPart extends Timed {
 
 export interface QuestionPart extends Timed {
   kind: "question";
+  /** The window's own name for the part, unique among every part it
+      draws: a request id can be asked again in one run of the agent. */
+  key: string;
   request: string;
   questions: IntegratedQuestion[];
   /** Per question, the answer; null in place of a secret one. */
@@ -355,6 +358,10 @@ export interface Request {
   error: string | null;
   at: number | null;
 }
+
+/** Counts question parts across every conversation in the window, so a
+    part copied into a fork keeps a key no part there has. */
+let questionCount = 0;
 
 export class Conversation {
   /** The agent's id for the conversation, the one resuming takes. */
@@ -756,6 +763,14 @@ export class Conversation {
     else if (command !== undefined && !command.placed) delete this.commands[id];
     else return;
     this.order = this.order.filter((known) => known !== id);
+  }
+
+  /** The window lets the agent's run go: every request still open is
+      withdrawn, since no answer reaches the process that asked it. */
+  letGo() {
+    this.#changed();
+    const now = this.#clock();
+    for (const request of this.requests) if (request.state === "open") this.#withdraw(request.request, now);
   }
 
   /** This window is answering a request. */
@@ -1347,7 +1362,7 @@ export class Conversation {
           const call = this.#calls.get(request.asked.call);
           if (call !== undefined) call.answer = { choice: event.choice, message: event.message, ...by };
         }
-        const question = this.#question(event.request);
+        const question = request.asked.type === "questionAsked" ? this.#question(event.request) : null;
         if (question !== null) {
           question.outcome =
             event.inChat !== undefined ? "inChat" : event.choice === "deny" ? "declined" : "answered";
@@ -1513,8 +1528,16 @@ export class Conversation {
    * what the agent offers, the requests still open and the messages no
    * turn has taken. It reflects every event before it, so it is laid over
    * whatever was heard before it, and the events after it follow as usual.
+   *
+   * `heard` are events played just before it that may have come after it:
+   * from a core that does not mark the snapshot's place among its events,
+   * those heard while it was on its way, with none of the session's events
+   * after the first of them left out. Where they say what the session
+   * waits on, whether a turn runs or which requests are open, the last of
+   * them that says so wins over the snapshot: one from before it agrees
+   * with it, and one from after it is newer.
    */
-  restore(snapshot: IntegratedSnapshot) {
+  restore(snapshot: IntegratedSnapshot, heard: readonly IntegratedEventBody[] = []) {
     this.#changed();
     const now = this.#clock();
     this.late = true;
@@ -1527,17 +1550,25 @@ export class Conversation {
     this.readsOnly = readsOnly ?? false;
     this.efforts = [...snapshot.efforts];
     this.agentSettings = snapshot.agentSettings ?? [];
-    this.state = snapshot.state;
-    if (snapshot.turn && this.current === null) this.#adoptTurn();
-    else if (!snapshot.turn && this.current !== null) this.#closeTurn(now);
-    if (!snapshot.turn)
+    let state = snapshot.state;
+    let turn = snapshot.turn;
+    const open = new Map(snapshot.requests.map((asked) => [asked.request, asked]));
+    for (const event of heard)
+      if (event.type === "state") state = event.state;
+      else if (event.type === "turnStarted") turn = true;
+      else if (event.type === "turnEnded") turn = false;
+      else if (event.type === "permissionAsked" || event.type === "questionAsked") open.set(event.request, event);
+      else if (event.type === "answered" || event.type === "withdrawn") open.delete(event.request);
+    this.state = state;
+    if (turn && this.current === null) this.#adoptTurn();
+    else if (!turn && this.current !== null) this.#closeTurn(now);
+    if (!turn)
       for (const entry of this.entries)
         if (entry.kind === "agent" && this.#loose.has(entry.turn)) this.#closeParts(entry.parts, now);
-    const open = new Set(snapshot.requests.map((asked) => asked.request));
     for (const request of this.requests)
       if (request.state === "open" && !open.has(request.request))
         this.#withdraw(request.request, now);
-    for (const asked of snapshot.requests) this.#asked(asked, null);
+    for (const asked of open.values()) this.#asked(asked, null);
     // The tasks still running, which no transcript holds: one whose call
     // is not heard of yet joins it when it comes.
     for (const started of snapshot.tasks ?? []) this.apply(started, now);
@@ -2015,8 +2046,30 @@ export class Conversation {
     return null;
   }
 
+  /** A request the agent waits on, open as the core holds it. Asked
+      again under the id of one still open, it takes the new content, as
+      the core does; under the id of one settled, it is a new request, and
+      the settled one stays as it was. Ids are the core's, unique to the
+      agent's process. */
   #asked(asked: Asked, now: number | null) {
-    if (this.requests.some((known) => known.request === asked.request)) return;
+    const at = this.requests.findIndex((request) => request.request === asked.request);
+    const known = at < 0 ? undefined : this.requests[at];
+    if (known !== undefined && known.state === "open") {
+      known.asked = asked;
+      const question = asked.type === "questionAsked" ? this.#question(asked.request) : null;
+      if (question !== null && asked.type === "questionAsked") question.questions = asked.questions;
+      return;
+    }
+    if (known !== undefined) {
+      this.requests.splice(at, 1);
+      if (asked.type === "permissionAsked" && asked.call !== null) {
+        const call = this.#calls.get(asked.call);
+        if (call !== undefined) {
+          call.answer = null;
+          call.withdrawn = false;
+        }
+      }
+    }
     this.requests.push({
       request: asked.request,
       asked,
@@ -2030,6 +2083,7 @@ export class Conversation {
       const at = now ?? this.#clock();
       this.#container(asked.parent, at).push({
         kind: "question",
+        key: `q${++questionCount}`,
         request: asked.request,
         questions: asked.questions,
         answers: null,
@@ -2042,7 +2096,7 @@ export class Conversation {
 
   #question(request: string): QuestionPart | null {
     const find = (parts: Part[]): QuestionPart | null => {
-      for (const part of parts) {
+      for (const part of [...parts].reverse()) {
         if (part.kind === "question" && part.request === request) return part;
         if (part.kind === "tool") {
           const found = find(part.parts);
@@ -2079,7 +2133,7 @@ export class Conversation {
           at: now,
         });
     }
-    const question = this.#question(id);
+    const question = request.asked.type === "questionAsked" ? this.#question(id) : null;
     if (question !== null && question.outcome === "open") {
       question.outcome = "withdrawn";
       question.until = now;

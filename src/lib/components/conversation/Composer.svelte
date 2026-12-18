@@ -21,6 +21,7 @@
     run,
     send,
     teamTakesNow,
+    waitsOn,
     workAs,
     turnReadsOnly,
   } from "$lib/integrated.svelte";
@@ -1805,6 +1806,9 @@
   /** Whether a team can be taken up, left or switched to now: before the
       first message always, after it only at rest. */
   let teamsNow = $derived(fresh || (menu === "agent" && ready && teamTakesNow(sessionKey)));
+  /** The agent waits on an answer, which a team change would leave
+      unanswered with the run it lets go. */
+  let waits = $derived(!fresh && row !== null && waitsOn(row) !== null);
   let agentChoices = $derived.by(() => {
     if (menu !== "agent") return [];
     const listed = allAgents(projectPath).map((role) => ({
@@ -1814,7 +1818,7 @@
       lock: role.readsOnly,
       on: leading === null && role.key === working?.key,
     }));
-    const later = "Once this turn ends";
+    const later = waits ? "Answer the agent first" : "Once this turn ends";
     const led = teamsFor(projectPath).map((team) => ({
       value: TEAM + team.name,
       name: team.name,
@@ -1851,7 +1855,7 @@
   function notesFor(value: string): string[] {
     const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath));
     if (fresh || team === undefined || team.name === leading) return [];
-    if (!teamsNow) return ["Can be picked once this turn ends."];
+    if (!teamsNow) return [waits ? "Can be picked once you answer the agent." : "Can be picked once this turn ends."];
     return pickNotes(team, uncommitted, leadRun);
   }
 

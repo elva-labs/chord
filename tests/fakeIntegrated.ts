@@ -92,6 +92,9 @@ export interface FakeIntegratedOptions {
       speaks as Claude Code does. */
   harnesses?: HarnessDescriptor[];
   holding?: boolean;
+  /** The core neither numbers its events nor marks the snapshot's place
+      among them, as an older core does not. */
+  unmarked?: boolean;
   /** The user's own Claude Code figure to compact at wins over any start
       gives, as the core finds where it is set. */
   compactsAsSet?: boolean;
@@ -556,6 +559,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     ran: Map<string, Ran>;
     state: string | null;
     ended: boolean;
+    /** How many events went out. */
+    seq: number;
     /** The last limits event. */
     limits: Extract<IntegratedEventBody, { type: "limits" }> | null;
     /** When it started, for a conversation it resumed. */
@@ -1514,6 +1519,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         tasks: [...session.starts.values()],
         commands: [...session.ran.values()].map((ran) => ({ ...ran })),
         ...compactionOf(session.started),
+        ...(options.unmarked ? {} : { seq: session.seq }),
       };
     },
 
@@ -1876,7 +1882,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
           ? { ...body, by: fake.by }
           : body;
       remember(session, named, told);
-      const event = { ...named, id } as IntegratedEvent;
+      const event = { ...named, id, ...numbered(session) } as IntegratedEvent;
       fake.events.push(event);
       for (const handler of handlers) handler(event);
       if (body.type === "turnEnded") afterTurn(id);
@@ -2183,6 +2189,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       recording: false,
       state: null,
       ended: false,
+      seq: 0,
       limits: null,
       resumedAt: startOptions.session ? now() : null,
       started: startOptions,
@@ -2453,6 +2460,13 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     }
   }
 
+  /** The next event's place among the session's events, where the core
+      says. */
+  function numbered(session: { seq: number }): { seq?: number } {
+    session.seq += 1;
+    return options.unmarked ? {} : { seq: session.seq };
+  }
+
   /** A message event after the first, with nothing of what it said. */
   function movedOn(message: string, state: "taken" | "dropped" | "withdrawn") {
     return { type: "message" as const, message, state, text: null, images: [] };
@@ -2460,7 +2474,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
 
   /** Puts an event out with no bookkeeping, for the end of a session. */
   function say(id: string, body: IntegratedEventBody) {
-    const event = { ...body, id } as IntegratedEvent;
+    const session = sessions.get(id);
+    const event = { ...body, id, ...(session === undefined ? {} : numbered(session)) } as IntegratedEvent;
     fake.events.push(event);
     for (const handler of handlers) handler(event);
   }

@@ -44,6 +44,15 @@ pub const KEEP_FOR_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// What the id of a request put back after a restart begins with.
 pub const RESTORED: &str = "restored:";
 
+/// What the ids a harness's process gives its requests begin with: new for
+/// each process, so that a request a later process numbers the same as an
+/// earlier one's still goes by an id of its own, in the window as here.
+pub fn process_mark() -> String {
+    let mut mark = uuid::Uuid::new_v4().simple().to_string();
+    mark.truncate(8);
+    mark
+}
+
 /// The id a request goes by once it is put back after a restart: its own
 /// under [`RESTORED`], numbered where another kept for the conversation,
 /// `taken`, goes by that already.
