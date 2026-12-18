@@ -1,3 +1,4 @@
+import { quickChats } from "$lib/quickChats.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { untrack } from "svelte";
 import { core, type HarnessId, type ProjectInfo, type Workflow } from "$lib/core";
@@ -380,6 +381,7 @@ export function goTo(key: string): boolean {
   if (session === null) return false;
   if (session.project !== workspace.active) activate(session.project);
   select(key);
+  if (isChatsFolder(session.project)) quickChats.key = key;
   touch(drawnIn(session));
   return true;
 }
@@ -390,7 +392,9 @@ export function resumeChat(transcript: HistoryEntry): Session | null {
   const dir = chats.dir;
   if (dir === null) return null;
   if (workspace.active !== dir) activate(dir);
-  return create(dir, transcript.id, transcript.agent, null, null, null, transcript.account);
+  const session = create(dir, transcript.id, transcript.agent, null, null, null, transcript.account);
+  quickChats.key = session.key;
+  return session;
 }
 
 /** Starts a session in a project, brought forward, and gives it the

@@ -1,3 +1,4 @@
+import { quickChats, clickChat } from "$lib/quickChats.svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Where the core says the chats folder is, and how often it was asked. */
@@ -441,4 +442,14 @@ describe("a chat on screen", () => {
     chatClosed(one.key);
     expect(workspace.active).toBe(DIR);
   });
+});
+
+it("remembers a chat used in the middle after returning to a project", () => {
+  const first = create(DIR, null, "claude-code", null, null, null, null);
+  const last = create(DIR, null, "claude-code", null, null, null, null);
+  const work = create(A, null, "claude-code", null, null, null, null);
+  quickChats.key = first.key;
+  goTo(last.key);
+  goTo(work.key);
+  expect(clickChat()?.key).toBe(last.key);
 });

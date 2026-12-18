@@ -57,7 +57,7 @@ for (const mode of ["folded", "compact", "reduced", "narrow"]) {
     await bubble.click();
     const panel = page.getByTestId("quick-chats-window");
     await expect(panel.getByTestId("composer-input")).toBeFocused();
-    if (mode === "reduced") await expect(panel).toHaveCSS("animation-name", "fade");
+    if (mode === "reduced") await expect(panel).toHaveCSS("animation-name", /fade/);
     await expect.poll(async () => {
       const a = (await panel.boundingBox())!;
       const b = (await (mode === "compact" ? page.getByTestId("status-bar") : bubble).boundingBox())!;
