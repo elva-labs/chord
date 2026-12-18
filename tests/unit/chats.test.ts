@@ -36,17 +36,12 @@ vi.mock("$lib/core", () => ({
 
 import {
   chatCount,
-  chatMark,
-  chatOnScreen,
   chatRows,
   chats,
-  footEntries,
   isChat,
   isChatsFolder,
   load,
-  olderCount,
   pastChats,
-  recentChats,
   resetChats,
 } from "$lib/chats.svelte";
 import {
@@ -169,47 +164,6 @@ describe("chats", () => {
     expect(pastChats().map((entry) => entry.id)).toEqual(["b"]);
     expect(chatCount()).toBe(2);
   });
-
-  it("list every row and the latest past ones in the tray, the rest older", () => {
-    sessions.history[DIR] = Array.from({ length: 8 }, (_, index) => past(`p${index}`, index + 1));
-    const row = create(DIR, null, "claude-code", null, null, null, null);
-    const recent = recentChats(5);
-    expect(recent).toHaveLength(5);
-    expect(recent[0]).toMatchObject({ kind: "row", session: row });
-    expect(recent.slice(1).map((entry) => (entry.kind === "past" ? entry.transcript.id : null))).toEqual([
-      "p0",
-      "p1",
-      "p2",
-      "p3",
-    ]);
-    expect(olderCount(5)).toBe(4);
-  });
-
-  it("never leave an open row to the older list", () => {
-    for (let index = 0; index < 6; index += 1) create(DIR, null, "claude-code", null, null, null, null);
-    sessions.history[DIR] = [past("p0", 1)];
-    expect(recentChats(5)).toHaveLength(6);
-    expect(olderCount(5)).toBe(1);
-  });
-
-  it("mark the line for a chat asking, unread or at work, asking first", () => {
-    const one = create(DIR, null, "claude-code", null, null, null, null);
-    const two = create(DIR, null, "claude-code", null, null, null, null);
-    expect(chatMark()).toBeNull();
-    one.status = "running";
-    one.working = true;
-    expect(chatMark()).toBe("working");
-    two.unread = true;
-    expect(chatMark()).toBe("unread");
-    one.needs = "permission";
-    expect(chatMark()).toBe("asking");
-  });
-
-  it("leave a project's sessions out of the mark", () => {
-    const work = create(A, null, "claude-code", null, null, null, null);
-    work.unread = true;
-    expect(chatMark()).toBeNull();
-  });
 });
 
 describe("the chats folder in the window", () => {
@@ -277,31 +231,6 @@ describe("the chats folder in the window", () => {
     await restore();
     expect(workspace.active).toBe(DIR);
     expect(activeSession()).toBeNull();
-  });
-});
-
-describe("the chats line", () => {
-  it("holds nothing under it while closed with no chat on screen", () => {
-    create(DIR, null, "claude-code", null, null, null, null);
-    select(create(A, null, "claude-code", null, null, null, null).key);
-    expect(chatOnScreen()).toBeNull();
-    expect(footEntries()).toEqual([]);
-  });
-
-  it("keeps the chat on screen under it while closed", () => {
-    create(DIR, null, "claude-code", null, null, null, null);
-    const on = create(DIR, null, "claude-code", null, null, null, null);
-    select(on.key);
-    expect(chatOnScreen()).toBe(on);
-    expect(footEntries()).toMatchObject([{ kind: "row", session: on }]);
-  });
-
-  it("lists the recent chats while the tray is open", () => {
-    sessions.history[DIR] = Array.from({ length: 7 }, (_, index) => past(`p${index}`, index + 1));
-    create(DIR, null, "claude-code", null, null, null, null);
-    chats.tray = true;
-    expect(footEntries()).toHaveLength(5);
-    expect(olderCount()).toBe(3);
   });
 });
 

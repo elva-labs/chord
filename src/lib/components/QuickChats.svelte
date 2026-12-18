@@ -224,11 +224,16 @@
       untrack(() => {
         const key = quickChats.requestedKey;
         quickChats.requestedKey = null;
+        const asked = quickChats.requestedNew;
+        quickChats.requestedNew = false;
         if (key !== null) {
           previous = document.activeElement as HTMLElement;
           const session = byKey(key);
           restoreChatBehind(key);
           if (session) void choose(session);
+        } else if (asked) {
+          previous = document.activeElement as HTMLElement;
+          fresh();
         } else toggle();
       });
     }

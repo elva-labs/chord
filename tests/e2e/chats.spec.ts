@@ -22,7 +22,6 @@ const PAST = [
   "Ask about the lease",
 ].map((title, index) => ({ id: `chat-${index + 1}`, modified: NOW - 3600 * (index + 1), size: 2048, title }));
 
-const foot = (page: Page) => page.getByTestId("chats-foot");
 const line = (page: Page) => page.getByTestId("quick-chats-bubble");
 const agentTitle = (page: Page) => page.locator(`${AGENT} > header`);
 
@@ -50,12 +49,6 @@ async function chatOnScreen(page: Page) {
   await expect(page.getByTestId("chat-readout")).toHaveText("Chat");
   await expect(page.locator("section[data-pane='changes']")).toBeHidden();
   await expect(page.locator("section[data-pane='terminal']")).toBeHidden();
-}
-
-/** The palette asking for a new chat, its one Enter away. */
-async function askingChat(page: Page) {
-  await expect(page.getByTestId("palette-chip")).toHaveText("New chat");
-  await expect(page.locator("[data-testid='palette-row'][data-kind='ready']")).toBeVisible();
 }
 
 test.describe("the chats folder", () => {
@@ -221,19 +214,21 @@ test("keeps the chats folder out of the projects", async ({ page }) => {
 });
 
 test("offers New chat beside New session in an empty project", async ({ page }) => {
-  await begin(page, []);
+  await begin(page);
   await expect(page.getByTestId("start-agent")).toBeVisible();
   await page.getByTestId("start-chat").click();
   await expect(page.getByTestId("quick-chats-window").getByTestId("composer-input")).toBeFocused();
+  await expect(page.getByTestId("quick-chats-title")).toHaveText("New chat");
 });
 
 test("starts a chat from the palette command", async ({ page }) => {
-  await begin(page, []);
+  await begin(page);
   await page.keyboard.press("ControlOrMeta+Shift+p");
   await page.getByTestId("palette-field").fill("New chat");
   await page.getByTestId("palette-row").filter({ hasText: "New chat" }).first().click();
   await expect(page.getByTestId("palette")).toBeHidden();
   await expect(page.getByTestId("quick-chats-window").getByTestId("composer-input")).toBeFocused();
+  await expect(page.getByTestId("quick-chats-title")).toHaveText("New chat");
 });
 
 test("finds past chats in their own go-to group", async ({ page }) => {

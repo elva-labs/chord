@@ -46,6 +46,7 @@ import { resetFolder } from "$lib/orchestratorFolder.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows } from "$lib/workflows.svelte";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 import { pickProfile, profileToStart, readProfiles, resetProfiles } from "$lib/codexProfiles.svelte";
+import { quickChats } from "$lib/quickChats.svelte";
 import { paletteChanged, resetPluginPalette } from "$lib/pluginPalette.svelte";
 import { flash } from "$lib/flash.svelte";
 import { resetChats } from "$lib/chats.svelte";
@@ -936,11 +937,12 @@ const heard = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("a new chat", () => {
   const CHATS = "/home/ada/.chord/chats";
 
-  it("is offered with its chord once the chats folder is known, a project open or not", () => {
+  it("is offered once the chats folder is known, a project open or not, beside the window's own key", () => {
     expect(commandItems("new chat")).toEqual([]);
     resetChats(CHATS);
     const item = commandItems("new chat")[0];
-    expect(item).toMatchObject({ kind: "command", label: "New chat", chord: spell(chordFor("chat.new")) });
+    expect(item).toMatchObject({ kind: "command", label: "New chat", chord: "" });
+    expect(commandItems("quick chats")[0]).toMatchObject({ kind: "action", chord: spell(chordFor("chat.new")) });
     workspace.open = [];
     workspace.active = null;
     expect(commandItems("new chat").map((each) => each.label)).toEqual(["New chat"]);
@@ -983,7 +985,11 @@ describe("a new chat", () => {
   it("hands New chat to the quick chats window", () => {
     resetChats(CHATS);
     openCommands();
-    expect(choose("New chat").type).toBe("close");
+    const outcome = choose("New chat");
+    expect(outcome.type).toBe("close");
+    if (outcome.type === "close") outcome.then();
+    expect(quickChats.requestedNew).toBe(true);
+    quickChats.requestedNew = false;
   });
 
   it("does nothing while the chats folder is not known", () => {

@@ -157,7 +157,7 @@
   import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
-  import { openChat, openGoTo, openNew, resumePast } from "$lib/palette.svelte";
+  import { openGoTo, openNew, resumePast } from "$lib/palette.svelte";
   import { profileToStartHeard } from "$lib/codexProfiles.svelte";
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
@@ -987,12 +987,6 @@
   function newFromHead() {
     if (!isReady() || workspace.open.length === 0) return;
     openNew(null);
-  }
-
-  /** The palette's new chat, whose defaults one Enter starts. */
-  function newChat() {
-    if (!isReady() || chats.dir === null) return;
-    openChat();
   }
 
   /** What the sessions a session started are doing, in words, each counted

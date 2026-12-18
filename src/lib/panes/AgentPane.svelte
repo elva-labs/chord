@@ -57,7 +57,6 @@
   import { pick, projectLabel, workspace } from "$lib/workspace.svelte";
   import { startsIn } from "$lib/orchestratorFolder.svelte";
   import { openChat, openNew } from "$lib/palette.svelte";
-  import { chordFor, describe } from "$lib/keys.svelte";
   import { openSetup } from "$lib/settings.svelte";
   import { sizeOf } from "$lib/zoom.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
@@ -433,7 +432,7 @@
           <button class="primary" onclick={startAnother} data-testid="start-agent">New session</button>
           {#if chats.dir !== null}
             <button class="quiet" onclick={openChat} data-testid="start-chat"
-              >New chat <kbd>{describe(chordFor("chat.new"))}</kbd></button
+              >New chat</button
             >
           {/if}
         </div>

@@ -2931,7 +2931,7 @@ remote machine has none.
 
 ### Starting a chat
 
-New chat in the palette opens the floating window. Its plus and Cmd+N start a chat immediately in Chord. A new chat uses the account set for Chats under Harness accounts, or As projects to follow Every project. That choice uses the chats folder's account override. The account and harness controls before the first message apply only to that conversation.
+New chat in the palette, beside New session in an empty project, and the window's plus and Cmd+N each start a new chat in the window at once. A new chat uses the account set for Chats under Harness accounts, or As projects to follow Every project. That choice uses the chats folder's account override. The account and harness controls before the first message apply only to that conversation.
 
 A chat gets no more than a project's session does. The hooks answer covers
 the chats folder as it covers an open project, and a chat runs in the
