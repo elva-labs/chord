@@ -6,7 +6,8 @@
 //
 // It runs a debug build already installed, with no screen lock set, and
 // takes the device from adb. With CHORD_SCREENSHOTS set to a folder it
-// saves the lock screen there, light and dark.
+// saves the lock screen there, light and dark, and on a failure what the
+// device and the page showed and what the app logged.
 //
 //   node phone/tests/device/check.mjs
 
@@ -15,7 +16,8 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APP, Page, covered, pid, shell, shielded, start, stop, until } from "./device.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { ADB, APP, Page, adb, covered, pid, shell, shielded, start, stop, until } from "./device.mjs";
 
 const PIN = "1590";
 
@@ -65,6 +67,15 @@ async function typePin(what, windows, before = () => {}) {
   }, 60_000);
 }
 
+/** Turns the screen off and waits for the keyguard, which comes up a
+    moment later. A phone woken before then is unlocked, as it is for a
+    person who turns the screen straight back on, and its keyguard closes
+    the prompt the app shows meanwhile. */
+async function sleepPhone() {
+  shell("input keyevent KEYCODE_SLEEP");
+  await until("the keyguard", () => /\bmKeyguardShowing=true\b/.test(shell("dumpsys activity activities")));
+}
+
 /** Wakes the phone and enters the PIN on the keyguard. */
 async function unlockPhone() {
   shell("input keyevent KEYCODE_WAKEUP");
@@ -77,7 +88,11 @@ async function enterPin() {
 }
 
 async function screen(page, wanted, within) {
-  await until(`the ${wanted} screen`, async () => (await page.screen()) === wanted, within);
+  await until(`the ${wanted} screen`, async () => {
+    const shown = await page.screen();
+    if (shown !== wanted) throw new Error(`the page shows ${shown}`);
+    return true;
+  }, within);
 }
 
 /** Requires the app open, with nothing kept over its page. */
@@ -114,7 +129,7 @@ async function changeFontSize(page, scale) {
 /** Turns the screen off and requires the app locked, then unlocks the phone
     and requires the app to ask by itself and the PIN to open it. */
 async function lockAndUnlock(page) {
-  shell("input keyevent KEYCODE_SLEEP");
+  await sleepPhone();
   await screen(page, "locked");
   expect("the window is shielded", shielded(), true);
   expect("a command that answers with data", await page.invoke("probe_key"), { refused: "Chord is locked." });
@@ -147,19 +162,60 @@ function snapshot() {
   return { time: line.match(/mCaptureTime=(\d+)/)[1], real: line.includes("mIsRealSnapshot=true") };
 }
 
+/** The page the check drives now, for the trace a failure leaves. */
+let page = null;
+
+/** Leaves in `folder` what the device and the page showed when the check
+    failed, and what the app, its WebView and the system's prompt logged.
+    Each part is left out when it cannot be had. */
+async function leaveTrace(folder) {
+  mkdirSync(folder, { recursive: true });
+  const keep = (name, take) => {
+    try {
+      writeFileSync(join(folder, name), take());
+      console.log(`  left ${join(folder, name)}`);
+    } catch (error) {
+      console.log(`  no ${name}: ${error.message}`);
+    }
+  };
+  keep("focus.txt", () => `${focus()}\n`);
+  keep("device.png", () => execFileSync(ADB, ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }));
+  try {
+    // A page that has stopped answering must not hold the trace up.
+    const within = (promise) => Promise.race([promise, sleep(5000).then(() => Promise.reject(new Error("the page did not answer")))]);
+    writeFileSync(join(folder, "page.txt"), `${await within(page.eval("document.body.innerText"))}\n`);
+    writeFileSync(join(folder, "page.png"), await within(page.screenshot()));
+    console.log(`  left the page in ${folder}`);
+  } catch (error) {
+    console.log(`  no page: ${error?.message}`);
+  }
+  // The app's process holds the app's own lines, its WebView's and Rust's.
+  keep("app.log", () => adb("logcat", "-d", "-v", "threadtime", `--pid=${pid()}`));
+  keep("system.log", () => adb("logcat", "-d", "-v", "threadtime", "-s",
+    "BiometricService", "BiometricPrompt", "AuthController", "AuthService", "ActivityTaskManager", "WindowManager",
+    "Tauri/Console", "chromium", "RustStdoutStderr"));
+}
+
 async function main() {
   shell(`pm clear ${APP}`);
+  // Room for the whole check, so the trace of a failure starts with it.
+  adb("logcat", "-G", "16M");
+  adb("logcat", "-c");
 
   step("a phone with no screen lock is asked for one, and the app stays closed");
   start();
-  let page = await openPage();
+  page = await openPage();
   await screen(page, "no-screen-lock");
   expect("the window is shielded", shielded(), true);
   expect("a command that answers with data", await page.invoke("stage"), { refused: "Chord is locked." });
 
   step("a screen lock set makes the app ask, and the phone's PIN opens it");
   shell(`locksettings set-pin ${PIN}`);
-  shell("input keyevent KEYCODE_HOME");
+  // Away to the settings and back, as the person who set the lock comes
+  // back. Not by Home: the system closes a prompt when word of a Home press
+  // reaches it, which on a phone just started can be after the app is back.
+  shell("am start -W -a android.settings.SETTINGS");
+  await until("the app in the background", () => covered());
   start();
   await enterPin();
   await open(page);
@@ -201,7 +257,7 @@ async function main() {
   shell("am start -W -a android.settings.SETTINGS");
   shell("input keyevent KEYCODE_HOME");
   await until("the cover over the page", () => covered());
-  shell("input keyevent KEYCODE_SLEEP");
+  await sleepPhone();
   await unlockPhone();
   start();
   await enterPin();
@@ -257,7 +313,8 @@ async function main() {
   console.log("the phone app passed on the device");
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
   console.error(error);
+  if (process.env.CHORD_SCREENSHOTS) await leaveTrace(join(process.env.CHORD_SCREENSHOTS, "failure"));
   process.exit(1);
 });

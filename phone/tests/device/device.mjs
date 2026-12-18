@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT;
-const ADB = process.env.ADB ?? (sdk ? `${sdk}/platform-tools/adb` : "adb");
+export const ADB = process.env.ADB ?? (sdk ? `${sdk}/platform-tools/adb` : "adb");
 
 export const APP = process.env.CHORD_PHONE_ID ?? "com.elvalabs.chord.dev";
 export const ACTIVITY = `${APP}/com.elvalabs.chord.MainActivity`;
