@@ -230,6 +230,7 @@ struct Kept {
     labels: Mutex<Vec<String>>,
     gone: Mutex<Option<Gone>>,
     stopped: AtomicUsize,
+    blocked: std::sync::atomic::AtomicBool,
 }
 
 impl Follower for Kept {
@@ -238,8 +239,9 @@ impl Follower for Kept {
         *self.gone.lock().unwrap() = Some(gone);
     }
 
-    fn stop(&self) {
+    fn stop(&self) -> bool {
         self.stopped.fetch_add(1, Ordering::SeqCst);
+        !self.blocked.load(Ordering::SeqCst)
     }
 }
 
@@ -1266,11 +1268,12 @@ fn a_phone_removed_from_its_account_wipes_everything_and_says_so() {
     let (desk, phone) = paired();
     let records = phone.home.path().join("records.json");
     std::fs::write(&records, b"{}").unwrap();
+    let stops = phone.follower.stopped.load(Ordering::SeqCst);
     phone.follower.removed();
     assert_eq!(phone.unpaired(), Some(Ended::Removed));
     assert!(phone.keeps_nothing());
     assert!(!records.exists());
-    assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), 1);
+    assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), stops + 1);
     let phone = phone.restarted(&desk);
     assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
 }
@@ -1788,4 +1791,30 @@ fn conversation_operations_cannot_cross_an_account_generation() {
         .in_account::<()>(before, || panic!("old account operation ran"))
         .is_err());
     assert!(phone.pairing.in_account(after, || Ok(())).is_ok());
+}
+
+#[test]
+fn a_wipe_waits_for_confirmed_quiescence() {
+    let (_desk, phone) = paired();
+    until("following", || phone.follower.followed() == 1);
+    phone.follower.blocked.store(true, Ordering::SeqCst);
+    phone.follower.removed();
+    phone.until("removal resolves", |v| {
+        matches!(v, View::Unpaired { .. } | View::Stuck { .. })
+    });
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
+    assert!(
+        phone.store.load().unwrap().is_some(),
+        "keys must stay until writers stop"
+    );
+    assert!(leaving(phone.home.path()));
+    phone.follower.blocked.store(false, Ordering::SeqCst);
+    phone.pairing.retry().unwrap();
+    phone.unpaired();
+    assert!(phone.keeps_nothing());
 }

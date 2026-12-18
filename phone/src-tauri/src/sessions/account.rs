@@ -235,8 +235,8 @@ impl Relay for AccountRelay {
         self.relay.stop();
     }
 
-    fn stop_waiting(&self, within: std::time::Duration) {
-        self.relay.quit(within);
+    fn stop_waiting(&self, within: std::time::Duration) -> bool {
+        self.relay.quit(within)
     }
 }
 

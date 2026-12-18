@@ -141,6 +141,9 @@ struct State {
     /// How to follow the account, once the phone is in one.
     start: Option<Start>,
     following: Option<Arc<follow::Following>>,
+    /// Detached followings still own writers until shutdown is acknowledged.
+    retiring: Vec<Arc<follow::Following>>,
+    starting: usize,
     /// The list as it stood when following closed in the background.
     kept: Option<List>,
     /// Counts each move between the foreground and the background, so a
@@ -157,6 +160,7 @@ struct State {
 /// app comes back. A network change connects to the relay again at once
 /// and tries every machine.
 pub struct Sessions {
+    stopping: Mutex<()>,
     state: Arc<Mutex<State>>,
     close_after: Duration,
     network: NetworkWatch,
@@ -174,6 +178,7 @@ impl Sessions {
     /// Following that closes `close_after` in the background.
     pub fn closing_after(close_after: Duration) -> Self {
         Sessions {
+            stopping: Mutex::new(()),
             state: Arc::default(),
             close_after,
             network: NetworkWatch::default(),
@@ -258,6 +263,7 @@ impl Sessions {
             let mut state = self.state();
             if let Some(following) = state.following.take() {
                 following.stop();
+                state.retiring.push(following);
             }
             state.start = Some(Arc::clone(&start));
             state.kept = None;
@@ -274,13 +280,22 @@ impl Sessions {
     /// Starts following with `start`, outside the lock, and keeps it while
     /// nothing moved since `moved`.
     fn start(shared: &Mutex<State>, moved: u64, start: &Start) {
+        {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.moved != moved || state.start.is_none() {
+                return;
+            }
+            state.starting += 1;
+        }
         let following = Arc::new(start());
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        state.starting -= 1;
         if state.moved == moved && state.following.is_none() {
             state.following = Some(following);
             state.kept = None;
         } else {
             following.stop();
+            state.retiring.push(following);
         }
     }
 
@@ -289,24 +304,32 @@ impl Sessions {
         self.state().following.clone()
     }
 
-    /// Stops following, as when the phone leaves the account, and returns
-    /// once nothing of it writes what the phone keeps any more.
+    /// Stops following and answers whether every writer has stopped.
+    /// Detached followings and admitted starts remain tracked on timeout.
     /// The conversation and its kept items are forgotten too.
-    pub fn stop(&self) {
+    pub fn stop(&self) -> bool {
+        let _stopping = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
         self.watch.forget();
         let following = {
             let mut state = self.state();
-            let following = state.following.take();
-            *state = State {
-                moved: state.moved + 1,
-                background: state.background,
-                ..State::default()
-            };
-            following
+            state.start = None;
+            state.kept = None;
+            state.moved += 1;
+            if let Some(following) = state.following.take() {
+                state.retiring.push(following);
+            }
+            std::mem::take(&mut state.retiring)
         };
-        if let Some(following) = following {
-            following.stop_waiting(STOP_WITHIN);
+        let since = std::time::Instant::now();
+        let mut pending = Vec::new();
+        for following in following {
+            if !following.stop_waiting(STOP_WITHIN.saturating_sub(since.elapsed())) {
+                pending.push(following);
+            }
         }
+        let mut state = self.state();
+        state.retiring.extend(pending);
+        state.starting == 0 && state.retiring.is_empty() && state.following.is_none()
     }
 
     /// The list as it stands, or as it stood when following closed in the
@@ -394,6 +417,7 @@ impl Sessions {
                 // has no sessions open.
                 state.kept = Some(following.list());
                 following.stop();
+                state.retiring.push(following);
             }
         });
     }
@@ -1040,6 +1064,42 @@ mod tests {
                 .watch()
                 .heard("studio", machine::Said::Event(event));
             assert_eq!(sessions.watch().since(from + 1), Some(vec![]));
+        }
+
+        #[test]
+        fn shutdown_keeps_a_background_following_until_it_has_quiesced() {
+            let (sessions, relays) = sessions(Duration::ZERO);
+            let relay = relays.lock().unwrap()[0].clone();
+            relay.blocked_shutdown.store(true, Ordering::SeqCst);
+            sessions.background();
+            until("background following detached", || {
+                sessions.state().following.is_none()
+            });
+            assert!(!sessions.stop(), "a background writer still runs");
+            relay.blocked_shutdown.store(false, Ordering::SeqCst);
+            assert!(sessions.stop());
+        }
+
+        #[test]
+        fn shutdown_accounts_for_a_following_still_starting() {
+            let sessions = Arc::new(Sessions::default());
+            let (began, started) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let wait = Mutex::new(wait);
+            let started_sessions = sessions.clone();
+            let thread = std::thread::spawn(move || {
+                started_sessions.follow_with(Arc::new(move || {
+                    began.send(()).unwrap();
+                    wait.lock().unwrap().recv().unwrap();
+                    following(&FakeRelay::new(), Arc::new(|_| {}))
+                }))
+            });
+            started.recv().unwrap();
+            let stopped = sessions.stop();
+            release.send(()).unwrap();
+            thread.join().unwrap();
+            assert!(!stopped, "an admitted start has not returned yet");
+            assert!(sessions.stop());
         }
 
         #[test]

@@ -558,9 +558,10 @@ impl pairing::Follower for ListFollower {
             .follow(client, &folder, label, emit, gone);
     }
 
-    fn stop(&self) {
-        self.0.state::<sessions::Sessions>().stop();
+    fn stop(&self) -> bool {
+        let stopped = self.0.state::<sessions::Sessions>().stop();
         sessions_emitter(self.0.clone())(&sessions::List::signed_out());
+        stopped
     }
 }
 

@@ -55,9 +55,10 @@ pub trait Relay: Send + Sync {
     fn stop(&self);
     /// Stops, and returns once nothing of the relay runs any more, or
     /// after `within`.
-    fn stop_waiting(&self, within: Duration) {
+    fn stop_waiting(&self, within: Duration) -> bool {
         let _ = within;
         self.stop();
+        false
     }
 }
 
@@ -108,6 +109,8 @@ struct Inner {
     emit: Emit,
     tell: Tell,
     slots: Mutex<HashMap<String, Slot>>,
+    workers: Mutex<usize>,
+    workers_done: std::sync::Condvar,
     /// The machines as the relay last listed them, which may have taken
     /// the network to list.
     rows: Mutex<Vec<Row>>,
@@ -163,6 +166,8 @@ impl Following {
             emit,
             tell,
             slots: Mutex::default(),
+            workers: Mutex::new(0),
+            workers_done: std::sync::Condvar::new(),
             rows: Mutex::new(rows),
             last: Mutex::default(),
             stopped: AtomicBool::new(false),
@@ -213,23 +218,45 @@ impl Following {
 
     pub fn stop(&self) {
         {
+            let _workers = lock(&self.inner.workers);
             let _last = lock(&self.inner.last);
             self.inner.stopped.store(true, Ordering::SeqCst);
         }
         self.inner.send(Wake::Stop);
     }
 
-    /// Stops, and returns once nothing of it runs any more, so nothing
-    /// writes what the phone keeps of the account, or after `within`.
-    pub fn stop_waiting(&self, within: Duration) {
+    /// Stops and waits up to `within`. Answers true only once the decision
+    /// thread, every worker and the relay have acknowledged shutdown.
+    pub fn stop_waiting(&self, within: Duration) -> bool {
         let since = Instant::now();
         self.stop();
-        if let Some(decided) = lock(&self.decided).take() {
-            let _ = decided.recv_timeout(within);
+        let mut decided = lock(&self.decided);
+        if let Some(wait) = decided.as_ref() {
+            if matches!(
+                wait.recv_timeout(within),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return false;
+            }
+            *decided = None;
         }
+        drop(decided);
+        let (workers, _) = self
+            .inner
+            .workers_done
+            .wait_timeout_while(
+                lock(&self.inner.workers),
+                within.saturating_sub(since.elapsed()),
+                |workers| *workers != 0,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+        if *workers != 0 {
+            return false;
+        }
+        drop(workers);
         self.inner
             .relay
-            .stop_waiting(within.saturating_sub(since.elapsed()));
+            .stop_waiting(within.saturating_sub(since.elapsed()))
     }
 }
 
@@ -239,7 +266,27 @@ impl Drop for Following {
     }
 }
 
+struct Worker(Arc<Inner>);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        *lock(&self.0.workers) -= 1;
+        self.0.workers_done.notify_all();
+    }
+}
+
 impl Inner {
+    fn spawn(self: &Arc<Self>, body: impl FnOnce() + Send + 'static) {
+        let mut workers = lock(&self.workers);
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        *workers += 1;
+        let worker = Worker(Arc::clone(self));
+        thread::spawn(move || {
+            let _worker = worker;
+            body();
+        });
+    }
     fn send(&self, wake: Wake) {
         let _ = lock(&self.wake).send(wake);
     }
@@ -326,7 +373,7 @@ impl Inner {
             };
             slots.insert(device.clone(), Slot::Opening);
             let inner = Arc::clone(self);
-            thread::spawn(move || inner.open(device, tries, kept));
+            self.spawn(move || inner.open(device, tries, kept));
         }
     }
 
@@ -379,7 +426,7 @@ impl Inner {
             return;
         }
         let inner = Arc::clone(self);
-        thread::spawn(move || {
+        self.spawn(move || {
             if lock(&inner.synced).is_none() {
                 inner.keep_synced();
                 inner.send(Wake::Changed);
@@ -446,6 +493,7 @@ pub(crate) mod tests {
         pub(crate) look_takes: Mutex<Duration>,
         pub(crate) reconnected: Mutex<usize>,
         pub(crate) stopped: AtomicBool,
+        pub(crate) blocked_shutdown: AtomicBool,
         pub(crate) changed: Mutex<Option<Changed>>,
     }
 
@@ -460,6 +508,7 @@ pub(crate) mod tests {
                 look_takes: Mutex::default(),
                 reconnected: Mutex::default(),
                 stopped: AtomicBool::new(false),
+                blocked_shutdown: AtomicBool::new(false),
                 changed: Mutex::default(),
             })
         }
@@ -500,6 +549,10 @@ pub(crate) mod tests {
         }
         fn stop(&self) {
             self.stopped.store(true, Ordering::SeqCst);
+        }
+        fn stop_waiting(&self, _within: Duration) -> bool {
+            self.stop();
+            !self.blocked_shutdown.load(Ordering::SeqCst)
         }
     }
 

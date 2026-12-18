@@ -77,7 +77,7 @@ pub trait Follower: Send + Sync {
     fn follow(&self, client: Client, label: String, gone: Gone);
     /// Stops following, and returns once nothing writes what the phone
     /// keeps of the account any more.
-    fn stop(&self);
+    fn stop(&self) -> bool;
 }
 
 /// Called when the phone finds itself removed from its account.
@@ -951,7 +951,6 @@ impl Shared {
         if let Err(error) = std::fs::write(folder.join(LEAVING), b"") {
             eprintln!("chord-phone: the removal was not noted: {error}");
         }
-        self.follower.stop();
         self.wipe_then(run, account, Some(Ended::Removed));
     }
 
@@ -959,7 +958,7 @@ impl Shared {
     /// account, `ended` saying why, or that it is stuck when the wipe
     /// failed, keeping `ended` for the try after.
     fn wipe_then(&self, run: u64, account: &Arc<Account>, ended: Option<Ended>) {
-        if wipe(&account.store) {
+        if self.follower.stop() && wipe(&account.store) {
             let _ = std::fs::remove_file(account.store.folder().join(LEAVING));
             self.set_view(Some(run), View::Unpaired { ended });
         } else {
