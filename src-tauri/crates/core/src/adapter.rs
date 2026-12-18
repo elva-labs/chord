@@ -1919,6 +1919,10 @@ impl Harness for ClaudeCode {
 pub struct Codex;
 
 impl Codex {
+    pub(crate) fn is_mcp_client(name: Option<&str>) -> bool {
+        name == Some("codex-mcp-client") || name == Some(Codex.id())
+    }
+
     fn command(&self, ctx: &LaunchCtx, args: &[&str]) -> Result<Surface, String> {
         let binary = self.detect(ctx.env).ok_or_else(|| {
             "codex was not found on your PATH. Install Codex CLI, or check that it is on \

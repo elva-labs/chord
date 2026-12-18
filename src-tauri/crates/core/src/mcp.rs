@@ -246,9 +246,10 @@ fn instructions(registry: &crate::adapter::Registry, home: &Path, params: &Value
     let wake = ambient(crate::adapter::WAKE_VAR);
     let base = instructions_for(role.as_deref(), view.as_deref(), wake.as_deref());
     let instructions = told(base, crate::settings::notes_on(registry, home));
-    match params["clientInfo"]["name"].as_str() {
-        Some("codex-mcp-client" | "codex") => for_codex(&instructions),
-        _ => instructions,
+    if crate::adapter::Codex::is_mcp_client(params["clientInfo"]["name"].as_str()) {
+        for_codex(&instructions)
+    } else {
+        instructions
     }
 }
 
@@ -4799,6 +4800,7 @@ mod tests {
         };
         assert_eq!(initialize("claude-code"), INSTRUCTIONS);
         let codex = initialize("codex-mcp-client");
+        assert_eq!(initialize("codex"), codex);
         assert_eq!(
             codex,
             crate::adapter::codex_developer_instructions(false, None, false, None)
