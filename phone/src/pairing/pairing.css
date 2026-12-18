@@ -1,0 +1,62 @@
+/*
+ * What the pairing screens share: their buttons, the line that says why
+ * something did not go through, and the quiet line under a big number.
+ */
+
+.pair-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 46px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  background: none;
+  color: var(--ink);
+  font-family: var(--chrome);
+  font-size: 15.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pair-btn.pri {
+  background: var(--accent);
+  box-shadow: none;
+  color: var(--on-accent, var(--surface));
+}
+
+.pair-btn.quiet {
+  box-shadow: none;
+  color: var(--ink-2);
+}
+
+.pair-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pair-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.pair-said {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.pair-fine {
+  margin: 12px 0 0;
+  text-align: center;
+  color: var(--ground-quiet);
+  font-size: 13px;
+}

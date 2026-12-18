@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
-import type { ConversationItem, GateState, GateView, Insets, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+import type { ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** A session's conversation as its machine answers it: the snapshot of
     its run, or null where it runs no process until it is started again,
@@ -16,7 +16,11 @@ export interface FakeConversation {
   sendError?: string;
   /** The session starts again only once the spec says so. */
   holdStart?: boolean;
+  /** Suppress one completed reply across a lock. */
+  lockAfter?: string;
 }
+/** The code the fake account knows. */
+export const GOOD_CODE = "HX4F9KQ2";
 
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
@@ -33,6 +37,13 @@ export interface FakePhone {
   sessions?: SessionsList;
   /** The conversations of the sessions, by token. */
   conversations?: Record<string, FakeConversation>;
+  /** Where the pairing stands when the page loads: paired when the
+      sessions list is in an account, in none otherwise. */
+  pairing?: PairingView;
+  /** How a scan ends; it stays open until it is cancelled when unset. */
+  scan?: ScanEnd["ended"];
+  /** One camera cleanup attempt fails before the platform recovers. */
+  scanError?: string;
 }
 
 /** What the page did through the fakes, read back by a spec. */
@@ -49,6 +60,12 @@ export interface Heard {
   calls: { machine: string; token: string; method: string; params: Record<string, unknown> }[];
   /** The conversation followed, as `machine/token`, or null. */
   followed: string | null;
+  /** The codes typed, as the page sent them. */
+  codes: string[];
+  scans: number;
+  /** How often the camera was put away. */
+  scanCancels: number;
+  pairCancels: number;
 }
 
 /**
@@ -62,7 +79,7 @@ export interface Heard {
  */
 export async function installFakePhone(page: Page, options: FakePhone = {}) {
   await page.addInitScript((options: FakePhone) => {
-    const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null };
+    const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
     const items: ConversationItem[] = [];
     const itemListeners = new Set<(item: ConversationItem) => void>();
@@ -150,6 +167,21 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     };
     let sessions: SessionsList = options.sessions ?? { inAccount: false, relay: { state: "signed_out" }, machines: [], sessions: [] };
     const sessionListeners = new Set<(list: SessionsList) => void>();
+    let pairing: PairingView =
+      options.pairing ?? (sessions.inAccount ? { state: "paired", login: null } : { state: "unpaired", ended: null });
+    const pairingListeners = new Set<(view: PairingView) => void>();
+    const tellPairing = (view: PairingView) => {
+      pairing = view;
+      if (gate !== "open") return;
+      for (const listener of pairingListeners) listener(view);
+    };
+    const joined: PairingView = { state: "joined", digits: null, desktop: null, phone: "Pixel 9", trouble: false };
+    let endScan: ((end: ScanEnd) => void) | null = null;
+    const refuseLocked = () => {
+      if (gate === "open") return;
+      heard.refused += 1;
+      throw { message: "Chord is locked." };
+    };
     const core: Core = {
       async openUrl(url) {
         heard.opened.push(url);
@@ -222,7 +254,69 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       async conversationCall(device, of, method, params = {}) {
         requireOpen();
         heard.calls.push({ machine: device, token: of, method, params });
-        return answer(device, of, method, params) as never;
+        const result = await answer(device, of, method, params);
+        if (conversations[of]?.lockAfter === method) {
+          delete conversations[of].lockAfter;
+          tell({ state: "locked", ask: false });
+          throw { completed: true };
+        }
+        return result as never;
+      },
+      async pairing() {
+        refuseLocked();
+        return pairing;
+      },
+      async onPairing(listener) {
+        pairingListeners.add(listener);
+        return () => pairingListeners.delete(listener);
+      },
+      async pairCode(code) {
+        refuseLocked();
+        heard.codes.push(code);
+        // The account's answer comes after a moment, as over a network.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (code !== "HX4F9KQ2") {
+          throw { message: "That code is not known or has run out. Add a phone again on your desktop for a new one." };
+        }
+        tellPairing(joined);
+        return joined;
+      },
+      async pairScan() {
+        if (options.scanError) {
+          const message = options.scanError;
+          delete options.scanError;
+          throw { message };
+        }
+        refuseLocked();
+        heard.scans += 1;
+        const end = options.scan;
+        if (end === "joined") {
+          tellPairing(joined);
+          return { ended: "joined", view: joined };
+        }
+        if (end !== undefined) return { ended: end } as ScanEnd;
+        return new Promise<ScanEnd>((resolve) => (endScan = resolve));
+      },
+      async pairScanCancel() {
+        heard.scanCancels += 1;
+        endScan?.({ ended: "cancelled" });
+        endScan = null;
+      },
+      async pairCancel() {
+        refuseLocked();
+        heard.pairCancels += 1;
+        tellPairing({ state: "unpaired", ended: null });
+        return pairing;
+      },
+      async pairRetry() {
+        refuseLocked();
+        tellPairing({ state: "unpaired", ended: "removed" });
+        return pairing;
+      },
+      async pairReset() {
+        refuseLocked();
+        tellPairing({ state: "unpaired", ended: null });
+        return pairing;
       },
       insets: () => insets,
       onInsets(listener) {
@@ -246,6 +340,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
     page.__TELL_EVENT__ = tellEvent;
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
     page.__END_STARTS__ = () => starts.splice(0).forEach((end) => end());
+    page.__SET_PAIRING__ = tellPairing;
     page.__MOVE_INSETS__ = (next: Insets) => {
       insets = next;
       for (const listener of listeners) listener(next);
@@ -293,4 +388,10 @@ export async function tellAgain(page: Page) {
 /** Ends the starts the machine holds. */
 export async function endStarts(page: Page) {
   await page.evaluate(() => (window as unknown as { __END_STARTS__: () => void }).__END_STARTS__());
+}
+
+/** Tells the page the pairing moved, as the app's Rust does. A locked page
+    is told nothing. */
+export async function setPairing(page: Page, view: PairingView) {
+  await page.evaluate((view) => (window as unknown as { __SET_PAIRING__: (v: PairingView) => void }).__SET_PAIRING__(view), view);
 }

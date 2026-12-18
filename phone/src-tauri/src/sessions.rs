@@ -129,6 +129,9 @@ impl List {
 /// its connections to the relay and to every machine.
 pub const CLOSE_IN_BACKGROUND: Duration = Duration::from_secs(30);
 
+/// How long leaving the account waits for following to stop.
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+
 /// Starts following anew, each time the app comes back after its
 /// connections were closed.
 pub type Start = Arc<dyn Fn() -> follow::Following + Send + Sync>;
@@ -138,11 +141,16 @@ struct State {
     /// How to follow the account, once the phone is in one.
     start: Option<Start>,
     following: Option<Arc<follow::Following>>,
+    /// Detached followings still own writers until shutdown is acknowledged.
+    retiring: Vec<Arc<follow::Following>>,
+    starting: usize,
     /// The list as it stood when following closed in the background.
     kept: Option<List>,
     /// Counts each move between the foreground and the background, so a
     /// close that was waiting knows the app came back since.
     moved: u64,
+    /// The app is in the background.
+    background: bool,
 }
 
 /// The phone's following, once it has an account to follow.
@@ -152,6 +160,7 @@ struct State {
 /// app comes back. A network change connects to the relay again at once
 /// and tries every machine.
 pub struct Sessions {
+    stopping: Mutex<()>,
     state: Arc<Mutex<State>>,
     close_after: Duration,
     network: NetworkWatch,
@@ -169,6 +178,7 @@ impl Sessions {
     /// Following that closes `close_after` in the background.
     pub fn closing_after(close_after: Duration) -> Self {
         Sessions {
+            stopping: Mutex::new(()),
             state: Arc::default(),
             close_after,
             network: NetworkWatch::default(),
@@ -182,13 +192,23 @@ impl Sessions {
 
     /// Follows the machines of the account `client` is in, keeping what
     /// the relay client keeps in `folder`, and saying hello to each machine
-    /// as `label`. `emit` is given the list each time it changes. Following
+    /// as `label`. `emit` is given the list each time it changes, and `gone`
+    /// called when the phone finds itself out of the account. Following
     /// that was under way stops. The records and the account's machines as
     /// last listed are kept across the closes in the background.
-    pub fn follow(&self, client: Client, folder: &Path, label: String, emit: follow::Emit) {
+    pub fn follow(
+        &self,
+        client: Client,
+        folder: &Path,
+        label: String,
+        emit: follow::Emit,
+        gone: account::Gone,
+    ) {
         let reader = Arc::new(Reader::new(client.clone()));
-        let records: Arc<dyn follow::Records> =
-            Arc::new(account::AccountRecords(Arc::clone(&reader)));
+        let records: Arc<dyn follow::Records> = Arc::new(account::AccountRecords {
+            reader: Arc::clone(&reader),
+            gone,
+        });
         let listing = Arc::new(account::Listing::default());
         let folder = folder.to_path_buf();
         self.follow_account(
@@ -233,33 +253,49 @@ impl Sessions {
         }));
     }
 
-    /// Follows as `start` does, now and each time the app comes back. No
-    /// conversation of the account before is followed on.
+    /// Follows as `start` does, now and each time the app comes back.
+    /// Following started in the background closes after a while, as any
+    /// following does there. No conversation of the account before is
+    /// followed on.
     pub fn follow_with(&self, start: Start) {
         self.watch.forget();
         let moved = {
             let mut state = self.state();
             if let Some(following) = state.following.take() {
                 following.stop();
+                state.retiring.push(following);
             }
             state.start = Some(Arc::clone(&start));
             state.kept = None;
             state.moved += 1;
-            state.moved
+            (state.moved, state.background)
         };
+        let (moved, background) = moved;
         Self::start(&self.state, moved, &start);
+        if background {
+            self.close_later(moved);
+        }
     }
 
     /// Starts following with `start`, outside the lock, and keeps it while
     /// nothing moved since `moved`.
     fn start(shared: &Mutex<State>, moved: u64, start: &Start) {
+        {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.moved != moved || state.start.is_none() {
+                return;
+            }
+            state.starting += 1;
+        }
         let following = Arc::new(start());
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        state.starting -= 1;
         if state.moved == moved && state.following.is_none() {
             state.following = Some(following);
             state.kept = None;
         } else {
             following.stop();
+            state.retiring.push(following);
         }
     }
 
@@ -268,18 +304,32 @@ impl Sessions {
         self.state().following.clone()
     }
 
-    /// Stops following, as when the phone leaves the account, and lets the
-    /// conversation the page follows go with what was kept of it.
-    pub fn stop(&self) {
+    /// Stops following and answers whether every writer has stopped.
+    /// Detached followings and admitted starts remain tracked on timeout.
+    /// The conversation and its kept items are forgotten too.
+    pub fn stop(&self) -> bool {
+        let _stopping = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
         self.watch.forget();
-        let mut state = self.state();
-        if let Some(following) = state.following.take() {
-            following.stop();
-        }
-        *state = State {
-            moved: state.moved + 1,
-            ..State::default()
+        let following = {
+            let mut state = self.state();
+            state.start = None;
+            state.kept = None;
+            state.moved += 1;
+            if let Some(following) = state.following.take() {
+                state.retiring.push(following);
+            }
+            std::mem::take(&mut state.retiring)
         };
+        let since = std::time::Instant::now();
+        let mut pending = Vec::new();
+        for following in following {
+            if !following.stop_waiting(STOP_WITHIN.saturating_sub(since.elapsed())) {
+                pending.push(following);
+            }
+        }
+        let mut state = self.state();
+        state.retiring.extend(pending);
+        state.starting == 0 && state.retiring.is_empty() && state.following.is_none()
     }
 
     /// The list as it stands, or as it stood when following closed in the
@@ -342,11 +392,18 @@ impl Sessions {
         let moved = {
             let mut state = self.state();
             state.moved += 1;
+            state.background = true;
             if state.following.is_none() {
                 return;
             }
             state.moved
         };
+        self.close_later(moved);
+    }
+
+    /// Closes the connections after [`Sessions::closing_after`], unless
+    /// anything moved since `moved`.
+    fn close_later(&self, moved: u64) {
         let shared = Arc::clone(&self.state);
         let after = self.close_after;
         std::thread::spawn(move || {
@@ -360,6 +417,7 @@ impl Sessions {
                 // has no sessions open.
                 state.kept = Some(following.list());
                 following.stop();
+                state.retiring.push(following);
             }
         });
     }
@@ -371,6 +429,7 @@ impl Sessions {
         let (moved, start) = {
             let mut state = self.state();
             state.moved += 1;
+            state.background = false;
             match (&state.following, &state.start) {
                 (None, Some(start)) => (state.moved, Arc::clone(start)),
                 _ => return,
@@ -801,6 +860,44 @@ mod tests {
         }
 
         #[test]
+        fn following_started_in_the_background_closes_a_while_after() {
+            let relays = Arc::new(Mutex::new(Vec::new()));
+            let started = Arc::clone(&relays);
+            let sessions = Sessions::closing_after(Duration::from_millis(20));
+            sessions.background();
+            sessions.follow_with(Arc::new(move || {
+                let relay = FakeRelay::new();
+                started.lock().unwrap().push(Arc::clone(&relay));
+                following(&relay, Arc::new(|_| {}))
+            }));
+            until("the relay is let go", || {
+                relays.lock().unwrap()[0].stopped.load(Ordering::SeqCst)
+            });
+            sessions.stop();
+            sessions.follow_with(Arc::new({
+                let started = Arc::clone(&relays);
+                move || {
+                    let relay = FakeRelay::new();
+                    started.lock().unwrap().push(Arc::clone(&relay));
+                    following(&relay, Arc::new(|_| {}))
+                }
+            }));
+            until("a stop keeps the background", || {
+                relays.lock().unwrap()[1].stopped.load(Ordering::SeqCst)
+            });
+            sessions.foreground();
+            until("it follows anew", || relays.lock().unwrap().len() == 3);
+        }
+
+        #[test]
+        fn a_stop_returns_once_the_relay_is_let_go() {
+            let (sessions, relays) = sessions(CLOSE_IN_BACKGROUND);
+            until("it follows", || held(&sessions));
+            sessions.stop();
+            assert!(relays.lock().unwrap()[0].stopped.load(Ordering::SeqCst));
+        }
+
+        #[test]
         fn coming_back_starts_following_off_the_thread_it_is_told_on() {
             let threads = Arc::new(Mutex::new(Vec::new()));
             let started = Arc::clone(&threads);
@@ -967,6 +1064,42 @@ mod tests {
                 .watch()
                 .heard("studio", machine::Said::Event(event));
             assert_eq!(sessions.watch().since(from + 1), Some(vec![]));
+        }
+
+        #[test]
+        fn shutdown_keeps_a_background_following_until_it_has_quiesced() {
+            let (sessions, relays) = sessions(Duration::ZERO);
+            let relay = relays.lock().unwrap()[0].clone();
+            relay.blocked_shutdown.store(true, Ordering::SeqCst);
+            sessions.background();
+            until("background following detached", || {
+                sessions.state().following.is_none()
+            });
+            assert!(!sessions.stop(), "a background writer still runs");
+            relay.blocked_shutdown.store(false, Ordering::SeqCst);
+            assert!(sessions.stop());
+        }
+
+        #[test]
+        fn shutdown_accounts_for_a_following_still_starting() {
+            let sessions = Arc::new(Sessions::default());
+            let (began, started) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let wait = Mutex::new(wait);
+            let started_sessions = sessions.clone();
+            let thread = std::thread::spawn(move || {
+                started_sessions.follow_with(Arc::new(move || {
+                    began.send(()).unwrap();
+                    wait.lock().unwrap().recv().unwrap();
+                    following(&FakeRelay::new(), Arc::new(|_| {}))
+                }))
+            });
+            started.recv().unwrap();
+            let stopped = sessions.stop();
+            release.send(()).unwrap();
+            thread.join().unwrap();
+            assert!(!stopped, "an admitted start has not returned yet");
+            assert!(sessions.stop());
         }
 
         #[test]

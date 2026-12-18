@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { SessionsList } from "../../src/phone";
 import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { endStarts, heard, installFakePhone, moveInsets, setSessions, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
+import { endStarts, heard, installFakePhone, moveInsets, setSessions, setPairing, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
 
 /** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
 async function shoot(page: Page, name: string) {
@@ -460,6 +460,31 @@ test("words written right to left start at the right, in the thread and as they 
   expect(gaps.left).toBeGreaterThan(50);
   await page.getByTestId("composer-field").fill("שלום");
   expect(await page.getByTestId("composer-field").evaluate((field) => getComputedStyle(field).direction)).toBe("rtl");
+});
+
+test("pairing leaving an account clears its draft despite an old sessions list", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await page.getByTestId("composer-field").fill("Private draft from the first account");
+  await setPairing(page, { state: "unpaired", ended: "removed" });
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await setPairing(page, { state: "paired", login: "second-account", account: 2 });
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+  await expect(page.getByTestId("composer-field")).toHaveValue("");
+  await expect(page.getByTestId("send")).toBeDisabled();
+});
+
+
+test("a withdrawal completed across a lock restores the composer after unlock", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory(), lockAfter: "integrated_withdraw" });
+  await page.getByTestId("composer-field").fill("Keep the withdrawn words");
+  await page.getByTestId("send").click();
+  await page.getByTestId("take-back").click();
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep the withdrawn words");
+  await expect(page.getByTestId("composer-field")).toBeVisible();
+  expect((await heard(page)).calls.filter((c) => c.method === "integrated_withdraw")).toHaveLength(1);
 });
 
 test("an MCP app step keeps its text without desktop controls", async ({ page }) => {
