@@ -117,7 +117,10 @@ pub struct Followed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Apart {
-    /// The repository, by the git directory its worktrees share.
+    /// The repository, by the git directory its worktrees share. Empty
+    /// where the folder was in none as its member joined, or in the lead's
+    /// with no commit shared with the run: no branch was followed there,
+    /// and none is in a repository put in its place.
     pub repository: String,
     /// The branch, none where the repository followed none then. That
     /// stands for the rest of the run, whatever the repository follows

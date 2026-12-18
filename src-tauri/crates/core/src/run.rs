@@ -318,8 +318,9 @@ pub struct Member {
     #[serde(skip)]
     pub shallow: Option<String>,
     /// What is known of the default branch of its repository, where that is
-    /// another than the lead's. None in the lead's, and for a member an
-    /// earlier Chord recorded.
+    /// another than the lead's, or that it joined in none of its own. None
+    /// where it shares history with the run, and for a member an earlier
+    /// Chord recorded.
     #[serde(skip)]
     pub apart: Option<Apart>,
 }
@@ -1527,7 +1528,9 @@ impl Runs {
             .filter(|member| member.base.is_none())
             .filter_map(|member| Some((member.token.clone(), git::head(&member.folder)?)))
             .collect();
-        // Recorded here only for members an earlier Chord recorded, and once.
+        // Recorded here only for members an earlier Chord recorded, and once:
+        // one that joins now is recorded with what was followed then, be it
+        // nothing.
         // That no branch could be followed is kept as well: what could be
         // since may have been made so by the run's sessions.
         let mut known = apart_of(&members).unwrap_or_else(|| {
@@ -1547,6 +1550,11 @@ impl Runs {
         if known.no_remote {
             unknown = Some(format!(
                 "Its repository follows no remote, and the folder shares no commit with what was there when the first member joined. {}",
+                default_branch::FOR_GOOD
+            ));
+        } else if known.repository.is_empty() {
+            unknown = Some(format!(
+                "The folder was in no repository of its own when its member joined, and what one put there since follows does not count. {}",
                 default_branch::FOR_GOOD
             ));
         } else if known.followed.is_none() {
@@ -1655,13 +1663,15 @@ impl Runs {
             .zip(head.as_deref())
             .and_then(|(base, head)| git::merge_base(folder, base, head));
         let repository = git::common_dir(folder);
-        if shared.is_some() || repository.is_none() || repository == git::common_dir(&run.folder) {
+        if shared.is_some() {
             return Ok((shared, None));
         }
-        let repository = repository
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let Some(repository) =
+            repository.filter(|there| Some(there) != git::common_dir(&run.folder).as_ref())
+        else {
+            return Ok((None, Some(unfollowed(String::new(), false))));
+        };
+        let repository = repository.to_string_lossy().into_owned();
         let (_, apart) = by_repository(run, self.members(&run.lead)?);
         let (before, others): (Vec<_>, Vec<_>) = apart
             .into_iter()
@@ -1676,9 +1686,16 @@ impl Runs {
                         let tip = member.apart.as_ref().and_then(|apart| {
                             apart.followed.as_ref().map(|followed| &followed.tip)
                         });
-                        [member.base.as_ref(), tip].into_iter().flatten().any(|at| {
-                            head.as_ref()
-                                .is_some_and(|head| git::merge_base(folder, at, head).is_some())
+                        let now = git::head(&member.folder);
+                        let known = [member.base.as_ref(), tip, now.as_ref()];
+                        head.as_ref().is_some_and(|head| {
+                            known
+                                .into_iter()
+                                .flatten()
+                                .any(|at| git::merge_base(folder, at, head).is_some())
+                                || now.as_ref().is_some_and(|now| {
+                                    git::merge_base(&member.folder, now, head).is_some()
+                                })
                         })
                     })
                 };
@@ -2123,18 +2140,19 @@ struct Known {
 /// A run's members in the lead's repository, and those in each other, by
 /// the git directory its worktrees share. One with a commit to count from
 /// and no record of its own repository shares history with the run, and
-/// goes with the lead's.
+/// goes with the lead's. One that joined with no repository of its own goes
+/// by where its folder is now.
 fn by_repository(run: &Run, members: Vec<Member>) -> (Vec<Member>, Vec<(String, Vec<Member>)>) {
     let leads = git::common_dir(&run.folder);
     let mut with_lead = Vec::new();
     let mut apart: Vec<(String, Vec<Member>)> = Vec::new();
     for member in members {
         let repository = match &member.apart {
-            Some(apart) => Some(apart.repository.clone()),
-            None if member.base.is_none() => git::common_dir(&member.folder)
+            Some(apart) if !apart.repository.is_empty() => Some(apart.repository.clone()),
+            _ if member.base.is_none() => git::common_dir(&member.folder)
                 .filter(|there| Some(there) != leads.as_ref())
                 .map(|there| there.to_string_lossy().into_owned()),
-            None => None,
+            _ => None,
         };
         let Some(repository) = repository else {
             with_lead.push(member);
@@ -3692,9 +3710,13 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
                 }
                 // One that joined since that was read follows none yet.
                 None => {
-                    let tip = known.lead.tip.as_deref().filter(|_| member.apart.is_none());
+                    let with_lead = member
+                        .apart
+                        .as_ref()
+                        .is_none_or(|apart| apart.repository.is_empty());
+                    let tip = known.lead.tip.as_deref().filter(|_| with_lead);
                     let mut place = Place::read(folder, &from, member.base.as_deref(), tip);
-                    if member.apart.is_none() && place.changed_any() {
+                    if with_lead && place.changed_any() {
                         let base = place.base.as_deref();
                         place.unsure =
                             default_branch::ahead_of_the_lead(&run, folder, base, &known.lead);

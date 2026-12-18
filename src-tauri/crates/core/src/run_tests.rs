@@ -8032,6 +8032,77 @@ fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
 }
 
 #[test]
+fn a_repository_put_where_a_member_joined_in_none_of_its_own_is_never_followed() {
+    let only = "Only its agent's approval or the user's waiver clears the gate";
+    for what in ["plain", "unrelated", "unopened"] {
+        for read_between in [true, false] {
+            let label = format!("apart-later-{what}-{read_between}");
+            let (home, dir, other, bare) = in_two_repositories(&label);
+            let away = beside(&other, "git-away");
+            let folder = match what {
+                "plain" => {
+                    let plain = beside(&other, "plain");
+                    std::fs::create_dir_all(&plain).unwrap();
+                    plain
+                }
+                "unrelated" => {
+                    let made = worktree(&dir, "unrelated");
+                    git(&made, &["checkout", "-q", "--orphan", "fresh"]);
+                    git(&made, &["commit", "-q", "-m", "fresh"]);
+                    made
+                }
+                _ => {
+                    std::fs::rename(other.join(".git"), &away).unwrap();
+                    other.to_path_buf()
+                }
+            };
+            joins_as(home.path(), "dev", &folder);
+            if read_between {
+                state(home.path(), "lead").unwrap().unwrap();
+            }
+            if what == "unopened" {
+                std::fs::rename(&away, other.join(".git")).unwrap();
+            } else {
+                std::fs::remove_dir_all(&folder).unwrap();
+                let (from, to) = (bare.to_string_lossy(), folder.to_string_lossy());
+                git(&other, &["clone", "-q", &from, &to]);
+                git(&folder, &["config", "user.email", "test@example.com"]);
+                git(&folder, &["config", "user.name", "Test"]);
+            }
+            followed_to_a_server_of_its_own(&folder);
+            counts_from_nothing(home.path(), &folder, only);
+
+            // One that joins there since is held by the same.
+            joins_as(home.path(), "dev2", &folder);
+            counts_from_nothing(home.path(), &folder, only);
+
+            given_in(home.path(), Some(&folder)).unwrap();
+            assert!(!held_there(home.path(), &folder), "{what}");
+            if what != "unopened" {
+                let _ = std::fs::remove_dir_all(&folder);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_copy_of_a_repository_that_follows_nothing_counts_from_nothing() {
+    let (home, _dir, other, _bare) = in_two_repositories("apart-copy-unfollowed");
+    git(&other, &["remote", "set-url", "origin", "."]);
+    builds_in(home.path(), &other);
+    write(&other, "lib/unseen.txt", "x\n");
+    commit(&other);
+    let copy = beside(&other, "copy");
+    let _ = std::fs::remove_dir_all(&copy);
+    git(&other, &["clone", "-q", ".", &copy.to_string_lossy()]);
+    git(&copy, &["remote", "remove", "origin"]);
+    joins_as(home.path(), "dev2", &copy);
+    assert!(held_there(home.path(), &copy));
+    assert_eq!(now_in(home.path(), &copy).base, None);
+    let _ = std::fs::remove_dir_all(&copy);
+}
+
+#[test]
 fn a_remote_ahead_that_cannot_be_fetched_confirms_nothing() {
     for older in [false, true] {
         hidden_work(

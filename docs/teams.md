@@ -495,9 +495,11 @@ the gate's agent approves the change:
 - a repository whose default branch Chord could not read when the first
   member joined there: its remote's address is a path, that branch was never
   fetched, or it is a copy without a remote of a repository the run already
-  works in. This stands for the rest of the run. A remote added, changed or
-  fetched since may be the sessions' own making, so it is never asked, and
-  only the approval or the user's waiver clears the gate.
+  works in. The same goes for a repository put where a member joined in a
+  folder that was in none, or that shared no commit with the lead's. This
+  stands for the rest of the run. A remote added, changed or fetched since
+  may be the sessions' own making, so it is never asked, and only the
+  approval or the user's waiver clears the gate.
 
 For a branch that was confirmed, `gates` names the branch and the remote's
 address beside the commit the change counts from, with line breaks and other

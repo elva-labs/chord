@@ -214,6 +214,7 @@ mod tests {
         assert!(held(&all.0).as_ref().unwrap().is_empty(), "nothing is kept");
         assert_eq!(all.read("run", (), || 2), 2);
     }
+
     #[test]
     fn those_who_leave_together_leave_nothing_behind() {
         for _ in 0..500 {
