@@ -293,6 +293,7 @@ pub const CONTAINED_TOOLS: &[&str] = &[
     "show",
     "diff",
     "present",
+    "present_app",
     "selection",
     "notify",
     "name",
@@ -1378,5 +1379,15 @@ mod tests {
         assert!(file_info(&dir.join("missing"))
             .unwrap_err()
             .contains("could not read"));
+    }
+}
+
+#[cfg(test)]
+mod app_policy_tests {
+    #[test]
+    fn local_apps_are_contained_but_still_follow_approval_policy() {
+        assert!(super::contained_tool("mcp__chord__present_app"));
+        assert!(!super::READ_ONLY_TOOLS.contains(&"present_app"));
+        assert!(crate::mcp::ASK_AS_POLICY_SAYS.contains(&"present_app"));
     }
 }

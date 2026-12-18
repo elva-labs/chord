@@ -89,6 +89,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "ff05901f6f95c75e",
     ),
     (
+        "runs",
+        4,
+        "other repositories",
+        "8c4f9490dd6c1d62",
+        "d880c91a7044cf1c",
+    ),
+    (
         "notes",
         1,
         "as released",

@@ -17,7 +17,15 @@
 //! where a rebase on the followed remote's default branch moved it, the
 //! newest commit the branch shares with that branch as the remote is known
 //! to have it, unless that leaves nothing changed; see
-//! [`crate::default_branch`] and [`git::moved_base`]. The change
+//! [`crate::default_branch`] and [`git::moved_base`]. A folder in another
+//! repository, one sharing no history with the run's, goes by the default
+//! branch of that repository's own remote alone: it counts from the newest
+//! commit it shares with that branch, which a rebase on it moves, and is
+//! merged by it. Where the repository follows no such branch it counts from
+//! the commit it was at when the first member joined there, and with no
+//! commit then, from none, every file being new. So does one whose member
+//! was recorded with no commit to count from, until that branch is known
+//! for sure; see [`Runs::landed_apart`]. The change
 //! is the paths changed since the base and a hash of the lines taken out
 //! and put in there, with no lines around them, each run placed in the
 //! file as the base has it; see [`git::change_hash`]. Paths, in the change
@@ -140,7 +148,7 @@
 //! the tool server and read by the window and the harnesses' holds.
 //! Nothing of it is in the project.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -148,9 +156,10 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde::{Deserialize, Serialize};
 
 use crate::agents::Agent;
-use crate::default_branch::{self, Followed, Landed, Patience};
+use crate::default_branch::{self, Apart, Followed, Landed, Patience};
 use crate::git;
 use crate::notes::now;
+use crate::one_at_a_time::OneAtATime;
 use crate::stores::{make_own, RUNS};
 use crate::team::{self, Gate, Team, When, MOST_GATES};
 
@@ -295,14 +304,25 @@ pub struct Member {
     /// The commit the change in its folder counts from: the run's for the
     /// lead's folder, and for another the newest commit both the run's and
     /// the one that folder was at when it joined come from, so commits made
-    /// there before it joined count in its change. None, counting every
-    /// path of the folder, when the two share no history.
+    /// there before it joined count in its change. In another repository
+    /// than the lead's, one that shares no history with the run, the newest
+    /// commit shared with the default branch of that repository's own
+    /// remote once that remote confirmed it, or with no remote at all the
+    /// commit the folder was at when the first member joined there. None,
+    /// counting every path of the folder, where there is no such commit or
+    /// it is not known.
     pub base: Option<String>,
     /// A digest of where its repository's history was cut off when it
     /// joined; see [`default_branch::cut_off`]. None for a folder in no
     /// repository, and for a member an earlier Chord recorded.
     #[serde(skip)]
     pub shallow: Option<String>,
+    /// What is known of the default branch of its repository, where that is
+    /// another than the lead's, or that it joined in none of its own. None
+    /// where it shares history with the run, and for a member an earlier
+    /// Chord recorded.
+    #[serde(skip)]
+    pub apart: Option<Apart>,
 }
 
 /// A gate of the run: one of the team's, or one the lead added.
@@ -627,6 +647,31 @@ pub struct Place {
     /// unless that leaves nothing changed.
     #[serde(skip)]
     pub counted: Result<String, String>,
+    /// The newest commit known to be on the default branch the place is
+    /// read against: that of the remote its repository follows.
+    #[serde(skip)]
+    pub tip: Option<String>,
+    /// In another repository than the lead's, or a clone of it, why what is
+    /// new on that branch is not taken, or the commit the change counts from
+    /// is not known.
+    #[serde(skip)]
+    pub unsure: Option<String>,
+    /// In another repository than the lead's, what says which commit the
+    /// change counts from.
+    #[serde(skip)]
+    pub by: Option<CountedBy>,
+}
+
+/// What says which commit the change in another repository than the lead's
+/// counts from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CountedBy {
+    /// The branch its remote confirmed, named with the remote's address.
+    Branch(String),
+    /// The commit that was there when the first member joined, the
+    /// repository having no remote that says which commits were there before
+    /// the run.
+    Joining,
 }
 
 /// A reading that may have failed, as `{"ok": ...}` or `{"error": why}`.
@@ -661,6 +706,7 @@ impl Place {
                     .tree
                     .as_deref()
                     .is_ok_and(|tree| git::merged(folder, tree, start, tip));
+        place.tip = tip.map(str::to_string);
         place
     }
 
@@ -744,7 +790,21 @@ impl Place {
             changed,
             merged: false,
             counted,
+            tip: None,
+            unsure: None,
+            by: None,
         }
+    }
+
+    /// That commits made before the first member joined are not in the
+    /// change, where that is so.
+    pub(crate) fn leaves_out(&self) -> Option<String> {
+        (self.by == Some(CountedBy::Joining)).then(|| {
+            format!(
+                "the change in {} is counted from the commit it was at when the first member joined there, and earlier commits are not in the change",
+                self.folder.display()
+            )
+        })
     }
 
     /// The hash of the change there with its lines placed in the files of
@@ -813,7 +873,7 @@ pub struct State {
     /// gate is open.
     pub handed_over: Option<HandOver>,
     /// What is known of the default branch the run follows, which the
-    /// places are read against.
+    /// places in the lead's repository are read against.
     #[serde(skip)]
     pub landed: Landed,
 }
@@ -901,7 +961,7 @@ impl State {
                         own,
                         "",
                         place.start.as_deref(),
-                        self.landed.tip.as_deref(),
+                        place.tip.as_deref(),
                         Ok(tree.clone()),
                     );
                     (mine.change.is_ok() && place.change_from(mine.base.as_deref()) == mine.change)
@@ -965,10 +1025,24 @@ impl State {
 
     /// Why what is new on the remote's default branch is not left out of
     /// the change, such as that the remote could not be reached, while a
-    /// gate on the change is open; see [`Landed::unsure`].
+    /// gate on the change is open; see [`Landed::unsure`]. The same for
+    /// each other repository with a folder such a gate is open in.
     pub fn landed_held(&self) -> Option<String> {
-        self.first_open(Some(When::Change))
-            .and(self.landed.unsure.clone())
+        self.first_open(Some(When::Change))?;
+        let mut held: Vec<&str> = self.landed.unsure.as_deref().into_iter().collect();
+        for place in &self.places {
+            let open = self
+                .gates
+                .iter()
+                .flat_map(|gate| &gate.folders)
+                .any(|folder| folder.standing.open() && same(&folder.folder, &place.folder));
+            if let Some(why) = place.unsure.as_deref().filter(|_| open) {
+                if !held.contains(&why) {
+                    held.push(why);
+                }
+            }
+        }
+        (!held.is_empty()).then(|| held.join(" "))
     }
 
     /// What clears a gate on the change open in a folder holding commits
@@ -1372,15 +1446,23 @@ impl Runs {
         }))
     }
 
-    /// What is known of the default branch the lead's run follows, keeping
-    /// what was found out. The remote may be asked, so the caller holds no
-    /// write. `patience` says how long its answer is waited for.
-    fn landed(&self, lead: &str, patience: Patience) -> Result<Landed, String> {
+    /// What is known of the default branches the work of the lead's run is
+    /// measured against, its own and that of each other repository its
+    /// members change files in, keeping what was found out. A remote may be
+    /// asked, so the caller holds no write. `patience` says how long each
+    /// answer is waited for.
+    fn landed(&self, lead: &str, patience: Patience) -> Result<Known, String> {
         let Some(run) = self.run(lead)? else {
-            return Ok(Landed::default());
+            return Ok(Known::default());
         };
-        let members = self.members(lead)?;
-        let landed = default_branch::read(&run, &members, patience);
+        let all = self.members(lead)?;
+        let (members, apart) = by_repository(&run, all);
+        let others: Vec<&Path> = apart
+            .iter()
+            .flat_map(|(_, members)| members)
+            .map(|member| member.folder.as_path())
+            .collect();
+        let landed = default_branch::read(&run, &members, &others, patience);
         let recorded = run.followed.as_ref().map(|followed| &followed.tip);
         let known = run.landed.as_ref().or(recorded);
         // No commit is known while the history cannot be trusted, and the one
@@ -1393,13 +1475,253 @@ impl Runs {
                 params![tip, landed.pushed, lead, run.at],
             );
         }
-        Ok(landed)
+        let mut found = Known {
+            lead: landed,
+            apart: HashMap::new(),
+        };
+        for (at, (repository, there)) in apart.iter().enumerate() {
+            let elsewhere: Vec<&Path> = apart
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != at)
+                .flat_map(|(_, (_, members))| members)
+                .chain(&members)
+                .map(|member| member.folder.as_path())
+                .chain([run.folder.as_path()])
+                .collect();
+            self.landed_apart(
+                &run,
+                repository,
+                there.clone(),
+                &elsewhere,
+                patience,
+                &mut found,
+            )?;
+        }
+        Ok(found)
+    }
+
+    /// What is known of the default branch of `repository`, another than the
+    /// lead's, for its `members`, put in `found`. A member with no commit to
+    /// count from in a folder that has commits is given the newest one its
+    /// folder shares with that branch, once the remote confirmed the
+    /// branch, and until then says why it has none. Nothing is read, and
+    /// the remote not asked, where no member there changes files.
+    fn landed_apart(
+        &self,
+        run: &Run,
+        repository: &str,
+        mut members: Vec<Member>,
+        others: &[&Path],
+        patience: Patience,
+        found: &mut Known,
+    ) -> Result<(), String> {
+        let Some(folder) = members
+            .iter()
+            .find(|member| !member.reads_only && member.folder.exists())
+            .map(|member| member.folder.clone())
+        else {
+            return Ok(());
+        };
+        let heads: HashMap<String, String> = members
+            .iter()
+            .filter(|member| member.base.is_none())
+            .filter_map(|member| Some((member.token.clone(), git::head(&member.folder)?)))
+            .collect();
+        // Recorded here only for members an earlier Chord recorded, and once:
+        // one that joins now is recorded with what was followed then, be it
+        // nothing.
+        // That no branch could be followed is kept as well: what could be
+        // since may have been made so by the run's sessions.
+        let mut known = apart_of(&members).unwrap_or_else(|| {
+            default_branch::recorded_apart(&folder, run.at)
+                .unwrap_or_else(|| unfollowed(repository.to_string(), false))
+        });
+        let read_as = |known: &Apart| Run {
+            folder: folder.clone(),
+            base: None,
+            at: known.since,
+            followed: known.followed.clone(),
+            landed: known.landed.clone(),
+            pushed: known.pushed.clone(),
+            ..run.clone()
+        };
+        let mut unknown = None;
+        if known.no_remote {
+            unknown = Some(format!(
+                "Its repository follows no remote, and the folder shares no commit with what was there when the first member joined. {}",
+                default_branch::FOR_GOOD
+            ));
+        } else if known.repository.is_empty() {
+            unknown = Some(format!(
+                "The folder was in no repository of its own when its member joined, and what one put there since follows does not count. {}",
+                default_branch::FOR_GOOD
+            ));
+        } else if known.followed.is_none() {
+            unknown = Some(format!(
+                "Its repository followed no remote whose default branch Chord could read when Chord recorded it for the run, and one added or changed since does not count. {}",
+                default_branch::FOR_GOOD
+            ));
+        } else if !known.sure && !heads.is_empty() {
+            match default_branch::confirmed(&read_as(&known), run.at, &members, others, patience) {
+                Ok(tip) => {
+                    known.sure = true;
+                    known.pushed = None;
+                    if let Some(followed) = &mut known.followed {
+                        followed.tip = tip;
+                    }
+                }
+                Err(untold) => {
+                    unknown = Some(untold.why);
+                    known.pushed = untold.pushed;
+                }
+            }
+        }
+        let landed = if known.sure || known.followed.is_none() {
+            default_branch::read(&read_as(&known), &members, others, patience)
+        } else {
+            Landed::default()
+        };
+        if known.sure {
+            if landed.tip.is_some() {
+                known.landed = landed.tip.clone();
+            } else {
+                unknown = landed.unsure.clone();
+            }
+            known.pushed = landed.pushed.clone();
+        }
+        for member in members.iter_mut() {
+            let mut landed = landed.clone();
+            let unset = member.base.is_none();
+            if let Some(head) = heads.get(&member.token) {
+                member.base = landed
+                    .tip
+                    .as_ref()
+                    .filter(|_| unknown.is_none())
+                    .and_then(|tip| git::merge_base(&member.folder, tip, head));
+                if member.base.is_none() {
+                    let why = unknown.clone().unwrap_or_else(|| {
+                        format!(
+                            "It shares no commit with the default branch of the remote its repository follows. {}",
+                            default_branch::cleared(None)
+                        )
+                    });
+                    landed.unsure = Some(format!(
+                        "Chord does not know which commit the change in {} counts from, so every file there counts as new. {why}",
+                        member.folder.display()
+                    ));
+                }
+            }
+            let settled = unset && member.base.is_some();
+            let moved = member.apart.as_ref() != Some(&known);
+            if settled || moved {
+                let text = serde_json::to_string(&known).map_err(|e| e.to_string())?;
+                // Where it cannot be kept, it is found out again. What
+                // another process kept meanwhile stands where this would
+                // put another address in its place, or doubt what the
+                // remote confirmed.
+                let _ = self.conn.execute(
+                    "UPDATE members SET base = COALESCE(base, ?1), apart = ?2
+                     WHERE token = ?3 AND lead = ?4
+                       AND (apart IS NULL
+                            OR ?5 AND (?6 OR json_extract(apart, '$.sure') IS NOT 1))",
+                    params![
+                        member.base,
+                        text,
+                        member.token,
+                        run.lead,
+                        member.apart.is_some(),
+                        known.sure
+                    ],
+                );
+            }
+            found
+                .apart
+                .insert(member.token.clone(), (member.base.clone(), landed));
+        }
+        Ok(())
+    }
+
+    /// The commit the change in the folder of a member that joins counts
+    /// from, with what is known of the default branch of its repository
+    /// where that is another than the lead's; see [`Member::base`]. A clone
+    /// that shares history with the run counts as the lead's repository. No
+    /// remote is asked, so a member in another repository has no such commit
+    /// until a reading has that repository's remote confirm its branch.
+    fn begins_at(
+        &self,
+        run: &Run,
+        folder: &Path,
+    ) -> Result<(Option<String>, Option<Apart>), String> {
+        if same(folder, &run.folder) {
+            return Ok((run.base.clone(), None));
+        }
+        let head = git::head(folder);
+        let shared = run
+            .base
+            .as_deref()
+            .zip(head.as_deref())
+            .and_then(|(base, head)| git::merge_base(folder, base, head));
+        let repository = git::common_dir(folder);
+        if shared.is_some() {
+            return Ok((shared, None));
+        }
+        let Some(repository) =
+            repository.filter(|there| Some(there) != git::common_dir(&run.folder).as_ref())
+        else {
+            return Ok((None, Some(unfollowed(String::new(), false))));
+        };
+        let repository = repository.to_string_lossy().into_owned();
+        let (_, apart) = by_repository(run, self.members(&run.lead)?);
+        let (before, others): (Vec<_>, Vec<_>) = apart
+            .into_iter()
+            .partition(|(there, _)| *there == repository);
+        let before: Vec<Member> = before.into_iter().flat_map(|(_, there)| there).collect();
+        let known = apart_of(&before).unwrap_or_else(|| {
+            default_branch::recorded_apart(folder, run.at).unwrap_or_else(|| {
+                // A copy of a repository the run works in may have had its
+                // remote taken away.
+                let a_copy = || {
+                    others.iter().flat_map(|(_, there)| there).any(|member| {
+                        let tip = member.apart.as_ref().and_then(|apart| {
+                            apart.followed.as_ref().map(|followed| &followed.tip)
+                        });
+                        let now = git::head(&member.folder);
+                        let known = [member.base.as_ref(), tip, now.as_ref()];
+                        head.as_ref().is_some_and(|head| {
+                            known
+                                .into_iter()
+                                .flatten()
+                                .any(|at| git::merge_base(folder, at, head).is_some())
+                                || now.as_ref().is_some_and(|now| {
+                                    git::merge_base(&member.folder, now, head).is_some()
+                                })
+                        })
+                    })
+                };
+                let alone = before.is_empty() && default_branch::no_remote(folder) && !a_copy();
+                unfollowed(repository, alone)
+            })
+        });
+        let base = head.and_then(|head| {
+            if known.no_remote && before.is_empty() {
+                return Some(head);
+            }
+            let first = || before.iter().find_map(|member| member.base.as_ref());
+            let from = if known.no_remote {
+                first()
+            } else {
+                known.tip()
+            };
+            git::merge_base(folder, from?, &head)
+        });
+        Ok((base, Some(known)))
     }
 
     pub fn member(&self, token: &str) -> Result<Option<Member>, String> {
         self.conn
             .query_row(
-                "SELECT token, lead, agent, session, reads_only, brief, folder, base, shallow FROM members
+                "SELECT token, lead, agent, session, reads_only, brief, folder, base, shallow, apart FROM members
                  WHERE token = ?1",
                 params![token],
                 member_from,
@@ -1412,7 +1734,7 @@ impl Runs {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT token, lead, agent, session, reads_only, brief, folder, base, shallow FROM members
+                "SELECT token, lead, agent, session, reads_only, brief, folder, base, shallow, apart FROM members
                  WHERE lead = ?1 ORDER BY rowid",
             )
             .map_err(failed)?;
@@ -1804,6 +2126,70 @@ impl Runs {
     }
 }
 
+/// What is known of the default branches a run's work is measured against.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Known {
+    /// The one the run follows.
+    lead: Landed,
+    /// For each member in another repository than the lead's, by its token,
+    /// the commit the change in its folder began at and what is known of
+    /// its repository's.
+    apart: HashMap<String, (Option<String>, Landed)>,
+}
+
+/// A run's members in the lead's repository, and those in each other, by
+/// the git directory its worktrees share. One with a commit to count from
+/// and no record of its own repository shares history with the run, and
+/// goes with the lead's. One that joined with no repository of its own goes
+/// by where its folder is now.
+fn by_repository(run: &Run, members: Vec<Member>) -> (Vec<Member>, Vec<(String, Vec<Member>)>) {
+    let leads = git::common_dir(&run.folder);
+    let mut with_lead = Vec::new();
+    let mut apart: Vec<(String, Vec<Member>)> = Vec::new();
+    for member in members {
+        let repository = match &member.apart {
+            Some(apart) if !apart.repository.is_empty() => Some(apart.repository.clone()),
+            _ if member.base.is_none() => git::common_dir(&member.folder)
+                .filter(|there| Some(there) != leads.as_ref())
+                .map(|there| there.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let Some(repository) = repository else {
+            with_lead.push(member);
+            continue;
+        };
+        match apart.iter_mut().find(|(there, _)| *there == repository) {
+            Some((_, members)) => members.push(member),
+            None => apart.push((repository, vec![member])),
+        }
+    }
+    (with_lead, apart)
+}
+
+/// What is kept of the default branch of the repository the members are
+/// in: what its remote confirmed before what names a branch, and that
+/// before what names none, the first kept of each.
+fn apart_of(members: &[Member]) -> Option<Apart> {
+    members
+        .iter()
+        .filter_map(|member| member.apart.as_ref())
+        .min_by_key(|apart| (!apart.sure, apart.followed.is_none()))
+        .cloned()
+}
+
+/// What is kept of a repository that follows no branch Chord can read.
+fn unfollowed(repository: String, no_remote: bool) -> Apart {
+    Apart {
+        repository,
+        followed: None,
+        since: crate::notes::now(),
+        sure: false,
+        no_remote,
+        landed: None,
+        pushed: None,
+    }
+}
+
 fn member_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
     Ok(Member {
         token: row.get(0)?,
@@ -1815,6 +2201,9 @@ fn member_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         folder: PathBuf::from(row.get::<_, String>(6)?),
         base: row.get(7)?,
         shallow: row.get(8)?,
+        apart: row
+            .get::<_, Option<String>>(9)?
+            .and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -2185,14 +2574,12 @@ impl Runs {
         };
         let brief: String = brief.chars().take(BRIEF_MOST).collect();
         let session = session.map(str::trim).filter(|id| !id.is_empty());
-        let base = if same(folder, &run.folder) {
-            run.base.clone()
-        } else {
-            run.base
-                .as_deref()
-                .zip(git::head(folder))
-                .and_then(|(base, head)| git::merge_base(folder, base, &head))
-        };
+        let (base, apart) = runs.begins_at(&run, folder)?;
+        let apart = apart
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let shallow = git::open(folder)
             .ok()
             .map(|repo| default_branch::cut_off(&repo));
@@ -2201,8 +2588,8 @@ impl Runs {
         }
         runs.conn
             .execute(
-                "INSERT INTO members (token, lead, agent, session, reads_only, brief, folder, base, shallow)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO members (token, lead, agent, session, reads_only, brief, folder, base, shallow, apart)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (token) DO UPDATE SET session = COALESCE(?4, session)",
                 params![
                     token,
@@ -2213,7 +2600,8 @@ impl Runs {
                     brief,
                     folder.to_string_lossy(),
                     base,
-                    shallow
+                    shallow,
+                    apart
                 ],
             )
             .map_err(failed)?;
@@ -3272,14 +3660,27 @@ pub fn state_at_once(home: &Path, lead: &str) -> Result<Option<State>, String> {
 
 fn state_by(home: &Path, lead: &str, patience: Patience) -> Result<Option<State>, String> {
     match Runs::existing(home)? {
-        Some(runs) => state_in(&runs, lead, runs.landed(lead, patience)?),
+        Some(runs) => {
+            let known = runs.landed(lead, patience)?;
+            let of = (home.to_path_buf(), lead.to_string());
+            READINGS.read(of, known.clone(), || state_in(&runs, lead, known))
+        }
         None => Ok(None),
     }
 }
 
+/// The readings of runs under way, by their home and lead. Reading one
+/// hashes every folder it has, so it is read once at a time, and those who
+/// ask meanwhile share the reading after, which began once they had asked:
+/// nobody is answered with the work as it was before. Each waits on the
+/// remotes by its own patience first, and shares only a reading that went
+/// by the same answers.
+type Readings = OneAtATime<(PathBuf, String), Known, Result<Option<State>, String>>;
+static READINGS: Readings = OneAtATime::new();
+
 /// [`state`] read through `runs`, within a write the caller may hold, with
-/// what is known of the run's default branch, read before that write.
-fn state_in(runs: &Runs, lead: &str, landed: Landed) -> Result<Option<State>, String> {
+/// what is known of its default branches, read before that write.
+fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, String> {
     let Some(run) = runs.run(lead)? else {
         return Ok(None);
     };
@@ -3295,7 +3696,43 @@ fn state_in(runs: &Runs, lead: &str, landed: Landed) -> Result<Option<State>, St
     let from = git::prefix(&run.folder).unwrap_or_default();
     let places: Vec<Place> = folders
         .iter()
-        .map(|(folder, start)| Place::read(folder, &from, *start, landed.tip.as_deref()))
+        .map(|(folder, member)| {
+            let Some(member) = member else {
+                let tip = known.lead.tip.as_deref();
+                return Place::read(folder, &from, run.base.as_deref(), tip);
+            };
+            let mut place = match known.apart.get(&member.token) {
+                Some((base, landed)) => {
+                    let tip = landed.tip.as_deref();
+                    let mut place = Place::read(folder, &from, base.as_deref(), tip);
+                    place.unsure = landed.unsure.clone();
+                    place
+                }
+                // One that joined since that was read follows none yet.
+                None => {
+                    let with_lead = member
+                        .apart
+                        .as_ref()
+                        .is_none_or(|apart| apart.repository.is_empty());
+                    let tip = known.lead.tip.as_deref().filter(|_| with_lead);
+                    let mut place = Place::read(folder, &from, member.base.as_deref(), tip);
+                    if with_lead && place.changed_any() {
+                        let base = place.base.as_deref();
+                        place.unsure =
+                            default_branch::ahead_of_the_lead(&run, folder, base, &known.lead);
+                    }
+                    place
+                }
+            };
+            if let Some(apart) = member.apart.as_ref().filter(|_| place.base.is_some()) {
+                place.by = if apart.no_remote {
+                    Some(CountedBy::Joining)
+                } else {
+                    apart.named().map(CountedBy::Branch)
+                };
+            }
+            place
+        })
         .collect();
     let mut paths: Vec<String> = plan
         .as_ref()
@@ -3323,7 +3760,7 @@ fn state_in(runs: &Runs, lead: &str, landed: Landed) -> Result<Option<State>, St
                 .cloned()
                 .collect();
             let passed = passes_of(recorded, &mine, &allowed, waiver.as_ref());
-            stand(
+            let mut stood = stand(
                 gate,
                 &mine,
                 &kept,
@@ -3332,7 +3769,11 @@ fn state_in(runs: &Runs, lead: &str, landed: Landed) -> Result<Option<State>, St
                 waiver,
                 plan.as_ref(),
                 &places,
-            )
+            );
+            if stood.gate.when == When::Change {
+                say_left_out(&mut stood, &places);
+            }
+            stood
         })
         .collect();
     let mut state = State {
@@ -3344,19 +3785,40 @@ fn state_in(runs: &Runs, lead: &str, landed: Landed) -> Result<Option<State>, St
         gates,
         members,
         handed_over: None,
-        landed,
+        landed: known.lead,
     };
     state.handed_over = handed.filter(|handed| state.handed_over_stands(handed));
     Ok(Some(state))
 }
 
-/// The folders a run's work is in, the lead's first, each with the commit
-/// its change began at, and the folders of members that are gone.
+/// Has the line of a gate on the change say which folders count from the
+/// commit a member joined at, whether the gate is judged there or not:
+/// where earlier commits were all there is, nothing is judged there.
+fn say_left_out(gate: &mut GateState, places: &[Place]) {
+    for place in places {
+        let Some(left_out) = place.leaves_out() else {
+            continue;
+        };
+        let there = gate
+            .folders
+            .iter_mut()
+            .filter(|one| same(&one.folder, &place.folder))
+            .map(|one| &mut one.reason);
+        for reason in there.chain([&mut gate.reason]) {
+            reason.push_str("; ");
+            reason.push_str(&left_out);
+        }
+    }
+}
+
+/// The folders a run's work is in, the lead's first, each other with the
+/// member whose it is, the first to join there, and the folders of members
+/// that are gone.
 fn work_folders<'a>(
     run: &'a Run,
     members: &'a [Member],
-) -> (Vec<(&'a Path, Option<&'a str>)>, Vec<PathBuf>) {
-    let mut folders: Vec<(&Path, Option<&str>)> = vec![(&run.folder, run.base.as_deref())];
+) -> (Vec<(&'a Path, Option<&'a Member>)>, Vec<PathBuf>) {
+    let mut folders: Vec<(&Path, Option<&Member>)> = vec![(&run.folder, None)];
     let mut gone: Vec<PathBuf> = Vec::new();
     for member in members.iter().filter(|member| !member.reads_only) {
         if folders
@@ -3367,7 +3829,7 @@ fn work_folders<'a>(
             continue;
         }
         if member.folder.exists() {
-            folders.push((&member.folder, member.base.as_deref()));
+            folders.push((&member.folder, Some(member)));
         } else {
             gone.push(member.folder.clone());
         }

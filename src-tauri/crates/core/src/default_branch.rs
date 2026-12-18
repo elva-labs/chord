@@ -15,6 +15,19 @@
 //! it moved to; see [`answered`]. Where it is not taken,
 //! [`Landed::unsure`] says why, and what is on it counts as the run's.
 //!
+//! A member may work in another repository, one whose history has nothing
+//! of the run's. That repository has a default branch of its own, kept with
+//! its members as [`Apart`]. The run's sessions were at work before the
+//! first of them joins there, so what the repository says then is a claim
+//! like any other, its dates and its log of the branch among it. The remote
+//! and its address are recorded as that member joins, and the branch counts
+//! once the remote at that address has the commit it is at here and no push
+//! from a repository of the run since it began is known to have put it
+//! there; see [`recorded_apart`] and [`confirmed`]. Where no branch can be
+//! recorded then, none is later, since one that appears may be the sessions'
+//! own making. The log is read only for what speaks against the branch: a
+//! push, or a gap.
+//!
 //! Which commits come before which is read from the commits' own objects,
 //! which nothing in the repository can change; see [`git::from_start`]. Git
 //! itself also goes by two files, `info/grafts` and `shallow`, and so does
@@ -33,10 +46,24 @@ use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 
 use crate::git;
+use crate::manifest::escaped;
 use crate::run::{Member, Run};
 
 /// How long the remote may take to answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long fetching what the remote's branch has and the repository has
+/// not may take after that. No reading waits that long: the fetch goes on,
+/// and a later one has the answer.
+const FETCHED_WITHIN: Duration = Duration::from_secs(120);
+
+/// How long nothing is fetched again after a fetch that took longer than
+/// that. What it got is lost, so the next would begin from nothing.
+const RESTS: Duration = Duration::from_secs(600);
+
+/// How long git may take to end once asked to, before it is killed.
+#[cfg(unix)]
+const ENDS_WITHIN: Duration = Duration::from_secs(2);
 
 /// How long a reading waits for the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +78,8 @@ pub(crate) enum Patience {
 impl Patience {
     fn most(self) -> Duration {
         match self {
-            // Longer than the asking takes, so it ends with an answer.
+            // Longer than the asking takes, so it ends with an answer where
+            // nothing large is to be fetched for it.
             Patience::Answer => ANSWER_WITHIN + Duration::from_secs(5),
             Patience::Hook => Duration::from_secs(2),
         }
@@ -59,7 +87,8 @@ impl Patience {
 }
 
 /// The name in a test repository's configuration of the folder that
-/// answers for its remote's address.
+/// answers for its remote's address. One between its two words, as
+/// `chordtest.<address>.remote`, is of that address alone.
 #[cfg(test)]
 pub(crate) const STANDS_IN: &str = "chordtest.remote";
 
@@ -81,6 +110,74 @@ pub struct Followed {
     /// A digest of where the repository's history is cut off; see
     /// [`cut_off`].
     pub shallow: String,
+}
+
+/// What a run knows of the default branch of a repository other than the
+/// lead's that its members work in, kept with each of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Apart {
+    /// The repository, by the git directory its worktrees share. Empty
+    /// where the folder was in none as its member joined, or in the lead's
+    /// with no commit shared with the run: no branch was followed there,
+    /// and none is in a repository put in its place.
+    pub repository: String,
+    /// The branch, none where the repository followed none then. That
+    /// stands for the rest of the run, whatever the repository follows
+    /// later.
+    pub followed: Option<Followed>,
+    /// When the branch was recorded.
+    pub since: i64,
+    /// Whether the remote said that it has the commit recorded, and no push
+    /// from a repository of the run is known to have put it there. Nothing
+    /// is counted from that commit until then.
+    pub sure: bool,
+    /// Whether the repository had no remote at all as the first member
+    /// joined there, so its change counts from the commit it was at then. A
+    /// remote added later changes nothing.
+    #[serde(default)]
+    pub no_remote: bool,
+    /// The newest commit known to be on the branch at the remote, once one
+    /// after the recorded is.
+    pub landed: Option<String>,
+    /// A commit known to have been pushed to it from a repository of the
+    /// run.
+    pub pushed: Option<String>,
+}
+
+impl Apart {
+    /// The newest commit known to be on the branch, none while the remote
+    /// has not confirmed one.
+    pub fn tip(&self) -> Option<&String> {
+        self.landed
+            .as_ref()
+            .or(self.followed.as_ref().map(|followed| &followed.tip))
+            .filter(|_| self.sure)
+    }
+
+    /// The branch and the address it is asked about at, for the user to
+    /// read, once the remote confirmed it. Any session can write both, so
+    /// what would not show as itself, such as a line break, is escaped.
+    pub fn named(&self) -> Option<String> {
+        let followed = self.followed.as_ref().filter(|_| self.sure)?;
+        Some(escaped(&format!(
+            "{} of {}",
+            followed.branch,
+            without_secrets(&followed.url)
+        )))
+    }
+}
+
+/// A remote's address without what may be a secret in it: the user and
+/// password before the host, and a query.
+fn without_secrets(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit('@').next().unwrap_or_default();
+    format!("{scheme}://{host}{path}")
 }
 
 /// What is known of a run's default branch now.
@@ -117,10 +214,112 @@ pub(crate) fn recorded(dir: &Path) -> Option<Followed> {
     })
 }
 
-/// What a run knows of its default branch, read in the folder it began in.
-/// `members` are its other sessions, each with the commit the change in its
-/// folder began at.
-pub(crate) fn read(run: &Run, members: &[Member], patience: Patience) -> Landed {
+/// The default branch the folder, in a repository other than the lead's,
+/// follows now, with the remote still to confirm it; see [`confirmed`]. A
+/// commit the repository's log says was pushed to the branch since the run
+/// began, at `began`, is kept from here on, since the log may be gone later.
+/// Asks no remote.
+pub(crate) fn recorded_apart(dir: &Path, began: i64) -> Option<Apart> {
+    let followed = recorded(dir)?;
+    let repo = git::open(dir).ok()?;
+    let tip = Oid::from_str(&followed.tip).ok()?;
+    let pushed = pushed_in(&repo, &followed, Some(began), &|commit| {
+        git::from_start(&repo, tip, commit)
+    });
+    Some(Apart {
+        repository: git::common_dir(dir)?.to_string_lossy().into_owned(),
+        followed: Some(followed),
+        since: crate::notes::now(),
+        sure: false,
+        no_remote: false,
+        landed: None,
+        pushed: pushed.map(|commit| commit.to_string()),
+    })
+}
+
+/// Whether the folder's repository has no remote at all. One that has a
+/// remote Chord cannot follow is not such a repository.
+pub(crate) fn no_remote(dir: &Path) -> bool {
+    git::open(dir).is_ok_and(|repo| repo.remotes().is_ok_and(|remotes| remotes.is_empty()))
+}
+
+/// Why the branch recorded of another repository is not confirmed.
+pub(crate) struct Unconfirmed {
+    /// The reason, and what clears the gate.
+    pub why: String,
+    /// A commit known to have been pushed to it from a repository of the
+    /// run.
+    pub pushed: Option<String>,
+}
+
+/// The commit the branch `run` follows is at here, once the remote at the
+/// address recorded has it, no push from a repository of the run since it
+/// began, at `began`, is known to have put it or a commit before it there,
+/// and git's log of the branch shows no gap since it was recorded. When a
+/// push was made is as the log has it: who can forge that can delete the
+/// entry as well.
+pub(crate) fn confirmed(
+    run: &Run,
+    began: i64,
+    members: &[Member],
+    others: &[&Path],
+    patience: Patience,
+) -> Result<String, Unconfirmed> {
+    let Some(followed) = &run.followed else {
+        return Err(Unconfirmed {
+            why: cleared(None),
+            pushed: None,
+        });
+    };
+    let told = || -> Result<Oid, Untaken> {
+        let repo = git::open(&run.folder).map_err(|_| Untaken::Unrecorded)?;
+        let start = Oid::from_str(&followed.tip).map_err(|_| Untaken::Unrecorded)?;
+        let here = format!("refs/remotes/{}/{}", followed.remote, followed.branch);
+        let tip = repo
+            .find_remote(&followed.remote)
+            .and_then(|_| repo.find_reference(&here))
+            .ok()
+            .and_then(|reference| reference.target())
+            .ok_or(Untaken::Gone)?;
+        let holds = |commit: Oid| git::from_start(&repo, tip, commit);
+        let before = run
+            .pushed
+            .as_deref()
+            .and_then(|commit| Oid::from_str(commit).ok());
+        let pushed = before
+            .filter(|commit| holds(*commit))
+            .or_else(|| pushed_from(&repo, followed, members, others, Some(began), &holds));
+        if let Some(commit) = pushed {
+            return Err(Untaken::Pushed(commit));
+        }
+        // A clone keeps no log of the branch until it first moves.
+        let unmoved = tip == start
+            && repo
+                .reflog(&here)
+                .is_ok_and(|log| !started_over(&log, run.at));
+        if !unmoved && !recorded_since(&repo, &here, tip, start, run.at) {
+            return Err(Untaken::Unrecorded);
+        }
+        at_remote(&repo, tip, asked(run, followed, tip, members, patience)?)?;
+        Ok(tip)
+    };
+    told().map(|tip| tip.to_string()).map_err(|untaken| {
+        let (why, clears) = untaken.said(followed, &run.folder);
+        Unconfirmed {
+            why: format!("{why} {}", cleared(clears.as_deref())),
+            pushed: match untaken {
+                Untaken::Pushed(commit) => Some(commit.to_string()),
+                _ => run.pushed.clone(),
+            },
+        }
+    })
+}
+
+/// What a run knows of the default branch of a repository, read in
+/// `run.folder`, a folder in it. `members` are the sessions in that
+/// repository, each with the commit the change in its folder began at, and
+/// `others` the folders the run has elsewhere, which may have pushed to it.
+pub(crate) fn read(run: &Run, members: &[Member], others: &[&Path], patience: Patience) -> Landed {
     let bases = members.iter().map(|member| &member.base);
     let starts: Vec<Oid> = [&run.base]
         .into_iter()
@@ -143,6 +342,8 @@ pub(crate) fn read(run: &Run, members: &[Member], patience: Patience) -> Landed 
             .iter()
             .any(|start| tip != *start && git::from_start(&repo, tip, *start))
     };
+    let known = known.and_then(|known| Oid::from_str(known).ok());
+    let knows = |tip: Oid| known.is_some_and(|known| git::from_start(&repo, known, tip));
     let Some(followed) = &run.followed else {
         if git::followed_ref(&repo).is_some_and(|(.., tip)| says_more(tip)) {
             landed.unsure = Some(held(
@@ -153,7 +354,7 @@ pub(crate) fn read(run: &Run, members: &[Member], patience: Patience) -> Landed 
         }
         return landed;
     };
-    let name = format!("{}/{}", followed.remote, followed.branch);
+    let name = escaped(&format!("{}/{}", followed.remote, followed.branch));
     if let Some((why, clears)) = altered(&repo, run, followed, members) {
         return Landed {
             tip: None,
@@ -172,13 +373,21 @@ pub(crate) fn read(run: &Run, members: &[Member], patience: Patience) -> Landed 
         .ok()
         .and_then(|reference| reference.target())
     else {
+        // What another remote's branch of that name says more is in the
+        // change, and the one recorded is not there to say why.
+        if tips_named(&repo, &followed.branch)
+            .into_iter()
+            .any(|tip| !knows(tip) && says_more(tip))
+        {
+            let (why, clears) = Untaken::Gone.said(followed, &run.folder);
+            landed.unsure = Some(held(&name, &why, clears.as_deref()));
+        }
         return landed;
     };
-    let known = known.and_then(|known| Oid::from_str(known).ok());
-    if known.is_some_and(|known| git::from_start(&repo, known, tip)) || !says_more(tip) {
+    if knows(tip) || !says_more(tip) {
         return landed;
     }
-    match taken(&repo, run, followed, &here, tip, members, patience) {
+    match taken(&repo, run, &here, tip, members, others, patience) {
         Ok(()) => landed.tip = Some(tip.to_string()),
         Err(untaken) => {
             let (why, clears) = untaken.said(followed, &run.folder);
@@ -189,6 +398,89 @@ pub(crate) fn read(run: &Run, members: &[Member], patience: Patience) -> Landed 
         }
     }
     landed
+}
+
+/// The commits the branch is at on each remote of the repository, as it has
+/// them.
+fn tips_named(repo: &Repository, branch: &str) -> Vec<Oid> {
+    let Ok(remotes) = repo.remotes() else {
+        return Vec::new();
+    };
+    let named = remotes.iter().flatten().flatten();
+    named
+        .filter_map(|remote| {
+            repo.find_reference(&format!("refs/remotes/{remote}/{branch}"))
+                .ok()?
+                .target()
+        })
+        .collect()
+}
+
+/// The name the remote at the address recorded has in the folder's
+/// repository now, where that is another than the one recorded.
+fn named_now(followed: &Followed, folder: &Path) -> Option<String> {
+    let repo = git::open(folder).ok()?;
+    let remotes = repo.remotes().ok()?;
+    let found = remotes.iter().flatten().flatten().find(|name| {
+        *name != followed.remote
+            && repo
+                .find_remote(name)
+                .is_ok_and(|remote| remote.url().ok() == Some(followed.url.as_str()))
+    });
+    found.map(str::to_string)
+}
+
+/// Why commits of the default branch are in the change in `folder`, counted
+/// from `base`, and what clears the gate, where the folder is in a clone of
+/// the lead's repository that has newer ones than the lead's has. What
+/// counts as merged is read in the lead's alone. None where that has them
+/// all, or `landed` says of itself why it holds.
+pub(crate) fn ahead_of_the_lead(
+    run: &Run,
+    folder: &Path,
+    base: Option<&str>,
+    landed: &Landed,
+) -> Option<String> {
+    if landed.unsure.is_some() || git::common_dir(folder) == git::common_dir(&run.folder) {
+        return None;
+    }
+    let repo = git::open(folder).ok()?;
+    let head = repo.head().ok()?.peel_to_commit().ok()?.id();
+    let base = Oid::from_str(base?).ok()?;
+    let tips = match &run.followed {
+        Some(followed) => tips_named(&repo, &followed.branch),
+        None => git::followed_ref(&repo)
+            .map(|(.., tip)| tip)
+            .into_iter()
+            .collect(),
+    };
+    let known = landed.tip.as_ref().and_then(|tip| Oid::from_str(tip).ok());
+    tips.into_iter()
+        .filter_map(|tip| git::newest_shared(&repo, head, tip))
+        .find(|shared| {
+            *shared != base
+                && git::from_start(&repo, *shared, base)
+                && !known.is_some_and(|known| git::from_start(&repo, known, *shared))
+        })?;
+    let (why, clears) = match &run.followed {
+        Some(followed) => (
+            "Chord goes by the lead's repository there, and the lead's repository has not got them.",
+            Some(format!(
+                "run `git fetch {}` in {}",
+                escaped(&followed.remote),
+                run.folder.display()
+            )),
+        ),
+        None => (
+            "Chord has no record of that branch from when the run began.",
+            None,
+        ),
+    };
+    Some(format!(
+        "The change in {} has commits of the default branch that Chord does not count as merged. {why} {}",
+        folder.display(),
+        cleared(clears.as_deref())
+    ))
 }
 
 /// That what is new on the branch `name` is held, `why`, and what clears
@@ -202,7 +494,7 @@ fn held(name: &str, why: &str, clears: Option<&str>) -> String {
 
 /// What clears a gate that holds for that: `first`, where something does,
 /// or its agent's approval.
-fn cleared(first: Option<&str>) -> String {
+pub(crate) fn cleared(first: Option<&str>) -> String {
     match first {
         Some(first) => {
             format!("To clear the gate, {first}, or have its agent approve the change.")
@@ -210,6 +502,10 @@ fn cleared(first: Option<&str>) -> String {
         None => "To clear the gate, have its agent approve the change.".into(),
     }
 }
+
+/// What clears a gate that holds for what nothing in the repository can
+/// change any more.
+pub(crate) const FOR_GOOD: &str = "Only its agent's approval or the user's waiver clears the gate.";
 
 /// Why the branch as it is here is not taken for the remote's.
 enum Untaken {
@@ -225,8 +521,10 @@ enum Untaken {
     Asking,
     /// The remote's branch does not hold the commit.
     Elsewhere,
-    /// The remote's branch is at a commit not fetched.
+    /// The remote's branch is at a commit that could not be fetched.
     Behind,
+    /// The remote, or its branch here, is not in the repository any more.
+    Gone,
 }
 
 /// Why a remote gave no commit for its branch.
@@ -244,7 +542,7 @@ impl Untaken {
     /// The reason in a sentence, and what clears the gate besides its
     /// agent's approval, to follow "To clear the gate,".
     fn said(&self, followed: &Followed, folder: &Path) -> (String, Option<String>) {
-        let Followed { remote, branch, .. } = followed;
+        let [remote, branch] = [&followed.remote, &followed.branch].map(|name| escaped(name));
         let fetch = format!("run `git fetch {remote}` in {}", folder.display());
         let once = format!("{fetch} once {remote} can be reached");
         match self {
@@ -283,7 +581,9 @@ impl Untaken {
                 None,
             ),
             Untaken::Asking => (
-                format!("Chord is asking the remote {remote} where its {branch} is."),
+                format!(
+                    "Chord is asking the remote {remote} where its {branch} is and whether it has the commit here, and still waits for the answer."
+                ),
                 Some("call the gates tool, which waits for the answer".into()),
             ),
             Untaken::Elsewhere => (
@@ -291,8 +591,16 @@ impl Untaken {
                 Some(fetch),
             ),
             Untaken::Behind => (
-                format!("The remote {remote} has newer commits there that are not fetched."),
+                format!("The remote {remote} has newer commits there that Chord could not fetch."),
                 Some(fetch),
+            ),
+            Untaken::Gone => (
+                format!(
+                    "The repository had the remote {remote} with a branch {branch} when Chord recorded it for the run, and has it no more."
+                ),
+                named_now(followed, folder).map(|now| {
+                    format!("give the remote {} its name {remote} back", escaped(&now))
+                }),
             ),
         }
     }
@@ -361,12 +669,13 @@ pub(crate) fn cut_off(repo: &Repository) -> String {
 fn taken(
     repo: &Repository,
     run: &Run,
-    followed: &Followed,
     here: &str,
     tip: Oid,
     members: &[Member],
+    others: &[&Path],
     patience: Patience,
 ) -> Result<(), Untaken> {
+    let followed = run.followed.as_ref().ok_or(Untaken::Unrecorded)?;
     let Ok(began) = Oid::from_str(&followed.tip) else {
         return Err(Untaken::Unrecorded);
     };
@@ -378,21 +687,18 @@ fn taken(
         .and_then(|commit| Oid::from_str(commit).ok());
     let commit = before
         .filter(|commit| holds(*commit))
-        .or_else(|| pushed_in(repo, followed, &holds))
-        .or_else(|| {
-            members
-                .iter()
-                .filter_map(|member| git::open(&member.folder).ok())
-                .filter(|other| other.commondir() != repo.commondir())
-                .find_map(|other| pushed_in(&other, followed, &holds))
-        });
+        .or_else(|| pushed_from(repo, followed, members, others, None, &holds));
     if let Some(commit) = commit {
         return Err(Untaken::Pushed(commit));
     }
     if !recorded_since(repo, here, tip, began, run.at) {
         return Err(Untaken::Unrecorded);
     }
-    let there = asked(run, followed, tip, members, patience)?;
+    at_remote(repo, tip, asked(run, followed, tip, members, patience)?)
+}
+
+/// Whether the remote's branch, at `there`, holds `tip`.
+fn at_remote(repo: &Repository, tip: Oid, there: Oid) -> Result<(), Untaken> {
     if there == tip || git::from_start(repo, there, tip) {
         return Ok(());
     }
@@ -403,32 +709,70 @@ fn taken(
     })
 }
 
+/// A commit for which `holds` pushed to the branch followed from the
+/// repository or from that of another folder of the run, since `since`
+/// where that is given.
+fn pushed_from(
+    repo: &Repository,
+    followed: &Followed,
+    members: &[Member],
+    others: &[&Path],
+    since: Option<i64>,
+    holds: &dyn Fn(Oid) -> bool,
+) -> Option<Oid> {
+    pushed_in(repo, followed, since, holds).or_else(|| {
+        members
+            .iter()
+            .map(|member| member.folder.as_path())
+            .chain(others.iter().copied())
+            .filter_map(|folder| git::open(folder).ok())
+            .filter(|other| other.commondir() != repo.commondir())
+            .find_map(|other| pushed_in(&other, followed, since, holds))
+    })
+}
+
 /// A commit for which `holds` that the repository's records say was
 /// pushed to the branch followed, at any of its remotes, since another may
 /// be at the same address. Its worktrees share those records, so a push
-/// from any of them counts.
-fn pushed_in(repo: &Repository, followed: &Followed, holds: &dyn Fn(Oid) -> bool) -> Option<Oid> {
+/// from any of them counts. With `since`, one from before then does not,
+/// while one whose date cannot be read does.
+fn pushed_in(
+    repo: &Repository,
+    followed: &Followed,
+    since: Option<i64>,
+    holds: &dyn Fn(Oid) -> bool,
+) -> Option<Oid> {
     let branch = &followed.branch;
     let remotes = repo.remotes().ok()?;
     let named = remotes.iter().flatten().flatten();
     let found = named.chain([followed.remote.as_str()]).find_map(|remote| {
-        let log = repo
-            .reflog(&format!("refs/remotes/{remote}/{branch}"))
-            .ok()?;
-        let pushed = log
-            .iter()
-            .filter(|entry| {
-                entry
-                    .message()
-                    .ok()
-                    .flatten()
-                    .is_some_and(|by| by.starts_with("update by push"))
-            })
-            .map(|entry| entry.id_new())
-            .find(|commit| holds(*commit));
-        pushed
+        let log = repo.commondir().join("logs/refs/remotes").join(remote);
+        let log = std::fs::read(log.join(branch)).ok()?;
+        String::from_utf8_lossy(&log)
+            .lines()
+            .rev()
+            .filter_map(pushed_by)
+            .filter(|(_, at)| since.zip(*at).is_none_or(|(since, at)| at >= since))
+            .map(|(commit, _)| commit)
+            .find(|commit| holds(*commit))
     });
     found
+}
+
+/// The commit a line of git's log of a branch says was pushed, and when,
+/// none where its date cannot be read. None for any other line. Read here,
+/// since libgit2 passes over a line whose date it cannot read.
+fn pushed_by(line: &str) -> Option<(Oid, Option<i64>)> {
+    let (entry, message) = line.split_once('\t')?;
+    if !message.starts_with("update by push") {
+        return None;
+    }
+    let commit = Oid::from_str(entry.split(' ').nth(1)?).ok()?;
+    let at = entry
+        .rsplit_once("> ")
+        .and_then(|(_, date)| date.split(' ').next()?.parse().ok())
+        .filter(|at| *at > 0);
+    Some((commit, at))
 }
 
 /// Whether git's record of the branch `here` goes back without a gap from
@@ -438,10 +782,7 @@ fn recorded_since(repo: &Repository, here: &str, tip: Oid, began: Oid, at: i64) 
     let Ok(log) = repo.reflog(here) else {
         return false;
     };
-    let started_over = log
-        .iter()
-        .any(|entry| entry.id_old().is_zero() && entry.committer().when().seconds() > at);
-    if started_over {
+    if started_over(&log, at) {
         return false;
     }
     let mut next = tip;
@@ -455,6 +796,12 @@ fn recorded_since(repo: &Repository, here: &str, tip: Oid, began: Oid, at: i64) 
         }
     }
     false
+}
+
+/// Whether the log of a branch was begun after `at`.
+fn started_over(log: &git2::Reflog, at: i64) -> bool {
+    log.iter()
+        .any(|entry| entry.id_old().is_zero() && entry.committer().when().seconds() > at)
 }
 
 /// What the remote said of its branch: the commit it is at, or why it said
@@ -517,6 +864,34 @@ impl Questions {
     }
 }
 
+/// The fetches ended for taking too long, by what they were about and when
+/// they were.
+#[derive(Default)]
+struct CutOff(Mutex<HashMap<About, Instant>>);
+
+impl CutOff {
+    /// What `fetch` came to, or that it was late, without running it, where
+    /// the last about the same was ended for that within `rests` before.
+    fn unless_lately(
+        &self,
+        about: &About,
+        rests: Duration,
+        fetch: impl FnOnce() -> Result<(), Silent>,
+    ) -> Result<(), Silent> {
+        let held = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if held().get(about).is_some_and(|at| at.elapsed() < rests) {
+            return Err(Silent::Late);
+        }
+        let came = fetch();
+        if came == Err(Silent::Late) {
+            held().insert(about.clone(), Instant::now());
+        } else {
+            held().remove(about);
+        }
+        came
+    }
+}
+
 /// The commit the recorded branch is at on the remote, asked about for
 /// `tip`. The remote is asked once about each commit, whatever it answers,
 /// since each asking may have the user unlock a key, and again only after a
@@ -546,40 +921,82 @@ fn asked(
             file.metadata().ok()?.modified().ok()
         })
         .max();
-    let (dir, to) = (run.folder.clone(), followed.clone());
+    let (asks, to) = (about.clone(), followed.clone());
     QUESTIONS
         .answered(about, (tip, fetched), patience.most(), move || {
-            ask(&dir, &to)
+            ask(&asks, &to)
         })
         .ok_or(Untaken::Asking)?
         .map_err(Untaken::Silent)
 }
 
-/// Asks the remote for the branch's commit, with no prompt of any kind.
-fn ask(dir: &Path, followed: &Followed) -> Answer {
+/// Asks the remote for the branch's commit, and fetches it where the
+/// repository has not got it, so its history says what it comes after. A
+/// remote that others merge to is ahead of any fetch most of the time. Where
+/// it cannot be fetched, or fetching it was cut off lately, the commit is
+/// answered all the same.
+fn ask(about: &About, followed: &Followed) -> Answer {
+    static CUT_OFF: std::sync::LazyLock<CutOff> = std::sync::LazyLock::new(CutOff::default);
+    let dir = about.0.as_path();
+    let name = format!("refs/heads/{}", followed.branch);
+    let mut command = reaching(dir, followed)?;
+    command.args(["ls-remote", "--", &followed.url, &name]);
+    let there = within(&mut command, ANSWER_WITHIN, |line| {
+        let (commit, found) = line.split_once('\t')?;
+        (found == name).then(|| Oid::from_str(commit).ok())?
+    })?
+    .ok_or(Silent::NoBranch)?;
+    let here = git::open(dir).is_ok_and(|repo| repo.find_commit(there).is_ok());
+    if !here {
+        let _ = CUT_OFF.unless_lately(about, RESTS, || fetch(dir, followed, &name));
+    }
+    Ok(there)
+}
+
+/// Fetches the objects of the branch `name` from the address recorded, and
+/// nothing else: no reference is moved or made, no tag taken or pruned,
+/// `FETCH_HEAD` and where a shallow clone is cut off stay as they are, and
+/// no hook, clearing up of the repository or command its settings name is
+/// run.
+fn fetch(dir: &Path, followed: &Followed, name: &str) -> Result<(), Silent> {
+    let mut command = reaching(dir, followed)?;
+    command
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
+        .args(["-c", "fetch.writeCommitGraph=false"])
+        .args(["-c", "fetch.bundleURI="])
+        .args(["-c", "core.alternateRefsCommand=true"])
+        .args(["fetch", "--quiet", "--no-write-fetch-head", "--refmap="])
+        .args(["--no-tags", "--no-prune", "--no-recurse-submodules"])
+        .args(["--", &followed.url, name]);
+    within(&mut command, FETCHED_WITHIN, |_| None::<()>).map(|_| ())
+}
+
+/// Git in the folder, to reach the remote with no prompt of any kind.
+fn reaching(dir: &Path, followed: &Followed) -> Result<std::process::Command, Silent> {
     let mut command = git::command(dir);
     #[cfg(test)]
     {
-        let there = git::run(dir, &["config", "--get", STANDS_IN]).map_err(|_| Silent::Refused)?;
+        let alone = format!("chordtest.{}.remote", followed.url);
+        let there = git::run(dir, &["config", "--get", &alone])
+            .or_else(|_| git::run(dir, &["config", "--get", STANDS_IN]))
+            .map_err(|_| Silent::Refused)?;
         command.args(["-c", &format!("url.{there}.insteadOf={}", followed.url)]);
     }
-    let name = format!("refs/heads/{}", followed.branch);
+    #[cfg(not(test))]
+    let _ = followed;
     command
-        .args(["ls-remote", "--", &followed.url, &name])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GCM_INTERACTIVE", "never");
-    within(&mut command, ANSWER_WITHIN, |line| {
-        let (commit, found) = line.split_once('\t')?;
-        (found == name).then(|| Oid::from_str(commit).ok())?
-    })?
-    .ok_or(Silent::NoBranch)
+    Ok(command)
 }
 
 /// The first line a command printed that `wanted` takes, once it ended
 /// well; none where it printed no such line. One that takes longer than
-/// `most` is ended, with what it started. The command's own end is what
+/// `most` is asked to end, with what it started, and killed where it does
+/// not. The command's own end is what
 /// counts: a program it left running may hold its output open for longer.
 fn within<T>(
     command: &mut std::process::Command,
@@ -612,8 +1029,7 @@ fn within<T>(
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
             _ => {
-                crate::integrated::kill_tree(&mut child);
-                let _ = child.wait();
+                end(&mut child);
                 return Err(Silent::Late);
             }
         }
@@ -632,6 +1048,36 @@ fn within<T>(
         }
     }
     Ok(None)
+}
+
+/// Ends a command that leads its process group, with what it started: asked
+/// to first, so git takes away its locks and what else it clears up, and
+/// killed where any of it is still there after [`ENDS_WITHIN`].
+fn end(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(group) = i32::try_from(child.id()) {
+        let signal = |signal| unsafe { libc::killpg(group, signal) } == 0;
+        signal(libc::SIGTERM);
+        let until = Instant::now() + ENDS_WITHIN;
+        loop {
+            // Once the leader is waited for, the group is there only while
+            // something it started is.
+            let ended = !matches!(child.try_wait(), Ok(None));
+            if ended && !signal(0) {
+                return;
+            }
+            if Instant::now() >= until {
+                if ended {
+                    signal(libc::SIGKILL);
+                    return;
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    crate::integrated::kill_tree(child);
+    let _ = child.wait();
 }
 
 /// A digest of every setting, wherever it is kept, that says where or how
@@ -707,6 +1153,63 @@ mod tests {
         let group = std::fs::read_to_string(&file).unwrap();
         let group = group.trim().parse::<i32>().unwrap();
         assert_eq!(unsafe { libc::killpg(group, libc::SIGKILL) }, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_cut_off_may_clear_up_and_is_killed_where_it_does_not_end() {
+        let dir = crate::scratch::Scratch::new("cut-off");
+        let [cleared, group] =
+            ["cleared", "group"].map(|name| dir.join(name).display().to_string());
+        let line = format!("trap 'echo > \"{cleared}\"; exit' TERM; while :; do sleep 0.1; done");
+        // On a loaded machine the shell may be too slow to be ready in the
+        // time it has, or to clear up, so it is given more of it.
+        let mut most = Duration::from_millis(200);
+        for _ in 0..8 {
+            let said = within(&mut shell(&line), most, |_| Some(()));
+            assert_eq!(said, Err(Silent::Late));
+            if Path::new(&cleared).exists() {
+                break;
+            }
+            most *= 2;
+        }
+        assert!(Path::new(&cleared).exists());
+
+        let line = format!("trap '' TERM; echo $$ > '{group}'; sleep 600 & wait; sleep 600");
+        let mut most = Duration::from_millis(200);
+        let read = || std::fs::read_to_string(&group).unwrap_or_default();
+        while read().trim().is_empty() {
+            let said = within(&mut shell(&line), most, |_| Some(()));
+            assert_eq!(said, Err(Silent::Late));
+            most *= 2;
+        }
+        let group = read().trim().parse::<i32>().unwrap();
+        // What the shell left is gone once the system has waited for it.
+        while unsafe { libc::killpg(group, 0) } == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_fetch_cut_off_is_not_begun_again_at_once() {
+        let cut_off = CutOff::default();
+        let about = |of: &str| (PathBuf::from("/p"), of.to_string(), "main".to_string());
+        let never = || -> Result<(), Silent> { panic!("fetched again") };
+        let late = || Err(Silent::Late);
+        assert_eq!(cut_off.unless_lately(&about("one"), LONG, late), late());
+        assert_eq!(cut_off.unless_lately(&about("one"), LONG, never), late());
+        assert_eq!(
+            cut_off.unless_lately(&about("two"), LONG, || Ok(())),
+            Ok(())
+        );
+        let one = about("one");
+        assert_eq!(
+            cut_off.unless_lately(&one, Duration::ZERO, || Ok(())),
+            Ok(())
+        );
+        let refused = || Err(Silent::Refused);
+        assert_eq!(cut_off.unless_lately(&one, LONG, refused), refused());
+        assert_eq!(cut_off.unless_lately(&one, LONG, || Ok(())), Ok(()));
     }
 
     #[test]
