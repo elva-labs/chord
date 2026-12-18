@@ -18,6 +18,8 @@ body {
 }
 
 :root {
+  /* The quiet words that still must be read, at 4.5 to 1 or more on a card. */
+  --quiet-ink: color-mix(in srgb, var(--ink-2) 60%, var(--ink-3));
   --inset-top: 0px;
   --inset-right: 0px;
   --inset-bottom: 0px;

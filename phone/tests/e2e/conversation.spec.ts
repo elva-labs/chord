@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { SessionsList } from "../../src/phone";
 import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { heard, installFakePhone, moveInsets, setSessions, tellEvent, tellGate, type FakeConversation } from "./fake";
+import { endStarts, heard, installFakePhone, moveInsets, setSessions, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
 
 /** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
 async function shoot(page: Page, name: string) {
@@ -20,7 +20,7 @@ function list(over: Partial<Parameters<typeof session>[2]> = {}, machineOver: Pa
     sessions: [
       session(RELAY, "Bound the relay's frame queue", {
         projectName: "chord",
-        harness: "claude",
+        harness: "claude-code",
         running: true,
         lastTurn: NOW - 72_000,
         ...over,
@@ -32,11 +32,11 @@ function list(over: Partial<Parameters<typeof session>[2]> = {}, machineOver: Pa
 async function openConversation(
   page: Page,
   conversation: FakeConversation,
-  options: { scheme?: "light" | "dark"; sessions?: SessionsList } = {},
+  options: { scheme?: "light" | "dark"; sessions?: SessionsList; others?: Record<string, FakeConversation> } = {},
 ) {
   await page.emulateMedia({ colorScheme: options.scheme ?? "light" });
   await page.clock.install({ time: NOW });
-  await installFakePhone(page, { sessions: options.sessions ?? list(), conversations: { [RELAY]: conversation } });
+  await installFakePhone(page, { sessions: options.sessions ?? list(), conversations: { ...options.others, [RELAY]: conversation } });
   await page.goto("/");
   await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
   await expect(page.getByTestId("conversation")).toBeVisible();
@@ -169,6 +169,10 @@ test("a permission the turn waits on stands in the composer's place", async ({ p
   const ask = page.getByTestId("conversation-ask");
   await expect(ask).toContainText("cargo test -p chord-core relay::");
   await expect(page.getByTestId("composer")).toHaveCount(0);
+  await expect(page.getByTestId("answer-on-desktop")).toHaveText("Answer this on studio.");
+  const said = await box(page, "answer-on-desktop");
+  const card = await box(page, "conversation-card");
+  expect(said.y + said.height).toBeLessThanOrEqual(card.y + card.height);
   await shoot(page, "conversation-asks-light");
 });
 
@@ -211,4 +215,231 @@ test("back lets the conversation go", async ({ page }) => {
   await page.getByTestId("back").click();
   await expect(page.getByTestId("sessions")).toBeVisible();
   await expect.poll(async () => (await heard(page)).followed).toBeNull();
+});
+
+const row = (page: Page, token: string) => page.locator(`[data-testid="session-row"][data-token="${token}"]`);
+
+test("a message written before leaving is sent to its own session once that starts", async ({ page }) => {
+  const sessions = list({ running: false, live: false });
+  sessions.sessions.push(session("other", "Another session", { projectName: "chord" }));
+  await openConversation(page, { snapshot: null, history: relayDone(), holdStart: true }, {
+    sessions,
+    others: { other: { snapshot: relaySnapshot(false), history: { items: [], cut: false } } },
+  });
+  await page.getByTestId("composer-field").fill("Delete the old branch");
+  await page.getByTestId("send").click();
+  await expect.poll(async () => (await heard(page)).calls.map((call) => call.method)).toContain("sessions_held_resume");
+  await page.getByTestId("back").click();
+  await row(page, "other").click();
+  await expect(page.getByTestId("conversation-title")).toHaveText("Another session");
+  await expect(page.getByTestId("composer")).toBeVisible();
+  await endStarts(page);
+  await expect.poll(async () => (await sent(page)).map((call) => call.token)).toEqual([RELAY, RELAY]);
+  await expect(page.getByText("Delete the old branch")).toHaveCount(0);
+});
+
+test("a message that could not be sent is there, marked, after reading again, leaving and a lock", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone(), sendError: "connection closed" });
+  await page.getByTestId("composer-field").fill("A long text I typed");
+  await page.getByTestId("send").click();
+  const failed = page.locator('[data-testid="user-message"][data-state="failed"]');
+  await expect(failed).toContainText("A long text I typed");
+  await tellAgain(page);
+  await expect.poll(async () => (await heard(page)).calls.filter((call) => call.method === "integrated_history").length).toBe(2);
+  await expect(failed).toContainText("A long text I typed");
+
+  await page.getByTestId("composer-field").fill("And half a thought");
+  await page.getByTestId("back").click();
+  await row(page, RELAY).click();
+  await expect(failed).toContainText("A long text I typed");
+  await expect(page.getByTestId("composer-field")).toHaveValue("And half a thought");
+
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-field")).toHaveValue("And half a thought");
+  await failed.getByTestId("put-back").click();
+  await expect(page.getByTestId("composer-field")).toHaveValue("A long text I typed\nAnd half a thought");
+  await expect(failed).toHaveCount(0);
+});
+
+test.describe("a sheet", () => {
+  test.beforeEach(async ({ page }) => {
+    await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+    await page.getByTestId("model-pill").click();
+    await expect(page.getByTestId("model-sheet")).toHaveAttribute("aria-modal", "true");
+  });
+
+  const closed = async (page: Page) => {
+    await expect(page.getByTestId("model-sheet")).toHaveCount(0);
+    await expect(page.getByTestId("conversation")).toBeVisible();
+    await expect(page.getByTestId("model-pill")).toBeFocused();
+  };
+
+  test("takes the focus, keeps it, and gives it back on Escape", async ({ page }) => {
+    const choice = page.getByTestId("model-sheet-choice");
+    await expect(choice.filter({ hasText: "Opus" })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(choice.filter({ hasText: "Haiku" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(choice.filter({ hasText: "Opus" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await closed(page);
+  });
+
+  test("goes on the system's back, which then leaves the conversation", async ({ page }) => {
+    await page.evaluate(() => history.back());
+    await closed(page);
+    await page.evaluate(() => history.back());
+    await expect(page.getByTestId("sessions")).toBeVisible();
+  });
+
+  test("goes on a press above it, and leaves one way back", async ({ page }) => {
+    await page.getByTestId("model-sheet-shade").click({ position: { x: 200, y: 100 } });
+    await closed(page);
+    await page.getByTestId("effort-pill").click();
+    await expect(page.getByTestId("effort-sheet")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("effort-sheet")).toHaveCount(0);
+    await page.getByTestId("back").click();
+    await expect(page.getByTestId("sessions")).toBeVisible();
+  });
+});
+
+/** A snapshot of a run on the model with the longest name an agent offers
+    and the longest effort, most of the context taken. */
+function longNames() {
+  const snapshot = relaySnapshot(false);
+  snapshot.ready = {
+    ...snapshot.ready!,
+    models: [{ value: "default", name: "Default (recommended)", description: null, efforts: ["high", "xhigh"] }],
+  };
+  snapshot.settings = { model: "default", mode: null, effort: "xhigh" };
+  return snapshot;
+}
+
+/** Draws every word twice as large, as Android does at a text size of 200%. */
+async function twiceTheText(page: Page) {
+  await page.evaluate(() => {
+    const sized = [...document.querySelectorAll<HTMLElement>(".composer, .composer *")].map(
+      (element) => [element, parseFloat(getComputedStyle(element).fontSize)] as const,
+    );
+    for (const [element, size] of sized) element.style.fontSize = `${size * 2}px`;
+  });
+}
+
+for (const width of [320, 360, 412])
+  for (const large of [false, true])
+    test(`the composer keeps every control in reach at ${width} px${large ? " with text at 200%" : ""}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await openConversation(page, { snapshot: longNames(), history: relayDone() });
+      await expect(page.getByTestId("effort-pill")).toHaveText("Extra high");
+      if (large) await twiceTheText(page);
+      await page.getByTestId("composer-field").fill("Go on");
+      expect(await page.getByTestId("composer-field").evaluate((field) => field.scrollHeight - field.clientHeight)).toBeLessThanOrEqual(0);
+      await shoot(page, `composer-${width}${large ? "-large" : ""}`);
+      const within = await box(page, "composer");
+      const controls = ["attach", "model-pill", "effort-pill", "context", "send"];
+      const boxes = await Promise.all(controls.map((control) => box(page, control)));
+      for (const [at, one] of boxes.entries()) {
+        expect(one.x, controls[at]).toBeGreaterThanOrEqual(within.x);
+        expect(one.x + one.width, controls[at]).toBeLessThanOrEqual(within.x + within.width);
+        expect(one.y + one.height, controls[at]).toBeLessThanOrEqual(within.y + within.height);
+        for (const other of boxes.slice(at + 1))
+          expect(one.x + one.width <= other.x || other.x + other.width <= one.x || one.y + one.height <= other.y, controls[at]).toBe(true);
+      }
+      // Each pill shows some of its name.
+      for (const pill of ["model-pill", "effort-pill"])
+        expect(await page.getByTestId(pill).locator(".name").evaluate((name) => name.clientWidth)).toBeGreaterThan(30);
+      if (!large)
+        expect(await page.getByTestId("effort-pill").locator(".name").evaluate((name) => name.scrollWidth <= name.clientWidth)).toBe(true);
+      await page.getByTestId("send").click();
+      expect(await sent(page)).toHaveLength(1);
+    });
+
+test("a short model and effort stand beside each other at their own widths", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  const model = await box(page, "model-pill");
+  const effort = await box(page, "effort-pill");
+  const send = await box(page, "send");
+  expect(Math.round(effort.x - model.x - model.width)).toBe(6);
+  expect(Math.abs(send.y + send.height / 2 - model.y - model.height / 2)).toBeLessThan(1);
+  expect(await page.getByTestId("model-pill").locator(".name").evaluate((name) => name.scrollWidth <= name.clientWidth)).toBe(true);
+});
+
+/** Whether presses up to 23 pixels from the middle of an element, each
+    way, all land on it. */
+const takesPresses = (page: Page, testid: string) =>
+  page.getByTestId(testid).evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    const misses: string[] = [];
+    for (const dx of [-23, 0, 23])
+      for (const dy of [-23, 0, 23]) {
+        const hit = document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy);
+        if (hit === null || !element.contains(hit)) misses.push(`${dx},${dy}: ${hit?.className}`);
+      }
+    return misses;
+  });
+
+test("every control takes presses over 48 pixels", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await page.getByTestId("composer-field").fill("Keep the cap configurable");
+  await page.getByTestId("send").click();
+  await expect(page.getByTestId("take-back")).toBeVisible();
+  for (const control of ["back", "attach", "model-pill", "effort-pill", "send", "send-now", "take-back"])
+    expect(await takesPresses(page, control), control).toEqual([]);
+
+  const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  await page.getByTestId("attach-input").setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from(pixel, "base64") });
+  const drop = await page.getByTestId("remove-image").evaluate((element) => {
+    const area = getComputedStyle(element, "::after");
+    return { width: parseFloat(area.width), height: parseFloat(area.height) };
+  });
+  expect(drop).toEqual({ width: 48, height: 48 });
+});
+
+for (const scheme of ["light", "dark"] as const)
+  test(`the context share and the placeholder are read at 4.5 to 1, ${scheme}`, async ({ page }) => {
+    await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() }, { scheme });
+    await expect(page.getByTestId("context")).toBeVisible();
+    const ratios = await page.evaluate(() => {
+      const drawing = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+      const composer = document.querySelector<HTMLElement>(".composer")!;
+      const behind: string[] = [];
+      for (let at: HTMLElement | null = composer; at !== null; at = at.parentElement) behind.unshift(getComputedStyle(at).backgroundColor);
+      const light = (ink: string | null) => {
+        for (const color of ink === null ? behind : [...behind, ink]) {
+          drawing.fillStyle = color;
+          drawing.fillRect(0, 0, 1, 1);
+        }
+        const [r, g, b] = [...drawing.getImageData(0, 0, 1, 1).data].map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const ratio = (ink: string) => {
+        const [low, high] = [light(null), light(ink)].sort((a, b) => a - b);
+        return (high + 0.05) / (low + 0.05);
+      };
+      return [
+        ratio(getComputedStyle(document.querySelector('[data-testid="context"]')!).color),
+        ratio(getComputedStyle(document.querySelector("textarea")!, "::placeholder").color),
+      ];
+    });
+    for (const ratio of ratios) expect(ratio).toBeGreaterThanOrEqual(4.5);
+  });
+
+test("words written right to left start at the right, in the thread and as they are written", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await tellEvent(page, { type: "text", block: "rtl", parent: null, text: "שלום עולם", done: true });
+  const prose = page.locator(".md p", { hasText: "שלום עולם" });
+  const gaps = await prose.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const words = range.getBoundingClientRect();
+    const all = element.getBoundingClientRect();
+    return { left: words.left - all.left, right: all.right - words.right };
+  });
+  expect(gaps.right).toBeLessThan(2);
+  expect(gaps.left).toBeGreaterThan(50);
+  await page.getByTestId("composer-field").fill("שלום");
+  expect(await page.getByTestId("composer-field").evaluate((field) => getComputedStyle(field).direction)).toBe("rtl");
 });

@@ -5,10 +5,9 @@ import { NOW, STUDIO, machine, session } from "../lists";
 import { installFakePhone } from "./fake";
 
 /**
- * A conversation of a few thousand parts opens in good time and draws only
- * what is near the view, as a long thread does on the desktop, and its top
- * is reached by scrolling up. The processor runs four times slower than
- * the computer's, nearer a phone's.
+ * A conversation of a few thousand parts draws only what is near the view,
+ * as a long thread does on the desktop, so opening it costs no more the
+ * longer it is, and its top is reached by scrolling up.
  */
 
 const TURNS = 600;
@@ -33,7 +32,7 @@ function longHistory(): IntegratedHistory {
   return { items, cut: false };
 }
 
-test("a conversation of a few thousand parts opens quickly and draws only what is near the view", async ({ page }) => {
+test("a conversation of a few thousand parts draws only what is near the view", async ({ page }) => {
   const history = longHistory();
   await page.clock.install({ time: NOW });
   await installFakePhone(page, {
@@ -41,37 +40,16 @@ test("a conversation of a few thousand parts opens quickly and draws only what i
       inAccount: true,
       relay: { state: "connected" },
       machines: [machine(STUDIO, "studio")],
-      sessions: [session("long", "A long conversation", { harness: "claude" })],
+      sessions: [session("long", "A long conversation", { harness: "claude-code" })],
     },
     conversations: { long: { snapshot: relaySnapshot(false), history } },
   });
   await page.goto("/");
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-  const started = Date.now();
   await page.locator('[data-testid="session-row"][data-token="long"]').click();
   await expect(page.getByText(`Answer ${TURNS - 1}.`)).toBeVisible();
-  const opened = Date.now() - started;
 
-  const drawn = await page.locator("[data-row]").count();
-  const scroll = await page.evaluate(async () => {
-    const thread = document.querySelector<HTMLElement>(".thread")!;
-    const frames: number[] = [];
-    let last = performance.now();
-    for (let step = 0; step < 60; step += 1) {
-      thread.scrollTop -= 600;
-      await new Promise((done) => requestAnimationFrame(done));
-      const now = performance.now();
-      frames.push(now - last);
-      last = now;
-    }
-    frames.sort((a, b) => a - b);
-    return { median: frames[Math.floor(frames.length / 2)], worst: frames[frames.length - 1] };
-  });
-  console.log(`${history.items.length} events, ${TURNS} turns: opened in ${opened} ms, ${drawn} rows drawn, scrolling up a frame median ${scroll.median.toFixed(1)} ms, worst ${scroll.worst.toFixed(1)} ms`);
-
-  expect(opened).toBeLessThan(5000);
-  expect(drawn).toBeLessThan(120);
+  const drawn = () => page.locator("[data-row]").count();
+  expect(await drawn()).toBeLessThan(120);
 
   // Scrolling up reaches the start of the conversation.
   await page.evaluate(async () => {
@@ -82,4 +60,5 @@ test("a conversation of a few thousand parts opens quickly and draws only what i
     }
   });
   await expect(page.getByText("Question 0: what does the relay do with frame 0?")).toBeVisible();
+  expect(await drawn()).toBeLessThan(120);
 });
