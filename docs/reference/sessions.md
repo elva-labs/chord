@@ -130,9 +130,24 @@ Make inactive, in a header's menu, folds a project under Inactive at once,
 whatever the span, Never included. After that only what happens later makes
 it active: it is back once it is used, a session under it
 runs or waits for you, a row under it changes or a transcript of its own is
-written. It is not offered while a session under the project is running or
-waiting for you, nor under Inactive, nor for the orchestrator's folder; should one start while the menu is open,
-the item stays in its place, disabled. Filing the project on screen puts in
+written. It is in the menu of every project in the list, though not under Inactive, nor for the
+orchestrator's folder, nor for a project sessions cannot start in. While a
+session under the project is not at rest the item is disabled and says why,
+in a line under its name: a session is working, waits for your answer, or
+is unread, counted when there are several. A session is at rest when it is
+running with no turn under way, nothing queued for it, no question or
+permission open, nothing running in its background, no session it started
+at work or waiting, and it is not unread. A session at rest does not hold
+the project, whether it stands in the list or in Earlier; filing leaves it
+running, as the × on a row leaves it running in Earlier, and anything that
+happens in it afterwards brings the project back. A session in a terminal
+is at rest only where the agent's hooks report its turns, because
+otherwise a still screen may be the agent thinking; any other holds the
+project, and the item says a terminal session may be working. A project that folds
+by itself after the span is held by any running session, at rest or not.
+Sessions under an inactive project are counted by quitting, by closing the
+project and by the count of running sessions like any other, and a session
+that starts work or asks brings its project back out. Filing the project on screen puts in
 front, with no session opened, the one you last used of the other active
 projects, so none filed or folded comes back by it. With no other active
 project none is in front, and the next start puts the first open project in
