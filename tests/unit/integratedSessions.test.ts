@@ -146,9 +146,6 @@ let stopListening = () => {};
 async function install(options: FakeIntegratedOptions = {}) {
   fake = fakeIntegrated(options);
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
-    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
-    sessionLoginsCapture: async () => {},
-    sessionStoreGet: async () => ({ stored: false, data: {} }),
     integratedStart: async (start: Parameters<FakeIntegrated["start"]>[0]) => fake.start(start),
     integratedTrust: async (trusted: Parameters<FakeIntegrated["trust"]>[0]) => fake.trust(trusted),
     signIn: (options: Parameters<FakeIntegrated["signIn"]>[0]) => fake.signIn(options),

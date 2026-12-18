@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   blobOf,
@@ -76,7 +77,7 @@ const disk = vi.hoisted(() => ({
 }));
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async setWindowTitle() {},
     async projectInfo(path: string) {
       return { path, name: path, repository: path, isGit: true };

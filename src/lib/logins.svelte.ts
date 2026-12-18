@@ -1,3 +1,4 @@
+import { harnessDescriptor } from "$lib/harness.svelte";
 import { core, type HarnessId, type SessionLogin } from "$lib/core";
 import { accounts, dirFor, names } from "$lib/accounts.svelte";
 import { hostOf } from "$lib/remotePath";
@@ -65,7 +66,7 @@ export function loginForChoice(project: string, agent: HarnessId, account: strin
 
 export function loginAccounts(project: string, agent: HarnessId, login: SessionLogin): (string | null)[] {
   return [null, ...names()].filter(account => {
-    if (account !== null && !Object.hasOwn(accounts.list[account] ?? {}, agent)) return false;
+    if (account !== null && harnessDescriptor(agent)?.dirVar !== "" && !Object.hasOwn(accounts.list[account] ?? {}, agent)) return false;
     const candidate = loginForChoice(project, agent, account);
     return candidate?.folder === login.folder;
   });
@@ -88,7 +89,23 @@ export function resetLogins() {
 }
 
 export function folderForAccount(host: string | null, agent: HarnessId, account: string | null): string {
-  if (account !== null && !Object.hasOwn(accounts.list[account] ?? {}, agent)) return `unknown:${account}`;
+  if (account !== null && harnessDescriptor(agent)?.dirVar !== "" && !Object.hasOwn(accounts.list[account] ?? {}, agent)) return `unknown:${account}`;
   const key = JSON.stringify([host ?? "local", agent, dirFor(account, agent) ?? ""]);
   return resolved[key]?.folder ?? dirFor(account, agent) ?? "";
+}
+
+/** Both the session and the proposed start resolve on the same machine. */
+export function sharesLogin(row: Row, project: string, agent: HarnessId, account: string | null): boolean {
+  if (row.agent !== agent || machine(row.project) !== machine(project)) return false;
+  const source = savedLogin(row)?.folder ?? folderForAccount(hostOf(row.project), row.agent, row.account);
+  return source === folderForAccount(hostOf(project), agent, account);
+}
+
+export function loginForDirectory(project: string, agent: HarnessId, directory: string): SessionLogin | undefined {
+  return resolved[JSON.stringify([machine(project), agent, directory])];
+}
+
+export async function resolveDirectory(project: string, agent: HarnessId, directory: string): Promise<void> {
+  const key = JSON.stringify([machine(project), agent, directory]);
+  if (!resolved[key]) resolved[key] = await core().sessionLogin(project, { harness: agent, directory: directory || undefined });
 }

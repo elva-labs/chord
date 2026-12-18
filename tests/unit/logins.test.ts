@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, expect, it, vi } from "vitest";
 import { accounts, adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { captureLogin, loginLabel, resetLogins, resolveChoices, savedLogin, sessionDir } from "$lib/logins.svelte";
@@ -5,7 +6,7 @@ import { heardLimits, limitsOf, resetLimits } from "$lib/limits.svelte";
 import type { HarnessId, SessionLogin, SessionLoginRequest } from "$lib/core";
 
 const held = vi.hoisted(() => new Map<string, SessionLogin>());
-vi.mock("$lib/core", () => ({ core: () => ({
+vi.mock("$lib/core", () => ({ core: () => withLoginCore({
   sessionLogin: async (_project: string, request: SessionLoginRequest) => {
     const directory = request.directory || "/scratch/default";
     const login = { harness: request.harness, directory, folder: directory, defaultFolder: "/scratch/default", account: request.account ?? null };
@@ -32,7 +33,7 @@ it("retains the first login when the account is edited or removed", async () => 
 });
 
 it("names Default first and holds one allowance for shared directory values", async () => {
-  adoptAccounts({ list: { Work: { directories: { codex: "" } }, Personal: { directories: { codex: "" } } }, everywhere: null, overrides: {} });
+  adoptAccounts({ list: { Work: { directories: { "claude-code": "/scratch/claude" }, own: ["codex"] }, Personal: { directories: { "claude-code": "/scratch/claude" }, own: ["codex"] } }, everywhere: null, overrides: {} });
   await resolveChoices("/scratch/project", "codex");
   const row = { project: "/scratch/project", agent: "codex" as HarnessId, account: "Work", id: "conversation" };
   await captureLogin(row);
@@ -40,4 +41,16 @@ it("names Default first and holds one allowance for shared directory values", as
   heardLimits(null, "Work", { type: "limits", agent: "codex", plan: null, windows: [], takenAt: 1, readAt: 1 });
   expect(limitsOf(null, "codex", "Personal")).toEqual(limitsOf(null, "codex", "Work"));
   expect(limitsOf(null, "codex", null)).not.toBeNull();
+});
+
+it("compares inherited profiles and approvals by login after an account edit", async () => {
+  adoptAccounts({ list: { Work: { directories: { codex: "/scratch/shared" } }, Personal: { directories: { codex: "/scratch/shared" } } }, everywhere: null, overrides: {} });
+  const row = { project: "/scratch/project", agent: "codex" as HarnessId, account: "Work", id: "parent" };
+  await captureLogin(row);
+  accounts.list.Work.codex = "/scratch/new";
+  await resolveChoices(row.project, "codex");
+  const { sharesLogin } = await import("$lib/logins.svelte");
+  expect(sharesLogin(row, row.project, "codex", "Personal")).toBe(true);
+  expect(sharesLogin(row, row.project, "codex", "Work")).toBe(false);
+  expect(sharesLogin(row, "chord://other/scratch/project", "codex", "Personal")).toBe(false);
 });

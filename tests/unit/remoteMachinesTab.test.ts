@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import type { RelayMachine, RemoteDaemon } from "$lib/core";
@@ -9,7 +10,7 @@ const fake = { updates: [] as string[], desktop: false };
 
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
-  core: () => ({
+  core: () => withLoginCore({
     remoteHosts: async () => ({ configured: [], saved: [] }),
     relayUpdate: async (device: string) => {
       fake.updates.push(device);

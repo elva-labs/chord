@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import type { Team } from "$lib/core";
@@ -16,7 +17,7 @@ vi.mock("$lib/persist", () => ({
 
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
-  core: () => ({
+  core: () => withLoginCore({
     teamsInUse: async () => structuredClone(inUse),
     teamCheck: async () => [],
   }),

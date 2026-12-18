@@ -1,9 +1,10 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { attention, badge, followFocus, resetAttention, tabFocused, windowFocused } from "$lib/attention.svelte";
 
 const badges: (number | null)[] = [];
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     setBadge: async (count: number | null) => {
       badges.push(count);
     },

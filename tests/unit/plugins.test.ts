@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginInfo, PluginSource, ProjectInfo } from "$lib/core";
 import {
@@ -75,7 +76,7 @@ const offered = (): PluginSource => ({
 const calls: string[] = [];
 let fail: string | null = null;
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async pluginSources() {
       return [source()];
     },

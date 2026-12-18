@@ -67,9 +67,6 @@ function install() {
   refreshed = {};
   refreshAsked = [];
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
-    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
-    sessionLoginsCapture: async () => {},
-    sessionStoreGet: async () => ({ stored: false, data: {} }),
     accountLimits: async (options: AccountLimitsOptions) => {
       asked.push(options);
       if (hold !== null) await hold;
@@ -152,6 +149,7 @@ describe("asking for the figures", () => {
     sessions.all = [session("a", { account: "Work" })];
     stop = followLimits();
     await settle();
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
     expect(asked).toEqual([
       { project: LOCAL, agent: "claude-code", configDir: "~/.claude-work", read: false, worked: false, state: true },
       { project: LOCAL, agent: "claude-code", configDir: "~/.claude-work", read: true, worked: false, state: true },
@@ -272,7 +270,7 @@ describe("asking for the figures", () => {
       asked.filter((options) => options.read && options.agent === AGY).map((options) => options.turnEnds);
     stop = followLimits();
     await settle();
-    expect(ended()).toEqual([undefined]);
+    await vi.waitFor(() => expect(ended()).toEqual([undefined]));
     // Drawn work, guessed from the screen, comes and goes.
     sessions.all[0].working = true;
     lookAtWork(sessions.all);

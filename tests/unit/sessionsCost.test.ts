@@ -1,9 +1,10 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { cleanup, render } from "@testing-library/svelte";
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     // Continuing another machine's session: nothing waits, nothing is elsewhere.
     accountContinueChecks: async () => {
       throw new Error("That session is not on another machine");

@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { drops, handle, pasteFor, register, resetDrops, shellPath, targetAt, unregister } from "$lib/drops.svelte";
 import { layout } from "$lib/layout.svelte";
@@ -5,7 +6,7 @@ import { create, reset as resetSessions, started } from "$lib/sessions.svelte";
 import { create as createShell, reset as resetShells, started as shellStarted } from "$lib/terminals.svelte";
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     kill: async () => {},
     transcripts: async () => [],
     transcriptsMany: async (projects: string[]) => projects.map(() => []),

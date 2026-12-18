@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeMadeUp } from "../madeUpHarness";
 import type { AccountLimitsOptions, IntegratedLimitWindow, LimitsTold } from "$lib/core";
@@ -12,14 +13,15 @@ const persisted: unknown[] = [];
 let read: (() => LimitsReport | LimitsTold | null) | null = null;
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async accountLimits(options: AccountLimitsOptions) {
       asked.push(options);
       return read === null ? null : read();
     },
   }),
 }));
-vi.mock("$lib/accounts.svelte", () => ({ dirFor: (account: string | null) => account ?? undefined }));
+vi.mock("$lib/accounts.svelte", async (importOriginal) => ({
+  ...await importOriginal<typeof import("$lib/accounts.svelte")>(), dirFor: (account: string | null) => account ?? undefined }));
 vi.mock("$lib/remote.svelte", () => ({ hostOf: () => null }));
 vi.mock("$lib/persist", () => ({ persist: (change: unknown) => persisted.push(change) }));
 vi.mock("$lib/sessions.svelte", () => ({ byKey: (key: string) => rows.get(key) ?? null }));

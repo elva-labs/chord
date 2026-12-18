@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { readFileSync } from "node:fs";
 import { flushSync } from "svelte";
 import { render } from "@testing-library/svelte";
@@ -7,7 +8,7 @@ import type { Settings } from "$lib/core";
 const sets: Partial<Settings>[] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     settingsSet: async (change: Partial<Settings>) => {
       sets.push(change);
       return change as Settings;

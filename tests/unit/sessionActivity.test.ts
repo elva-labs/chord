@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetConductor } from "$lib/conductor.svelte";
@@ -26,7 +27,7 @@ import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { reset as resetWorkflows } from "$lib/workflows.svelte";
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     spawn: async (options: { session?: string }) => ({ ptyId: "pty-1", sessionId: options.session ?? null }),
     kill: async () => {},
     setWindowTitle: async () => {},

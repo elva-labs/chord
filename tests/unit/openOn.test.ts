@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElsewhereSession, RelayMachine, RelayStanding } from "$lib/core";
 
@@ -23,10 +24,7 @@ const fake = {
 
 vi.mock("$lib/core", async (actual) => ({
   ...(await actual<typeof import("$lib/core")>()),
-  core: () => ({
-    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
-    sessionLoginsCapture: async () => {},
-    sessionStoreGet: async () => ({ stored: false, data: {} }),
+  core: () => withLoginCore({
     relayOpen: async (device: string) => {
       fake.calls.push(`open ${device}`);
       if (fake.refuse !== null) throw new Error(fake.refuse);

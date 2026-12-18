@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 import type { HarnessId, SpawnOptions, Transcript, Workflow } from "$lib/core";
@@ -174,9 +175,7 @@ let spawnsFailing = 0;
 const takenUp: Record<string, unknown> = {};
 vi.mock("$lib/core", () => ({
   isHeld: () => false,
-  core: () => ({
-    sessionStoreGet: async () => ({ stored: false, data: {} }),
-    sessionLogin: async (_project: string, request: { harness: HarnessId; directory?: string; account?: string | null }) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
+  core: () => withLoginCore({
     // Continuing another machine's session: nothing waits, nothing is elsewhere.
     accountContinueChecks: async () => {
       throw new Error("That session is not on another machine");

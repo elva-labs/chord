@@ -1,3 +1,5 @@
+import { folderForAccount, resolveChoices } from "$lib/logins.svelte";
+import type { SessionLogin } from "$lib/core";
 import { HARNESSES, capsOf } from "$lib/harness.svelte";
 import { core, type NamedProfile, type HarnessId } from "$lib/core";
 import { dirFor } from "$lib/accounts.svelte";
@@ -40,24 +42,24 @@ export function isProfileName(text: string): boolean {
 }
 
 /** A list's key: the harness, the machine, empty for this one, and the account. */
-function keyOf(project: string, account: string | null, agent: HarnessId = profileHarness()): string {
-  return `${agent}\n${hostOf(project) ?? ""}\n${account ?? ""}`;
+function keyOf(project: string, account: string | null, agent: HarnessId = profileHarness(), login?: SessionLogin): string {
+  return `${agent}\n${hostOf(project) ?? ""}\n${login?.folder ?? folderForAccount(hostOf(project), agent, account)}`;
 }
 
 /** The profiles the account has on the project's machine, by name, as
     last heard. None until heard. */
-export function profilesOf(project: string, account: string | null, agent: HarnessId = profileHarness()): NamedProfile[] {
-  return profiles.byKey[keyOf(project, account, agent)] ?? [];
+export function profilesOf(project: string, account: string | null, agent: HarnessId = profileHarness(), login?: SessionLogin): NamedProfile[] {
+  return profiles.byKey[keyOf(project, account, agent, login)] ?? [];
 }
 
 /** Whether the account's list on the project's machine has been heard. */
-export function profilesKnown(project: string, account: string | null, agent: HarnessId = profileHarness()): boolean {
-  return profiles.byKey[keyOf(project, account, agent)] !== undefined;
+export function profilesKnown(project: string, account: string | null, agent: HarnessId = profileHarness(), login?: SessionLogin): boolean {
+  return profiles.byKey[keyOf(project, account, agent, login)] !== undefined;
 }
 
 /** The profile of that name the account has on the project's machine. */
-export function profileOf(project: string, account: string | null, name: string, agent: HarnessId = profileHarness()): NamedProfile | null {
-  return profilesOf(project, account, agent).find((profile) => profile.name === name) ?? null;
+export function profileOf(project: string, account: string | null, name: string, agent: HarnessId = profileHarness(), login?: SessionLogin): NamedProfile | null {
+  return profilesOf(project, account, agent, login).find((profile) => profile.name === name) ?? null;
 }
 
 /** The most keys left out that are kept of one profile, and the longest. */
@@ -81,24 +83,26 @@ function readable(profile: unknown): NamedProfile | null {
 
 /** Reads the profiles the account has on the project's machine. A list
     that cannot be read is none. */
-export function readProfiles(project: string, account: string | null, agent: HarnessId = profileHarness()): Promise<void> {
-  const key = keyOf(project, account, agent);
-  const under = reading.get(key);
+export function readProfiles(project: string, account: string | null, agent: HarnessId = profileHarness(), login?: SessionLogin): Promise<void> {
+  const initialKey = keyOf(project, account, agent, login);
+  const under = reading.get(initialKey);
   if (under !== undefined) return under;
-  const read = (async () => {
+  let resolvedKey = initialKey;
+  const read: Promise<void> = Promise.resolve().then(async (): Promise<void> => {
+    if (!login) await resolveChoices(project, agent);
+    resolvedKey = keyOf(project, account, agent, login);
+    const shared = reading.get(resolvedKey);
+    if (shared !== undefined && shared !== read) return shared;
+    reading.set(resolvedKey, read);
     try {
-      const listed: unknown = await core().harnessProfiles(agent, project, dirFor(account, agent));
-      profiles.byKey[key] = Array.isArray(listed)
-        ? listed.map(readable).filter((profile) => profile !== null)
-        : [];
-    } catch {
-      // A core from before profiles, or a home it could not read.
-      profiles.byKey[key] = [];
-    } finally {
-      reading.delete(key);
-    }
-  })();
-  reading.set(key, read);
+      const listed: unknown = await core().harnessProfiles(agent, project, login?.directory ?? dirFor(account, agent));
+      profiles.byKey[resolvedKey] = Array.isArray(listed) ? listed.map(readable).filter(profile => profile !== null) : [];
+    } catch { profiles.byKey[resolvedKey] = []; }
+  }).finally(() => {
+    if (reading.get(initialKey) === read) reading.delete(initialKey);
+    if (reading.get(resolvedKey) === read) reading.delete(resolvedKey);
+  });
+  reading.set(initialKey, read);
   return read;
 }
 

@@ -133,7 +133,7 @@
   let profile = $derived(session?.profile ?? null);
   /** The keys of the profile's settings the session is not given. */
   let leftOut = $derived(
-    session === null || profile === null ? [] : (profileOf(session.project, session.account, profile, session.agent)?.leftOut ?? []),
+    session === null || profile === null ? [] : (profileOf(session.project, session.account, profile, session.agent, savedLogin(session))?.leftOut ?? []),
   );
   let leftOutWords = $derived(
     leftOut.length === 0
@@ -143,7 +143,7 @@
   $effect(() => {
     if (session === null || profile === null) return;
     const { project, account } = session;
-    if (!profilesKnown(project, account, session.agent)) void readProfiles(project, account, session.agent);
+    if (!profilesKnown(project, account, session.agent, savedLogin(session))) void readProfiles(project, account, session.agent, savedLogin(session));
   });
   $effect(() => { if (session !== null) void resolveChoices(session.project, session.agent); });
   let report = $derived(session === null ? null : limitsOf(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined));

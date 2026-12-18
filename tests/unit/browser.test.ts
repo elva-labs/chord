@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserOwner, BrowserTab } from "$lib/core";
 
@@ -34,7 +35,7 @@ async function resolveNext() {
 }
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     browserFocus: async (owner: BrowserOwner | null) => {
       focused.push(owner);
       if (focusError) throw new Error("no core");

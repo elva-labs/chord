@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Team, TeamProblem } from "$lib/core";
 
@@ -25,7 +26,7 @@ vi.mock("$lib/persist", () => ({
 }));
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     teamsInUse: async (project: string) => {
       asked.push(project);
       if (!(project in inUse)) throw new Error("not read");

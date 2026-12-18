@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { loginLabel } from "$lib/logins.svelte";
+  import { accountHarnesses } from "$lib/accounts.svelte";
   import { othersNamed, waitsThere } from "$lib/computers.svelte";
   import Pane from "$lib/components/Pane.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
@@ -2777,8 +2779,8 @@
               {/if}
               {#if otherAccount(kid)}<span
                   class="account"
-                  title="Runs under the {accountLabel(kid.account)} account"
-                  data-testid="started-account">as {accountLabel(kid.account)}</span
+                  title="Started under the {accountLabel(kid.account)} account"
+                  data-testid="started-account">login: {loginLabel(kid)}</span
                 >{/if}
               {#if kid.project !== parent.project}<span class="where" data-testid="started-where"
                   >{projectLabel(kid.project)}</span
@@ -2840,8 +2842,7 @@
       {#if transcript.cwd}<span class="tag where" title={transcript.cwd} data-testid="session-where"
           >{lastSegment(transcript.cwd)}</span
         >{/if}
-      {#if transcript.account !== null}<span class="tag account" data-testid="past-account">{transcript.account}</span
-        >{/if}
+      <span class="tag account" data-testid="past-account" title={transcript.account ?? "Default"}>login: {loginLabel({project:path, ...transcript})}</span>
       <span class="when">{since(turnAt(transcript), now)}</span>
     </button>
     {#if !isChatsFolder(path)}<span class="actions">
@@ -3082,7 +3083,7 @@
           /></svg
         >
       {/if}
-      {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account"
+      {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account" title={accountHarnesses().map(agent => `${harnessLabel(agent)}: ${loginLabel({project:project.path, agent, account:accountOf(project.path)})} login`).join("; ")}
           >{accountOf(project.path)}</span
         >{/if}
       {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{machineName(hostOf(project.path)!)}</span>{/if}

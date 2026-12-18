@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import type { SpawnOptions } from "$lib/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,7 +36,7 @@ import { reset as resetWorkflows } from "$lib/workflows.svelte";
 const spawned: SpawnOptions[] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     spawn: async (options: SpawnOptions) => {
       spawned.push(options);
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };

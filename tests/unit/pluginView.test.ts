@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PluginNotifyEvent,
@@ -33,7 +34,7 @@ const sent: PluginViewMessageRequest[] = [];
 const notified: { title: string; body: string; id: string }[] = [];
 let refuse: string | null = null;
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async pluginViewMessage(request: PluginViewMessageRequest) {
       sent.push(request);
       if (refuse !== null) throw new Error(refuse);

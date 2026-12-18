@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resetExits, stash } from "$lib/exits";
 import { sessions } from "$lib/sessions.svelte";
@@ -58,7 +59,7 @@ const killed: string[] = [];
 let spawned = 0;
 let spawnError: string | null = null;
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     // Tauri rejects with the command's string, not an Error.
     spawnShell: async (
       _options: unknown,

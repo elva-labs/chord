@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workflow, Worktree } from "$lib/core";
 import {
@@ -72,7 +73,7 @@ const fake = {
 };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async write(ptyId: string, data: string) {
       fake.written.push([ptyId, data]);
     },

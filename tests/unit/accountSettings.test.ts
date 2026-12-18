@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import Settings from "$lib/components/Settings.svelte";
@@ -14,13 +15,14 @@ vi.mock("$lib/platform", () => ({ isMac: () => true, isWindows: () => false }));
 const sent: unknown[] = [];
 
 vi.mock("$lib/persist", () => ({
+  flush: async () => null,
   persist: (change: unknown) => {
     sent.push(change);
   },
 }));
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     hookStatus: async () => ({ installed: false, settings: "", events: "" }),
     hookStatusMany: async (projects: string[]) =>
       projects.map(() => ({ installed: false, settings: "", events: "" })),
@@ -76,122 +78,39 @@ async function openAccounts() {
   await fireEvent.click(screen.getByTestId("settings-tab-accounts"));
 }
 
-describe("the accounts in the settings", () => {
-  it("draws a row for the harnesses' own and one for each account", async () => {
-    adopt();
-    await openAccounts();
+describe("account login controls", () => {
+  it("shows the login chosen for every harness and Edit on saved accounts", async () => {
+    adopt(); await openAccounts();
     const rows = screen.getAllByTestId("account-row");
-    expect(rows.map((row) => row.getAttribute("data-account"))).toEqual([
-      "",
-      "Both",
-      "Claude alone",
-      "Codex alone",
-    ]);
-    expect(rows.map((row) => row.textContent?.replace(/\s+/g, " ").trim())).toEqual([
-      "DefaultClaude Code ~/.claude · Codex ~/.codex",
-      "BothClaude Code ~/.claude-work · Codex ~/.codex-work Remove",
-      "Claude aloneClaude Code ~/.claude-solo Remove",
-      "Codex aloneCodex ~/.codex-solo Remove",
-    ]);
-    await expect(card()).toMatchFileSnapshot("../fixtures/account-settings/rows.html");
+    expect(rows.map(row => row.getAttribute("data-account"))).toEqual(["", "Both", "Claude alone", "Codex alone"]);
+    expect(screen.getAllByTestId("account-edit")).toHaveLength(3);
+    expect(rows[1]).toHaveTextContent("Claude Code");
+    expect(rows[2]).toHaveTextContent("No login chosen");
   });
 
-  it("offers a directory for each harness from the name, each opened to edit", async () => {
-    await openAccounts();
-    await fireEvent.click(screen.getByTestId("account-add-open"));
-    expect(focusOrder()).toEqual([
-      "input account-name placeholder=Work value=",
-      "button account-claude-edit label=Change the Claude Code directory",
-      "button account-codex-edit label=Change the Codex directory",
-      "button account-add disabled",
-      "button account-cancel",
-    ]);
-    await expect(card()).toMatchFileSnapshot("../fixtures/account-settings/form-empty.html");
-
-    await fireEvent.input(screen.getByTestId("account-name"), { target: { value: "Elva Labs" } });
-    expect(screen.getByTestId("account-claude")).toHaveTextContent("~/.claude-elva-labs");
-    expect(screen.getByTestId("account-codex")).toHaveTextContent("~/.codex-elva-labs");
-    await fireEvent.click(screen.getByTestId("account-codex-edit"));
-    expect(focusOrder()).toEqual([
-      "input account-name placeholder=Work value=Elva Labs",
-      "button account-claude-edit label=Change the Claude Code directory",
-      "input account-codex-dir label=The Codex directory value=~/.codex-elva-labs",
-      "button account-add",
-      "button account-cancel",
-    ]);
-    await expect(card()).toMatchFileSnapshot("../fixtures/account-settings/form-named.html");
-
-    await fireEvent.click(screen.getByTestId("account-claude-edit"));
-    await fireEvent.input(screen.getByTestId("account-claude-dir"), { target: { value: "  " } });
-    await fireEvent.input(screen.getByTestId("account-codex-dir"), { target: { value: "" } });
+  it("starts on Default and requires one separate login before Add", async () => {
+    await openAccounts(); await fireEvent.click(screen.getByTestId("account-add-open"));
+    await fireEvent.input(screen.getByTestId("account-name"), { target: { value: "Side projects" } });
+    expect(screen.getByTestId("account-add")).toBeDisabled();
+    expect(screen.getByTestId("account-needs-separate")).toHaveTextContent("not Default");
+    expect(screen.queryByTestId("account-codex-dir")).toBeNull();
+    await fireEvent.change(screen.getByTestId("account-claude-login"), { target: { value: "separate" } });
+    expect(screen.getByTestId("account-claude-dir")).toHaveValue("~/.claude-side-projects");
+    expect(screen.getByTestId("account-add")).toBeEnabled();
     await fireEvent.submit(screen.getByTestId("account-form"));
-    expect(screen.getByTestId("account-problem")).toHaveTextContent(
-      "An account needs a directory for at least one harness.",
-    );
-    expect(sent).toEqual([]);
-
-    await fireEvent.input(screen.getByTestId("account-codex-dir"), { target: { value: " ~/.codex-elva " } });
-    await fireEvent.submit(screen.getByTestId("account-form"));
-    expect(screen.queryByTestId("account-form")).toBeNull();
-    expect(sent).toEqual([
-      {
-        accounts: {
-          list: { "Elva Labs": { directories: { codex: "~/.codex-elva" } } },
-          everywhere: null,
-          overrides: {},
-        },
-      },
-    ]);
-  });
-});
-
-describe("the accounts in the settings with a third harness described", () => {
-  afterEach(() => {
-    forgetHarnesses();
-    describeHarnesses(fakeIntegrated().harnesses());
+    await vi.waitFor(() => expect(screen.queryByTestId("account-form")).toBeNull());
+    expect(sent[0]).toMatchObject({ accounts: { list: { "Side projects": { directories: { "claude-code": "~/.claude-side-projects" }, own: ["codex"] } } } });
   });
 
-  it("draws a directory and a pencil for it after the others, in the order described", async () => {
+  it("offers a third described harness using the same native login controls", async () => {
     const today = fakeIntegrated().harnesses();
-    forgetHarnesses();
-    describeHarnesses([
-      ...today,
-      { ...today[1], id: "third" as HarnessId, product: "Third", name: "Third", binary: "third", dirVar: "THIRD_HOME", defaultDir: ".third" },
-    ]);
-    adoptAccounts({
-      list: { Work: { directories: { "claude-code": "~/.claude-work", third: "~/.third-work" } as AccountDirs } },
-      everywhere: null,
-      overrides: {},
-    });
-    await openAccounts();
-    expect(screen.getAllByTestId("account-row").map((row) => row.textContent?.replace(/\s+/g, " ").trim())).toEqual([
-      "DefaultClaude Code ~/.claude · Codex ~/.codex · Third ~/.third",
-      "WorkClaude Code ~/.claude-work · Third ~/.third-work Remove",
-    ]);
-    await fireEvent.click(screen.getByTestId("account-add-open"));
-    await fireEvent.input(screen.getByTestId("account-name"), { target: { value: "Lab" } });
-    await fireEvent.click(screen.getByTestId("account-third-edit"));
-    expect(focusOrder()).toEqual([
-      "input account-name placeholder=Work value=Lab",
-      "button account-claude-edit label=Change the Claude Code directory",
-      "button account-codex-edit label=Change the Codex directory",
-      "input account-third-dir label=The Third directory value=~/.third-lab",
-      "button account-add",
-      "button account-cancel",
-    ]);
-    await fireEvent.input(screen.getByTestId("account-third-dir"), { target: { value: "/srv/third" } });
-    await fireEvent.submit(screen.getByTestId("account-form"));
-    expect(sent).toEqual([
-      {
-        accounts: {
-          list: {
-            Work: { directories: { "claude-code": "~/.claude-work", third: "~/.third-work" } },
-            Lab: { directories: { "claude-code": "~/.claude-lab", codex: "~/.codex-lab", third: "/srv/third" } },
-          },
-          everywhere: null,
-          overrides: {},
-        },
-      },
-    ]);
+    describeHarnesses([...today, { ...today[1], id: "third" as HarnessId, product: "Third", name: "Third", binary: "third", dirVar: "THIRD_HOME", defaultDir: ".third" }]);
+    try {
+      await openAccounts(); await fireEvent.click(screen.getByTestId("account-add-open"));
+      expect(screen.getByTestId("account-third-login")).toHaveValue("use:");
+      await fireEvent.change(screen.getByTestId("account-third-login"), { target: { value: "separate" } });
+      await fireEvent.input(screen.getByTestId("account-name"), { target: { value: "Lab" } });
+      expect(screen.getByTestId("account-third-dir")).toHaveValue("~/.third-lab");
+    } finally { forgetHarnesses(); describeHarnesses(today); }
   });
 });

@@ -1,4 +1,4 @@
-import { savedLogin, sessionDir, folderForAccount, resolveChoices } from "$lib/logins.svelte";
+import { savedLogin, sessionDir, folderForAccount, resolveChoices, loginForChoice } from "$lib/logins.svelte";
 import { core, type HarnessId } from "$lib/core";
 import { accounts, dirFor } from "$lib/accounts.svelte";
 import { HARNESSES } from "$lib/harness.svelte";
@@ -156,6 +156,10 @@ function turnsOf(use: InUse): { turnEnds?: number; turnRun?: string } {
 
 async function take(use: InUse, read: boolean): Promise<void> {
   try {
+    if (!use.folder) {
+      await resolveChoices(use.project, use.agent);
+      use.folder = loginForChoice(use.project, use.agent, use.account)?.folder || undefined;
+    }
     const answer = await core().accountLimits({
       project: use.project,
       agent: use.agent,

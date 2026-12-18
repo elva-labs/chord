@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings, StoredSettings } from "$lib/core";
 
@@ -56,7 +57,7 @@ const DEFAULTS: Settings = {
 };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async settingsGet(): Promise<StoredSettings> {
       if (state.noCore) throw new Error("no core");
       // Answered with the file as it was when it was read.

@@ -1,3 +1,4 @@
+import { resolveChoices, sharesLogin, loginLabel, savedLogin } from "$lib/logins.svelte";
 /**
  * The tools a session gets for directing other sessions.
  *
@@ -572,6 +573,7 @@ export interface Ask {
 export interface Login {
   account: string | null;
   bare: HarnessId | null;
+  login?: string;
 }
 
 /** A round of a review past the workflow's limit, or of a team's gate that
@@ -612,6 +614,7 @@ export interface Named {
   /** The agent being started, when the account keeps no directory for it
       and the agent runs on its own. */
   bare: HarnessId | null;
+  login?: string;
 }
 
 /** What the question says of the account a session would run under. */
@@ -619,7 +622,7 @@ export function accountWords(named: Named): string {
   const which = named.projects
     ? `Under the project's account, ${named.label}.`
     : `Under the ${named.label} account, not the project's own.`;
-  if (named.bare === null) return which;
+  if (named.bare === null) return which + (named.login ? ` ${named.login}.` : "");
   const agent = harnessLabel(named.bare);
   return `${which} ${named.label} has no ${agent} directory, so ${agent} uses the ${OWN_LABEL} one.`;
 }
@@ -630,7 +633,7 @@ function underWords(named: Named | null): string {
   const which = named.projects
     ? `, under the project's account, ${named.label}`
     : `, under the ${named.label} account`;
-  if (named.bare === null) return which;
+  if (named.bare === null) return which + (named.login ? `; ${named.login}` : "");
   const agent = harnessLabel(named.bare);
   return `${which}, which has no ${agent} directory, so ${agent} uses the ${OWN_LABEL} one`;
 }
@@ -3045,14 +3048,17 @@ async function startFitted(
     : { account: under.account };
   if ("refusal" in there) return refused(there.refusal);
   const account = there.account;
+  const loginCaller = callingSession(request);
+  if (hasAccounts() || (loginCaller !== null && savedLogin(loginCaller))) await resolveChoices(project, agent);
   const say = under.say || (hasAccounts() && account !== under.account);
   const bare =
-    account !== null && dirFor(account, agent) === undefined ? agent : null;
+    account !== null && !Object.hasOwn(accounts.list[account] ?? {}, agent) ? agent : null;
   // The account is said to the user in the question and to the caller in
   // the answer.
   const named: Named | null = say
     ? {
         label: accountLabel(account),
+        ...(loginLabel({project, agent, account}) === accountLabel(account) ? {} : {login: `${harnessLabel(agent)} ${loginLabel({project, agent, account})} login`}),
         projects: account === accountOf(project),
         bare,
       }
@@ -3327,7 +3333,7 @@ function profileHandedOn(
   project: string,
 ): string | null {
   if (starter === null || starter.profile === null) return null;
-  if (starter.agent !== agent || !capsOf(agent).hasProfiles || starter.account !== account) return null;
+  if (!capsOf(agent).hasProfiles || !sharesLogin(starter, project, agent, account)) return null;
   return hostOf(starter.project) === hostOf(project) ? starter.profile : null;
 }
 
@@ -3416,7 +3422,7 @@ function underFor(
 function ownStart(request: Placed, project: string, agent: HarnessId, account: string | null, teammate: boolean): boolean {
   const calling = callingSession(request);
   if (calling === null || calling.project !== project) return false;
-  if (!teammate && (calling.agent !== agent || calling.account !== account)) return false;
+  if (!teammate && (!sharesLogin(calling, project, agent, account))) return false;
   if (uncompared(calling)) return true;
   const now = modeNow(calling);
   return now !== null && fitMode(calling.agent, now, agent) !== null;

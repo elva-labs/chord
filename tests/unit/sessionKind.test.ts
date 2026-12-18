@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "$lib/core";
@@ -40,10 +41,7 @@ import { resetSwitches, switches } from "$lib/switches.svelte";
 const sets = vi.hoisted(() => [] as Partial<Settings>[]);
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
-    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
-    sessionLoginsCapture: async () => {},
-    sessionStoreGet: async () => ({ stored: false, data: {} }),
+  core: () => withLoginCore({
     settingsSet: async (change: Partial<Settings>) => {
       sets.push(change);
       return change;

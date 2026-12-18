@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { editor } from "$lib/editor.svelte";
 import {
@@ -21,7 +22,7 @@ import { workspace } from "$lib/workspace.svelte";
 const confirmed: string[] = [];
 let under: Record<string, { pid: number; parent: number; name: string; command: string; started: number }[]> = {};
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     leaveConfirmed: async (kind: string) => {
       confirmed.push(kind);
     },

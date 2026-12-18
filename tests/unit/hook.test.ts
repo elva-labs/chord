@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   adoptHooks,
@@ -27,7 +28,7 @@ const state = {
 };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async hookStatus(project: string) {
       state.calls.push(`status:${project}`);
       if (state.fail !== null) throw new Error(state.fail);

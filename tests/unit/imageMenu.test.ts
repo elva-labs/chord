@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: unknown[][] = [];
@@ -5,7 +6,7 @@ let chosen: string | null = null;
 let failing: string | null = null;
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async pickSavePath(name: string) {
       calls.push(["pick", name]);
       return chosen;

@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
@@ -60,7 +61,7 @@ const writeErrors = new Map<string, string>();
 const stampOf = (text: string) => `s:${text}`;
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async setWindowTitle() {},
     async gitStatus() {
       if (statusHeld !== null) await statusHeld;

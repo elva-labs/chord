@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
 import { describeMadeUp, madeUp } from "../madeUpHarness";
 import { heardCatalog, resetCatalogs } from "$lib/modelCatalog.svelte";
@@ -222,10 +223,7 @@ let accountsHere: string[] | "unknown" | null = null;
 let accountsAsked = 0;
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
-    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
-    sessionLoginsCapture: async () => {},
-    sessionStoreGet: async () => ({ stored: false, data: {} }),
+  core: () => withLoginCore({
     async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
       accountsAsked++;
       if (accountsHere === "unknown") throw new Error("unknown method: accounts_here");
@@ -706,7 +704,7 @@ describe("starting a session", () => {
     );
     const answering = handle(request);
     expect(conductor.asking?.project).toBe(A);
-    expect(conductor.asking?.prompt).toBe("Fix the flaky test");
+    await vi.waitFor(() => expect(conductor.asking?.prompt).toBe("Fix the flaky test"));
     expect(conductor.asking?.worktree).toBe(false);
 
     allow();
@@ -1291,7 +1289,8 @@ describe("the account a started session runs under", () => {
       // other login, asked about, and said.
       for (const word of ["Default", "default", " DEFAULT "]) {
         void handle(call("start", { project: A, prompt: "Fix it", account: word }, { session: "caller-1" }));
-        expect(conductor.asking).not.toBeNull();
+        await vi.waitFor(() => expect(conductor.asking).not.toBeNull());
+        await vi.waitFor(() => expect(conductor.asking).toHaveProperty("prompt"));
         expect(conductor.asking!.login).toEqual({ account: null, bare: null });
         refuse();
         await settle();
@@ -1594,6 +1593,7 @@ describe("the account a started session runs under", () => {
           { session: "caller-1" },
         ),
       );
+      await vi.waitFor(() => expect(conductor.asking).toHaveProperty("prompt"));
       expect(conductor.asking?.named).toBeNull();
       allow();
       await settle();
@@ -1621,7 +1621,8 @@ describe("the account a started session runs under", () => {
           { session: "caller-1" },
         ),
       );
-      expect(conductor.asking?.prompt).toBe("Three");
+      await vi.waitFor(() => expect(conductor.asking?.prompt).toBe("Three"));
+      await vi.waitFor(() => expect(conductor.asking).toHaveProperty("prompt"));
       expect(accountWords(conductor.asking!.named!)).toBe(
         "Under the Home account, not the project's own.",
       );
@@ -1634,7 +1635,7 @@ describe("the account a started session runs under", () => {
       handle(
         call("start", { project: B, prompt: "Four" }, { session: "caller-1" }),
       );
-      expect(conductor.asking?.prompt).toBe("Four");
+      await vi.waitFor(() => expect(conductor.asking?.prompt).toBe("Four"));
       refuse();
       await settle();
     });
@@ -1651,6 +1652,7 @@ describe("the account a started session runs under", () => {
           { session: "caller-1" },
         ),
       );
+      await vi.waitFor(() => expect(conductor.asking).toHaveProperty("prompt"));
       expect(accountWords(conductor.asking!.named!)).toBe(
         "Under the Work account, not the project's own.",
       );
@@ -1669,7 +1671,8 @@ describe("the account a started session runs under", () => {
           { session: "caller-1" },
         ),
       );
-      expect(conductor.asking?.prompt).toBe("Two");
+      await vi.waitFor(() => expect(conductor.asking?.prompt).toBe("Two"));
+      await vi.waitFor(() => expect(conductor.asking).toHaveProperty("prompt"));
       expect(accountWords(conductor.asking!.named!)).toBe(
         "Under the Work account, not the project's own. Work has no Codex directory, so Codex uses the Default one.",
       );
@@ -1761,7 +1764,7 @@ describe("the question", () => {
     handle(
       call("start", { project: A, prompt: "Two" }, { session: "caller-1" }),
     );
-    expect(conductor.asking?.prompt).toBe("Two");
+    await vi.waitFor(() => expect(conductor.asking?.prompt).toBe("Two"));
     refuse();
     await settle();
   });
@@ -1773,10 +1776,10 @@ describe("the question", () => {
     const second = handle(
       call("start", { project: B, prompt: "Two" }, { session: "caller-2" }),
     );
-    expect(conductor.asking?.prompt).toBe("One");
+    await vi.waitFor(() => expect(conductor.asking?.prompt).toBe("One"));
     refuse();
     await settle();
-    expect(conductor.asking?.prompt).toBe("Two");
+    await vi.waitFor(() => expect(conductor.asking?.prompt).toBe("Two"));
     refuse();
     await second;
     expect(answers).toHaveLength(2);
@@ -6261,7 +6264,9 @@ describe("starting in a workflow's shape", () => {
     /** A start for a step the user allows, with what its question said of
         the account and the row it made. */
     async function asked(args: Record<string, unknown>, id: string) {
+      const previous = forProject(B).length;
       const answering = handle(from(args));
+      await vi.waitFor(() => expect(conductor.asking !== null || forProject(B).length > previous).toBe(true));
       const named = conductor.asking?.named ?? null;
       allow();
       await settle();
@@ -8037,7 +8042,7 @@ describe("a call that waits on the user", () => {
     flushSync();
     await settle();
     expect(conductor.asking?.caller).toBe(toldName(other));
-    expect(conductor.asking?.prompt).toBe("Fix the docs");
+    await vi.waitFor(() => expect(conductor.asking?.prompt).toBe("Fix the docs"));
     expect(forProject(B)).toHaveLength(0);
     expect(answerTo(held)?.content).toBe(WAITS);
     // A question of a caller that stopped while it waited behind another

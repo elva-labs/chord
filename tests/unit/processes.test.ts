@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   elapsed,
@@ -19,7 +20,7 @@ import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 const under: Record<string, unknown[]> = {};
 const stopped: [string, number][] = [];
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async setWindowTitle() {},
     async projectInfo(path: string) {
       return { path, name: path, repository: path, isGit: true };

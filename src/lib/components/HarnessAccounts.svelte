@@ -2,7 +2,7 @@
   import { core, type AccountDirs, type HarnessId } from "$lib/core";
   import { accounts, accountHarnesses, ownLoginHarnesses, names, nameProblem, suggest, addAccount, editAccount, removeAccount } from "$lib/accounts.svelte";
   import { harnessDescriptor, harnessLabel, harnessTag } from "$lib/harness.svelte";
-  import { loginLabel, resolveChoices, captureLogin } from "$lib/logins.svelte";
+  import { loginLabel, resolveChoices, captureLogin, loginForChoice, loginForDirectory, resolveDirectory } from "$lib/logins.svelte";
   import { sessions, groupByHost, flushSessionStore, loadHistories } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
   import { flush } from "$lib/persist";
@@ -26,19 +26,28 @@
     }
     return result;
   });
+  const emptySeparate = $derived(accountHarnesses().some(harness => choices[harness] === "separate" && !(own[harness] ?? suggest(name)[harness] ?? "").trim()));
+  const needsSeparate = $derived(!Object.entries(dirs).some(([harness, directory]) => {
+    if (!directory?.trim()) return false;
+    if (!accountHarnesses().includes(harness as HarnessId)) return true;
+    const login = loginForDirectory("", harness as HarnessId, directory);
+    return login !== undefined && login.folder !== login.defaultFolder;
+  }));
+  $effect(() => { for (const [harness, directory] of Object.entries(dirs)) if (directory?.trim()) void resolveDirectory("", harness as HarnessId, directory); });
   const dirty = $derived(JSON.stringify([name, dirs]) !== initial);
   $effect(() => { for (const harness of accountHarnesses()) void resolveChoices("", harness); });
 
   function options(harness: HarnessId) {
-    const groups = new Map<string, string[]>([["", ["Default"]]]);
+    const defaultFolder = loginForChoice("", harness, null)?.folder ?? "";
+    const groups = new Map<string, { directory: string; accounts: string[] }>([[defaultFolder, { directory: "", accounts: ["Default"] }]]);
     for (const account of names()) {
       if (account === original || !Object.hasOwn(accounts.list[account], harness)) continue;
       const directory = accounts.list[account][harness] ?? "";
-      const group = groups.get(directory) ?? [];
-      group.push(account);
-      groups.set(directory, group);
+      const folder = loginForChoice("", harness, account)?.folder ?? directory;
+      const group = groups.get(folder) ?? { directory, accounts: [] };
+      group.accounts.push(account); groups.set(folder, group);
     }
-    return [...groups].map(([directory, accounts]) => ({ value: `use:${directory}`, label: `Use ${accounts.join(", ")}’s login` }));
+    return [...groups.values()].map(({directory, accounts}) => ({ value: `use:${directory}`, label: `Use ${accounts.join(", ")}’s login` }));
   }
   function open(account: string | null) {
     original = account; name = account ?? ""; own = {}; choices = {};
@@ -116,7 +125,9 @@
           </div>
           <p class="s-after">{original === null ? "Run the harness in its directory once to sign in." : "New sessions use this. Running and past sessions keep their login."}</p>
           <p class="s-after">Sharing includes configuration and history. It does not sign in or copy files.</p>
-          <div class="s-line"><button type="submit" class="s-btn pri" disabled={saving || name.trim() === ""} data-testid="account-add">{original === null ? "Add" : "Save"}</button><button type="button" class="s-quiet" onclick={cancel} data-testid="account-cancel">Cancel</button>{#if original !== null}<button type="button" class="s-quiet remove" onclick={() => removing = true} data-testid="account-remove">Remove account…</button>{/if}</div>
+          {#if emptySeparate}<p class="s-after">Enter a directory for each separate login.</p>{/if}
+          {#if needsSeparate}<p class="s-after" data-testid="account-needs-separate">Choose at least one login that is not Default’s.</p>{/if}
+          <div class="s-line"><button type="submit" class="s-btn pri" disabled={saving || name.trim() === "" || needsSeparate || emptySeparate} data-testid="account-add">{original === null ? "Add" : "Save"}</button><button type="button" class="s-quiet" onclick={cancel} data-testid="account-cancel">Cancel</button>{#if original !== null}<button type="button" class="s-quiet remove" onclick={() => removing = true} data-testid="account-remove">Remove account…</button>{/if}</div>
         </form>
       {/if}
       {#if problem !== null}<p class="s-inset bad" role="alert" data-testid="account-problem">{problem}</p>{/if}

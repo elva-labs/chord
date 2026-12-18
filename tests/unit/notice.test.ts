@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hook, loadHooks, setEverywhere } from "$lib/hook.svelte";
 import {
@@ -10,7 +11,7 @@ import {
 } from "$lib/notice.svelte";
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async hookStatus() {
       return { installed: false, settings: "", events: "" };
     },

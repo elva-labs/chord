@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   SessionStoreChange,
@@ -297,7 +298,7 @@ function applyOnHost(
 
 vi.mock("$lib/core", () => ({
   isHeld: () => false,
-  core: () => ({
+  core: () => withLoginCore({
     async sessionStoreGet(project: string): Promise<StoredSessionStore> {
       if (state.noCore) throw new Error("no core");
       const host = project === "" ? null : hostOf(project);

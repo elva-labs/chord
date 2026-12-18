@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { tick } from "svelte";
 import { describeMadeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -70,10 +71,7 @@ const listed = vi.hoisted(() => ({ profiles: [] as unknown[], asked: [] as { age
 const picks = vi.hoisted(() => ({ made: [] as unknown[], refuse: null as string | null }));
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
-    sessionLogin: async (_project: string, request: import("$lib/core").SessionLoginRequest) => ({ harness: request.harness, directory: request.directory ?? "", folder: request.directory ?? "", defaultFolder: "", account: request.account ?? null }),
-    sessionLoginsCapture: async () => {},
-    sessionStoreGet: async () => ({ stored: false, data: {} }),
+  core: () => withLoginCore({
     kill: async () => {},
     setBadge: async () => {},
     setWindowTitle: async () => {},
@@ -1526,7 +1524,7 @@ describe("a Codex session's profile", () => {
     expect(listed.asked).toEqual([]);
     choose("one");
     await tick();
-    expect(listed.asked).toEqual([{ agent: "codex", project: A, configDir: undefined }]);
+    await vi.waitFor(() => expect(listed.asked).toEqual([{ agent: "codex", project: A, configDir: undefined }]));
     expect(defaultsFor(A)).toContainEqual({ kind: "agent", agent: "claude-code" });
   });
 

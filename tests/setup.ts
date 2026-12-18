@@ -1,8 +1,17 @@
+import { withLoginCore, resetFakeLogins } from "./fakeLogins";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, vi } from "vitest";
 import { resetModels } from "$lib/sessionModels";
 import { describeHarnesses } from "$lib/harness.svelte";
 import { fakeIntegrated } from "./fakeIntegrated";
+
+let injectedCore: unknown;
+function installLoginCore() { Object.defineProperty(window, "__CHORD_CORE__", {
+  configurable: true,
+  get: () => injectedCore,
+  set: (value: unknown) => { injectedCore = value && typeof value === "object" ? withLoginCore(value) : value; },
+}); }
+installLoginCore();
 
 // The harnesses the core describes, known before any test runs as they are
 // before the window draws anything.
@@ -84,6 +93,8 @@ if (!window.ResizeObserver) {
 }
 
 beforeEach(() => {
+  resetFakeLogins();
+  installLoginCore();
   localStorage.clear();
   resetModels();
   delete document.documentElement.dataset.theme;
