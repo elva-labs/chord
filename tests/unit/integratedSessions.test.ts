@@ -15,8 +15,10 @@ import {
   goOnAfterLimit,
   goOnIfCold,
   handleOf,
+  heard,
   lead,
   leadFromHere,
+  teamTakesNow,
   interrupt,
   lastWords,
   launch,
@@ -1098,6 +1100,17 @@ describe("a session the usage limit cut short", () => {
     own.integratedSend = send_;
     send(key, "Go on.");
     expect(sends().at(-1)!.text).toBe(`${unansweredNote([{ text: "Build it.", images: 0 }])}\n\nGo on.`);
+  });
+
+  it("resumes no conversation whole while the agent waits on the user", async () => {
+    const { key, handle } = await started();
+    going.runs[key] = { from: "earlier", context: null, briefing: null, spoken: false };
+    fake.startTurn(handle);
+    const request = fake.ask(handle, "commandExecution", { command: "ls" });
+    fake.emit(handle, { type: "state", state: "asking" });
+    expect(await resumeWhole(key)).toBe(false);
+    expect(handleOf(key)).toBe(handle);
+    expect(conversationOf(key).open.map((open) => open.request)).toEqual([request]);
   });
 
   it("goes on as it is, briefed, where its run went on and only a command was refused", async () => {
@@ -2999,6 +3012,143 @@ describe("a session the core still runs after a reload", () => {
     fake.answer(before.handle, request, "allow");
     fake.turn(before.handle, "listed", { messages: [] });
     expect(session.needs).toBeNull();
+  });
+
+  it("draws a request asked after the core took its snapshot and heard before the window laid it", async () => {
+    const before = await started();
+    send(before.key, "check the toolchain");
+    fake.startTurn(before.handle);
+    resetSessions();
+    resetIntegrated();
+    stopListening();
+    stopListening = await listenIntegrated();
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const taken = seam.integratedSnapshot;
+    let request = "";
+    // The core answers once every event before the snapshot went out; one
+    // the agent asks a moment later can reach the window first. Shaped as
+    // Codex asks to run a command outside a sandbox that reads only.
+    seam.integratedSnapshot = async (id: string) => {
+      const snapshot = await taken(id);
+      request = fake.ask(id, "commandExecution", {
+        command: "/bin/zsh -lc 'swift --version'",
+        cwd: "/repo",
+        actions: [{ type: "unknown", command: "swift --version" }],
+      });
+      return snapshot;
+    };
+    const row = reopened(PROJECT, "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, before.handle)).toBe("up");
+    const conversation = conversationOf(row.key);
+    expect(conversation.open.map((open) => open.request)).toEqual([request]);
+    expect(byKey(row.key)!.needs).toBe("permission");
+    // It is answered as any other.
+    await answer(row.key, request, "allow");
+    expect(conversation.open).toEqual([]);
+  });
+
+  /** A reload while `before` runs: the window keeps nothing, and the core
+      runs `meanwhile` once it took the snapshot the window asked for and
+      before it answers. */
+  async function reloadedAround(before: { handle: string }, meanwhile: (id: string) => void) {
+    resetSessions();
+    resetIntegrated();
+    stopListening();
+    stopListening = await listenIntegrated();
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const taken = seam.integratedSnapshot;
+    seam.integratedSnapshot = async (id: string) => {
+      const snapshot = await taken(id);
+      meanwhile(id);
+      return snapshot;
+    };
+    const row = reopened(PROJECT, "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, before.handle)).toBe("up");
+    return row;
+  }
+
+  it("plays what came after the snapshot over it, where the core marks its place among the events", async () => {
+    const before = await started();
+    send(before.key, "check the toolchain");
+    fake.startTurn(before.handle);
+    const request = fake.ask(before.handle, "commandExecution", { command: "ls" });
+    fake.task(before.handle, null, { description: "watch" });
+    const task = fake.snapshot(before.handle).tasks![0].task;
+    const row = await reloadedAround(before, (id) => {
+      fake.answer(id, request, "allow");
+      fake.emit(id, { type: "readsOnly", on: true });
+      fake.finishTask(id, task);
+      fake.turn(id, "Done.", { messages: [] });
+    });
+    const conversation = conversationOf(row.key);
+    expect(conversation.open).toEqual([]);
+    expect(conversation.readsOnly).toBe(true);
+    expect(conversation.tasks.map((known) => known.status)).toEqual(["completed"]);
+    expect(conversation.current).toBeNull();
+    expect(byKey(row.key)!.needs).toBeNull();
+    expect(byKey(row.key)!.working).toBe(false);
+  });
+
+  it("does not ring for a request answered after the snapshot, and passes over what the snapshot holds heard late", async () => {
+    const before = await started();
+    send(before.key, "check the toolchain");
+    fake.startTurn(before.handle);
+    const request = fake.ask(before.handle, "commandExecution", { command: "ls" });
+    const asked = fake.events.findLast((event) => event.type === "permissionAsked")!;
+    const row = await reloadedAround(before, (id) => {
+      attention.focused = false;
+      fake.answer(id, request, "allow");
+    });
+    await settled();
+    const conversation = conversationOf(row.key);
+    expect(conversation.open).toEqual([]);
+    expect(byKey(row.key)).toMatchObject({ needs: null, working: true, unread: false });
+    // The request, held in the snapshot, reaches the window only now.
+    heard(asked);
+    expect(conversation.open).toEqual([]);
+    expect(byKey(row.key)!.needs).toBeNull();
+    // What the run says after it is heard as ever.
+    const next = fake.ask(handleOf(row.key)!, "commandExecution", { command: "swift --version" });
+    expect(conversation.open.map((open) => open.request)).toEqual([next]);
+  });
+
+  it("holds only what the core holds open where early events were left out, from a core that does not mark the snapshot", async () => {
+    await install({ unmarked: true });
+    const before = await started();
+    send(before.key, "check the toolchain");
+    fake.startTurn(before.handle);
+    resetSessions();
+    resetIntegrated();
+    stopListening();
+    stopListening = await listenIntegrated();
+    // Heard before the row came back, more than are kept: the answer to
+    // the first request is among those left out.
+    const first = fake.ask(before.handle, "commandExecution", { command: "ls" });
+    for (let n = 0; n < 5_000; n++) fake.emit(before.handle, { type: "text", block: `b${n}`, parent: null, text: ".", done: true });
+    fake.answer(before.handle, first, "allow");
+    const second = fake.ask(before.handle, "commandExecution", { command: "swift --version" });
+    const row = reopened(PROJECT, "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, before.handle)).toBe("up");
+    const conversation = conversationOf(row.key);
+    expect(conversation.open.map((open) => open.asked.type === "permissionAsked" && open.asked.input)).toEqual([
+      { command: "swift --version" },
+    ]);
+    expect(conversation.open.map((open) => open.request)).toEqual([second]);
+  });
+
+  it("draws a request asked after the snapshot from a core that does not mark it", async () => {
+    await install({ unmarked: true });
+    const before = await started();
+    send(before.key, "check the toolchain");
+    fake.startTurn(before.handle);
+    let request = "";
+    const row = await reloadedAround(before, (id) => {
+      request = fake.ask(id, "commandExecution", { command: "/bin/zsh -lc 'swift --version'" });
+    });
+    expect(conversationOf(row.key).open.map((open) => open.request)).toEqual([request]);
+    expect(byKey(row.key)!.needs).toBe("permission");
   });
 
   it("keeps what it left running in its background, so a later turn's end with it still running keeps it so", async () => {
@@ -5876,6 +6026,51 @@ describe("a team's lead", () => {
     return row;
   }
   const lines = (key: string) => conversationOf(key).entries.flatMap((entry) => (entry.kind === "team" ? [entry.text] : []));
+
+  it("takes no team up while the agent waits on the user, and draws only what the run it goes on with asks", async () => {
+    const { key } = await spoken();
+    // Both runs number their requests from 0, as Codex does in each
+    // process; the core keys them apart, and the window goes by content.
+    const asked = (command: string) => ({
+      type: "permissionAsked" as const,
+      request: "0",
+      call: null,
+      parent: null,
+      tool: "commandExecution" as const,
+      input: { command },
+      truncated: false,
+      description: null,
+      path: null,
+      readsOnly: false,
+      choices: [
+        { choice: "allow" as const, remembers: null, message: false },
+        { choice: "deny" as const, remembers: null, message: true },
+      ],
+    });
+    const old = handleOf(key)!;
+    fake.startTurn(old);
+    fake.emit(old, asked("ls"));
+    expect(teamTakesNow(key)).toBe(false);
+    expect(await leadFromHere(key, "Quick fix")).toBe(false);
+    expect(handleOf(key)).toBe(old);
+    answer(key, "0", "allow");
+    fake.turn(old, "Listed.", { messages: [] });
+    await settled();
+    expect(await leadFromHere(key, "Quick fix")).toBe(true);
+    const now = handleOf(key)!;
+    expect(now).not.toBe(old);
+    fake.startTurn(now);
+    fake.emit(now, asked("rm -rf build"));
+    const conversation = conversationOf(key);
+    expect(conversation.open.map((open) => open.asked.type === "permissionAsked" && open.asked.input)).toEqual([
+      { command: "rm -rf build" },
+    ]);
+    answer(key, "0", "deny");
+    expect(fake.calls.filter((call) => call.method === "answer").map((call) => [call.id, call.choice])).toEqual([
+      [old, "allow"],
+      [now, "deny"],
+    ]);
+  });
 
   it("takes a team up partway through, resuming its conversation for the core to begin the run from there", async () => {
     const { key } = await spoken();

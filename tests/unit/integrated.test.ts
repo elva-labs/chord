@@ -186,13 +186,31 @@ describe("the seam's integrated sessions", () => {
 });
 
 describe("the scripted integrated session", () => {
+  // The events as heard, each without its place among its session's,
+  // which the test below holds.
   function started() {
+    const fake = fakeIntegrated();
+    const heard: IntegratedEvent[] = [];
+    fake.subscribe(({ seq: _seq, ...event }) => heard.push(event as IntegratedEvent));
+    const { id } = fake.start({ agent: "claude-code", project: "/repo", model: "haiku" });
+    return { fake, heard, id };
+  }
+
+  it("numbers each session's events and marks the snapshot's place among them", () => {
     const fake = fakeIntegrated();
     const heard: IntegratedEvent[] = [];
     fake.subscribe((event) => heard.push(event));
     const { id } = fake.start({ agent: "claude-code", project: "/repo", model: "haiku" });
-    return { fake, heard, id };
-  }
+    fake.startTurn(id);
+    expect(heard.map((event) => event.seq)).toEqual(heard.map((_, at) => at + 1));
+    expect(fake.snapshot(id).seq).toBe(heard.length);
+    const unmarked = fakeIntegrated({ unmarked: true });
+    const plain: IntegratedEvent[] = [];
+    unmarked.subscribe((event) => plain.push(event));
+    const other = unmarked.start({ agent: "claude-code", project: "/repo" }).id;
+    expect(plain.every((event) => event.seq === undefined)).toBe(true);
+    expect(unmarked.snapshot(other).seq).toBeUndefined();
+  });
 
   const kinds = (events: IntegratedEvent[]) => events.map((event) => event.type);
   const states = (events: IntegratedEvent[]) =>

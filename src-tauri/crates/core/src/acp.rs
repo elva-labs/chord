@@ -660,6 +660,9 @@ struct AcpDriver {
     asked: BTreeMap<String, Asked>,
     /// How many requests were put to the user.
     asks: u64,
+    /// What the keys of this process's requests carry, since another
+    /// process of the session numbers them from 1 again.
+    mark: String,
     /// Requests answered `cancelled` as a turn was stopped, still to be
     /// told as withdrawn.
     withdrawn: Vec<String>,
@@ -751,6 +754,7 @@ impl AcpDriver {
             unheld_told: false,
             asked: BTreeMap::new(),
             asks: 0,
+            mark: crate::kept_asks::process_mark(),
             withdrawn: vec![],
             commands: vec![],
             title: None,
@@ -2138,7 +2142,7 @@ impl AcpDriver {
     /// A new key for a request put to the user.
     fn ask_key(&mut self) -> String {
         self.asks += 1;
-        format!("acp-ask-{}", self.asks)
+        format!("acp-ask-{}-{}", self.mark, self.asks)
     }
 
     /// Whether a request is of a conversation other than this one's: a

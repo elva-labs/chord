@@ -469,7 +469,7 @@ impl Harness {
             .unwrap()
             .iter()
             .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == self.id)
-            .map(|(_, payload)| payload.clone())
+            .map(|(_, payload)| without_seq(payload))
             .collect()
     }
 
@@ -519,6 +519,20 @@ impl Harness {
 
 fn acp_id(id: &Value) -> String {
     id.as_str().map_or_else(|| id.to_string(), str::to_string)
+}
+
+/// An event as the session said it, without its place among the session's events.
+fn without_seq(payload: &Value) -> Value {
+    let mut event = payload.clone();
+    event.as_object_mut().unwrap().remove("seq");
+    event
+}
+
+/// Which of the session's requests an event is of, by the number its id
+/// ends in.
+fn ask_number(event: &Value) -> Option<u32> {
+    let request = event["request"].as_str()?.strip_prefix("acp-ask-")?;
+    request.rsplit_once('-')?.1.parse().ok()
 }
 
 fn kinds(events: &[Value]) -> Vec<&str> {
@@ -1046,7 +1060,7 @@ fn the_agent_exiting_mid_turn_or_mid_permission_ends_the_turn_and_the_session() 
         h.until_type("ready");
         h.send("Go");
         if asks {
-            h.asked("permissionAsked", "acp-ask-1");
+            h.asked("permissionAsked", 1);
         }
         let events = h.until_type("ended");
         let ended = of_type(&events, "turnEnded");
@@ -1055,15 +1069,11 @@ fn the_agent_exiting_mid_turn_or_mid_permission_ends_the_turn_and_the_session() 
         if asks {
             let withdrawn = of_type(&events, "withdrawn");
             assert_eq!(withdrawn.len(), 1, "{name}: {:?}", kinds(&events));
-            assert_eq!(withdrawn[0]["request"], "acp-ask-1");
-            assert!(crate::integrated::answer(
-                &h.sessions,
-                &h.id,
-                "acp-ask-1",
-                Choice::Allow,
-                None
-            )
-            .is_err());
+            assert_eq!(withdrawn[0]["request"], h.key(1));
+            assert!(
+                crate::integrated::answer(&h.sessions, &h.id, &h.key(1), Choice::Allow, None)
+                    .is_err()
+            );
         }
         // An exit with 0 is a clean one, which says nothing beyond the
         // failed turn.
@@ -1211,11 +1221,22 @@ const RUN_SLEEP: &str = r#"{"sessionUpdate":"tool_call","toolCallId":"call_1413"
 const WRITE_FILE: &str = r#"{"sessionUpdate":"tool_call","toolCallId":"call_1566","name":"write_file","args":{"Content":"hi\n","Path":"/w/c.txt"},"status":"pending","kind":"edit","title":"File ../../../private/w/c.txt","locations":[{"path":"/private/w/c.txt"}],"rawInput":{"Content":"hi\n","Path":"/w/c.txt"},"content":[{"type":"diff","path":"/w/c.txt","newText":"hi\n"}]}"#;
 
 impl Harness {
-    fn asked(&self, kind: &str, request: &str) -> Value {
-        self.until(|event| event["type"] == kind && event["request"] == request)
-            .into_iter()
-            .find(|event| event["type"] == kind && event["request"] == request)
+    /// Waits for the `n`th request of the session to be put to the user as
+    /// a `kind`, and hands back the event.
+    fn asked(&self, kind: &str, n: u32) -> Value {
+        let is_it = |event: &Value| event["type"] == kind && ask_number(event) == Some(n);
+        self.until(is_it).into_iter().find(is_it).unwrap()
+    }
+
+    /// The id Chord gave the `n`th request of the session.
+    fn key(&self, n: u32) -> String {
+        self.events()
+            .iter()
+            .find(|event| ask_number(event) == Some(n))
+            .unwrap_or_else(|| panic!("no request {n} in {:?}", self.events()))["request"]
+            .as_str()
             .unwrap()
+            .to_string()
     }
 
     fn answer(&self, request: &str, choice: Choice) {
@@ -1256,7 +1277,7 @@ fn a_permission_is_put_to_the_user_with_only_the_choices_the_agent_offers() {
     let h = begin("permission", &scenario);
     h.until_type("ready");
     h.send("Sleep, then write c.txt");
-    let asked = h.asked("permissionAsked", "acp-ask-1");
+    let asked = h.asked("permissionAsked", 1);
     assert_eq!(asked["tool"], "run_command");
     assert_eq!(asked["call"], "call_1413");
     assert_eq!(asked["description"], "sleep 12");
@@ -1271,8 +1292,8 @@ fn a_permission_is_put_to_the_user_with_only_the_choices_the_agent_offers() {
             {"choice": "cancel", "remembers": null, "message": false},
         ])
     );
-    h.answer("acp-ask-1", Choice::Allow);
-    let asked = h.asked("permissionAsked", "acp-ask-2");
+    h.answer(&h.key(1), Choice::Allow);
+    let asked = h.asked("permissionAsked", 2);
     assert_eq!(asked["tool"], "write_file");
     // The path written, and every other path the request names.
     assert_eq!(asked["path"], "/w/c.txt");
@@ -1286,10 +1307,10 @@ fn a_permission_is_put_to_the_user_with_only_the_choices_the_agent_offers() {
     );
     // A choice the agent did not offer is not taken.
     assert!(
-        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-2", Choice::AllowAlways, None)
+        crate::integrated::answer(&h.sessions, &h.id, &h.key(2), Choice::AllowAlways, None)
             .is_err()
     );
-    h.answer("acp-ask-2", Choice::Deny);
+    h.answer(&h.key(2), Choice::Deny);
     let events = h.until_type("turnEnded");
     let answers = h.answers();
     assert_eq!(
@@ -1319,7 +1340,7 @@ fn an_interrupt_answers_an_open_permission_cancelled_after_the_cancel() {
     let h = begin("permission-interrupt", &scenario);
     h.until_type("ready");
     h.send("Sleep");
-    h.asked("permissionAsked", "acp-ask-1");
+    h.asked("permissionAsked", 1);
     control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
     let events = h.until_type("turnEnded");
     assert_eq!(events.last().unwrap()["outcome"], "interrupted");
@@ -1328,7 +1349,7 @@ fn an_interrupt_answers_an_open_permission_cancelled_after_the_cancel() {
         json!({"outcome": {"outcome": "cancelled"}})
     );
     assert!(h.read_at("session/cancel") < h.read_at("1"));
-    assert_eq!(of_type(&events, "withdrawn")[0]["request"], "acp-ask-1");
+    assert_eq!(of_type(&events, "withdrawn")[0]["request"], h.key(1));
     h.stop();
 }
 
@@ -1347,8 +1368,8 @@ fn cancelling_a_permission_stops_the_turn_and_cancels_every_open_request() {
     let h = begin("permission-cancel", &scenario);
     h.until_type("ready");
     h.send("Sleep and write");
-    h.asked("permissionAsked", "acp-ask-2");
-    h.answer("acp-ask-1", Choice::Cancel);
+    h.asked("permissionAsked", 2);
+    h.answer(&h.key(1), Choice::Cancel);
     let events = h.until_type("turnEnded");
     let answers = h.answers();
     for request in ["1", "2"] {
@@ -1360,7 +1381,7 @@ fn cancelling_a_permission_stops_the_turn_and_cancels_every_open_request() {
     assert!(h.read_at("session/cancel") < h.read_at("1"));
     let withdrawn = of_type(&events, "withdrawn");
     assert_eq!(withdrawn.len(), 1);
-    assert_eq!(withdrawn[0]["request"], "acp-ask-2");
+    assert_eq!(withdrawn[0]["request"], h.key(2));
     h.stop();
 }
 
@@ -1380,8 +1401,8 @@ fn a_permission_the_agent_withdraws_or_open_at_a_stop_is_answered_cancelled() {
     let h = begin("permission-withdrawn", &scenario);
     h.until_type("ready");
     h.send("Sleep and write");
-    h.asked("withdrawn", "acp-ask-1");
-    h.asked("permissionAsked", "acp-ask-2");
+    h.asked("withdrawn", 1);
+    h.asked("permissionAsked", 2);
     h.stop();
     let answers = h.answers();
     for request in ["1", "2"] {
@@ -1391,9 +1412,7 @@ fn a_permission_the_agent_withdraws_or_open_at_a_stop_is_answered_cancelled() {
         );
     }
     assert!(h.read_at("2") < h.read_at("session/close"));
-    assert!(
-        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-1", Choice::Allow, None).is_err()
-    );
+    assert!(crate::integrated::answer(&h.sessions, &h.id, &h.key(1), Choice::Allow, None).is_err());
 }
 
 #[test]
@@ -1491,18 +1510,18 @@ fn a_question_is_answered_by_its_values_declined_or_if_unknown_declined_with_a_n
     let h = begin("question", &scenario);
     h.until_type("ready");
     h.send("Ask me a colour");
-    let asked = h.asked("questionAsked", "acp-ask-1");
+    let asked = h.asked("questionAsked", 1);
     assert_eq!(asked["call"], "call_1127");
     let questions = &asked["questions"];
     assert_eq!(questions.as_array().unwrap().len(), 1);
     assert_eq!(questions[0]["question"], "Which color do you prefer?");
     assert_eq!(questions[0]["options"][1]["label"], "Blue");
     assert_eq!(questions[0]["other"], true);
-    h.reply("acp-ask-1", Some(&[vec!["Blue".to_string()]]));
-    h.asked("questionAsked", "acp-ask-2");
-    h.reply("acp-ask-2", Some(&[vec!["Green, please".to_string()]]));
-    h.asked("questionAsked", "acp-ask-3");
-    h.reply("acp-ask-3", None);
+    h.reply(&h.key(1), Some(&[vec!["Blue".to_string()]]));
+    h.asked("questionAsked", 2);
+    h.reply(&h.key(2), Some(&[vec!["Green, please".to_string()]]));
+    h.asked("questionAsked", 3);
+    h.reply(&h.key(3), None);
     let events = h.until_type("turnEnded");
     let answers = h.answers();
     assert_eq!(
@@ -1727,9 +1746,9 @@ fn reading_only_holds_by_plan_mode_and_refuses_edits() {
     // The session's mode stays the one the user chose.
     assert_eq!(ready["mode"], "accept-edits");
     h.send("Tidy up");
-    let asked = h.asked("permissionAsked", "acp-ask-1");
+    let asked = h.asked("permissionAsked", 1);
     assert_eq!(asked["readsOnly"], true);
-    h.answer("acp-ask-1", Choice::Deny);
+    h.answer(&h.key(1), Choice::Deny);
     let events = h.until_type("turnEnded");
     assert_eq!(
         h.answers()["1"]["result"],
@@ -2261,8 +2280,8 @@ fn a_mode_the_agent_raises_itself_to_is_told_and_kept_only_where_the_user_allowe
     };
     flip(&h);
     h.send("Go on");
-    h.asked("permissionAsked", "acp-ask-1");
-    h.answer("acp-ask-1", Choice::Allow);
+    h.asked("permissionAsked", 1);
+    h.answer(&h.key(1), Choice::Allow);
     let events = h.until_type("turnEnded");
     assert_eq!(of_type(&events, "notice").len(), 1, "{events:#?}");
     flip(&h);
@@ -2359,7 +2378,7 @@ fn a_request_with_no_turn_to_ask_in_or_in_one_being_stopped_is_answered_cancelle
     // The question between turns is answered before a turn begins.
     Waits::default().until(|| h.stdin(), |line| acp_id(&line["id"]) == "2");
     h.send("Sleep");
-    h.asked("permissionAsked", "acp-ask-1");
+    h.asked("permissionAsked", 1);
     control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
     let events = h.until_type("turnEnded");
     assert_eq!(of_type(&events, "permissionAsked").len(), 1);
@@ -2413,28 +2432,26 @@ fn requests_are_keyed_by_chord_so_an_id_the_agent_uses_again_is_a_new_request() 
         .into_iter()
         .map(|event| &event["request"])
         .collect();
-    assert_eq!(withdrawn, [&json!("acp-ask-1"), &json!("acp-ask-2")]);
+    assert_eq!(withdrawn, [&json!(h.key(1)), &json!(h.key(2))]);
     // Answers that come after the turn ended are not taken.
-    assert!(
-        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-1", Choice::Allow, None).is_err()
-    );
+    assert!(crate::integrated::answer(&h.sessions, &h.id, &h.key(1), Choice::Allow, None).is_err());
     assert!(crate::integrated::reply(
         &h.sessions,
         &h.id,
-        "acp-ask-2",
+        &h.key(2),
         Some(&[vec!["Blue".to_string()]])
     )
     .is_err());
     h.send("Sleep again");
-    h.asked("permissionAsked", "acp-ask-3");
-    let subagent = h.asked("permissionAsked", "acp-ask-4");
+    h.asked("permissionAsked", 3);
+    let subagent = h.asked("permissionAsked", 4);
     assert_eq!(
         subagent["description"],
         "Asked by one of Antigravity CLI's subagents: sleep 12"
     );
     assert!(subagent["call"].is_null());
-    h.answer("acp-ask-3", Choice::Allow);
-    h.answer("acp-ask-4", Choice::Deny);
+    h.answer(&h.key(3), Choice::Allow);
+    h.answer(&h.key(4), Choice::Deny);
     h.until_type("turnEnded");
     let ones: Vec<Value> = h
         .stdin()

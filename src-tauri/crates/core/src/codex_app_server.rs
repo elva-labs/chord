@@ -1397,6 +1397,8 @@ struct AppServer {
     /// Compaction items started and not yet completed.
     compacting: HashSet<String>,
     asked: HashMap<String, Asked>,
+    /// What the keys of this process's requests begin with.
+    mark: String,
     /// Codex's own subagents of this thread, by their threads, for as long
     /// as the session runs, whether or not they work for the turn that
     /// runs.
@@ -1518,12 +1520,13 @@ pub(crate) fn merge(known: &mut Value, update: &Value) {
     }
 }
 
-/// The key a request from the server is known by in the events: its id
-/// as it is, for a string, or as JSON.
-fn request_key(id: &Value) -> String {
+/// The key a request from the server is known by in the events: the
+/// process's `mark`, then its id as it is, for a string, or as JSON. The
+/// server numbers its requests afresh in each process.
+fn request_key(mark: &str, id: &Value) -> String {
     match id {
-        Value::String(id) => id.clone(),
-        other => other.to_string(),
+        Value::String(id) => format!("{mark}-{id}"),
+        other => format!("{mark}-{other}"),
     }
 }
 
@@ -2090,6 +2093,7 @@ impl AppServer {
             streamed: HashSet::new(),
             compacting: HashSet::new(),
             asked: HashMap::new(),
+            mark: crate::kept_asks::process_mark(),
             children: HashMap::new(),
             roles: HashMap::new(),
             total: None,
@@ -4123,7 +4127,7 @@ impl AppServer {
                 }
             }
             "serverRequest/resolved" => {
-                let key = request_key(&params["requestId"]);
+                let key = request_key(&self.mark, &params["requestId"]);
                 if self.asked.remove(&key).is_some() {
                     out.events.push(Event::Withdrawn { request: key });
                 }
@@ -4231,7 +4235,7 @@ impl AppServer {
         line: &str,
         out: &mut Reading,
     ) {
-        let key = request_key(id);
+        let key = request_key(&self.mark, id);
         let call = text(&params["itemId"]).filter(|_| child.is_none());
         let by = child.as_ref().and_then(|_| text(&params["threadId"]));
         let turn = text(&params["turnId"]);

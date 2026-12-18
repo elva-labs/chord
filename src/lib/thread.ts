@@ -1577,7 +1577,7 @@ export function heldIn(
           question.question,
           answered ? asked.answers?.[at]?.join(", ") : null,
         ]);
-        add(asked.request, around, lines(pieces));
+        add(asked.key, around, lines(pieces));
       } else {
         const work = [...around, segment.key];
         for (const part of segment.parts) {

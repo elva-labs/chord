@@ -824,12 +824,18 @@ which the user said something or a turn began, as when the conversation
 was taken up somewhere else. A result for the call is not going on past
 it, since the harness writes one as it is ended.
 
-A harness numbers its requests afresh in each process, so the next run may
-ask another request under an old one's id. A request put back goes by an id
-of its own, `restored:` and its old id, with a number after `restored:`
-where that is taken, in `asks.json` as well as in the session, and its
-answer never reaches the harness. The window moves what the user picked
-and typed under the old id to the new one.
+A harness numbers its requests afresh in each process, so the core gives
+each process a mark of its own, made at random as the process starts, and a
+Codex or ACP request goes by that mark as well as its number: no later run,
+of this core or of one after a restart, asks under an earlier one's id.
+Claude Code's requests go by the ids it makes, which do not repeat. A
+request put back goes by an id of its own, `restored:` and its old id,
+with a number after `restored:` where that is taken, in `asks.json` as
+well as in the session, and its answer never reaches the harness. The
+window moves what the user picked and typed under the old id to the new
+one. A request put back after each of two restarts can come under the
+same id twice in one run of the agent; the window draws each question
+under a key of its own, never by the request's id.
 
 No harness waits on a request asked before the restart, so the core
 answers it itself. A reply to a question goes to the agent as the user's
@@ -880,7 +886,8 @@ none.
 ## Events
 
 Everything the session says arrives as one event, `integrated_event`,
-naming the session and its kind:
+naming the session, its kind and `seq`, its place among the session's
+events, counted from 1:
 
 - **ready**, once, before anything else: the conversation's id, the model,
   mode and effort, the harness's version, and what it offers: models (each
@@ -2125,7 +2132,24 @@ has to do itself:
   no transcript holds: the state, the settings and what the harness offers,
   the requests waiting for an answer, which it can still answer, the
   messages that wait for a turn, the tasks still running, and the
-  account's limits. What both the
+  account's limits. The snapshot's `seq` is that of the last event that
+  went out before it, so the window lays the events it heard up to there
+  under the snapshot and plays those after it over it, as they came. The
+  row is settled once those are played, so a request answered while the
+  snapshot was on its way does not ring, and an event numbered at or
+  before the snapshot's `seq` that reaches the window after it is passed
+  over. Every request the core waits on is then open in the window, also
+  one asked while the snapshot was on its way, and nothing the snapshot
+  settled comes back. A request asked again under the id of one still open takes
+  its new content; asked under the id of one settled, it is a request of
+  its own, and the settled one stays as it was. From an older core, which
+  numbers no events, the events heard meanwhile count over the snapshot
+  where they say the session's state, whether a turn runs or that a
+  request was asked, answered or withdrawn, the last of them that says so
+  winning; where the window kept fewer of the events heard before it took
+  the session up than came, only those heard after it did count so. What
+  the snapshot holds of the settings, the efforts and the tasks then
+  stands over what the events after it said. What both the
   history and the events hold, a call, a block of text or a message, has
   the same id in each, so it is drawn once. The part of a turn still
   running that the transcript does not hold yet, such as a block still

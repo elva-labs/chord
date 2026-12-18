@@ -1370,8 +1370,10 @@ export interface RunningEntry {
   sessionId?: string | null;
 }
 
-/** An event with the session it belongs to. */
-export type IntegratedEvent = IntegratedEventBody & { id: string };
+/** An event with the session it belongs to, and `seq`, its place among
+    that session's events counted from 1, absent from a core that does not
+    say. */
+export type IntegratedEvent = IntegratedEventBody & { id: string; seq?: number };
 
 /** What a window that comes to a session late, after a reload or as a
     second window, reads to catch up on what no transcript holds. It
@@ -1411,6 +1413,9 @@ export interface IntegratedSnapshot {
   /** Where the session was started to compact, as on its start. */
   compactAt?: number | null;
   compactsAsSet?: boolean;
+  /** The `seq` of the last event that went out before it, 0 where none
+      did; absent from a core that does not say. */
+  seq?: number;
 }
 
 /** What a conversation said and did before a window took it up, read
