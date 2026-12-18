@@ -1223,12 +1223,7 @@ fn an_agents_version_is_its_hash_when_it_is_the_users() {
 /// worktree whose git directory's path is longer than 192 characters, so the
 /// worktree's own folder carries no more than `name`.
 fn worktree(dir: &Path, name: &str) -> PathBuf {
-    let path = dir
-        .with_file_name(format!(
-            "{}-worktrees",
-            dir.file_name().unwrap().to_string_lossy()
-        ))
-        .join(name);
+    let path = beside(dir, "worktrees").join(name);
     let made = Command::new("git")
         .args(["worktree", "add", "-q", "-b", name])
         .arg(&path)
@@ -8015,10 +8010,7 @@ fn a_branch_that_could_not_be_followed_as_a_member_joined_is_never_followed() {
             counts_from_nothing(home.path(), &folder, only);
 
             // One that joins there since is held by the same.
-            let second = beside(&folder, "second");
-            let _ = std::fs::remove_dir_all(&second);
-            let path = second.to_string_lossy().into_owned();
-            git(&folder, &["worktree", "add", "-q", "--detach", &path]);
+            let second = worktree(&folder, "second");
             joins_as(home.path(), "dev3", &second);
             counts_from_nothing(home.path(), &second, only);
 
@@ -8094,12 +8086,11 @@ fn a_folder_made_a_worktree_of_a_repository_of_the_run_counts_as_one_of_it() {
     builds_in(home.path(), &other);
     let base = now_in(home.path(), &other).base;
     assert!(base.is_some());
-    let folder = beside(&other, "late");
+    let folder = beside(&other, "worktrees").join("late");
     std::fs::create_dir_all(&folder).unwrap();
     joins_as(home.path(), "late", &folder);
     std::fs::remove_dir_all(&folder).unwrap();
-    let path = folder.to_string_lossy().into_owned();
-    git(&other, &["worktree", "add", "-q", "-b", "late", &path]);
+    assert_eq!(worktree(&other, "late"), folder);
     assert_eq!(now_in(home.path(), &folder).base, base);
     assert!(!held_there(home.path(), &folder), "it holds no change");
 
