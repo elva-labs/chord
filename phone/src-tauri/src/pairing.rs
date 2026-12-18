@@ -1,0 +1,725 @@
+//! Pairing the phone with an account through a desktop in it, and the
+//! account it is in from then on.
+//!
+//! A code the person scanned or typed is read, looked up and joined here,
+//! as [`chord_link::account_phone::phone`] lays out. A worker thread then
+//! polls the pairing every [`Timing::poll`]: first for the desktop's reveal,
+//! which gives the six digits and the desktop's name, then for its answer,
+//! which the link checks, keeps and finishes. Until that answer is kept
+//! everything is in memory, so an app that ends before Add on the desktop
+//! starts over from Welcome, and nothing is kept or followed before the
+//! person has compared the digits and pressed Add.
+//!
+//! A finish whose reply was lost, or one an ended app left, is finished
+//! again at every start with `resume`. One that finds no pairing is settled
+//! by asking for a device ticket. While that cannot tell yet, everything is
+//! kept, the page shows Finishing, and it is asked again after waits that
+//! grow from [`Timing::first_wait`] to [`Timing::longest_wait`], and at once
+//! when the network comes back.
+//!
+//! Once paired, and at each start of a paired phone, the account is handed
+//! to a [`Follower`]. A phone that finds itself removed from the account, or
+//! left out of a new account key, wipes everything it keeps, its keys
+//! included, and Welcome says it can be added again from a desktop.
+//!
+//! The page is told a [`View`]: where the pairing stands, the digits and
+//! the desktop's name to compare, and the account's login once paired. No
+//! code, key, token or ticket reaches it, a log or an error's text.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use chord_link::account_api::{self, Api, CHORD_VERSION};
+use chord_link::account_crypto::phone_pairing::PhoneSelf;
+use chord_link::account_crypto::wire::Platform as AccountPlatform;
+use chord_link::account_phone::phone::{self, Joining, Paired, Status};
+use chord_link::account_phone::Error;
+use chord_link::account_signin::{self, Client};
+use chord_link::account_store::{AccountStore, Keychain, KeychainError};
+use chord_link::relay_client::{map_path, removals_path};
+use serde::Serialize;
+use zeroize::Zeroizing;
+
+use crate::edge::Failure;
+use crate::platform::Network;
+use crate::sessions::NetworkWatch;
+
+/// The event the page hears each change of the pairing in.
+pub const PAIRING_CHANGED: &str = "chord-pairing";
+
+/// How the phone reaches the account: the API's calls that take no token,
+/// the store its keys are kept in, and its own client, which gets tokens
+/// by device ticket.
+pub struct Account {
+    pub api: Api,
+    pub store: AccountStore,
+    pub client: Client,
+}
+
+/// Called with the phone's account once it is paired, and told when the
+/// phone leaves it.
+pub trait Follower: Send + Sync {
+    /// Follows the account `client` is in, saying hello to each machine as
+    /// `label`. `gone` is called when the phone finds itself removed.
+    fn follow(&self, client: Client, label: String, gone: Gone);
+    /// Stops following.
+    fn stop(&self);
+}
+
+/// Called when the phone finds itself removed from its account.
+pub type Gone = Arc<dyn Fn() + Send + Sync>;
+
+/// Called with each change of the pairing.
+pub type Told = Arc<dyn Fn(&View) + Send + Sync>;
+
+/// How long the waits are.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// Between two polls of a pairing under way.
+    pub poll: Duration,
+    /// Before a finish that could not be told is asked again the first
+    /// time, doubling after each try.
+    pub first_wait: Duration,
+    pub longest_wait: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            poll: Duration::from_secs(2),
+            first_wait: Duration::from_secs(2),
+            longest_wait: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Timing {
+    /// The wait after `tries` finishes that could not be told.
+    fn wait_after(&self, tries: u32) -> Duration {
+        self.first_wait
+            .saturating_mul(1u32 << tries.min(16))
+            .min(self.longest_wait)
+    }
+}
+
+/// Why a pairing ended, or why the phone left its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Ended {
+    /// The phone was removed from the account, or left out of a new key.
+    Removed,
+    /// Not me on the desktop, or the pairing cancelled there.
+    Cancelled,
+    /// The pairing ran out of time.
+    Expired,
+    /// The account refused the finish; a new code starts again.
+    Refused,
+    /// The account has as many devices as it may.
+    DeviceLimit,
+    /// The account needs a later Chord on the phone.
+    TooOld,
+    /// A message did not check out: the server, or something in its place,
+    /// changed it.
+    Broken,
+    /// Asking for a device ticket told that the finish made no device.
+    Unfinished,
+    /// The phone could not keep what it was handed.
+    Failed,
+}
+
+/// What the page is told of the pairing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum View {
+    /// The phone's store has not been read yet.
+    Starting,
+    /// This build talks to no account service.
+    NoService,
+    /// In no account. `ended` says why the last pairing ended, or that the
+    /// phone left its account.
+    Unpaired { ended: Option<Ended> },
+    /// Joined: the digits and the desktop's name once it has revealed, the
+    /// name the phone joined with, and whether the last poll could not reach
+    /// the account.
+    Joined {
+        digits: Option<String>,
+        desktop: Option<String>,
+        phone: String,
+        trouble: bool,
+    },
+    /// The answer is kept and the finish is being told.
+    Finishing { trouble: bool },
+    /// In the account, named by its login.
+    Paired { login: Option<String> },
+}
+
+/// What the commands share of the pairing.
+pub struct Pairing {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Wakes a worker's wait: a cancel, or the network back.
+    woken: Condvar,
+    told: Told,
+    follower: Arc<dyn Follower>,
+    timing: Timing,
+    network: NetworkWatch,
+}
+
+struct State {
+    view: View,
+    /// Counts each pairing and each change of account, so a worker of an
+    /// earlier one changes nothing.
+    run: u64,
+    /// Bumped to end a worker's wait early.
+    wakes: u64,
+    /// A code is being looked up.
+    entering: bool,
+    account: Option<Arc<Account>>,
+    /// The phone's name, which it joins and follows with.
+    name: String,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Pairing {
+    pub fn new(told: Told, follower: Arc<dyn Follower>, timing: Timing) -> Self {
+        Pairing {
+            shared: Arc::new(Shared {
+                state: Mutex::new(State {
+                    view: View::Starting,
+                    run: 0,
+                    wakes: 0,
+                    entering: false,
+                    account: None,
+                    name: String::new(),
+                }),
+                woken: Condvar::new(),
+                told,
+                follower,
+                timing,
+                network: NetworkWatch::default(),
+            }),
+        }
+    }
+
+    /// Where the pairing stands.
+    pub fn view(&self) -> View {
+        lock(&self.shared.state).view.clone()
+    }
+
+    /// Reads what the phone keeps once its stores are open, as the app
+    /// starts: a pairing to finish is finished again, and a paired phone
+    /// follows its account. `account` is none when the build talks to no
+    /// account service. It may reach the network, so it is not called on
+    /// the main thread.
+    pub fn start(&self, account: Option<Account>, name: String, network: Network) {
+        self.shared.network.starts_on(network);
+        let Some(account) = account.map(Arc::new) else {
+            self.shared.set_view(None, View::NoService);
+            return;
+        };
+        {
+            let mut state = lock(&self.shared.state);
+            state.account = Some(Arc::clone(&account));
+            state.name = name;
+        }
+        let run = self.shared.next_run();
+        match account.store.load() {
+            Ok(None) => {
+                self.shared
+                    .set_view(Some(run), View::Unpaired { ended: None });
+            }
+            Ok(Some(record)) if record.phone_finish().is_some() => {
+                self.shared
+                    .set_view(Some(run), View::Finishing { trouble: false });
+                let shared = Arc::clone(&self.shared);
+                std::thread::spawn(move || shared.finish(run, &account, Finish::Resume));
+            }
+            Ok(Some(record))
+                if record.key().is_some()
+                    && record.device_keys().is_some()
+                    && record.device().is_some() =>
+            {
+                self.shared.paired(run, &account);
+            }
+            // Its keys were dropped as the account refused it, and the app
+            // ended before it wiped the rest.
+            Ok(Some(_)) => self.shared.removed(run, &account),
+            Err(error) => {
+                eprintln!("chord-phone: the account's record did not read: {error}");
+                self.shared.set_view(
+                    Some(run),
+                    View::Unpaired {
+                        ended: Some(Ended::Failed),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Reads, looks up and joins the code in `text`, scanned or typed. It
+    /// reaches the network, so it is not called on the main thread. The
+    /// failure's words say why, never what the code was.
+    pub fn enter(&self, text: &str) -> Result<View, Failure> {
+        let (account, name) = {
+            let mut state = lock(&self.shared.state);
+            match state.view {
+                View::Unpaired { .. } if !state.entering => {}
+                View::NoService => {
+                    return Err(Failure::new("This build of Chord talks to no account."))
+                }
+                View::Paired { .. } => {
+                    return Err(Failure::new("This phone is already in an account."))
+                }
+                _ => return Err(Failure::new("A pairing is already under way.")),
+            }
+            let Some(account) = state.account.clone() else {
+                return Err(Failure::new("Chord is still starting. Try again."));
+            };
+            state.entering = true;
+            (account, state.name.clone())
+        };
+        let entered = self.join(&account, &name, text);
+        let mut state = lock(&self.shared.state);
+        state.entering = false;
+        let (joining, trouble) = entered?;
+        state.run += 1;
+        let run = state.run;
+        state.view = View::Joined {
+            digits: None,
+            desktop: None,
+            phone: name,
+            trouble,
+        };
+        let view = state.view.clone();
+        drop(state);
+        (self.shared.told)(&view);
+        let shared = Arc::clone(&self.shared);
+        std::thread::spawn(move || shared.poll(run, &account, joining));
+        Ok(view)
+    }
+
+    /// Reads and looks up the code, and sends the join once. A join that
+    /// could not reach the account is sent again by the polls.
+    fn join(
+        &self,
+        account: &Arc<Account>,
+        name: &str,
+        text: &str,
+    ) -> Result<(Joining, bool), Failure> {
+        let me = PhoneSelf {
+            platform: this_platform(),
+            chord_version: CHORD_VERSION,
+            name,
+        };
+        let entered =
+            phone::read_code(text, account.api.base()).map_err(|error| entering(&error))?;
+        let mut joining = phone::look_up(&account.api, &account.store, entered, &me)
+            .map_err(|refused| entering(&refused.error))?;
+        match joining.join(&account.api) {
+            Ok(()) => Ok((joining, false)),
+            Err(error) if passing(&error) => Ok((joining, true)),
+            Err(error) => Err(entering(&error)),
+        }
+    }
+
+    /// Ends a pairing before the desktop's answer is kept. The desktop's
+    /// pairing runs out there.
+    pub fn cancel(&self) -> Result<View, Failure> {
+        let mut state = lock(&self.shared.state);
+        if !matches!(state.view, View::Joined { .. }) {
+            return Err(Failure::new("No pairing is waiting."));
+        }
+        state.run += 1;
+        state.wakes += 1;
+        state.view = View::Unpaired { ended: None };
+        let view = state.view.clone();
+        drop(state);
+        self.shared.woken.notify_all();
+        (self.shared.told)(&view);
+        Ok(view)
+    }
+
+    /// The platform reports the network the phone is on: a move onto one
+    /// asks again at once what was waiting.
+    pub fn network(&self, network: Network) {
+        if self.shared.network.moved(network) {
+            lock(&self.shared.state).wakes += 1;
+            self.shared.woken.notify_all();
+        }
+    }
+}
+
+/// How a finish is told.
+enum Finish {
+    /// Called again, as after a restart.
+    Resume,
+    /// Settled by asking for a device ticket, for the pairing with this id.
+    Settle(chord_link::account_crypto::wire::Id),
+}
+
+impl Shared {
+    fn next_run(&self) -> u64 {
+        let mut state = lock(&self.state);
+        state.run += 1;
+        state.run
+    }
+
+    /// Moves to `view` and tells it, while `run` is still the one under
+    /// way, or whatever runs when it is none. Answers whether it moved.
+    fn set_view(&self, run: Option<u64>, view: View) -> bool {
+        {
+            let mut state = lock(&self.state);
+            if run.is_some_and(|run| run != state.run) {
+                return false;
+            }
+            if state.view == view {
+                return true;
+            }
+            state.view = view.clone();
+        }
+        (self.told)(&view);
+        true
+    }
+
+    /// Waits `wait`, or less when woken. Answers whether `run` is still
+    /// the one under way.
+    fn wait(&self, run: u64, wait: Duration) -> bool {
+        let state = lock(&self.state);
+        let wakes = state.wakes;
+        let (state, _) = self
+            .woken
+            .wait_timeout_while(state, wait, |state| {
+                state.wakes == wakes && state.run == run
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        state.run == run
+    }
+
+    fn is_run(&self, run: u64) -> bool {
+        lock(&self.state).run == run
+    }
+
+    /// Polls a pairing every [`Timing::poll`] until it is paired, ends or
+    /// is cancelled. A cancel that comes after the desktop's answer was
+    /// kept is too late: the phone is a device of the account by then, and
+    /// goes on as one.
+    fn poll(self: Arc<Self>, run: u64, account: &Arc<Account>, mut joining: Joining) {
+        let name = lock(&self.state).name.clone();
+        loop {
+            if !self.wait(run, self.timing.poll) {
+                return;
+            }
+            let polled = joining.poll(&account.api, &account.store);
+            let kept = matches!(polled, Ok(Status::Paired(_)) | Err(Error::FinishUnsettled));
+            if !kept && !self.is_run(run) {
+                return;
+            }
+            let view = match polled {
+                Ok(Status::Waiting) => View::Joined {
+                    digits: None,
+                    desktop: None,
+                    phone: name.clone(),
+                    trouble: false,
+                },
+                Ok(Status::Compare { digits, desktop }) => View::Joined {
+                    digits: Some(digits),
+                    desktop: Some(desktop),
+                    phone: name.clone(),
+                    trouble: false,
+                },
+                Ok(Status::Paired(paired)) => {
+                    let run = self.adopt(run);
+                    return self.paired_as(run, account, &paired);
+                }
+                Err(Error::FinishUnsettled) => {
+                    let run = self.adopt(run);
+                    self.set_view(Some(run), View::Finishing { trouble: false });
+                    let pairing = *joining.pairing();
+                    drop(joining);
+                    return self.finish(run, account, Finish::Settle(pairing));
+                }
+                Err(error) if passing(&error) => {
+                    let mut view = self.current();
+                    if let View::Joined { trouble, .. } = &mut view {
+                        *trouble = true;
+                    }
+                    view
+                }
+                Err(error) => {
+                    eprintln!("chord-phone: the pairing ended: {error}");
+                    self.set_view(
+                        Some(run),
+                        View::Unpaired {
+                            ended: Some(ended(&error)),
+                        },
+                    );
+                    return;
+                }
+            };
+            self.set_view(Some(run), view);
+        }
+    }
+
+    fn current(&self) -> View {
+        lock(&self.state).view.clone()
+    }
+
+    /// Makes `run` the one under way again, after a cancel that came too
+    /// late, and answers it.
+    fn adopt(&self, run: u64) -> u64 {
+        let mut state = lock(&self.state);
+        if state.run != run {
+            state.run += 1;
+        }
+        state.run
+    }
+
+    /// Tells a finish that was kept, until it is told: paired, or ended.
+    fn finish(self: &Arc<Self>, run: u64, account: &Arc<Account>, mut how: Finish) {
+        let mut tries = 0;
+        loop {
+            let told: Result<(), ()> = match &how {
+                Finish::Resume => match phone::resume(&account.api, &account.store) {
+                    Ok(Some(paired)) => return self.paired_as(run, account, &paired),
+                    // Settled meanwhile: the store says where the phone is.
+                    Ok(None) => return self.after_settling(run, account),
+                    Err(Error::FinishUnsettled) => {
+                        match account.store.load().map(|record| {
+                            record.and_then(|record| record.phone_finish().map(|kept| kept.pairing))
+                        }) {
+                            Ok(Some(pairing)) => {
+                                how = Finish::Settle(pairing);
+                                continue;
+                            }
+                            Ok(None) => return self.after_settling(run, account),
+                            Err(_) => Err(()),
+                        }
+                    }
+                    Err(error) if passing(&error) => Err(()),
+                    Err(error) => {
+                        eprintln!("chord-phone: the pairing did not finish: {error}");
+                        return self.ended(run, ended(&error));
+                    }
+                },
+                Finish::Settle(pairing) => {
+                    match phone::settle_by_ticket(&account.store, &account.client, pairing) {
+                        Ok(true) => return self.after_settling(run, account),
+                        Ok(false) => return self.ended(run, Ended::Unfinished),
+                        Err(Error::Ticket(account_signin::Error::SignedOut)) => {
+                            return self.removed(run, account)
+                        }
+                        Err(_) if dropped(&account.store) => return self.removed(run, account),
+                        Err(_) => Err(()),
+                    }
+                }
+            };
+            if told.is_err() {
+                self.set_view(Some(run), View::Finishing { trouble: true });
+                if !self.wait(run, self.timing.wait_after(tries)) {
+                    return;
+                }
+                tries += 1;
+            }
+        }
+    }
+
+    /// Where a settled finish left the phone: paired with what the store
+    /// keeps, or in no account.
+    fn after_settling(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
+        match account.store.load() {
+            Ok(Some(record)) if record.key().is_some() && record.device_keys().is_some() => {
+                self.paired(run, account)
+            }
+            _ => self.ended(run, Ended::Unfinished),
+        }
+    }
+
+    fn ended(&self, run: u64, ended: Ended) {
+        self.set_view(Some(run), View::Unpaired { ended: Some(ended) });
+    }
+
+    /// Paired, as the finish said.
+    fn paired_as(self: &Arc<Self>, run: u64, account: &Arc<Account>, paired: &Paired) {
+        let login = Some(paired.login.clone()).filter(|login| !login.is_empty());
+        self.follow(run, account, login);
+    }
+
+    /// Paired, as the store keeps it.
+    fn paired(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
+        let login = account
+            .store
+            .load()
+            .ok()
+            .flatten()
+            .and_then(|record| record.profile().and_then(|profile| profile.login.clone()));
+        self.follow(run, account, login);
+    }
+
+    fn follow(self: &Arc<Self>, run: u64, account: &Arc<Account>, login: Option<String>) {
+        let name = lock(&self.state).name.clone();
+        if !self.set_view(Some(run), View::Paired { login }) {
+            return;
+        }
+        let shared = Arc::downgrade(self);
+        let kept = account.clone();
+        let gone: Gone = Arc::new(move || {
+            if let Some(shared) = Weak::upgrade(&shared) {
+                shared.removed(run, &kept);
+            }
+        });
+        self.follower.follow(account.client.clone(), name, gone);
+    }
+
+    /// The phone was removed from its account, or left out of a new key:
+    /// it stops following and wipes everything it keeps, its keys and the
+    /// account's records with them.
+    fn removed(&self, run: u64, account: &Arc<Account>) {
+        if !self.is_run(run) {
+            return;
+        }
+        self.follower.stop();
+        wipe(&account.store);
+        self.set_view(
+            Some(run),
+            View::Unpaired {
+                ended: Some(Ended::Removed),
+            },
+        );
+    }
+}
+
+/// The platform's keychain, shared by the stores made over it.
+pub struct SharedKeychain(pub Arc<dyn Keychain>);
+
+impl Keychain for SharedKeychain {
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+        self.0.get(name)
+    }
+
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError> {
+        self.0.set(name, value)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), KeychainError> {
+        self.0.delete(name)
+    }
+
+    fn item_limit(&self) -> usize {
+        self.0.item_limit()
+    }
+}
+
+/// Deletes everything the phone keeps of an account: the store's record
+/// and keys, the synced records, and what the relay client kept.
+pub fn wipe(store: &AccountStore) {
+    if let Err(error) = store.wipe() {
+        eprintln!("chord-phone: the account's record was not wiped: {error}");
+    }
+    for file in kept_files(store.folder()) {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("chord-phone: a file of the account was not deleted: {error}"),
+        }
+    }
+}
+
+/// The files the phone keeps of its account beside the store.
+fn kept_files(folder: &Path) -> [PathBuf; 3] {
+    [
+        folder.join("records.json"),
+        map_path(folder),
+        removals_path(folder),
+    ]
+}
+
+/// Whether the phone's keys are gone from the store, as when the account
+/// refused it.
+fn dropped(store: &AccountStore) -> bool {
+    match store.load() {
+        Ok(Some(record)) => record.device_keys().is_none(),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+/// The platform the phone tells the account it is.
+fn this_platform() -> AccountPlatform {
+    if cfg!(target_os = "ios") {
+        AccountPlatform::Ios
+    } else {
+        AccountPlatform::Android
+    }
+}
+
+/// Whether a later call may get past `error`: the account could not be
+/// reached, or asked the phone to wait.
+fn passing(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Api(
+            account_api::Error::Unreachable(_)
+                | account_api::Error::Server(_)
+                | account_api::Error::RateLimited { .. }
+        )
+    )
+}
+
+/// Why a pairing under way ended, for the page.
+fn ended(error: &Error) -> Ended {
+    match error {
+        Error::Cancelled => Ended::Cancelled,
+        Error::Expired | Error::UnknownCode => Ended::Expired,
+        Error::Refused | Error::AlreadyJoined => Ended::Refused,
+        Error::DeviceLimit => Ended::DeviceLimit,
+        Error::TooOld { .. } => Ended::TooOld,
+        Error::Message(_) | Error::CommitmentMismatch | Error::OtherJoin | Error::Changed => {
+            Ended::Broken
+        }
+        Error::Store(_) => Ended::Failed,
+        _ => Ended::Failed,
+    }
+}
+
+/// The words for a code that did not lead to a pairing.
+fn entering(error: &Error) -> Failure {
+    Failure::new(match error {
+        Error::BadCode => {
+            "That is not a pairing code. It is the eight letters and digits under the code on your desktop."
+        }
+        Error::UnknownCode | Error::Expired => {
+            "That code is not known or has run out. Add a phone again on your desktop for a new one."
+        }
+        Error::AlreadyJoined => {
+            "Another phone used that code first. Add a phone again on your desktop for a new one."
+        }
+        Error::OtherIssuer => "That code is for another Chord account service than this app's.",
+        Error::CommitmentMismatch | Error::Message(_) => {
+            "That code did not check out. Add a phone again on your desktop for a new one."
+        }
+        Error::TooOld { .. } => "Your account needs a newer Chord on this phone.",
+        Error::DeviceLimit => {
+            "Your account has as many devices as it may. Remove one on a desktop first."
+        }
+        Error::AlreadyPaired => "This phone is already in an account.",
+        error if passing(error) => {
+            "Chord could not reach your account. Check the network and try again."
+        }
+        _ => "The pairing did not go through. Try again with a new code.",
+    })
+}
+
+#[cfg(test)]
+#[path = "pairing_tests.rs"]
+mod tests;

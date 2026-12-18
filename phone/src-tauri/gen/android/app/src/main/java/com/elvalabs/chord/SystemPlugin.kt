@@ -8,9 +8,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.ViewTreeObserver
@@ -42,6 +44,9 @@ class UncoverArgs {
 /** The broadcast the plugin sends the app itself, with the number of the cover it is for. */
 private const val SETTLE = "com.elvalabs.chord.SETTLE"
 private const val COVER = "cover"
+
+/** Google's services, which the manifest names among the packages the app may see. */
+private const val GOOGLE_SERVICES = "com.google.android.gms"
 
 /**
  * What the phone's system says to the app's Rust: whether the phone is locked and has a screen lock, and the
@@ -196,6 +201,28 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
         .put("secured", keyguard.isDeviceSecure)
         .put("online", online)
         .put("metered", metered)
+    )
+  }
+
+  /**
+   * The phone itself: the name its owner gave it, or its model, whether it has a camera, and whether Google's
+   * services, which the barcode scanner reads codes with, are installed.
+   */
+  @Command
+  fun device(invoke: Invoke) {
+    val given = Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)
+    val name = if (given.isNullOrBlank()) Build.MODEL else given
+    val packages = app.packageManager
+    val services = try {
+      packages.getApplicationInfo(GOOGLE_SERVICES, 0).enabled
+    } catch (_: PackageManager.NameNotFoundException) {
+      false
+    }
+    invoke.resolve(
+      JSObject()
+        .put("name", name)
+        .put("camera", packages.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
+        .put("services", services)
     )
   }
 

@@ -1,0 +1,829 @@
+//! The pairing against the link's fake account service, with a desktop in
+//! the same process, and the phone's camera and follower stood in for.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chord_link::account_api::fake::clock::FakeClock;
+use chord_link::account_api::fake::machine::{id, World};
+use chord_link::account_api::fake::server::Server;
+use chord_link::account_api::fake::BASE;
+use chord_link::account_api::Api;
+use chord_link::account_crypto::keyring;
+use chord_link::account_crypto::wire::{AccountKeys, Id};
+use chord_link::account_phone::desktop::{self, DesktopPairing, Status as DesktopStatus};
+use chord_link::account_records::Reader;
+use chord_link::account_signin::Client;
+use chord_link::account_store::keychain::MemoryKeychain;
+use chord_link::account_store::{AccountStore, Profile};
+use chord_link::scratch::Scratch;
+
+use super::*;
+use crate::platform::{Camera, Lock, Prompted, Scanned, StandIn};
+use crate::sessions::follow::Records;
+use crate::sessions::machine::tests::until;
+
+/// The account on the fake API, with the desktop as device 2.
+struct Desk {
+    world: World,
+    server: Server,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let world = World::new();
+        let server = Server::default();
+        server.serve(&world.fake);
+        world
+            .store
+            .update(&id(1), |record| {
+                record.set_profile(Profile {
+                    login: Some("octocat".into()),
+                    picture: None,
+                    name: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+        let record = world.record();
+        let secrets = record.key().unwrap().derive(&id(1));
+        {
+            let mut state = server.state();
+            state.now = 1_000_000;
+            state.keys = Some(AccountKeys {
+                aspk: secrets.aspk(),
+                keyring: keyring::seal(&secrets.kek, &id(1), record.epoch_keys().unwrap()),
+                rotations: Vec::new(),
+            });
+            state.devices.insert(id(2), world.device(2, "Studio iMac"));
+        }
+        Desk { world, server }
+    }
+
+    fn open(&self) -> DesktopPairing {
+        desktop::open(&self.world.client, "Studio iMac").unwrap()
+    }
+
+    /// Polls the desktop's pairing until a phone asks, and answers its
+    /// digits.
+    fn request(&self, pairing: &mut DesktopPairing) -> String {
+        let start = std::time::Instant::now();
+        loop {
+            if let Ok(DesktopStatus::Request { digits, .. }) = pairing.poll(&self.world.client) {
+                return digits;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no phone asked");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn add(&self, pairing: &mut DesktopPairing) {
+        pairing.add(&self.world.client).unwrap();
+    }
+
+    /// Removes the device `device` from the account, as Remove does.
+    fn remove(&self, device: &Id) {
+        let mut state = self.server.state();
+        state.devices.remove(device);
+        state.removed.insert(*device);
+    }
+
+    fn phone_device(&self) -> Option<Id> {
+        self.server
+            .state()
+            .devices
+            .keys()
+            .copied()
+            .find(|device| *device != id(2))
+    }
+}
+
+fn link_of(pairing: &DesktopPairing) -> String {
+    match pairing.status() {
+        DesktopStatus::Open { link, .. } => link,
+        other => panic!("not open: {other:?}"),
+    }
+}
+
+/// The code as a person might type it: lowercase, with a space, and the
+/// letters that read as 1 and 0 where those digits are.
+fn typed(pairing: &DesktopPairing) -> String {
+    match pairing.status() {
+        DesktopStatus::Open { code, .. } => code.to_lowercase().replace('1', "l").replace('0', "o"),
+        other => panic!("not open: {other:?}"),
+    }
+}
+
+/// A follower that keeps what it was handed.
+#[derive(Default)]
+struct Kept {
+    labels: Mutex<Vec<String>>,
+    gone: Mutex<Option<Gone>>,
+    stopped: AtomicUsize,
+}
+
+impl Follower for Kept {
+    fn follow(&self, _client: Client, label: String, gone: Gone) {
+        self.labels.lock().unwrap().push(label);
+        *self.gone.lock().unwrap() = Some(gone);
+    }
+
+    fn stop(&self) {
+        self.stopped.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Kept {
+    fn followed(&self) -> usize {
+        self.labels.lock().unwrap().len()
+    }
+
+    fn removed(&self) {
+        let gone = self.gone.lock().unwrap().clone().expect("following");
+        gone();
+    }
+}
+
+/// The name the phone joins with.
+const PHONE_NAME: &str = "Pixel 9";
+
+const QUICK: Timing = Timing {
+    poll: Duration::from_millis(5),
+    first_wait: Duration::from_millis(5),
+    longest_wait: Duration::from_millis(40),
+};
+
+/// A phone: its keychain and folder, which outlive the app, and the app's
+/// pairing over them.
+struct Phone {
+    home: Scratch,
+    chain: MemoryKeychain,
+    pairing: Pairing,
+    views: Arc<Mutex<Vec<View>>>,
+    follower: Arc<Kept>,
+    store: AccountStore,
+}
+
+impl Phone {
+    fn new(desk: &Desk) -> Self {
+        Self::over(
+            desk,
+            Scratch::new("phone-pairing"),
+            MemoryKeychain::default(),
+        )
+    }
+
+    /// The app started again over what the phone kept.
+    fn restarted(self, desk: &Desk) -> Self {
+        let Phone { home, chain, .. } = self;
+        Self::over(desk, home, chain)
+    }
+
+    fn over(desk: &Desk, home: Scratch, chain: MemoryKeychain) -> Self {
+        let views = Arc::new(Mutex::new(Vec::new()));
+        let told = views.clone();
+        let follower = Arc::new(Kept::default());
+        let pairing = Pairing::new(
+            Arc::new(move |view: &View| told.lock().unwrap().push(view.clone())),
+            follower.clone(),
+            QUICK,
+        );
+        let store = AccountStore::new(chain.clone(), home.path());
+        let phone = Phone {
+            home,
+            chain,
+            pairing,
+            views,
+            follower,
+            store,
+        };
+        phone.start(desk);
+        phone
+    }
+
+    fn account(&self, desk: &Desk) -> Account {
+        let store = AccountStore::new(self.chain.clone(), self.home.path());
+        let api = Api::without_sign_in(BASE, desk.world.fake.clone())
+            .unwrap()
+            .pausing_for_nothing();
+        let client = Client::phone(
+            BASE,
+            desk.world.fake.clone(),
+            store.clone(),
+            FakeClock::at(desk.server.state().now),
+        )
+        .unwrap();
+        Account { api, store, client }
+    }
+
+    fn start(&self, desk: &Desk) {
+        self.pairing.start(
+            Some(self.account(desk)),
+            PHONE_NAME.into(),
+            Network::Online { metered: false },
+        );
+    }
+
+    fn until(&self, what: &str, holds: impl Fn(&View) -> bool) -> View {
+        until(what, || holds(&self.pairing.view()));
+        self.pairing.view()
+    }
+
+    fn digits(&self) -> String {
+        match self.until("the phone shows the digits", |view| {
+            matches!(
+                view,
+                View::Joined {
+                    digits: Some(_),
+                    ..
+                }
+            )
+        }) {
+            View::Joined {
+                digits: Some(digits),
+                desktop,
+                phone,
+                ..
+            } => {
+                assert_eq!(desktop.as_deref(), Some("Studio iMac"));
+                assert_eq!(phone, PHONE_NAME);
+                digits
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn paired(&self) -> View {
+        self.until("the phone is paired", |view| {
+            matches!(view, View::Paired { .. })
+        })
+    }
+
+    fn unpaired(&self) -> Option<Ended> {
+        match self.until("the pairing ended", |view| {
+            matches!(view, View::Unpaired { .. })
+        }) {
+            View::Unpaired { ended } => ended,
+            _ => unreachable!(),
+        }
+    }
+
+    fn keeps_nothing(&self) -> bool {
+        self.store.load().unwrap().is_none()
+    }
+
+    fn told(&self) -> Vec<View> {
+        self.views.lock().unwrap().clone()
+    }
+}
+
+/// Pairs a phone by its typed code, and answers it with its desktop.
+fn paired() -> (Desk, Phone) {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    desk.add(&mut pairing);
+    phone.paired();
+    (desk, phone)
+}
+
+#[test]
+fn a_typed_code_pairs_once_the_desktop_adds_it() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    let mut pairing = desk.open();
+
+    let view = phone.pairing.enter(&typed(&pairing)).unwrap();
+    assert!(matches!(view, View::Joined { digits: None, .. }));
+    let shown = desk.request(&mut pairing);
+    assert_eq!(phone.digits(), shown);
+    assert!(phone.keeps_nothing(), "nothing is kept before Add");
+    assert_eq!(phone.follower.followed(), 0, "nor followed");
+
+    desk.add(&mut pairing);
+    assert_eq!(
+        phone.paired(),
+        View::Paired {
+            login: Some("octocat".into())
+        }
+    );
+    assert_eq!(*phone.follower.labels.lock().unwrap(), ["Pixel 9"]);
+    let record = phone.store.load().unwrap().unwrap();
+    assert!(record.phone_finish().is_none() && record.key().is_some());
+    assert!(phone.told().contains(&View::Paired {
+        login: Some("octocat".into())
+    }));
+}
+
+#[test]
+fn a_scanned_link_pairs_through_the_camera() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let platform = Arc::new(StandIn::default());
+    platform.scan_answer(Ok(Scanned::Read(Zeroizing::new(link_of(&pairing)))));
+    let app = app_phone(platform.clone());
+    assert!(matches!(
+        crate::scan(&app, &phone.pairing),
+        Ok(crate::ScanEnd::Joined {
+            view: View::Joined { .. }
+        })
+    ));
+    desk.request(&mut pairing);
+    phone.digits();
+    desk.add(&mut pairing);
+    phone.paired();
+}
+
+/// The app's lock and camera over `platform`, open.
+fn app_phone(platform: Arc<StandIn>) -> crate::Phone {
+    let gate = crate::gate::Gate::new(platform.clone(), Arc::new(|_| {}));
+    gate.start();
+    platform.answer(Ok(Prompted::Passed));
+    gate.unlock();
+    crate::Phone {
+        platform,
+        gate,
+        scanning: Arc::default(),
+    }
+}
+
+#[test]
+fn a_camera_that_cannot_scan_says_why_and_shows_nothing() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let platform = Arc::new(StandIn::default());
+    let app = app_phone(platform.clone());
+    platform.set_camera(Camera::Missing);
+    assert_eq!(
+        crate::scan(&app, &phone.pairing),
+        Ok(crate::ScanEnd::NoCamera)
+    );
+    platform.set_camera(Camera::NoServices);
+    assert_eq!(
+        crate::scan(&app, &phone.pairing),
+        Ok(crate::ScanEnd::NoServices)
+    );
+    platform.set_camera(Camera::Ready);
+    platform.scan_answer(Ok(Scanned::Refused));
+    assert_eq!(
+        crate::scan(&app, &phone.pairing),
+        Ok(crate::ScanEnd::Refused)
+    );
+    platform.scan_answer(Err(crate::platform::PlatformError::Unavailable));
+    assert_eq!(
+        crate::scan(&app, &phone.pairing).unwrap_err().message,
+        "The camera did not open. Type the code instead."
+    );
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+}
+
+#[test]
+fn the_phone_locking_puts_the_camera_away_and_drops_what_it_read() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    let app = Arc::new(app_phone(platform.clone()));
+    let (scanning, pairing) = (app.clone(), phone.clone());
+    let scan = std::thread::spawn(move || crate::scan(&scanning, &pairing.pairing));
+    until("the camera is up", || platform.scanning() == 1);
+    crate::put_the_camera_away(&*platform, &app.scanning);
+    assert_eq!(scan.join().unwrap(), Ok(crate::ScanEnd::Cancelled));
+    assert_eq!(platform.scans_cancelled(), 1);
+
+    // A code read as the phone locks is not entered.
+    let opened = desk.open();
+    platform.scan_answer(Ok(Scanned::Read(Zeroizing::new(link_of(&opened)))));
+    platform.set_lock_unheard(Lock::Locked);
+    assert!(crate::scan(&app, &phone.pairing).is_err());
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    crate::put_the_camera_away(&*platform, &app.scanning);
+    assert_eq!(
+        platform.scans_cancelled(),
+        1,
+        "no camera was up to put away"
+    );
+}
+
+#[test]
+fn a_wrong_code_says_why_and_changes_nothing() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let short = phone.pairing.enter("HX4F 9KQ").unwrap_err();
+    assert!(short.message.starts_with("That is not a pairing code."));
+    let unknown = phone.pairing.enter("HX4F 9KQ2").unwrap_err();
+    assert!(unknown.message.starts_with("That code is not known"));
+    let other = phone
+        .pairing
+        .enter("https://other.example/phone#1.HX4F9KQ2.AAAA")
+        .unwrap_err();
+    assert!(other.message.contains("another Chord account service"));
+    for failure in [&short, &unknown, &other] {
+        assert!(!failure.message.contains("HX4F"));
+    }
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    assert!(phone.keeps_nothing());
+}
+
+#[test]
+fn a_code_another_phone_used_first_is_refused() {
+    let desk = Desk::new();
+    let first = Phone::new(&desk);
+    let second = Phone::new(&desk);
+    let pairing = desk.open();
+    first.pairing.enter(&typed(&pairing)).unwrap();
+    let refused = second.pairing.enter(&typed(&pairing)).unwrap_err();
+    assert!(refused
+        .message
+        .starts_with("Another phone used that code first."));
+}
+
+#[test]
+fn a_pairing_that_runs_out_ends_on_the_phone() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    desk.server.state().now += 3_600;
+    assert_eq!(phone.unpaired(), Some(Ended::Expired));
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn not_me_on_the_desktop_ends_the_pairing_on_the_phone() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    pairing.not_me(&desk.world.client).unwrap();
+    assert_eq!(phone.unpaired(), Some(Ended::Cancelled));
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn cancel_on_the_phone_before_add_keeps_nothing() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    assert_eq!(phone.pairing.cancel(), Ok(View::Unpaired { ended: None }));
+    assert!(phone.pairing.cancel().is_err(), "nothing waits any more");
+
+    desk.add(&mut pairing);
+    std::thread::sleep(QUICK.poll * 10);
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn a_code_cannot_be_entered_while_a_pairing_waits() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    let busy = phone.pairing.enter(&typed(&desk.open())).unwrap_err();
+    assert_eq!(busy.message, "A pairing is already under way.");
+}
+
+#[test]
+fn the_network_lost_at_the_look_up_says_so() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let pairing = desk.open();
+    desk.server.state().offline = true;
+    let lost = phone.pairing.enter(&typed(&pairing)).unwrap_err();
+    assert!(lost
+        .message
+        .starts_with("Chord could not reach your account."));
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+}
+
+#[test]
+fn the_network_lost_at_the_join_is_sent_again_by_the_polls() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let join = format!("phone-pairings/{}/join", pairing.pairing());
+    desk.server.state().unreachable.insert(join.clone());
+    let view = phone.pairing.enter(&typed(&pairing)).unwrap();
+    assert!(matches!(view, View::Joined { trouble: true, .. }));
+    desk.server.state().unreachable.remove(&join);
+    desk.request(&mut pairing);
+    phone.digits();
+    desk.add(&mut pairing);
+    phone.paired();
+}
+
+#[test]
+fn the_network_lost_while_waiting_shows_trouble_and_goes_on() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    let poll = format!("phone-pairings/{}/poll", pairing.pairing());
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.server.state().unreachable.insert(poll.clone());
+    phone.until("the phone shows the trouble", |view| {
+        matches!(view, View::Joined { trouble: true, .. })
+    });
+    desk.server.state().unreachable.remove(&poll);
+    desk.request(&mut pairing);
+    let digits = phone.digits();
+
+    desk.server.state().unreachable.insert(poll.clone());
+    desk.add(&mut pairing);
+    let shown = phone.until("the phone shows the trouble with the digits", |view| {
+        matches!(
+            view,
+            View::Joined {
+                trouble: true,
+                digits: Some(_),
+                ..
+            }
+        )
+    });
+    assert!(matches!(shown, View::Joined { digits: Some(kept), .. } if kept == digits));
+    assert!(phone.keeps_nothing());
+    desk.server.state().unreachable.remove(&poll);
+    phone.paired();
+}
+
+#[test]
+fn a_finish_whose_answer_was_lost_is_settled_by_a_ticket() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    let finish = format!("phone-pairings/{}/finish", pairing.pairing());
+    desk.server.state().lose.insert(finish);
+    desk.add(&mut pairing);
+    assert_eq!(
+        phone.paired(),
+        View::Paired {
+            login: Some("octocat".into())
+        }
+    );
+    assert!(phone
+        .told()
+        .iter()
+        .any(|view| matches!(view, View::Finishing { .. })));
+    assert!(phone
+        .store
+        .load()
+        .unwrap()
+        .unwrap()
+        .phone_finish()
+        .is_none());
+    assert_eq!(phone.follower.followed(), 1);
+}
+
+#[test]
+fn finishing_waits_while_the_ticket_cannot_tell_and_goes_on_when_the_network_returns() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    let finish = format!("phone-pairings/{}/finish", pairing.pairing());
+    desk.server.state().lose.insert(finish);
+    desk.server
+        .state()
+        .unreachable
+        .insert("device-tickets".into());
+    desk.add(&mut pairing);
+    phone.until("the phone is finishing with trouble", |view| {
+        matches!(view, View::Finishing { trouble: true })
+    });
+    assert!(
+        phone
+            .store
+            .load()
+            .unwrap()
+            .unwrap()
+            .phone_finish()
+            .is_some(),
+        "all is kept"
+    );
+    assert_eq!(phone.follower.followed(), 0);
+
+    desk.server.state().unreachable.clear();
+    phone.pairing.network(Network::Offline);
+    phone.pairing.network(Network::Online { metered: true });
+    phone.paired();
+}
+
+#[test]
+fn the_waits_grow_to_the_longest() {
+    let timing = Timing {
+        poll: Duration::from_secs(2),
+        first_wait: Duration::from_secs(2),
+        longest_wait: Duration::from_secs(60),
+    };
+    let waits: Vec<u64> = (0..7)
+        .map(|tries| timing.wait_after(tries).as_secs())
+        .collect();
+    assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60]);
+    assert_eq!(timing.wait_after(u32::MAX).as_secs(), 60);
+}
+
+#[test]
+fn an_app_ended_before_add_starts_over() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    phone.pairing.cancel().unwrap();
+    let phone = phone.restarted(&desk);
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    assert!(phone.keeps_nothing());
+}
+
+#[test]
+fn an_app_ended_after_add_finishes_at_its_next_start() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    let finish = format!("phone-pairings/{}/finish", pairing.pairing());
+    desk.server.state().unreachable.insert(finish.clone());
+    desk.add(&mut pairing);
+    until("the answer is kept", || {
+        phone
+            .store
+            .load()
+            .unwrap()
+            .is_some_and(|record| record.phone_finish().is_some())
+    });
+    phone.pairing.cancel().ok();
+    let phone = phone.restarted(&desk);
+    phone.until("the phone is finishing", |view| {
+        matches!(view, View::Finishing { .. })
+    });
+    desk.server.state().unreachable.remove(&finish);
+    phone.pairing.network(Network::Offline);
+    phone.pairing.network(Network::Online { metered: false });
+    phone.paired();
+    assert_eq!(phone.follower.followed(), 1);
+}
+
+#[test]
+fn a_paired_phone_follows_its_account_at_each_start() {
+    let (desk, phone) = paired();
+    let phone = phone.restarted(&desk);
+    assert_eq!(
+        phone.pairing.view(),
+        View::Paired {
+            login: Some("octocat".into())
+        }
+    );
+    assert_eq!(*phone.follower.labels.lock().unwrap(), ["Pixel 9"]);
+}
+
+#[test]
+fn a_phone_removed_from_its_account_wipes_everything_and_says_so() {
+    let (desk, phone) = paired();
+    let records = phone.home.path().join("records.json");
+    std::fs::write(&records, b"{}").unwrap();
+    phone.follower.removed();
+    assert_eq!(
+        phone.pairing.view(),
+        View::Unpaired {
+            ended: Some(Ended::Removed)
+        }
+    );
+    assert!(phone.keeps_nothing());
+    assert!(!records.exists());
+    assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), 1);
+    let phone = phone.restarted(&desk);
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+}
+
+#[test]
+fn the_record_reader_finding_the_phone_removed_tells_the_pairing() {
+    let (desk, phone) = paired();
+    let gone = Arc::new(AtomicUsize::new(0));
+    let counted = gone.clone();
+    let records = crate::sessions::account::AccountRecords {
+        reader: Arc::new(Reader::new(phone.account(&desk).client)),
+        gone: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    };
+    records.refresh();
+    assert_eq!(gone.load(Ordering::SeqCst), 0, "a phone in its account");
+    desk.remove(&desk.phone_device().unwrap());
+    records.refresh();
+    assert_eq!(gone.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_phone_whose_keys_were_dropped_wipes_the_rest_at_its_start() {
+    let (desk, phone) = paired();
+    phone
+        .store
+        .update(&id(1), |record| {
+            record.drop_phone_session();
+            Ok(())
+        })
+        .unwrap();
+    let phone = phone.restarted(&desk);
+    assert_eq!(
+        phone.pairing.view(),
+        View::Unpaired {
+            ended: Some(Ended::Removed)
+        }
+    );
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn a_phone_removed_before_its_finish_settled_starts_again() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone.pairing.enter(&typed(&pairing)).unwrap();
+    desk.request(&mut pairing);
+    phone.digits();
+    let finish = format!("phone-pairings/{}/finish", pairing.pairing());
+    desk.server.state().lose.insert(finish);
+    desk.server
+        .state()
+        .unreachable
+        .insert("device-tickets".into());
+    desk.add(&mut pairing);
+    phone.until("the phone is finishing", |view| {
+        matches!(view, View::Finishing { trouble: true })
+    });
+    desk.remove(&desk.phone_device().unwrap());
+    desk.server.state().unreachable.clear();
+    phone.pairing.network(Network::Offline);
+    phone.pairing.network(Network::Online { metered: false });
+    assert_eq!(phone.unpaired(), Some(Ended::Unfinished));
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn a_build_with_no_account_service_pairs_nothing() {
+    let pairing = Pairing::new(Arc::new(|_| {}), Arc::new(Kept::default()), QUICK);
+    pairing.start(None, "Pixel 9".into(), Network::Offline);
+    assert_eq!(pairing.view(), View::NoService);
+    assert!(pairing.enter("HX4F 9KQ2").is_err());
+}
+
+#[test]
+fn the_page_is_told_what_it_draws_and_nothing_more() {
+    let to = |view: View| serde_json::to_value(view).unwrap();
+    assert_eq!(
+        to(View::Joined {
+            digits: Some("482 117".into()),
+            desktop: Some("studio".into()),
+            phone: "Pixel 9".into(),
+            trouble: false
+        }),
+        serde_json::json!({ "state": "joined", "digits": "482 117", "desktop": "studio", "phone": "Pixel 9", "trouble": false })
+    );
+    assert_eq!(
+        to(View::Unpaired {
+            ended: Some(Ended::DeviceLimit)
+        }),
+        serde_json::json!({ "state": "unpaired", "ended": "device-limit" })
+    );
+    assert_eq!(
+        to(View::Finishing { trouble: true }),
+        serde_json::json!({ "state": "finishing", "trouble": true })
+    );
+    assert_eq!(
+        to(View::Paired { login: None }),
+        serde_json::json!({ "state": "paired", "login": null })
+    );
+    assert_eq!(
+        to(View::NoService),
+        serde_json::json!({ "state": "no-service" })
+    );
+    assert_eq!(
+        serde_json::to_value(crate::ScanEnd::NoServices).unwrap(),
+        serde_json::json!({ "ended": "no-services" })
+    );
+}

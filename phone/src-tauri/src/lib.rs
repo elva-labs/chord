@@ -9,7 +9,10 @@
 //!
 //! The app's lock, [`gate::Gate`], opens the keystore and the trust store
 //! when the app starts. Until it is open, every command that answers the
-//! page with data refuses; only the lock's own commands answer.
+//! page with data refuses; only the lock's own commands answer, and the
+//! one that puts the camera away. Once the stores are open the phone reads
+//! what it keeps of its account: [`pairing::Pairing`] finishes a pairing
+//! left unfinished, or follows the account of a paired phone.
 //!
 //! Every command is async, so none runs on the main thread: on Android a
 //! call into the platform's Kotlin waits on that thread.
@@ -19,6 +22,7 @@ mod android;
 pub mod conversation;
 pub mod edge;
 pub mod gate;
+pub mod pairing;
 pub mod platform;
 #[cfg(debug_assertions)]
 pub mod probe;
@@ -27,12 +31,16 @@ mod reports;
 pub mod sessions;
 pub mod stage;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use edge::{edge, Failure};
 use gate::{Gate, Unlocked, View};
-use platform::Platform;
+use pairing::Pairing;
+use platform::{Camera, Platform, Scanned};
+use serde::Serialize;
 use tauri::{Emitter, Manager, State};
+use zeroize::Zeroizing;
 
 /// The event the page hears each change of the lock in.
 pub const GATE_CHANGED: &str = "chord-gate";
@@ -43,6 +51,8 @@ pub struct Phone {
     pub platform: Arc<dyn Platform>,
     /// The app's lock.
     pub gate: Arc<Gate>,
+    /// A scan is under way, so the camera is put away when the app locks.
+    pub scanning: Arc<AtomicBool>,
 }
 
 /// Runs a command's body once the app is open, at the edge. Whether it is
@@ -238,6 +248,174 @@ fn while_open(gate: Arc<Gate>, emit: sessions::follow::Emit) -> sessions::follow
     })
 }
 
+/// Where the pairing stands. It comes again in [`pairing::PAIRING_CHANGED`]
+/// each time it changes.
+#[tauri::command]
+async fn pairing(
+    phone: State<'_, Phone>,
+    pairing: State<'_, Pairing>,
+) -> Result<pairing::View, Failure> {
+    guarded(&phone, "pairing", || Ok(pairing.view())).await
+}
+
+/// Looks up and joins the code the person typed.
+#[tauri::command]
+async fn pair_code(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    code: String,
+) -> Result<pairing::View, Failure> {
+    let code = Zeroizing::new(code);
+    require_open(&phone, "pair_code").await?;
+    blocking("pair_code", move || app.state::<Pairing>().enter(&code)).await
+}
+
+/// How a scan ended, for the page. What the camera read never reaches it:
+/// a code is looked up and joined here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "ended", rename_all = "kebab-case")]
+pub enum ScanEnd {
+    /// The code was joined; the pairing now stands at `view`.
+    Joined {
+        view: pairing::View,
+    },
+    Cancelled,
+    /// The person at the phone did not let the app use the camera.
+    Refused,
+    /// The phone has no camera.
+    NoCamera,
+    /// The phone has no Google services, which the scanner needs.
+    NoServices,
+}
+
+/// Asks for the camera when it is not allowed yet, scans a pairing code,
+/// and looks up and joins it.
+#[tauri::command]
+async fn pair_scan(app: tauri::AppHandle, phone: State<'_, Phone>) -> Result<ScanEnd, Failure> {
+    require_open(&phone, "pair_scan").await?;
+    blocking("pair_scan", move || {
+        let phone = app.state::<Phone>();
+        scan(&phone, &app.state::<Pairing>())
+    })
+    .await
+}
+
+/// Scans with the phone's camera and enters what it read, as `pair_scan`
+/// does. A scan is one at a time, and the app locking puts the camera away.
+fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
+    match phone.platform.camera() {
+        Camera::Ready => {}
+        Camera::Missing => return Ok(ScanEnd::NoCamera),
+        Camera::NoServices => return Ok(ScanEnd::NoServices),
+    }
+    if phone.scanning.swap(true, Ordering::SeqCst) {
+        return Err(Failure::new("The camera is already open."));
+    }
+    let scanned = phone.platform.scan();
+    phone.scanning.store(false, Ordering::SeqCst);
+    match scanned {
+        Ok(Scanned::Read(text)) => {
+            // The app may have locked while the camera was up.
+            phone.gate.require_open()?;
+            pairing.enter(&text).map(|view| ScanEnd::Joined { view })
+        }
+        Ok(Scanned::Cancelled) => Ok(ScanEnd::Cancelled),
+        Ok(Scanned::Refused) => Ok(ScanEnd::Refused),
+        Err(error) => {
+            eprintln!("chord-phone: the camera did not scan: {error}");
+            Err(Failure::new(
+                "The camera did not open. Type the code instead.",
+            ))
+        }
+    }
+}
+
+/// Puts the camera away. It answers nothing, so it answers while the app
+/// is locked too.
+#[tauri::command]
+async fn pair_scan_cancel(phone: State<'_, Phone>) -> Result<(), Failure> {
+    let (platform, scanning) = (phone.platform.clone(), phone.scanning.clone());
+    blocking("pair_scan_cancel", move || {
+        put_the_camera_away(&*platform, &scanning);
+        Ok(())
+    })
+    .await
+}
+
+/// Puts the camera away when a scan is under way.
+fn put_the_camera_away(platform: &dyn Platform, scanning: &AtomicBool) {
+    if scanning.load(Ordering::SeqCst) {
+        platform.cancel_scan();
+    }
+}
+
+/// Ends a pairing before the desktop's Add.
+#[tauri::command]
+async fn pair_cancel(
+    phone: State<'_, Phone>,
+    pairing: State<'_, Pairing>,
+) -> Result<pairing::View, Failure> {
+    guarded(&phone, "pair_cancel", || pairing.cancel()).await
+}
+
+/// Follows the account of the paired phone with the sessions list, telling
+/// the page each list while the app is open.
+struct ListFollower(tauri::AppHandle);
+
+impl pairing::Follower for ListFollower {
+    fn follow(
+        &self,
+        client: chord_link::account_signin::Client,
+        label: String,
+        gone: pairing::Gone,
+    ) {
+        let folder = client.store().folder().to_path_buf();
+        let emit = sessions_emitter(self.0.clone());
+        self.0
+            .state::<sessions::Sessions>()
+            .follow(client, &folder, label, emit, gone);
+    }
+
+    fn stop(&self) {
+        self.0.state::<sessions::Sessions>().stop();
+        sessions_emitter(self.0.clone())(&sessions::List::signed_out());
+    }
+}
+
+/// Hands `told` each view of the pairing while the app is open, and drops
+/// it otherwise: the page asks for the pairing each time the app opens.
+fn pairing_while_open(gate: Arc<Gate>, told: pairing::Told) -> pairing::Told {
+    Arc::new(move |view| {
+        if gate.is_open() {
+            told(view);
+        }
+    })
+}
+
+/// How the phone reaches the account service this build talks to, keeping
+/// what it keeps in the app's folder: none when the build talks to none,
+/// or the stores did not open.
+fn account(app: &tauri::AppHandle, platform: &dyn Platform) -> Option<pairing::Account> {
+    use chord_link::account_api::Api;
+    use chord_link::account_signin::device::SystemClock;
+    use chord_link::account_signin::http::Ureq;
+    use chord_link::account_signin::Client;
+    use chord_link::account_store::AccountStore;
+
+    let issuer = stage::configured().issuer?;
+    let keychain = platform.keychain().ok()?;
+    let folder = app.path().app_data_dir().ok()?;
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        eprintln!("chord-phone: the app's folder was not made: {error}");
+        return None;
+    }
+    let store = AccountStore::new(pairing::SharedKeychain(keychain), &folder);
+    let http = Arc::new(Ureq::new());
+    let api = Api::without_sign_in(&issuer, http.clone()).ok()?;
+    let client = Client::phone(&issuer, http, store.clone(), SystemClock).ok()?;
+    Some(pairing::Account { api, store, client })
+}
+
 /// Closes the connections a while after the app goes into the background,
 /// as the Activity pauses, and follows again as it resumes.
 fn follow_the_foreground(window: &tauri::Window, event: &tauri::WindowEvent) {
@@ -324,6 +502,11 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         conversation_unfollow,
         conversation_since,
         conversation_call,
+        pairing,
+        pair_code,
+        pair_scan,
+        pair_scan_cancel,
+        pair_cancel,
         probe_key,
         probe_tls
     ];
@@ -338,7 +521,12 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         conversation_follow,
         conversation_unfollow,
         conversation_since,
-        conversation_call
+        conversation_call,
+        pairing,
+        pair_code,
+        pair_scan,
+        pair_scan_cancel,
+        pair_cancel
     ]
 }
 
@@ -349,26 +537,46 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(tauri_plugin_biometric::init())
-        .plugin(android::plugin());
+        .plugin(android::plugin())
+        .plugin(android::scanner());
     builder
         .manage(sessions::Sessions::default())
         .on_window_event(follow_the_foreground)
         .setup(|app| {
             let platform = platform(app.handle());
+            let scanning = Arc::new(AtomicBool::new(false));
             let handle = app.handle().clone();
+            let (away, scan) = (platform.clone(), scanning.clone());
             let gate = Gate::new(
                 platform.clone(),
                 Arc::new(move |view| {
+                    if view.state != gate::State::Open && scan.load(Ordering::SeqCst) {
+                        let (away, scan) = (away.clone(), scan.clone());
+                        std::thread::spawn(move || put_the_camera_away(&*away, &scan));
+                    }
                     let _ = handle.emit(GATE_CHANGED, view);
                 }),
             );
             let handle = app.handle().clone();
             gate.on_network(on_its_own_thread(move |network| {
                 handle.state::<sessions::Sessions>().network(network);
+                handle.state::<Pairing>().network(network);
             }));
+            let handle = app.handle().clone();
+            app.manage(Pairing::new(
+                pairing_while_open(
+                    gate.clone(),
+                    Arc::new(move |view| {
+                        let _ = handle.emit(pairing::PAIRING_CHANGED, view);
+                    }),
+                ),
+                Arc::new(ListFollower(app.handle().clone())),
+                pairing::Timing::default(),
+            ));
             app.manage(Phone {
                 platform: platform.clone(),
                 gate: gate.clone(),
+                scanning,
             });
             app.state::<sessions::Sessions>()
                 .watch()
@@ -376,8 +584,13 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 gate.start();
-                let sessions = handle.state::<sessions::Sessions>();
-                sessions.starts_on(platform.network());
+                let network = platform.network();
+                handle.state::<sessions::Sessions>().starts_on(network);
+                if gate.view().state != gate::State::Unavailable {
+                    let account = account(&handle, &*platform);
+                    let name = platform.name();
+                    handle.state::<Pairing>().start(account, name, network);
+                }
             });
             Ok(())
         })
@@ -394,7 +607,11 @@ mod tests {
     fn phone(platform: Arc<StandIn>) -> Phone {
         let gate = Gate::new(platform.clone(), Arc::new(|_| {}));
         gate.start();
-        Phone { platform, gate }
+        Phone {
+            platform,
+            gate,
+            scanning: Arc::default(),
+        }
     }
 
     #[test]

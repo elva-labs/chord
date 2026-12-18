@@ -182,13 +182,23 @@ impl Sessions {
 
     /// Follows the machines of the account `client` is in, keeping what
     /// the relay client keeps in `folder`, and saying hello to each machine
-    /// as `label`. `emit` is given the list each time it changes. Following
+    /// as `label`. `emit` is given the list each time it changes, and `gone`
+    /// called when the phone finds itself out of the account. Following
     /// that was under way stops. The records and the account's machines as
     /// last listed are kept across the closes in the background.
-    pub fn follow(&self, client: Client, folder: &Path, label: String, emit: follow::Emit) {
+    pub fn follow(
+        &self,
+        client: Client,
+        folder: &Path,
+        label: String,
+        emit: follow::Emit,
+        gone: account::Gone,
+    ) {
         let reader = Arc::new(Reader::new(client.clone()));
-        let records: Arc<dyn follow::Records> =
-            Arc::new(account::AccountRecords(Arc::clone(&reader)));
+        let records: Arc<dyn follow::Records> = Arc::new(account::AccountRecords {
+            reader: Arc::clone(&reader),
+            gone,
+        });
         let listing = Arc::new(account::Listing::default());
         let folder = folder.to_path_buf();
         self.follow_account(

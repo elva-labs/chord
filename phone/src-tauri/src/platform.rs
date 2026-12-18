@@ -1,21 +1,25 @@
 //! What the phone's operating system provides the app.
 //!
-//! The keystore that wraps the device's keys and the trust store TLS is
-//! checked against, whether the phone is locked and has a screen lock at
-//! all, the prompt that asks the person at it to prove who they are, the
-//! shield that keeps the app's screen out of the recent apps, and the
-//! network the phone is on. On Android each is the platform's own: the
-//! Keystore, the system's certificate verifier, the keyguard, the biometric
-//! prompt, the window's secure flag and the connectivity manager. The app
-//! reaches all of them through [`Platform`], so its logic runs in the tests
-//! against [`StandIn`].
+//! The keystore that wraps the device's keys and keeps the account's
+//! record, the trust store TLS is checked against, whether the phone is
+//! locked and has a screen lock at all, the prompt that asks the person at
+//! it to prove who they are, the shield that keeps the app's screen out of
+//! the recent apps, the network the phone is on, the phone's name, and the
+//! camera that scans a pairing code. On Android each is the platform's own:
+//! the Keystore, the system's certificate verifier, the keyguard, the
+//! biometric prompt, the window's secure flag, the connectivity manager,
+//! the device name in the settings and the barcode scanner. The app reaches
+//! all of them through [`Platform`], so its logic runs in the tests against
+//! [`StandIn`].
 //!
 //! Keys pass through here only on their way into or out of the keystore,
-//! held in [`Zeroizing`] buffers. Nothing here answers the page.
+//! and a scanned code only on its way to the pairing, each held in
+//! [`Zeroizing`] buffers. Nothing here answers the page.
 
 use std::fmt;
 use std::sync::Arc;
 
+use chord_link::account_store::Keychain;
 use zeroize::Zeroizing;
 
 /// A device key wrapped by a key the platform's keystore holds and never
@@ -57,6 +61,37 @@ pub enum Network {
     Online {
         metered: bool,
     },
+}
+
+/// Whether the phone can scan a code with its camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Camera {
+    Ready,
+    /// The phone has no camera.
+    Missing,
+    /// The phone has no Google services, which the scanner needs.
+    NoServices,
+}
+
+/// How a scan ended.
+#[derive(PartialEq, Eq)]
+pub enum Scanned {
+    /// What the code the camera saw holds.
+    Read(Zeroizing<String>),
+    /// The scan was put away before the camera saw a code.
+    Cancelled,
+    /// The person at the phone did not let the app use the camera.
+    Refused,
+}
+
+impl fmt::Debug for Scanned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Scanned::Read(_) => f.write_str("Read(..)"),
+            Scanned::Cancelled => f.write_str("Cancelled"),
+            Scanned::Refused => f.write_str("Refused"),
+        }
+    }
 }
 
 /// Something the platform says changed.
@@ -127,6 +162,20 @@ pub trait Platform: Send + Sync {
     /// platform reports to one follower, the app's lock, and a second takes
     /// its place: whatever else needs a change hears it from the lock.
     fn follow(&self, heard: Heard) -> Result<(), PlatformError>;
+    /// The keychain the account's record is kept in, sealed by the
+    /// keystore. Only once [`Platform::open`] has answered `Ok`.
+    fn keychain(&self) -> Result<Arc<dyn Keychain>, PlatformError>;
+    /// The phone's name, as the person at it set it, or else its model.
+    fn name(&self) -> String;
+    /// Whether the phone can scan a code.
+    fn camera(&self) -> Camera;
+    /// Asks for the camera when the app may not use it yet, then shows it
+    /// behind the page, which draws its frame over it, until it sees a
+    /// code or [`Platform::cancel_scan`] puts it away. It blocks until then,
+    /// so it is not called on the main thread.
+    fn scan(&self) -> Result<Scanned, PlatformError>;
+    /// Puts the camera away, ending a scan under way as cancelled.
+    fn cancel_scan(&self);
 }
 
 /// A platform that provides nothing. It says the phone is locked and
@@ -171,6 +220,24 @@ impl Platform for Unprovided {
     fn follow(&self, _heard: Heard) -> Result<(), PlatformError> {
         Err(PlatformError::Unavailable)
     }
+
+    fn keychain(&self) -> Result<Arc<dyn Keychain>, PlatformError> {
+        Err(PlatformError::Unavailable)
+    }
+
+    fn name(&self) -> String {
+        "Phone".to_string()
+    }
+
+    fn camera(&self) -> Camera {
+        Camera::Missing
+    }
+
+    fn scan(&self) -> Result<Scanned, PlatformError> {
+        Err(PlatformError::Unavailable)
+    }
+
+    fn cancel_scan(&self) {}
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -179,17 +246,22 @@ pub use stand_in::StandIn;
 #[cfg(any(test, feature = "test-support"))]
 mod stand_in {
     use std::collections::HashMap;
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::{Condvar, Mutex, PoisonError};
+
+    use chord_link::account_store::keychain::MemoryKeychain;
 
     use super::*;
 
     /// A platform the tests set: whether its stores open, its lock, its
-    /// screen lock, network and the prompt's next answers, and a keystore
-    /// in memory. It keeps whether the app's screen is shielded. A wrapped
-    /// key is a handle to the key it keeps, so a key wrapped by one
-    /// stand-in is gone to another.
+    /// screen lock, network, camera and the prompt's and the scan's next
+    /// answers, and a keystore and a keychain in memory. It keeps whether
+    /// the app's screen is shielded. A wrapped key is a handle to the key
+    /// it keeps, so a key wrapped by one stand-in is gone to another. A scan
+    /// with no answer waiting blocks until one is given or it is cancelled.
     pub struct StandIn {
         state: Mutex<State>,
+        scanned: Condvar,
+        keychain: MemoryKeychain,
     }
 
     struct State {
@@ -205,6 +277,10 @@ mod stand_in {
         keys: HashMap<Vec<u8>, Zeroizing<Vec<u8>>>,
         next: u64,
         heard: Vec<Heard>,
+        camera: Camera,
+        scans: Vec<Result<Scanned, PlatformError>>,
+        scanning: u32,
+        scans_cancelled: u32,
     }
 
     impl Default for StandIn {
@@ -223,7 +299,13 @@ mod stand_in {
                     keys: HashMap::new(),
                     next: 0,
                     heard: Vec::new(),
+                    camera: Camera::Ready,
+                    scans: Vec::new(),
+                    scanning: 0,
+                    scans_cancelled: 0,
                 }),
+                scanned: Condvar::new(),
+                keychain: MemoryKeychain::default(),
             }
         }
     }
@@ -316,6 +398,32 @@ mod stand_in {
         pub fn forget_keys(&self) {
             self.state().keys.clear();
         }
+
+        /// The keychain the account's record is kept in.
+        pub fn kept(&self) -> MemoryKeychain {
+            self.keychain.clone()
+        }
+
+        /// Whether the phone can scan from now on.
+        pub fn set_camera(&self, camera: Camera) {
+            self.state().camera = camera;
+        }
+
+        /// The answer the next scan gets, or the one waiting now.
+        pub fn scan_answer(&self, answer: Result<Scanned, PlatformError>) {
+            self.state().scans.push(answer);
+            self.scanned.notify_all();
+        }
+
+        /// How many scans are waiting for a code now.
+        pub fn scanning(&self) -> u32 {
+            self.state().scanning
+        }
+
+        /// How often the camera was put away.
+        pub fn scans_cancelled(&self) -> u32 {
+            self.state().scans_cancelled
+        }
     }
 
     impl Platform for StandIn {
@@ -375,6 +483,44 @@ mod stand_in {
             state.follows.clone()?;
             state.heard.push(heard);
             Ok(())
+        }
+
+        fn keychain(&self) -> Result<Arc<dyn Keychain>, PlatformError> {
+            self.state().opens.clone()?;
+            Ok(Arc::new(self.keychain.clone()))
+        }
+
+        fn name(&self) -> String {
+            "Pixel 9".to_string()
+        }
+
+        fn camera(&self) -> Camera {
+            self.state().camera
+        }
+
+        fn scan(&self) -> Result<Scanned, PlatformError> {
+            let mut state = self.state();
+            let cancelled = state.scans_cancelled;
+            state.scanning += 1;
+            loop {
+                if !state.scans.is_empty() {
+                    state.scanning -= 1;
+                    return state.scans.remove(0);
+                }
+                if state.scans_cancelled != cancelled {
+                    state.scanning -= 1;
+                    return Ok(Scanned::Cancelled);
+                }
+                state = self
+                    .scanned
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+
+        fn cancel_scan(&self) {
+            self.state().scans_cancelled += 1;
+            self.scanned.notify_all();
         }
     }
 }
