@@ -1,0 +1,290 @@
+//! Ownership and handoff of one review across harness attempts.
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use super::{failed, Runs};
+
+/// The exact review continued by each attempt. A replacement spends no round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scope {
+    pub gate: i64,
+    pub on: String,
+    pub plan: Option<i64>,
+    pub folder: PathBuf,
+    pub round: u32,
+}
+
+/// The identity actually used by a harness, including its directory source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Signature {
+    pub harness: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub account: Option<String>,
+    pub directory: Option<String>,
+}
+
+/// A durable attempt. Only brief and recorded findings cross harnesses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attempt {
+    pub token: String,
+    pub lead: String,
+    pub review: String,
+    pub role: String,
+    pub scope: Scope,
+    pub worktree: PathBuf,
+    pub brief: String,
+    pub findings: String,
+    pub signature: Signature,
+    pub choice: usize,
+    pub state: String,
+    pub resets_at: Option<u64>,
+    pub reason: Option<String>,
+}
+
+fn get(runs: &Runs, token: &str) -> Result<Option<Attempt>, String> {
+    runs.conn
+        .query_row(
+            "SELECT data FROM review_attempts WHERE token = ?1",
+            [token],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(failed)?
+        .map(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+fn put(runs: &Runs, attempt: &Attempt) -> Result<(), String> {
+    runs.conn
+        .execute(
+            "INSERT INTO review_attempts(token,lead,review,state,data) VALUES (?1,?2,?3,?4,?5)
+        ON CONFLICT(token) DO UPDATE SET state=excluded.state,data=excluded.data",
+            params![
+                attempt.token,
+                attempt.lead,
+                attempt.review,
+                attempt.state,
+                serde_json::to_string(attempt).map_err(|e| e.to_string())?
+            ],
+        )
+        .map_err(failed)?;
+    Ok(())
+}
+
+pub fn read(home: &Path, token: &str) -> Result<Option<Attempt>, String> {
+    Runs::existing(home)?
+        .map(|r| get(&r, token))
+        .transpose()
+        .map(Option::flatten)
+}
+
+pub fn list(home: &Path, lead: &str) -> Result<Vec<Attempt>, String> {
+    let Some(runs) = Runs::existing(home)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = runs
+        .conn
+        .prepare("SELECT data FROM review_attempts WHERE lead=?1 ORDER BY rowid")
+        .map_err(failed)?;
+    let rows = statement
+        .query_map([lead], |row| row.get::<_, String>(0))
+        .map_err(failed)?;
+    rows.map(|row| serde_json::from_str(&row.map_err(failed)?).map_err(|e| e.to_string()))
+        .collect()
+}
+
+/// Registers the first attempt once. Reopening it never clears a verdict.
+pub fn begin(home: &Path, attempt: &Attempt) -> Result<(), String> {
+    let runs = Runs::open(home)?;
+    runs.at_once(|runs| {
+        if get(runs, &attempt.token)?.is_some() { return Ok(()) }
+        if !attempt.state.eq("active") { return Err("A review begins with an active attempt.".into()) }
+        if !runs.member(&attempt.token)?.is_some_and(|m| m.reads_only && m.lead == attempt.lead && m.agent == attempt.role) {
+            return Err("Only a read-only member of this run may review.".into());
+        }
+        let completed: bool = runs.conn.query_row("SELECT EXISTS(SELECT 1 FROM review_attempts WHERE lead=?1 AND review=?2 AND state='completed')", params![attempt.lead,attempt.review], |r|r.get(0)).map_err(failed)?;
+        if completed { return Err("This review already has a verdict.".into()) }
+        put(runs, attempt)
+    })
+}
+
+/// Records an exhausted attempt before any replacement is allowed to start.
+pub fn limited(home: &Path, token: &str, resets_at: Option<u64>) -> Result<bool, String> {
+    let runs = Runs::open(home)?;
+    runs.at_once(|runs| {
+        let Some(mut old) = get(runs, token)? else {
+            return Ok(false);
+        };
+        if old.state != "active" {
+            return Ok(false);
+        }
+        old.state = "limited".into();
+        old.resets_at = resets_at;
+        old.reason = Some(format!("{} reached its usage limit", old.signature.model));
+        put(runs, &old)?;
+        Ok(true)
+    })
+}
+
+/// Transfers ownership once, keeping the review and handoff exactly as recorded.
+pub fn replace(
+    home: &Path,
+    token: &str,
+    next_token: &str,
+    signature: Signature,
+    choice: usize,
+) -> Result<Attempt, String> {
+    let runs = Runs::open(home)?;
+    runs.at_once(|runs| {
+        let mut old = get(runs, token)?.ok_or("No review attempt has that token.")?;
+        if old.state != "limited" {
+            return Err("That attempt is no longer waiting for takeover.".into());
+        }
+        if get(runs, next_token)?.is_some() {
+            return Err("That attempt token is already used.".into());
+        }
+        old.state = "superseded".into();
+        put(runs, &old)?;
+        let next = Attempt {
+            token: next_token.into(),
+            signature,
+            choice,
+            state: "active".into(),
+            resets_at: None,
+            ..old
+        };
+        put(runs, &next)?;
+        Ok(next)
+    })
+}
+
+/// Called inside the same transaction that writes the verdict.
+pub(super) fn accept(runs: &Runs, token: &str, on: &str, gates: &[i64]) -> Result<(), String> {
+    let Some(mut attempt) = get(runs, token)? else {
+        return Ok(());
+    };
+    if attempt.state != "active" {
+        return Err("This review attempt was replaced or already gave its verdict.".into());
+    }
+    if attempt.scope.on != on || !gates.contains(&attempt.scope.gate) {
+        return Err("The verdict is outside this attempt's review scope.".into());
+    }
+    attempt.state = "completed".into();
+    put(runs, &attempt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::Scratch;
+
+    fn attempt() -> Attempt {
+        Attempt {
+            token: "review-a".into(),
+            lead: "lead".into(),
+            review: "scope-1".into(),
+            role: "Reviewer".into(),
+            scope: Scope {
+                gate: 1,
+                on: "change".into(),
+                plan: None,
+                folder: "/project".into(),
+                round: 1,
+            },
+            worktree: "/project".into(),
+            brief: "Check the change.".into(),
+            findings: "Recorded evidence.".into(),
+            signature: Signature {
+                harness: "claude-code".into(),
+                model: "opus".into(),
+                effort: Some("high".into()),
+                account: Some("Review".into()),
+                directory: Some("~/.claude-review".into()),
+            },
+            choice: 0,
+            state: "active".into(),
+            resets_at: None,
+            reason: None,
+        }
+    }
+
+    fn seed(home: &Path) -> Attempt {
+        let a = attempt();
+        let runs = Runs::open(home).unwrap();
+        put(&runs, &a).unwrap();
+        a
+    }
+
+    #[test]
+    fn takeover_survives_reopen_and_preserves_every_review_constraint() {
+        let home = Scratch::new("review-attempts-reopen");
+        let old = seed(&home);
+        assert!(limited(&home, &old.token, Some(1234)).unwrap());
+        let signature = Signature {
+            harness: "codex".into(),
+            model: "gpt-5.4".into(),
+            account: None,
+            directory: None,
+            effort: Some("high".into()),
+        };
+        let next = replace(&home, &old.token, "review-b", signature.clone(), 1).unwrap();
+        assert_eq!(next.scope, old.scope);
+        assert_eq!(next.worktree, old.worktree);
+        assert_eq!(next.brief, old.brief);
+        assert_eq!(next.findings, old.findings);
+        assert_eq!(next.role, old.role);
+        assert_eq!(
+            read(&home, "review-b").unwrap().unwrap().signature,
+            signature
+        );
+        let runs = Runs::open(&home).unwrap();
+        assert!(runs
+            .at_once(|r| accept(r, &old.token, "change", &[1]))
+            .is_err());
+        runs.at_once(|r| accept(r, "review-b", "change", &[1]))
+            .unwrap();
+        assert!(!limited(&home, "review-b", None).unwrap());
+        assert!(replace(&home, "review-b", "review-c", signature, 2).is_err());
+    }
+
+    #[test]
+    fn concurrent_verdict_and_takeover_cannot_both_win() {
+        use std::sync::{Arc, Barrier};
+        let home = Scratch::new("review-attempts-race");
+        let a = seed(&home);
+        let barrier = Arc::new(Barrier::new(2));
+        let path = home.to_path_buf();
+        let ready = barrier.clone();
+        let token = a.token.clone();
+        let verdict = std::thread::spawn(move || {
+            let runs = Runs::open(&path).unwrap();
+            ready.wait();
+            runs.at_once(|r| accept(r, &token, "change", &[1])).is_ok()
+        });
+        barrier.wait();
+        let moved = limited(&home, &a.token, None).unwrap();
+        assert_ne!(verdict.join().unwrap(), moved);
+    }
+
+    #[test]
+    fn a_verdict_and_limit_have_only_one_winner() {
+        let home = Scratch::new("review-attempts-verdict");
+        let a = seed(&home);
+        let runs = Runs::open(&home).unwrap();
+        assert!(runs
+            .at_once(|r| accept(r, &a.token, "other", &[1]))
+            .is_err());
+        runs.at_once(|r| accept(r, &a.token, "change", &[1]))
+            .unwrap();
+        assert!(!limited(&home, &a.token, Some(123)).unwrap());
+        assert!(runs
+            .at_once(|r| accept(r, &a.token, "change", &[1]))
+            .is_err());
+    }
+}

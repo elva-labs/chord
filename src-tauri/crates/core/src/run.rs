@@ -152,6 +152,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[path = "run_attempts.rs"]
+pub mod attempts;
+
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -178,7 +181,8 @@ pub const REASON_MOST: usize = 500;
 pub const HAND_OVER_MOST: usize = 500;
 
 /// The tables that keep a run, by its lead, the run's own last.
-const RUN_TABLES: [&str; 13] = [
+const RUN_TABLES: [&str; 14] = [
+    "review_attempts",
     "members",
     "earlier_sessions",
     "gates",
@@ -4729,9 +4733,16 @@ pub fn verdict(
             .iter()
             .any(|place| place.at_limit && same(&place.folder, read)),
     };
+    let attempt = attempts::read(home, token)?;
     let taking: Vec<&&GateState> = mine
         .iter()
-        .filter(|gate| gate.standing != Standing::Waived && !at_limit(gate))
+        .filter(|gate| {
+            gate.standing != Standing::Waived
+                && !at_limit(gate)
+                && attempt
+                    .as_ref()
+                    .is_none_or(|a| a.scope.gate == gate.gate.id)
+        })
         .collect();
     if taking.is_empty() {
         let gate = mine[0];
@@ -4751,6 +4762,12 @@ pub fn verdict(
     }
     let at = now();
     runs.at_once(|runs| {
+        attempts::accept(
+            runs,
+            token,
+            &seen,
+            &taking.iter().map(|g| g.gate.id).collect::<Vec<_>>(),
+        )?;
         for gate in &taking {
             runs.conn
                 .execute(
