@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
-import type { ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+import type { AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** A session's conversation as its machine answers it: the snapshot of
     its run, or null where it runs no process until it is started again,
@@ -24,6 +24,9 @@ export const GOOD_CODE = "HX4F9KQ2";
 
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
+  accountSettings?: AccountSettings;
+  appearance?: AccountAppearance;
+  signOutOffline?: boolean;
   stage?: Stage;
   insets?: Insets;
   /** Where the lock stands when the page loads; open unless set. */
@@ -209,6 +212,10 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       },
     };
     const phone: Phone = {
+    async appearance() { requireOpen(); return options.appearance ?? { look: null, themes: [] }; },
+    async settings() { requireOpen(); return options.accountSettings ?? { name: "Sample Person", login: "sample", picture: null, devices: [] }; },
+    async rename(name) { requireOpen(); const current = options.accountSettings?.devices.find(d => d.current); if (current) current.name = name; },
+      async signOut() { requireOpen(); tellPairing({ state: "unpaired", ended: options.signOutOffline ? "sign-out-offline" : "signed-out" }); },
       async gate() {
         return { state: gate, ask: false };
       },

@@ -57,6 +57,7 @@
 <main class="sessions" data-testid="sessions">
   <header class="top">
     <h1>Projects &amp; sessions</h1>
+    <button class="ib" aria-label="Settings" data-testid="settings-button" onclick={() => push({ screen: "settings" })}>◉</button>
     <button
       class="ib"
       class:open={menuOpen}

@@ -1,0 +1,100 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import PushedBar from '../pairing/PushedBar.svelte';
+  import { phone } from '../phone';
+  import manifest from "../../../package.json";
+  import { following } from "../sessions.svelte";
+  import { theme } from '../../../src/lib/themePaint.svelte';
+  import { settingsStore } from '../settings.svelte';
+  import { covered } from '../route.svelte';
+  const store = settingsStore(phone());
+  const status = store.state;
+  const self = $derived(status.data?.devices.find(d => d.current));
+  let dialog = $state<HTMLDivElement | null>(null);
+  const close = () => { confirm = false; renaming = false; machines = false; };
+  let confirm = $state(false);
+  let renaming = $state(false);
+  let machines = $state(false);
+  let name = $state('');
+  $effect(() => {
+    if (!confirm && !renaming && !machines) return;
+    const from = document.activeElement;
+    const uncover = covered(close);
+    void tick().then(() => dialog?.querySelector<HTMLElement>('input,button')?.focus());
+    return () => { uncover(); if (from instanceof HTMLElement && from.isConnected) from.focus(); };
+  });
+  onMount(() => { void store.load(); return store.stop; });
+  function pressed(event: KeyboardEvent) {
+    if (!dialog) return;
+    if (event.key === 'Escape') { event.preventDefault(); close(); }
+    if (event.key === 'Tab') {
+      const options = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled),input')];
+      const at = options.indexOf(document.activeElement as HTMLElement);
+      event.preventDefault();
+      options[(at + (event.shiftKey ? -1 : 1) + options.length) % options.length]?.focus();
+    }
+  }
+</script>
+<svelte:window onkeydown={pressed} />
+
+<main data-testid="settings" class="settings">
+  <PushedBar title="Settings" />
+  <div class="set">
+    {#if status.error}<p role="alert">{status.error}</p><button onclick={() => store.load()}>Try again</button>{/if}
+    <h3>Chord account</h3>
+    <section data-card>
+      <div class="row"><span class="avatar">{#if status.data?.picture}<img src={status.data.picture} alt="" />{:else}{(status.data?.name ?? status.data?.login ?? 'C').slice(0, 1)}{/if}</span><span>{status.data?.name ?? status.data?.login ?? 'Chord account'}<small>{status.data?.login ?? 'Loading account…'}</small></span></div>
+      <button class="row" onclick={() => machines = true}><span>Machines<small>{following.list?.machines.filter(m => m.state === 'online').map(m => m.name ?? 'Unnamed machine').join(', ') || 'Your account’s devices'}</small></span><span>{status.data?.devices.length ?? ''} ›</span></button>
+    </section>
+    <h3>This phone</h3>
+    <section data-card>
+      <button class="row" data-testid="rename-phone" disabled={!self} onclick={() => { name = self?.name ?? ''; renaming = true; }}><span>Name<small>How your machines list it</small></span><span><bdi>{self?.name ?? 'This phone'}</bdi> ›</span></button>
+      <div class="row"><span>Added<small>{self ? new Date(self.added * 1000).toLocaleDateString() : '…'}{self?.addedBy ? `, from ${status.data?.devices.find(d => d.id === self.addedBy)?.name ?? 'a desktop'}` : ''}. Its key is kept in the Android Keystore.</small></span></div>
+    </section>
+    <h3>Appearance <small>From your account</small></h3>
+    <section data-card><div class="row"><span>Look<small>{theme.look === "modern" ? "Modern" : "Terminal"}, {theme.palette}, {theme.choice === "system" ? "light and dark with the system" : theme.choice}</small></span></div><div class="row"><span>Follow the desktop<small>Changes made on a machine show here</small></span><span aria-label="Following the desktop">On</span></div></section>
+    <h3>Sign out</h3>
+    <section data-card><div class="row"><span>Sign out on this phone<small>Removes this phone and its key from your account. Your sessions go on on your machines.</small></span><button class="danger" data-testid="sign-out" disabled={status.busy} onclick={() => confirm = true}>Sign out</button></div></section>
+    <p class="about">Chord {manifest.version} for Android.</p>
+  </div>
+  {#if confirm || renaming || machines}
+    <div class="scrim"></div>
+    <div bind:this={dialog} class="dialog" role="dialog" aria-modal="true" aria-label={confirm ? 'Sign out on this phone?' : renaming ? 'Phone name' : 'Machines'} tabindex="-1">
+      {#if confirm}
+        <b>Sign out on this phone?</b><p>This phone's key is removed from your account and from the phone. To come back, add it from a desktop again.</p>
+        <footer><button onclick={() => confirm = false}>Cancel</button><button class="danger" disabled={status.busy} onclick={() => { confirm = false; void store.signOut(); }}>Sign out</button></footer>
+      {:else if renaming}
+        <form onsubmit={(e) => { e.preventDefault(); renaming = false; void store.rename(name); }}><label>Phone name<input data-testid="phone-name" bind:value={name} maxlength="100" required /></label><footer><button type="button" onclick={() => renaming = false}>Cancel</button><button disabled={status.busy}>Save</button></footer></form>
+      {:else}
+        <b>Machines</b>{#each status.data?.devices ?? [] as device}<div class="row"><bdi>{device.name ?? 'Unnamed device'}</bdi><small>{device.current ? 'This phone' : device.platform}</small></div>{/each}<button onclick={() => machines = false}>Done</button>
+      {/if}
+    </div>
+  {/if}
+</main>
+
+<style>
+.settings { min-height: 100dvh; color: var(--ink); background: var(--bg); }
+.set { padding: 0 14px calc(24px + var(--inset-bottom)); }
+h3 { display: flex; justify-content: space-between; align-items: baseline; margin: 20px 2px 8px; font-size: 14px; font-weight: 600; color: var(--ink); }
+section { border-radius: var(--card-radius, 12px); background: var(--paint-card, var(--surface)); overflow: hidden; box-shadow: var(--card-cast); }
+.row { display: flex; width: 100%; gap: 12px; align-items: center; justify-content: space-between; min-height: 52px; padding: 9px 14px; text-align: left; border: 0; background: none; color: inherit; font-size: 15px; }
+.row + .row { border-top: 1px solid var(--rule); }
+.row > span:first-child:not(.avatar) { flex: 1; }
+small { display: block; color: var(--ink-2); font-size: 13px; line-height: 1.4; margin-top: 3px; }
+h3 small { font-size: 12px; }
+.avatar { display: flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 50%; overflow: hidden; color: white; background: var(--accent); }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.avatar + span { flex: 1; }
+button { cursor: pointer; font: inherit; }
+button:not(.row) { border: 0; border-radius: var(--radius, 7px); background: transparent; padding: 8px 12px; color: inherit; }
+button.danger { box-shadow: inset 0 0 0 1px var(--rule-strong); color: var(--del); }
+.danger { color: var(--del); white-space: nowrap; }
+.about { text-align: center; font-size: 12px; color: var(--ink-2); margin: 20px; }
+.scrim { position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / .32); }
+.dialog { border-radius: var(--card-radius, 12px); background: var(--surface); box-shadow: var(--card-cast); position: fixed; z-index: 21; top: 33%; left: 24px; right: 24px; padding: 20px 18px 14px; }
+.dialog b { font-size: 17px; }
+.dialog p { margin: 8px 0 14px; font-size: 14.5px; color: var(--ink-2); }
+footer { display: flex; justify-content: flex-end; gap: 8px; }
+footer button { min-height: 40px; padding: 0 14px; }
+input { display: block; width: 100%; margin: 12px 0; padding: 10px; }
+</style>

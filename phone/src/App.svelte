@@ -19,6 +19,7 @@
   import NoScreenLock from "./pages/NoScreenLock.svelte";
   import Page from "./pages/Page.svelte";
   import Scan from "./pages/Scan.svelte";
+  import Settings from "./pages/Settings.svelte";
   import Sessions from "./pages/Sessions.svelte";
   import Stuck from "./pages/Stuck.svelte";
   import TypedCode from "./pages/TypedCode.svelte";
@@ -102,6 +103,8 @@
   <TypedCode />
 {:else if open && paired.state !== "paired"}
   <Welcome />
+{:else if open && top.screen === "settings"}
+  <Settings />
 {:else if open && top.screen === "session"}
   {#key JSON.stringify([top.machine, top.token])}
     <Conversation machine={top.machine} token={top.token} />
