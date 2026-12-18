@@ -149,6 +149,10 @@ export const LOCKED = "Chord is locked.";
 /** What it answers when the session runs no process. */
 export const NOT_RUNNING = "The session is not running.";
 
+/** What it answers when the session has said nothing yet, and so has no
+    history. */
+export const NO_CONVERSATION = "The session has no conversation to read.";
+
 /** The words of an error the app answered with. */
 export function words(error: unknown): string {
   if (typeof error === "string") return error;

@@ -1,12 +1,22 @@
 /**
- * What the user wrote to a session and its machine has not taken yet, per
- * session: the draft in its composer, the messages on their way or not
- * sent, and the start a message has the session make again.
+ * What the user wrote to a session and its agent has not taken yet, per
+ * session: the draft in its composer, the messages on their way, waiting
+ * there or not sent, and the start a message has the session make again.
  *
  * It is apart from the conversation on screen, so nothing written is lost
  * when that is read again or left. A message is delivered to the session
- * it was written to wherever the page has gone meanwhile, and one that
- * could not be sent is there again, marked, when its session is opened.
+ * it was written to wherever the page has gone meanwhile. It is held until
+ * an event or the history shows that the agent took it, or the user took it
+ * back, so one that could not be sent, or whose run ended before the agent
+ * took it, is there again, marked, when its session is opened.
+ *
+ * Messages go one at a time, in the order written, each once the one
+ * before it was answered.
+ *
+ * Where the answer to a message was lost, it may have got there. Put back
+ * and sent again unchanged, it goes under the id it had, which its machine
+ * takes once. Nothing is sent after it was put back until the history said
+ * what became of it.
  *
  * It is kept in memory only. An ordinary lock of the phone leaves it as it
  * is, and a message the app refused while locked goes out once it opens.
@@ -14,18 +24,67 @@
  * leaves the account.
  */
 
+import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
-import { NOT_RUNNING, words, type ConversationMethod, type Phone } from "./phone";
-import type { IntegratedImage } from "./core";
+import { NO_CONVERSATION, NOT_RUNNING, words, type ConversationMethod, type Phone } from "./phone";
+import type { IntegratedEventBody, IntegratedHistory, IntegratedImage, IntegratedSnapshot } from "./core";
 
-/** A message its machine has not taken. */
+/** A message its agent has not taken. */
 export interface Unsent {
   id: string;
   text: string;
   images: IntegratedImage[];
-  /** Why it was not sent; null while it is on its way. */
+  /** On its way; with the machine, for the agent to take; not sent, or
+      its answer lost; or let go of by a run that had not taken it. */
+  state: "sending" | "held" | "failed" | "dropped";
+  /** Why it was not sent or not taken. */
   error: string | null;
+  /** How many messages of the same words stood in the thread when it was
+      written. */
+  alike: number;
+  /** It may have got there without the phone having heard so. */
+  doubtful: boolean;
+  /** The user was asked whether to send it without knowing what became of
+      those before it. */
+  asked: boolean;
 }
+
+/** Where a session's history was read and what waits in its run. */
+export interface Read {
+  history: IntegratedHistory | null;
+  /** The messages that wait, by the snapshot of the run; none without
+      one. */
+  waiting: IntegratedSnapshot["messages"];
+}
+
+/** Why a message is marked that neither the history nor the run has. */
+const NOT_TAKEN = "the agent did not take it";
+
+/** Why one is marked where the history could not be read. */
+const UNSEEN = "the history could not be read, so whether the agent took it is not known";
+
+const ASK_AGAIN =
+  "an earlier try may have got there, and the history could not be read. Put it back and send it to send it anyway";
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Whether the history says the agent took `message`: under its id, or,
+    where the harness keeps none of the ids it is given and numbers the
+    messages itself, by its words, said once more than when it was
+    written. */
+function took(history: IntegratedHistory, message: Unsent): boolean {
+  let alike = 0;
+  for (const { event } of history.items) {
+    if (event.type === "turnStarted" && event.messages.includes(message.id)) return true;
+    if (event.type !== "message") continue;
+    if (event.message === message.id) return true;
+    if (!UUID.test(event.message) && event.text?.trim() === message.text.trim()) alike += 1;
+  }
+  return message.state !== "sending" && alike > message.alike;
+}
+
+const same = (message: Unsent, text: string, images: readonly IntegratedImage[]) =>
+  message.text.trim() === text.trim() && JSON.stringify(message.images) === JSON.stringify(images);
 
 /** The conversation on screen, told what becomes of its messages and of
     the start they share. */
@@ -34,6 +93,8 @@ export interface Shown {
   starting(): void;
   /** The start ended: with a new run, or with none. */
   started(runs: boolean): void;
+  /** A message got there that the conversation does not show so. */
+  readAgain(): void;
 }
 
 export class Outbox {
@@ -48,7 +109,10 @@ export class Outbox {
   shown: Shown | null = null;
 
   #unsent: Unsent[] = [];
-  #start: Promise<void> | null = null;
+  /** Messages put back into the composer that may have got there. */
+  #doubts: Unsent[] = [];
+  /** The delivery of the last message written. */
+  #last: Promise<void> = Promise.resolve();
   #cleared = false;
 
   constructor(machine: string, token: string) {
@@ -62,41 +126,177 @@ export class Outbox {
   }
 
   /** Puts words and images at the head of the draft. */
-  putBack(text: string, images: readonly IntegratedImage[]) {
+  draft(text: string, images: readonly IntegratedImage[]) {
     if (this.#cleared) return;
     this.text = this.text === "" ? text : `${text}\n${this.text}`;
     this.images = [...images, ...this.images];
   }
 
-  /** The machine has the message, or the user took it back. Answers
-      whether it was here. */
-  settle(id: string): boolean {
-    const before = this.#unsent.length;
-    this.#unsent = this.#unsent.filter((message) => message.id !== id);
-    return this.#unsent.length < before;
+  /** Puts a message that was not sent, or not taken, back into the
+      composer. */
+  putBack(message: Message) {
+    this.draft(message.text, message.images);
+    const here = this.#unsent.find((unsent) => unsent.id === message.id);
+    this.settle(message.id);
+    if (here?.doubtful || here?.asked) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== here.id), here];
   }
 
-  /** Delivers a message, starting the session again first where it runs
-      no process. Resolves once it is sent or marked as not sent. */
-  async send(phone: Phone, id: string, text: string, images: IntegratedImage[]) {
-    this.#unsent.push({ id, text, images, error: null });
-    const message = { message: id, text, images };
+  /** The agent took the message, or the user took it back. */
+  settle(id: string) {
+    this.#unsent = this.#unsent.filter((message) => message.id !== id);
+  }
+
+  /** Takes in what an event says of the messages here. Answers whether it
+      shows that one marked as not sent got there after all. */
+  heard(event: IntegratedEventBody): boolean {
+    if (event.type === "turnStarted") {
+      for (const id of event.messages) this.settle(id);
+      return false;
+    }
+    if (event.type !== "message") return false;
+    const { message: id, state } = event;
+    const message = this.#unsent.find((unsent) => unsent.id === id);
+    const failed = message?.state === "failed";
+    if (state === "taken" || state === "withdrawn") this.settle(id);
+    else if (message !== undefined && state === "dropped") {
+      message.state = "dropped";
+      message.error = event.error ?? NOT_TAKEN;
+      message.doubtful = false;
+    } else if (message !== undefined && message.state !== "dropped") this.#held(message);
+    // A run that let one go takes the same words under a new id.
+    if (state === "dropped" || state === "withdrawn") this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
+    return failed;
+  }
+
+  #held(message: Unsent) {
+    message.state = "held";
+    message.error = null;
+    message.doubtful = false;
+  }
+
+  /** The messages with the machine now. */
+  get held(): string[] {
+    return this.#unsent.filter((message) => message.state === "held").map((message) => message.id);
+  }
+
+  /** The ones of `held` that nothing read accounts for. */
+  missing(held: readonly string[], { history, waiting }: Read): string[] {
+    return this.#unsent
+      .filter((message) => message.state === "held" && held.includes(message.id))
+      .filter((message) => !waiting.some((told) => told.message === message.id))
+      .filter((message) => history === null || !took(history, message))
+      .map((message) => message.id);
+  }
+
+  /** Lets go of the messages the history has, and marks those of `held`
+      that neither it nor the run has as not taken. */
+  reconcile(held: readonly string[], read: Read) {
+    const missing = this.missing(held, read);
+    for (const message of [...this.#unsent]) {
+      if (read.waiting.some((told) => told.message === message.id)) this.#held(message);
+      else if (read.history !== null && took(read.history, message)) this.settle(message.id);
+      else if (missing.includes(message.id)) {
+        message.state = "dropped";
+        message.error = read.history === null ? UNSEEN : NOT_TAKEN;
+        message.doubtful = read.history === null;
+      }
+    }
+  }
+
+  /** The id to send a message under: the one it had where it was put back
+      and is unchanged, and its machine may have it. */
+  idFor(text: string, images: readonly IntegratedImage[]): string {
+    return this.#doubts.find((doubt) => same(doubt, text, images))?.id ?? crypto.randomUUID();
+  }
+
+  /** Delivers a message once those before it were, starting the session
+      again first where it runs no process. Resolves once it is sent or
+      marked as not sent. */
+  send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number): Promise<void> {
+    const message: Unsent = { id, text, images, state: "sending", error: null, alike, doubtful: false, asked: false };
+    this.#unsent.push(message);
+    const last = this.#last.then(() => this.#deliver(phone, message));
+    this.#last = last;
+    return last;
+  }
+
+  async #deliver(phone: Phone, message: Unsent) {
+    const waits = () => message.state === "sending" && this.#unsent.includes(message);
+    // A start that failed before it failed it too.
+    if (!waits()) return;
+    const { id, text, images } = message;
     try {
+      if (await this.#gotThere(phone, message)) {
+        if (waits()) this.#held(message);
+        this.shown?.readAgain();
+        return;
+      }
+      const params = { message: id, text, images };
+      message.doubtful = true;
       try {
-        await this.#call(phone, "integrated_send", message);
+        await this.#call(phone, "integrated_send", params);
       } catch (error) {
         if (words(error) !== NOT_RUNNING) throw error;
         await this.#startAgain(phone);
-        await this.#call(phone, "integrated_send", message);
+        await this.#call(phone, "integrated_send", params);
       }
-      this.settle(id);
+      if (waits()) this.#held(message);
     } catch (error) {
+      if (!waits()) return;
       const why = words(error);
-      const here = this.#unsent.find((unsent) => unsent.id === id);
-      if (here === undefined) return;
-      here.error = why;
-      this.shown?.failed(id, why);
+      if (why === `message ${id} was sent already`) {
+        this.#held(message);
+        this.shown?.readAgain();
+      } else this.#fail(message, why);
     }
+  }
+
+  #fail(message: Unsent, why: string) {
+    message.state = "failed";
+    message.error = why;
+    this.shown?.failed(message.id, why);
+  }
+
+  /** Reads what became of the messages put back that may have got there.
+      Answers whether `message` is one of them and did. Where the machine
+      answers and its history cannot be read, the user is asked once
+      whether to send `message` anyway. */
+  async #gotThere(phone: Phone, message: Unsent): Promise<boolean> {
+    const doubts = this.#doubts;
+    const settled = () => (this.#doubts = this.#doubts.filter((doubt) => !doubts.includes(doubt)));
+    if (doubts.every((doubt) => doubt.asked)) {
+      settled();
+      return false;
+    }
+    const waiting = async () => {
+      try {
+        return (await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot")).messages;
+      } catch (error) {
+        if (words(error) === NOT_RUNNING) return [];
+        throw error;
+      }
+    };
+    // The run first: what it has no longer is in the history by then.
+    const waits = await waiting();
+    let history: IntegratedHistory | null = null;
+    try {
+      history = await this.#call<IntegratedHistory | null>(phone, "integrated_history");
+    } catch (error) {
+      if (words(error) !== NO_CONVERSATION) {
+        // Fails where the machine is away, and the doubts stay.
+        await waiting();
+        settled();
+        message.asked = true;
+        throw { message: ASK_AGAIN };
+      }
+    }
+    const got = doubts.filter(
+      (doubt) => waits.some((told) => told.message === doubt.id) || (history !== null && took(history, doubt)),
+    );
+    settled();
+    if (got.some((doubt) => doubt.id === message.id)) return true;
+    if (got.length > 0) this.shown?.readAgain();
+    return false;
   }
 
   #call<T>(phone: Phone, method: ConversationMethod, params: Record<string, unknown> = {}): Promise<T> {
@@ -106,32 +306,32 @@ export class Outbox {
     });
   }
 
-  /** Starts the session again from its conversation. A message written
-      while it starts waits for the same start. */
-  #startAgain(phone: Phone): Promise<void> {
-    if (this.#start !== null) return this.#start;
+  /** Starts the session again from its conversation. Where that fails, the
+      messages that wait for it are not sent either, so none goes ahead of
+      one written before it. */
+  async #startAgain(phone: Phone): Promise<void> {
     this.starting = true;
     this.shown?.starting();
-    this.#start = (async () => {
-      let runs = false;
-      try {
-        const started = await this.#call<{ machine: string; token: string }>(phone, "sessions_held_resume");
-        if (started.machine !== this.machine || started.token !== this.token)
-          throw { message: "Another session was started." };
-        runs = true;
-      } finally {
-        this.starting = false;
-        this.#start = null;
-        this.shown?.started(runs);
-      }
-    })();
-    return this.#start;
+    let runs = false;
+    try {
+      const started = await this.#call<{ machine: string; token: string }>(phone, "sessions_held_resume");
+      if (started.machine !== this.machine || started.token !== this.token)
+        throw { message: "Another session was started." };
+      runs = true;
+    } catch (error) {
+      for (const message of this.#unsent) if (message.state === "sending") this.#fail(message, words(error));
+      throw error;
+    } finally {
+      this.starting = false;
+      this.shown?.started(runs);
+    }
   }
 
   /** Forgets all of it. A message on its way is sent no more. */
   clear() {
     this.#cleared = true;
     this.#unsent = [];
+    this.#doubts = [];
     this.text = "";
     this.images = [];
   }

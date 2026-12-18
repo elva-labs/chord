@@ -32,7 +32,7 @@ import type { Part } from "$lib/conversation.svelte";
 import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings } from "./core";
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
-import { NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
+import { NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
 
 /** Where reading the conversation stands. */
 export type Phase = "reading" | "open" | "failed";
@@ -101,6 +101,9 @@ export class Talk {
       failed: (id, error) => this.conversation.sendFailed(id, error),
       starting: () => this.#starts(),
       started: (runs) => void this.#started(runs),
+      readAgain: () => {
+        if (!this.#closed) void this.#readAgain();
+      },
     };
   }
 
@@ -165,12 +168,14 @@ export class Talk {
   }
 
   #apply(conversation: Conversation, event: FollowedEvent) {
+    // What it says of a message counts also where the snapshot has it.
+    const { id: _run, ...body } = event;
+    const gotThere = this.#outbox.heard(body);
     const seq = seqOf(event);
     // The snapshot laid holds it already.
     if (seq !== undefined && this.#laid !== undefined && seq <= this.#laid) return;
-    const { id: _run, ...body } = event;
-    if (body.type === "message" && this.#outbox.settle(body.message)) {
-      // The machine has it, also where the answer to sending it was lost.
+    if (body.type === "message" && gotThere) {
+      // The machine has it, though the answer to sending it was lost.
       const message = conversation.messages[body.message];
       if (message?.state === "failed") {
         message.state = "sending";
@@ -243,16 +248,28 @@ export class Talk {
     this.#following = true;
     // Told between the answer and here.
     if (this.#newest > this.#last) void this.catchUp();
+    const held = this.#outbox.held;
     const snapshotting = this.#call<IntegratedSnapshot>("integrated_snapshot").catch((error: unknown) => {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
     });
-    const history = this.#call<IntegratedHistory | null>("integrated_history").then(
-      (read) => ({ read, why: null }),
-      (error: unknown) => ({ read: null, why: words(error) }),
-    );
-    const [snapshot, earlier] = await Promise.all([snapshotting, history]);
+    const reading = () =>
+      this.#call<IntegratedHistory | null>("integrated_history").then(
+        (read) => ({ read, why: null }),
+        (error: unknown) => ({ read: null, why: words(error) }),
+      );
+    const history = reading();
+    const [snapshot, first] = await Promise.all([snapshotting, history]);
     if (this.#closed || this.#again) return;
+    const waiting = snapshot?.messages ?? [];
+    let earlier = first;
+    // Taken between the two answers: the run no longer has it, and the
+    // history had it only after.
+    if (earlier.why === null && this.#outbox.missing(held, { history: earlier.read, waiting }).length > 0) {
+      const later = await reading();
+      if (this.#closed || this.#again) return;
+      if (later.why === null) earlier = later;
+    }
     const fresh = new Conversation();
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
@@ -264,6 +281,9 @@ export class Talk {
         snapshot === null ? null : runOf(snapshot),
       );
     this.#lay(fresh, snapshot);
+    // A session with nothing said in it has an empty history.
+    const none = earlier.why === null || earlier.why === NO_CONVERSATION;
+    this.#outbox.reconcile(held, { history: earlier.read ?? (none ? { items: [], cut: false } : null), waiting });
     this.#showUnsent(fresh);
     this.conversation = fresh;
     this.running = snapshot !== null;
@@ -271,16 +291,22 @@ export class Talk {
     this.why = null;
   }
 
-  /** Shows the messages the machine has not taken under what was read,
-      and forgets those it has after all. */
+  /** Shows the messages the agent has not taken under what was read. */
   #showUnsent(conversation: Conversation) {
-    for (const { id, text, images, error } of [...this.#outbox.unsent]) {
-      if (conversation.messages[id] !== undefined) {
-        this.#outbox.settle(id);
+    for (const { id, text, images, state, error } of this.#outbox.unsent) {
+      const known = conversation.messages[id];
+      if (known !== undefined) {
+        // Let go of in an event that does not repeat its words.
+        if (known.text === "" && known.images.length === 0) Object.assign(known, { text, images });
+        continue;
+      }
+      if (state === "dropped") {
+        conversation.apply({ type: "message", message: id, state, error, text, images });
         continue;
       }
       conversation.sending(id, text, images);
-      if (error !== null) conversation.sendFailed(id, error);
+      if (state === "failed") conversation.sendFailed(id, error ?? "");
+      if (state === "held") conversation.messages[id].state = "sent";
     }
   }
 
@@ -342,16 +368,18 @@ export class Talk {
   /** Sends a message, starting the session again first where it runs no
       process. */
   async send(text: string, images: IntegratedImage[] = []) {
-    const id = crypto.randomUUID();
+    const id = this.#outbox.idFor(text, images);
+    const alike = Object.values(this.conversation.messages).filter(
+      (message) => message.placed && message.text.trim() === text.trim(),
+    ).length;
     this.conversation.sending(id, text, images);
-    await this.#outbox.send(this.#phone, id, text, images);
+    await this.#outbox.send(this.#phone, id, text, images, alike);
   }
 
   /** Puts a message that was not sent, or not answered, back into the
       composer. */
   putBack(message: Message) {
-    this.#outbox.putBack(message.text, message.images);
-    this.#outbox.settle(message.id);
+    this.#outbox.putBack(message);
     this.conversation.forget(message.id);
   }
 
@@ -365,7 +393,8 @@ export class Talk {
   async takeBack(message: Message) {
     const { text, images } = message;
     await this.#call("integrated_withdraw", { message: message.id });
-    this.#outbox.putBack(text, images);
+    this.#outbox.settle(message.id);
+    this.#outbox.draft(text, images);
   }
 
   /** Switches the model or the effort. */
