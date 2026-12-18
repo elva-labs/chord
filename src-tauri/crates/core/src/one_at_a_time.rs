@@ -13,7 +13,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 /// by besides: it answers only those who go by the same.
 pub(crate) struct OneAtATime<K, G, T>(Mutex<Option<ByKey<K, G, T>>>);
 
-type ByKey<K, G, T> = HashMap<K, Arc<Readings<G, T>>>;
+type ByKey<K, G, T> = HashMap<K, Asked<G, T>>;
+
+/// The readings of one thing, and how many ask for them.
+struct Asked<G, T> {
+    askers: usize,
+    readings: Arc<Readings<G, T>>,
+}
 
 struct Readings<G, T> {
     turns: Mutex<Turns<G, T>>,
@@ -44,6 +50,27 @@ impl<G, T> Drop for Turn<'_, G, T> {
     }
 }
 
+/// One who asks for the readings of `of`, until it is dropped, also where
+/// its reading panicked. They are let go of with the last who asks, so
+/// nothing read is kept.
+struct Asker<'a, K: Eq + Hash, G, T> {
+    all: &'a Mutex<Option<ByKey<K, G, T>>>,
+    of: K,
+}
+
+impl<K: Eq + Hash, G, T> Drop for Asker<'_, K, G, T> {
+    fn drop(&mut self) {
+        let mut all = held(self.all);
+        let Some(all) = all.as_mut() else { return };
+        if let Some(asked) = all.get_mut(&self.of) {
+            asked.askers -= 1;
+            if asked.askers == 0 {
+                all.remove(&self.of);
+            }
+        }
+    }
+}
+
 impl<K: Eq + Hash + Clone, G: PartialEq, T: Clone> OneAtATime<K, G, T> {
     pub(crate) const fn new() -> Self {
         Self(Mutex::new(None))
@@ -52,33 +79,28 @@ impl<K: Eq + Hash + Clone, G: PartialEq, T: Clone> OneAtATime<K, G, T> {
     /// What `read` reads of `of`, or what another that went by the same
     /// reads in a reading begun after this call.
     pub(crate) fn read(&self, of: K, by: G, read: impl FnOnce() -> T) -> T {
-        let readings = held(&self.0)
-            .get_or_insert_with(HashMap::new)
-            .entry(of.clone())
-            .or_insert_with(|| {
-                Arc::new(Readings {
-                    turns: Mutex::new(Turns {
-                        begun: 0,
-                        under_way: false,
-                        last: None,
-                        waiting: 0,
+        let readings = {
+            let mut all = held(&self.0);
+            let asked = all
+                .get_or_insert_with(HashMap::new)
+                .entry(of.clone())
+                .or_insert_with(|| Asked {
+                    askers: 0,
+                    readings: Arc::new(Readings {
+                        turns: Mutex::new(Turns {
+                            begun: 0,
+                            under_way: false,
+                            last: None,
+                            waiting: 0,
+                        }),
+                        ended: Condvar::new(),
                     }),
-                    ended: Condvar::new(),
-                })
-            })
-            .clone();
-        let answer = Self::answer(&readings, by, read);
-        // Let go of with the last who asked, so nothing read is kept.
-        let mut all = held(&self.0);
-        if let Some(all) = all.as_mut() {
-            let mine = all
-                .get(&of)
-                .is_some_and(|kept| Arc::ptr_eq(kept, &readings));
-            if mine && Arc::strong_count(&readings) == 2 {
-                all.remove(&of);
-            }
-        }
-        answer
+                });
+            asked.askers += 1;
+            asked.readings.clone()
+        };
+        let _asker = Asker { all: &self.0, of };
+        Self::answer(&readings, by, read)
     }
 
     fn answer(readings: &Readings<G, T>, by: G, read: impl FnOnce() -> T) -> T {
@@ -117,7 +139,7 @@ impl<K: Eq + Hash + Clone, G: PartialEq, T: Clone> OneAtATime<K, G, T> {
         held(&self.0)
             .as_ref()
             .and_then(|all| all.get(of))
-            .map_or(0, |readings| held(&readings.turns).waiting)
+            .map_or(0, |asked| held(&asked.readings.turns).waiting)
     }
 }
 
@@ -189,6 +211,13 @@ mod tests {
         let all = OneAtATime::<&str, (), usize>::new();
         let read = std::panic::AssertUnwindSafe(|| all.read("run", (), || panic!("unread")));
         assert!(std::panic::catch_unwind(read).is_err());
+        assert!(held(&all.0).as_ref().unwrap().is_empty(), "nothing is kept");
         assert_eq!(all.read("run", (), || 2), 2);
+    }
+    #[test]
+    fn those_who_leave_together_leave_nothing_behind() {
+        for _ in 0..500 {
+            meanwhile(8, |_| 0);
+        }
     }
 }
