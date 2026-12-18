@@ -10,11 +10,11 @@ pub(crate) const MIME: &str = "text/html;profile=mcp-app";
 pub(crate) fn tool() -> Value {
     json!({
         "name":"present_app",
-        "description":"Offer an inline MCP App in this conversation. Supply a self-contained ui:// HTML resource you already have permission to use, with the original tool arguments and structured content if available. The app must use the MCP Apps initialization handshake and work offline without follow-up server calls. Never include secrets. Chord fetches nothing.",
+        "description":"Show an offline MCP App in this conversation. Supply authorized, self-contained HTML using the MCP Apps handshake; no secrets or server calls. Optionally pass its tool arguments and structured result.",
         "inputSchema":{"type":"object","required":["resource"],"additionalProperties":false,"properties":{
             "resource":{"type":"object","required":["uri","mimeType","text"],"properties":{
                 "uri":{"type":"string","pattern":"^ui://.+"},
-                "mimeType":{"type":"string","enum":[MIME]},
+                "mimeType":{"enum":[MIME]},
                 "text":{"type":"string","maxLength":262144}
             }},
             "arguments":{"type":"object"},

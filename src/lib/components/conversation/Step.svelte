@@ -23,7 +23,7 @@
   import { callerToken } from "$lib/stepCaller";
   import { threadOpener } from "$lib/subagentThread.svelte";
   import { asked } from "$lib/subagents";
-  import McpApp from "./McpApp.svelte";
+  import McpApp from "$lib/components/conversation/McpApp.svelte";
   import Copy from "./Copy.svelte";
   import FileChange from "./FileChange.svelte";
   import Icon from "./Icon.svelte";
