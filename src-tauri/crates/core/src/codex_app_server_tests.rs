@@ -6958,6 +6958,47 @@ fn reading_only_or_a_team_s_run_sends_the_user_as_the_reviewer() {
 }
 
 #[test]
+fn a_team_developers_local_git_approval_cannot_cover_a_hand_over() {
+    let (home, _folder) = crate::run::tests::started(
+        "codex-team-git",
+        crate::team::QUICK_FIX,
+        &[("dev", "Developer", false), ("rev", "Reviewer", true)],
+    );
+    let home: &'static Path = Box::leak(home.path().to_path_buf().into());
+    let local = r#"git add a b c d e f && git commit -m "fix(teams): skip redundant approvals" && git status -sb"#;
+    for mode in ["auto", "auto-review"] {
+        for suffix in ["", " && git push origin main", " && gh pr create --fill"] {
+            let (mut driver, start, out) = ready_in(mode, "user", |launch| {
+                launch.home = Some(home);
+                launch.token = Some("dev");
+            });
+            assert_eq!(ready_mode(&out).as_deref(), Some(mode));
+            assert_eq!(start["approvalsReviewer"], "user");
+            turn(&mut driver, M1);
+            let request = server_request(
+                1,
+                "item/commandExecution/requestApproval",
+                json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "call_1",
+                       "command": format!("/bin/zsh -lc '{local}{suffix}'"), "cwd": "/work/demo"}),
+            );
+            let reading = read(&mut driver, request);
+            if suffix.is_empty() {
+                assert!(reading.writes.is_empty());
+                assert!(matches!(
+                    &reading.events[..],
+                    [Event::PermissionAsked { .. }]
+                ));
+            } else {
+                assert_eq!(
+                    written(&reading.writes),
+                    [json!({"id": 1, "result": {"decision": "decline"}})]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_push_the_reviewer_takes_up_in_a_held_run_stops_the_turn() {
     let (home, _folder) = crate::run::tests::started(
         "codex-review-push",

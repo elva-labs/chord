@@ -357,7 +357,9 @@ before has none, which reads as off.
 Whether you are asked before every session another session starts. Off to
 begin with: a session that starts one in its own project, on its own harness
 and account, goes ahead without a question, and the session begins in no
-more than the starting session's own mode. A start from a Claude Code
+more than the starting session's own mode. In that project a team lead
+can also start a teammate on another harness or login without a question
+when it leaves the account to Chord. A start from a Claude Code
 session in a terminal whose hooks have not said its mode, as with hooks
 off, is put to you, and so is a start anywhere else. Every time puts each
 one to you, in the starting session's own project too, with Allow once or
