@@ -196,7 +196,7 @@ const SESSION: &str = "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
 #[test]
 fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     let mut bench = Bench::new();
-    let home = bench.home.path().to_path_buf();
+    let home = bench.home.path().canonicalize().unwrap();
     let account = |name: &str| -> PathBuf { home.join(name) };
 
     // Claude Code under an account whose settings give a compaction figure
@@ -244,10 +244,11 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     // is told to wrap up at the figure it was given.
     bench.wrap_up_at = Some(200_000);
     let plain = bench.account(".claude-plain", &[]);
+    let plain_session = "6f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
     let (started, run) = bench
         .start(
             "claude-code",
-            Some(SESSION),
+            Some(plain_session),
             Some("sonnet"),
             Some(&plain),
             None,
@@ -277,7 +278,7 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     let (_, run) = bench
         .start(
             "claude-code",
-            Some(SESSION),
+            Some(plain_session),
             Some("claude-3-opus-20240229"),
             Some(&plain),
             None,
@@ -286,7 +287,7 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
             None,
         )
         .unwrap();
-    assert!(has_pair(&run.args, "--resume", SESSION));
+    assert!(has_pair(&run.args, "--resume", plain_session));
     assert!(!run.args.contains(&"--system-prompt-snapshot".to_string()));
     assert!(!run.env.contains_key("ENABLE_TOOL_SEARCH"));
     assert!(!run.env.contains_key("CLAUDE_CODE_PROMPT_CACHE_TTL"));
