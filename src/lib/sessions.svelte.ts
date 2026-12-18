@@ -705,7 +705,6 @@ const sourceOf = (entry: { agent: string; account: string | null }) =>
     slow holds back only its own sessions. Until a source answers, what the
     last reading had from it stays listed. */
 export async function loadHistories(projects: string[]) {
-  await Promise.all([...groupByHost(projects).values()].map(async (group) => { await readLoginStore(group[0]); }));
   if (projects.length === 0) return;
   const initialSources = historySources();
   const signature = JSON.stringify(initialSources);
@@ -713,6 +712,7 @@ export async function loadHistories(projects: string[]) {
   for (const project of projects) readings.set(project, ticket);
   await Promise.all(
     [...groupByHost(projects).values()].map(async (group) => {
+      await readLoginStore(group[0]);
       await Promise.all(HARNESSES.map(agent => resolveChoices(group[0], agent)));
       const distinct = new Map<string, typeof initialSources[number]>();
       for (const source of initialSources) {

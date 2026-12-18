@@ -69,10 +69,10 @@ impl Core {
         resume: bool,
     ) -> Result<Login, String> {
         let store = self.session_store()?;
-        let data = store.get()?;
-        if data.unreadable {
-            return Err("The session store cannot be read; the login has not changed.".into());
-        }
+        let data = match store.get() {
+            Ok(data) if !data.unreadable => data,
+            _ => return self.resolve_login(harness, directory, account),
+        };
         let id_key = id.map(|id| format!("{harness}:{id}"));
         let kept_token = id
             .and_then(|id| data.data.tokens.get(id))
@@ -411,6 +411,29 @@ mod tests {
                 .directories
                 .of("codex"),
             Some("~/first")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_store_starts_with_the_given_directory() {
+        let home = Scratch::new("login-unreadable-start");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        std::fs::create_dir_all(crate::home::dir(&home)).unwrap();
+        std::fs::write(core.session_store().unwrap().path(), "{").unwrap();
+        let login = core
+            .session_login(
+                "codex",
+                Some("conversation"),
+                Some("run"),
+                Some("~/chosen"),
+                Some("Work"),
+                true,
+            )
+            .unwrap();
+        assert_eq!(login.directory.as_deref(), Some("~/chosen"));
+        assert_eq!(
+            std::fs::read_to_string(core.session_store().unwrap().path()).unwrap(),
+            "{"
         );
     }
 

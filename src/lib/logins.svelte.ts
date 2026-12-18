@@ -30,12 +30,39 @@ export function sessionDir(row: Row): string | undefined {
   return login ? login.directory ?? undefined : row.directory ?? dirFor(row.account, row.agent);
 }
 
+/** Optional commands on another machine never hold local work open. */
+async function requestLogin<T>(project: string, request: () => Promise<T>): Promise<T> {
+  if (hostOf(project) === null) return request();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      request(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("The machine did not answer the login request.")), 2000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function accountLogin(project: string, agent: HarnessId, account: string | null, directory = dirFor(account, agent)): SessionLogin {
+  return { harness: agent, directory: directory ?? null, folder: directory ?? "", defaultFolder: "", account };
+}
+
 export async function captureLogin(row: Row, resume = false): Promise<SessionLogin> {
-  const login = await core().sessionLogin(row.project, {
-    harness: row.agent, id: row.id, token: row.token,
-    directory: sessionDir(row),
-    account: row.account, resume,
-  });
+  let login: SessionLogin;
+  try {
+    login = await requestLogin(row.project, () => core().sessionLogin(row.project, {
+      harness: row.agent, id: row.id, token: row.token,
+      directory: sessionDir(row), account: row.account, resume,
+    }));
+  } catch (error) {
+    if (hostOf(row.project) === null || String(error).includes("Restore that folder")) throw error;
+    delete kept[machine(row.project)];
+    delete row.login;
+    return accountLogin(row.project, row.agent, row.account);
+  }
   row.login = login;
   const table = kept[machine(row.project)] ??= {};
   if (row.id) table[`${row.agent}:${row.id}`] = login;
@@ -44,9 +71,20 @@ export async function captureLogin(row: Row, resume = false): Promise<SessionLog
 }
 
 export async function readLoginStore(project: string): Promise<void> {
-  const stored = await core().sessionStoreGet(project);
-  if (stored.unreadable) throw new Error("The session logins cannot be read.");
-  kept[machine(project)] = stored.data.sessionLogins ?? {};
+  try {
+    const stored = await requestLogin(project, () => core().sessionStoreGet(project));
+    kept[machine(project)] = stored.unreadable ? {} : stored.data.sessionLogins ?? {};
+  } catch {
+    kept[machine(project)] = {};
+  }
+}
+
+export async function captureMachineLogins(project: string, bundles: Record<string, import("$lib/core").AccountDirs>): Promise<void> {
+  try {
+    await requestLogin(project, () => core().sessionLoginsCapture(project, bundles));
+  } catch (error) {
+    if (hostOf(project) === null || String(error).includes("session store cannot be read")) throw error;
+  }
 }
 
 export function retainedLoginSources(project: string): SessionLogin[] {
@@ -57,7 +95,12 @@ export async function resolveChoices(project: string, agent: HarnessId): Promise
   await Promise.all([null, ...names()].map(async account => {
     const key = choiceKey(project, agent, account);
     if (resolved[key]) return;
-    resolved[key] = await core().sessionLogin(project, { harness: agent, directory: dirFor(account, agent), account });
+    try {
+      resolved[key] = await requestLogin(project, () => core().sessionLogin(project, { harness: agent, directory: dirFor(account, agent), account }));
+    } catch (error) {
+      if (hostOf(project) === null) throw error;
+      resolved[key] = accountLogin(project, agent, account);
+    }
   }));
 }
 
@@ -108,5 +151,12 @@ export function loginForDirectory(project: string, agent: HarnessId, directory: 
 
 export async function resolveDirectory(project: string, agent: HarnessId, directory: string): Promise<void> {
   const key = JSON.stringify([machine(project), agent, directory]);
-  if (!resolved[key]) resolved[key] = await core().sessionLogin(project, { harness: agent, directory: directory || undefined });
+  if (!resolved[key]) {
+    try {
+      resolved[key] = await requestLogin(project, () => core().sessionLogin(project, { harness: agent, directory: directory || undefined }));
+    } catch (error) {
+      if (hostOf(project) === null) throw error;
+      resolved[key] = accountLogin(project, agent, null, directory || undefined);
+    }
+  }
 }

@@ -2,7 +2,7 @@
   import { core, type AccountDirs, type HarnessId } from "$lib/core";
   import { accounts, accountHarnesses, ownLoginHarnesses, names, nameProblem, suggest, addAccount, editAccount, removeAccount } from "$lib/accounts.svelte";
   import { harnessDescriptor, harnessLabel, harnessTag } from "$lib/harness.svelte";
-  import { loginLabel, resolveChoices, captureLogin, loginForChoice, loginForDirectory, resolveDirectory } from "$lib/logins.svelte";
+  import { loginLabel, resolveChoices, captureLogin, captureMachineLogins, loginForChoice, loginForDirectory, resolveDirectory } from "$lib/logins.svelte";
   import { sessions, groupByHost, flushSessionStore, loadHistories } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
   import { flush } from "$lib/persist";
@@ -65,11 +65,10 @@
   function cancel() { if (dirty) discarding = true; else formOpen = false; }
   async function capture() {
     await flushSessionStore();
-    await loadHistories(workspace.open.map(project => project.path));
-    for (const session of sessions.all) await captureLogin(session);
+    await Promise.all(sessions.all.map(session => captureLogin(session)));
     const bundles = Object.fromEntries(names().map(name => [name, { ...accounts.list[name] }]));
     const groups = groupByHost([...workspace.open.map(project => project.path), ...sessions.all.map(session => session.project), ""]);
-    for (const projects of groups.values()) await core().sessionLoginsCapture(projects[0], bundles);
+    await Promise.all([...groups.values()].map(projects => captureMachineLogins(projects[0], bundles)));
   }
   async function save(event: SubmitEvent) {
     event.preventDefault();
