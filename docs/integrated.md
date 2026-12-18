@@ -829,10 +829,13 @@ each process a mark of its own, made at random as the process starts, and a
 Codex or ACP request goes by that mark as well as its number: no later run,
 of this core or of one after a restart, asks under an earlier one's id.
 Claude Code's requests go by the ids it makes, which do not repeat. A
-request put back goes by an id of its own, `restored:` and its old id, with a number after `restored:`
-where that is taken, in `asks.json` as well as in the session, and its
-answer never reaches the harness. The window moves what the user picked
-and typed under the old id to the new one.
+request put back goes by an id of its own, `restored:` and its old id,
+with a number after `restored:` where that is taken, in `asks.json` as
+well as in the session, and its answer never reaches the harness. The
+window moves what the user picked and typed under the old id to the new
+one. A request put back after each of two restarts can come under the
+same id twice in one run of the agent; the window draws each question
+under a key of its own, never by the request's id.
 
 No harness waits on a request asked before the restart, so the core
 answers it itself. A reply to a question goes to the agent as the user's
@@ -2131,10 +2134,13 @@ has to do itself:
   messages that wait for a turn, the tasks still running, and the
   account's limits. The snapshot's `seq` is that of the last event that
   went out before it, so the window lays the events it heard up to there
-  under the snapshot and plays those after it over it, as they came. Every
-  request the core waits on is then open in the window, also one asked
-  while the snapshot was on its way, and nothing the snapshot settled
-  comes back. A request asked again under the id of one still open takes
+  under the snapshot and plays those after it over it, as they came. The
+  row is settled once those are played, so a request answered while the
+  snapshot was on its way does not ring, and an event numbered at or
+  before the snapshot's `seq` that reaches the window after it is passed
+  over. Every request the core waits on is then open in the window, also
+  one asked while the snapshot was on its way, and nothing the snapshot
+  settled comes back. A request asked again under the id of one still open takes
   its new content; asked under the id of one settled, it is a request of
   its own, and the settled one stays as it was. From an older core, which
   numbers no events, the events heard meanwhile count over the snapshot

@@ -300,6 +300,10 @@ export class Link {
   unspoken = false;
   /** Events heard while a snapshot is on its way. */
   held: IntegratedEventBody[] | null = null;
+  /** The run whose snapshot was laid and the place among its events the
+      snapshot stood, where its core said: what the run says at or before
+      that place is in the snapshot already. */
+  laid: { handle: string; seq: number } | null = null;
   /** An attach on its way, for a start to wait on. */
   attaching: Promise<boolean> | null = null;
   /** The run of the session another device or computer started, while
@@ -539,6 +543,13 @@ export function heard(event: IntegratedEvent) {
   if (link.held !== null) {
     link.held.push(body as IntegratedEventBody);
     return;
+  }
+  // An event that reaches the window after the snapshot taken after it.
+  // Events come in order, so none of those follows one that came later.
+  if (link.laid !== null) {
+    const seq = seqOf(body as IntegratedEventBody);
+    if (link.laid.handle === id && seq !== undefined && seq <= link.laid.seq) return;
+    link.laid = null;
   }
   deliver(key, link, body as IntegratedEventBody);
 }
@@ -1177,6 +1188,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     return;
   }
   link.handle = started.id;
+  link.laid = null;
   // A fork that could not be made again goes on as a fresh conversation,
   // without what it was forked from above it.
   if (forked !== null && started.unforked !== undefined) {
@@ -2119,6 +2131,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       const before = marked ? heard.filter((body) => seqOf(body)! <= at) : heard;
       const after = marked ? heard.filter((body) => seqOf(body)! > at) : [];
       link.handle = handle;
+      link.laid = at === undefined ? null : { handle, seq: at };
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
       session.status = "running";
@@ -2145,16 +2158,20 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       // A fresh run from notes not briefed yet is briefed with its first
       // message still.
       if (session.id !== null) rejoinedRun(key, session.id);
-      // What the run still has going in its background holds the rest as
-      // its turn's end did before the reload.
-      if (state === "idle") session.background = leftRunning(link.conversation.tasks);
-      settle(session, state, was, link, true);
       // A fresh run whose briefing had not gone before the reload is
       // briefed with its next message still.
       if (snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
       void rejoined(key);
       kept.delete(key);
       for (const body of after) deliver(key, link, body);
+      // The row is settled as everything heard leaves the session: a
+      // request answered after the snapshot does not ring. A state played
+      // after it settled the row already, and rang where it rings.
+      const now = link.conversation.state ?? state;
+      // What the run still has going in its background holds the rest as
+      // its turn's end did before the reload.
+      if (now === "idle") session.background = leftRunning(link.conversation.tasks);
+      settle(session, now, after.some((body) => body.type === "state") ? now : was, link, true);
       return "up";
     } catch (error) {
       link.held = null;
@@ -3706,6 +3723,7 @@ export async function goBack(key: string, id: string, way: BackWay, shown: strin
     }
     link.handle = went.id;
     byHandle.set(went.id, key);
+    link.laid = null;
     if (went.fallback !== null) missedBack(link);
     replaceWith(key, was, went.sessionId);
     settleBack(key, link, claim(went.id));
@@ -3842,6 +3860,7 @@ export async function undoGoBack(key: string): Promise<string | null> {
   }
   link.handle = went.id;
   byHandle.set(went.id, key);
+  link.laid = null;
   link.conversation.unrewound();
   replaceWith(key, was, went.sessionId);
   settleBack(key, link, claim(went.id));

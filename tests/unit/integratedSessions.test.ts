@@ -15,6 +15,7 @@ import {
   goOnAfterLimit,
   goOnIfCold,
   handleOf,
+  heard,
   lead,
   leadFromHere,
   teamTakesNow,
@@ -3088,6 +3089,29 @@ describe("a session the core still runs after a reload", () => {
     expect(conversation.current).toBeNull();
     expect(byKey(row.key)!.needs).toBeNull();
     expect(byKey(row.key)!.working).toBe(false);
+  });
+
+  it("does not ring for a request answered after the snapshot, and passes over what the snapshot holds heard late", async () => {
+    const before = await started();
+    send(before.key, "check the toolchain");
+    fake.startTurn(before.handle);
+    const request = fake.ask(before.handle, "commandExecution", { command: "ls" });
+    const asked = fake.events.findLast((event) => event.type === "permissionAsked")!;
+    const row = await reloadedAround(before, (id) => {
+      attention.focused = false;
+      fake.answer(id, request, "allow");
+    });
+    await settled();
+    const conversation = conversationOf(row.key);
+    expect(conversation.open).toEqual([]);
+    expect(byKey(row.key)).toMatchObject({ needs: null, working: true, unread: false });
+    // The request, held in the snapshot, reaches the window only now.
+    heard(asked);
+    expect(conversation.open).toEqual([]);
+    expect(byKey(row.key)!.needs).toBeNull();
+    // What the run says after it is heard as ever.
+    const next = fake.ask(handleOf(row.key)!, "commandExecution", { command: "swift --version" });
+    expect(conversation.open.map((open) => open.request)).toEqual([next]);
   });
 
   it("holds only what the core holds open where early events were left out, from a core that does not mark the snapshot", async () => {
