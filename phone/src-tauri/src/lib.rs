@@ -682,6 +682,59 @@ async fn pair_reset(
     .await
 }
 
+/// The account's supported look and theme records, without user CSS.
+#[tauri::command]
+async fn account_appearance(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+) -> Result<serde_json::Value, Failure> {
+    guarded_blocking(&phone, "account_appearance", move || {
+        app.state::<Pairing>().appearance(account)
+    })
+    .await
+}
+
+/// The account's display profile and devices.
+#[tauri::command]
+async fn account_settings(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+) -> Result<serde_json::Value, Failure> {
+    guarded_blocking(&phone, "account_settings", move || {
+        app.state::<Pairing>().settings(account)
+    })
+    .await
+}
+
+/// The phone's encrypted name on the account.
+#[tauri::command]
+async fn account_rename(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+    name: String,
+) -> Result<(), Failure> {
+    guarded_blocking(&phone, "account_rename", move || {
+        app.state::<Pairing>().rename(account, &name)
+    })
+    .await
+}
+
+/// Removes this phone and uses the pairing state's acknowledged wipe.
+#[tauri::command]
+async fn account_sign_out(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+) -> Result<(), Failure> {
+    guarded_blocking(&phone, "account_sign_out", move || {
+        app.state::<Pairing>().sign_out(account).map(|_| ())
+    })
+    .await
+}
+
 /// Follows the account of the paired phone with the sessions list, telling
 /// the page each list while the app is open.
 struct ListFollower(tauri::AppHandle);
@@ -834,6 +887,10 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_cancel,
         pair_retry,
         pair_reset,
+        account_appearance,
+        account_settings,
+        account_rename,
+        account_sign_out,
         probe_key,
         probe_tls
     ];
@@ -856,7 +913,11 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_scan_cancel,
         pair_cancel,
         pair_retry,
-        pair_reset
+        pair_reset,
+        account_appearance,
+        account_settings,
+        account_rename,
+        account_sign_out
     ]
 }
 

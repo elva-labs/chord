@@ -1942,3 +1942,86 @@ fn an_unanswered_camera_barrier_returns_to_a_recoverable_page() {
     assert_eq!(ending(&next), Some(Ok(crate::ScanEnd::Cancelled)));
     assert!(!app.scans.is_open());
 }
+
+#[test]
+fn sign_out_rejects_another_account_before_deleting_anything() {
+    let (_desk, phone) = paired();
+    let generation = phone.pairing.seen().account.unwrap();
+    assert!(phone.pairing.sign_out(generation + 1).is_err());
+    assert!(!phone.keeps_nothing());
+    assert!(matches!(phone.pairing.view(), View::Paired { .. }));
+}
+
+#[test]
+fn sign_out_removes_the_phone_and_wipes_through_pairing() {
+    let (desk, phone) = paired();
+    let device = *phone.store.load().unwrap().unwrap().device().unwrap();
+    let generation = phone.pairing.seen().account.unwrap();
+    phone.pairing.sign_out(generation).unwrap();
+    assert_eq!(phone.unpaired(), Some(Ended::SignedOut));
+    assert!(phone.keeps_nothing());
+    assert!(!desk.server.state().devices.contains_key(&device));
+    assert!(!leaving(phone.store.folder()));
+}
+
+#[test]
+fn sign_out_waits_for_writers_and_retries_the_signed_removal() {
+    let (desk, phone) = paired();
+    let device = *phone.store.load().unwrap().unwrap().device().unwrap();
+    until("following", || phone.follower.followed() == 1);
+    phone.follower.blocked.store(true, Ordering::SeqCst);
+    phone
+        .pairing
+        .sign_out(phone.pairing.seen().account.unwrap())
+        .unwrap();
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
+    assert!(!phone.keeps_nothing());
+    assert!(desk.server.state().devices.contains_key(&device));
+    assert!(signing_out(phone.store.folder()));
+    phone.follower.blocked.store(false, Ordering::SeqCst);
+    phone.pairing.retry().unwrap();
+    assert_eq!(phone.unpaired(), Some(Ended::SignedOut));
+    assert!(phone.keeps_nothing());
+}
+
+#[test]
+fn settings_rename_and_appearance_refuse_a_stale_account() {
+    let (_desk, phone) = paired();
+    let generation = phone.pairing.seen().account.unwrap();
+    assert!(phone.pairing.settings(generation + 1).is_err());
+    assert!(phone
+        .pairing
+        .rename(generation + 1, "Travel phone")
+        .is_err());
+    assert!(phone.pairing.appearance(generation + 1).is_err());
+    let settings = phone.pairing.settings(generation).unwrap();
+    assert!(settings["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["current"] == true));
+    phone.pairing.rename(generation, "Travel phone").unwrap();
+    let settings = phone.pairing.settings(generation).unwrap();
+    assert!(settings["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["current"] == true && d["name"] == "Travel phone"));
+}
+
+#[test]
+fn sign_out_offline_wipes_and_explains_the_desktop_removal() {
+    let (desk, phone) = paired();
+    desk.server.state().unreachable.insert("devices/me".into());
+    phone
+        .pairing
+        .sign_out(phone.pairing.seen().account.unwrap())
+        .unwrap();
+    assert_eq!(phone.unpaired(), Some(Ended::SignOutOffline));
+    assert!(phone.keeps_nothing());
+}
