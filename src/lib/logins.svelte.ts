@@ -46,7 +46,8 @@ async function requestLogin<T>(project: string, request: () => Promise<T>): Prom
   }
 }
 
-function accountLogin(agent: HarnessId, account: string | null, directory = dirFor(account, agent)): SessionLogin {
+function accountLogin(agent: HarnessId, account: string | null): SessionLogin {
+  const directory = dirFor(account, agent);
   return { harness: agent, directory: directory ?? null, folder: directory ?? "", defaultFolder: "", account };
 }
 
@@ -98,8 +99,8 @@ export async function resolveChoices(project: string, agent: HarnessId): Promise
     try {
       resolved[key] = await requestLogin(project, () => core().sessionLogin(project, { harness: agent, directory: dirFor(account, agent), account }));
     } catch (error) {
+      // Another machine is asked again the next time, once it answers.
       if (hostOf(project) === null) throw error;
-      resolved[key] = accountLogin(agent, account);
     }
   }));
 }
@@ -169,7 +170,6 @@ export async function resolveDirectory(project: string, agent: HarnessId, direct
       resolved[key] = await requestLogin(project, () => core().sessionLogin(project, { harness: agent, directory: directory || undefined }));
     } catch (error) {
       if (hostOf(project) === null) throw error;
-      resolved[key] = accountLogin(agent, null, directory || undefined);
     }
   }
 }

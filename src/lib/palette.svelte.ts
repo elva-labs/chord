@@ -1,4 +1,4 @@
-import { loginLabel, loginForChoice, resolveChoices } from "$lib/logins.svelte";
+import { loginLabel, folderForAccount, resolveChoices } from "$lib/logins.svelte";
 import { tick } from "svelte";
 import { asksThere } from "$lib/accountThere";
 import { ACTIONS, chordFor, describe, type ActionKey } from "$lib/keys.svelte";
@@ -1004,13 +1004,14 @@ function accountChoices(project: string): PaletteItem[] {
   const group = "Under which account";
   const own = accountToStart(project);
   const why = lastPicked(project) !== undefined ? "last picked" : isChatsFolder(project) ? "default" : "this project's";
+  const folderOf = (account: string | null) => folderForAccount(hostOf(project), defaultAgent(project), account);
   return [null, ...names()].map((account): PaletteItem => ({
     kind: "choice",
     id: `account:${account ?? ""}`,
     label: accountLabel(account),
     group,
     step: { kind: "account", account },
-    detail: loginForChoice(project, defaultAgent(project), account)?.folder === loginForChoice(project, defaultAgent(project), own)?.folder && account !== own ? "same login" : "",
+    detail: account !== own && folderOf(account) === folderOf(own) ? "same login" : "",
     end: account === own ? why : "",
   }));
 }

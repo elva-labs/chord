@@ -102,12 +102,14 @@ impl Core {
             .ok_or("a session id or token is required")?;
         let mut proposed = vec![(key.clone(), login.clone())];
         if let Some(token_key) = token_key {
-            proposed.push((token_key, login));
+            proposed.push((token_key, login.clone()));
         }
-        store
-            .keep_logins(&proposed)?
-            .remove(&key)
-            .ok_or_else(|| "the login was not kept".into())
+        // A store that cannot be written costs the record, never the start.
+        Ok(store
+            .keep_logins(&proposed)
+            .ok()
+            .and_then(|mut kept| kept.remove(&key))
+            .unwrap_or(login))
     }
 
     /// Captures every known old conversation before account directories change.
