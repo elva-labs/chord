@@ -13,6 +13,13 @@
 //! An event may come while the answer to `sessions_held` is on its way, and
 //! the two cannot be ordered. Rows are taken from an answer only when no
 //! event came while it was asked; otherwise it is asked again.
+//!
+//! The machine's conversation events, `integrated_event`, and what changes
+//! of its rows, go to [`OnSaid`] as they come. A connection that drops is
+//! opened again over a new stream with [`Machine::reopen`], naming where it
+//! was in the machine's events: a machine that still has what came after
+//! sends it, and nothing is lost; one that does not says so, and
+//! [`Said::Resumed`] tells whether it did.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -22,6 +29,9 @@ use chord_link::protocol::{pick, unknown_method, PHONE_METHODS, PROTOCOL, PROTOC
 use serde_json::{json, Value};
 
 use super::held::{answered, Changes, HeldRow, SESSIONS_HELD};
+
+/// The event a machine's core sends each conversation event in.
+pub const INTEGRATED_EVENT: &str = "integrated_event";
 use super::Link;
 
 /// How long the hello may take over a stream that is already up.
@@ -42,6 +52,24 @@ pub enum Heard {
 
 pub type OnHeard = Arc<dyn Fn(Heard) + Send + Sync>;
 
+/// What a machine says that a followed conversation needs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    /// One of its conversation events, `{ id, type, ... }`.
+    Event(Value),
+    /// Its rows as they now stand.
+    Rows(Vec<HeldRow>),
+    /// It was opened again: whether it sent what came while it was away.
+    Resumed(bool),
+}
+
+pub type OnSaid = Arc<dyn Fn(Said) + Send + Sync>;
+
+/// Nothing is listening for what a machine says.
+pub fn unheard() -> OnSaid {
+    Arc::new(|_| {})
+}
+
 enum Told {
     /// Not answered yet, with how many events came since it was last asked.
     Asking(usize),
@@ -53,6 +81,7 @@ enum Told {
 pub struct Machine {
     connection: Arc<Connection>,
     told: Arc<Mutex<Told>>,
+    said: OnSaid,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -62,67 +91,123 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Machine {
     /// Opens the machine over `carried`, says hello as `label`, and asks
     /// its sessions. It blocks until they are told, or until the machine
-    /// turns out to need an update. `heard` is told of each change after.
-    pub fn open(carried: Carried, label: &str, heard: OnHeard) -> Result<Arc<Machine>, String> {
+    /// turns out to need an update. `heard` is told of each change after,
+    /// and `said` of what a followed conversation needs.
+    pub fn open(
+        carried: Carried,
+        label: &str,
+        heard: OnHeard,
+        said: OnSaid,
+    ) -> Result<Arc<Machine>, String> {
         let told = Arc::new(Mutex::new(Told::Asking(0)));
         let events = Arc::clone(&told);
+        let to_said = Arc::clone(&said);
         let connection = Connection::unopened(Box::new(move |event, payload| match event {
             SESSIONS_HELD => {
                 let mut told = lock(&events);
-                match &mut *told {
-                    Told::Held(rows) => Changes::read(&payload).apply(rows),
-                    Told::Asking(count) => *count += 1,
+                let rows = match &mut *told {
+                    Told::Held(rows) => {
+                        Changes::read(&payload).apply(rows);
+                        Some(rows.clone())
+                    }
+                    Told::Asking(count) => {
+                        *count += 1;
+                        None
+                    }
                     Told::Update => return,
-                }
+                };
                 drop(told);
+                if let Some(rows) = rows {
+                    to_said(Said::Rows(rows));
+                }
                 heard(Heard::Changed);
             }
+            INTEGRATED_EVENT => to_said(Said::Event(payload)),
             CLOSED => heard(Heard::Closed),
             _ => {}
         }));
-        connection.reopen_carried(carried);
-        let machine = Arc::new(Machine { connection, told });
-        let hello = machine.connection.hello(
+        let machine = Arc::new(Machine {
+            connection,
+            told,
+            said,
+        });
+        machine.start(carried, label)?;
+        Ok(machine)
+    }
+
+    /// Opens the machine again over a new stream, after its connection
+    /// dropped, naming where it was in the machine's events. It blocks as
+    /// [`Machine::open`] does.
+    pub fn reopen(&self, carried: Carried, label: &str) -> Result<(), String> {
+        *lock(&self.told) = Told::Asking(0);
+        self.start(carried, label)
+    }
+
+    /// Says hello over `carried` and asks the sessions.
+    fn start(&self, carried: Carried, label: &str) -> Result<(), String> {
+        let resuming = self.connection.instance().is_some();
+        self.connection.reopen_carried(carried);
+        let hello = self.connection.hello(
             json!({ "label": label, "protocol": [PROTOCOL_OLDEST, PROTOCOL] }),
             HELLO_WAIT,
         );
+        let resumed = matches!(&hello, Ok(answer) if answer["resumed"] == true);
         match greeting(hello) {
-            Greeting::Speaks(peer) => machine.connection.agree(peer),
+            Greeting::Speaks(peer) => self.connection.agree(peer),
             Greeting::Update => {
-                machine.needs_update();
-                return Ok(machine);
+                self.needs_update();
+                return Ok(());
             }
             Greeting::Failed(why) => {
-                machine.connection.close();
+                self.connection.close();
                 return Err(why);
             }
         }
+        if resuming {
+            (self.said)(Said::Resumed(resumed));
+        }
         for ask in 1..=ASKS {
-            *lock(&machine.told) = Told::Asking(0);
-            match machine.call("sessions_held", Value::Null) {
+            *lock(&self.told) = Told::Asking(0);
+            match self.call("sessions_held", Value::Null) {
                 Ok(answer) => {
-                    let mut told = lock(&machine.told);
+                    let mut told = lock(&self.told);
                     if matches!(*told, Told::Asking(0)) || ask == ASKS {
-                        *told = Told::Held(answered(&answer));
+                        let rows = answered(&answer);
+                        *told = Told::Held(rows.clone());
+                        drop(told);
+                        (self.said)(Said::Rows(rows));
                         break;
                     }
                 }
                 Err(error) if unknown_method(&error) => {
-                    machine.needs_update();
+                    self.needs_update();
                     break;
                 }
                 Err(error) => {
-                    machine.connection.close();
+                    self.connection.close();
                     return Err(error);
                 }
             }
         }
-        Ok(machine)
+        Ok(())
+    }
+
+    /// Whether the machine needs an update, and so is not opened again.
+    pub fn outdated(&self) -> bool {
+        matches!(*lock(&self.told), Told::Update)
     }
 
     fn needs_update(&self) {
         *lock(&self.told) = Told::Update;
         self.connection.close();
+    }
+
+    /// The rows the machine told, none before it told them.
+    pub fn rows(&self) -> Option<Vec<HeldRow>> {
+        match &*lock(&self.told) {
+            Told::Held(rows) => Some(rows.clone()),
+            _ => None,
+        }
     }
 
     /// What the machine told of its sessions.
@@ -350,6 +435,7 @@ pub(crate) mod tests {
             carried,
             "Pixel 9",
             Arc::new(move |heard| lock(&heard_tx).send(heard).unwrap()),
+            unheard(),
         )
         .unwrap();
         assert_eq!(tokens(&machine), ["a", "b"]);
@@ -372,12 +458,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tells_conversation_events_and_rows_and_picks_up_where_it_was_after_a_drop() {
+        let hello = |far: &FarEnd| {
+            let asked = lock(&far.params).last().cloned().unwrap_or_default();
+            let resumed = asked["resume"] == json!({ "instance": "run-1", "seq": 5 });
+            Ok(
+                json!({ "protocol": PROTOCOL, "version": "1.0.0", "instance": "run-1",
+                       "seq": if resumed { 5 } else { 0 }, "resumed": resumed }),
+            )
+        };
+        let serve = move |method: &str, far: &FarEnd| match method {
+            "hello" => hello(far),
+            "sessions_held" => Ok(json!({ "rows": [row("a")] })),
+            _ => Err("no".into()),
+        };
+        let (carried, far) = FarEnd::start(Box::new(serve));
+        let (said_tx, said_rx) = mpsc::channel();
+        let said_tx = Mutex::new(said_tx);
+        let machine = Machine::open(
+            carried,
+            "Pixel 9",
+            quiet(),
+            Arc::new(move |said| lock(&said_tx).send(said).unwrap()),
+        )
+        .unwrap();
+        let next = || said_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(next(), Said::Rows(rows) if rows.len() == 1));
+        let event = json!({ "id": "int-1", "type": "text", "text": "hi" });
+        far.send(&json!({ "event": INTEGRATED_EVENT, "payload": event, "seq": 5 }));
+        assert_eq!(next(), Said::Event(event));
+
+        far.hang_up();
+        until("the connection is down", || !machine.standing());
+        let (carried, again) = FarEnd::start(Box::new(serve));
+        machine.reopen(carried, "Pixel 9").unwrap();
+        assert_eq!(
+            lock(&again.params)[0]["resume"],
+            json!({ "instance": "run-1", "seq": 5 })
+        );
+        assert_eq!(next(), Said::Resumed(true));
+        assert!(matches!(next(), Said::Rows(_)));
+        assert!(machine.standing());
+        assert_eq!(tokens(&machine), ["a"]);
+    }
+
+    #[test]
     fn the_hello_names_the_phone_and_the_protocols_it_speaks_and_no_client() {
         let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
             "hello" => hello_ok(),
             _ => Ok(json!({ "rows": [] })),
         }));
-        let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
         assert_eq!(machine.link(), Link::Held(vec![]));
         assert_eq!(
             lock(&far.params)[0],
@@ -403,7 +534,7 @@ pub(crate) mod tests {
             }
             _ => Err("no".into()),
         }));
-        let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
         assert_eq!(tokens(&machine), ["new"]);
         assert_eq!(*lock(&asked), 2);
     }
@@ -414,7 +545,7 @@ pub(crate) mod tests {
             "hello" => hello_ok(),
             _ => Err("no such method: sessions_held".into()),
         }));
-        let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
         assert_eq!(machine.link(), Link::Update);
         assert!(machine.standing(), "a machine to update is not asked again");
         until("the stream is ended", || far.ended.load(Ordering::SeqCst));
@@ -437,7 +568,7 @@ pub(crate) mod tests {
                 "hello" => hello.clone(),
                 _ => Ok(json!({ "rows": [] })),
             }));
-            let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+            let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
             assert_eq!(machine.link(), Link::Update);
             assert_eq!(*lock(&far.calls), ["hello"]);
         }
@@ -447,7 +578,7 @@ pub(crate) mod tests {
     fn a_machine_that_refuses_is_a_failure_and_its_stream_ends() {
         let (carried, far) = FarEnd::start(Box::new(|_, _| Err("not allowed".into())));
         assert_eq!(
-            Machine::open(carried, "Pixel 9", quiet()).err(),
+            Machine::open(carried, "Pixel 9", quiet(), unheard()).err(),
             Some("not allowed".to_string())
         );
         until("the stream is ended", || far.ended.load(Ordering::SeqCst));
@@ -459,7 +590,7 @@ pub(crate) mod tests {
             "hello" => hello_ok(),
             _ => Ok(json!({ "rows": [] })),
         }));
-        let machine = Machine::open(carried, "Pixel 9", quiet()).unwrap();
+        let machine = Machine::open(carried, "Pixel 9", quiet(), unheard()).unwrap();
         for method in ["start", "pty_write", "read_file", "integrated_start"] {
             assert!(machine.call(method, Value::Null).is_err());
         }

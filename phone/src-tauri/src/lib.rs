@@ -16,6 +16,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+pub mod conversation;
 pub mod edge;
 pub mod gate;
 pub mod platform;
@@ -117,6 +118,94 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
         Ok(())
     })
     .await
+}
+
+/// Follows the conversation of `token` on `machine`. Answers the number of
+/// the last item told, after which the conversation's items come in
+/// [`sessions::watch::CONVERSATION_CHANGED`].
+#[tauri::command]
+async fn conversation_follow(
+    phone: State<'_, Phone>,
+    sessions: State<'_, sessions::Sessions>,
+    machine: String,
+    token: String,
+) -> Result<u64, Failure> {
+    guarded(&phone, "conversation_follow", || {
+        let run = sessions
+            .machine(&machine)
+            .and_then(|open| open.rows())
+            .and_then(|rows| rows.into_iter().find(|row| row.token == token))
+            .and_then(|row| row.run);
+        Ok(sessions.watch().follow(&machine, &token, run))
+    })
+    .await
+}
+
+/// Follows no conversation. It answers nothing, so it answers while the app
+/// is locked too.
+#[tauri::command]
+async fn conversation_unfollow(sessions: State<'_, sessions::Sessions>) -> Result<(), Failure> {
+    edge("conversation_unfollow", || {
+        sessions.watch().unfollow();
+        Ok(())
+    })
+}
+
+/// The items of the followed conversation after `n`, or none where they
+/// are no longer kept and the conversation is to be read again.
+#[tauri::command]
+async fn conversation_since(
+    phone: State<'_, Phone>,
+    sessions: State<'_, sessions::Sessions>,
+    n: u64,
+) -> Result<Option<Vec<sessions::watch::Item>>, Failure> {
+    guarded(&phone, "conversation_since", || {
+        Ok(sessions.watch().since(n))
+    })
+    .await
+}
+
+/// Asks the followed conversation's machine `method`, with what is the
+/// page's own to give of `params`, on a thread that may wait.
+#[tauri::command]
+async fn conversation_call(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    method: String,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, Failure> {
+    require_open(&phone, "conversation_call").await?;
+    blocking("conversation_call", move || {
+        let sessions = app.state::<sessions::Sessions>();
+        let watch = sessions.watch();
+        let machine = watch
+            .followed()
+            .and_then(|followed| sessions.machine(&followed.machine));
+        conversation::call(watch, machine.as_deref(), &method, &params)
+    })
+    .await
+}
+
+/// Hands the page each item of the followed conversation while the app is
+/// open. One told while it is locked is kept, for the page to ask for once
+/// it opens.
+fn conversation_emitter(app: tauri::AppHandle) -> sessions::watch::EmitItem {
+    let gate = app.state::<Phone>().gate.clone();
+    items_while_open(
+        gate,
+        Arc::new(move |item| {
+            let _ = app.emit(sessions::watch::CONVERSATION_CHANGED, item);
+        }),
+    )
+}
+
+/// Hands `emit` each item while the app is open, and drops it otherwise.
+fn items_while_open(gate: Arc<Gate>, emit: sessions::watch::EmitItem) -> sessions::watch::EmitItem {
+    Arc::new(move |item| {
+        if gate.is_open() {
+            emit(item);
+        }
+    })
 }
 
 /// What hands the page each new sessions list, for
@@ -223,6 +312,10 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        conversation_follow,
+        conversation_unfollow,
+        conversation_since,
+        conversation_call,
         probe_key,
         probe_tls
     ];
@@ -233,7 +326,11 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         open_lock_settings,
         stage,
         sessions,
-        sessions_try_now
+        sessions_try_now,
+        conversation_follow,
+        conversation_unfollow,
+        conversation_since,
+        conversation_call
     ]
 }
 
@@ -265,6 +362,9 @@ pub fn run() {
                 platform: platform.clone(),
                 gate: gate.clone(),
             });
+            app.state::<sessions::Sessions>()
+                .watch()
+                .emit_with(conversation_emitter(app.handle().clone()));
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 gate.start();
@@ -364,6 +464,41 @@ mod tests {
         platform.set_lock(platform::Lock::Locked);
         emit(&list);
         assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn a_conversation_item_reaches_the_page_only_while_the_app_is_open_and_waits_for_it() {
+        let platform = Arc::new(StandIn::default());
+        let phone = phone(platform.clone());
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = sent.clone();
+        let watch = sessions::watch::Watch::default();
+        watch.emit_with(items_while_open(
+            phone.gate.clone(),
+            Arc::new(move |item| into.lock().unwrap().push(item.n)),
+        ));
+        let from = watch.follow("studio", "t-1", Some("int-1".into()));
+        let event = |text: &str| {
+            sessions::machine::Said::Event(serde_json::json!({ "id": "int-1", "text": text }))
+        };
+        watch.heard("studio", event("while locked"));
+        assert!(sent.lock().unwrap().is_empty());
+
+        platform.answer(Ok(Prompted::Passed));
+        phone.gate.unlock();
+        watch.heard("studio", event("open"));
+        assert_eq!(*sent.lock().unwrap(), [from + 2]);
+        let caught: Vec<u64> = watch
+            .since(from)
+            .unwrap()
+            .iter()
+            .map(|item| item.n)
+            .collect();
+        assert_eq!(
+            caught,
+            [from + 1, from + 2],
+            "what came while locked is kept"
+        );
     }
 
     #[test]

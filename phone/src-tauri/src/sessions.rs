@@ -23,6 +23,7 @@ pub mod account;
 pub mod follow;
 pub mod held;
 pub mod machine;
+pub mod watch;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -154,6 +155,8 @@ pub struct Sessions {
     state: Arc<Mutex<State>>,
     close_after: Duration,
     network: NetworkWatch,
+    /// The conversation the page follows, over every following.
+    watch: Arc<watch::Watch>,
 }
 
 impl Default for Sessions {
@@ -169,6 +172,7 @@ impl Sessions {
             state: Arc::default(),
             close_after,
             network: NetworkWatch::default(),
+            watch: Arc::default(),
         }
     }
 
@@ -215,6 +219,8 @@ impl Sessions {
         emit: follow::Emit,
     ) {
         let synced = follow::LastSynced::default();
+        let watch = Arc::clone(&self.watch);
+        let tell: follow::Tell = Arc::new(move |device, said| watch.heard(device, said));
         self.follow_with(Arc::new(move || {
             follow::Following::start(
                 &relay,
@@ -222,6 +228,7 @@ impl Sessions {
                 Arc::clone(&synced),
                 label.clone(),
                 Arc::clone(&emit),
+                Arc::clone(&tell),
             )
         }));
     }
@@ -283,6 +290,17 @@ impl Sessions {
             (None, Some(kept)) => kept,
             (None, None) => List::signed_out(),
         }
+    }
+
+    /// The conversation the page follows.
+    pub fn watch(&self) -> &Arc<watch::Watch> {
+        &self.watch
+    }
+
+    /// The machine `device`, while the phone follows it over an open
+    /// connection.
+    pub fn machine(&self, device: &str) -> Option<Arc<machine::Machine>> {
+        self.following()?.machine(device)
     }
 
     /// Tries every machine again now. Nothing while nothing is followed.

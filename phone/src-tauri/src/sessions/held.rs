@@ -30,6 +30,17 @@ pub struct HeldRow {
     pub title: Option<String>,
     #[serde(default)]
     pub harness: String,
+    /// The harness's id for its conversation, which its history is read
+    /// by and which starting it again goes on from.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// The name of the harness account it runs under there, none for the
+    /// harness's own.
+    #[serde(default)]
+    pub harness_account: Option<String>,
+    /// The folder it works in, where that is not the project's.
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// In milliseconds, by that machine's clock.
     #[serde(default)]
     pub started: Option<u64>,
@@ -128,6 +139,9 @@ mod tests {
                 project: "/work/chord".into(),
                 title: Some("Fix it".into()),
                 harness: "claude".into(),
+                conversation: Some("c-1".into()),
+                harness_account: None,
+                cwd: None,
                 started: Some(1),
                 last_turn: Some(2),
                 running: Some(true),
