@@ -187,20 +187,39 @@ impl Sessions {
             Arc::new(account::AccountRecords(Arc::clone(&reader)));
         let listing = Arc::new(account::Listing::default());
         let folder = folder.to_path_buf();
+        self.follow_account(
+            move |changed| {
+                Arc::new(account::AccountRelay::start(
+                    client.clone(),
+                    Arc::clone(&reader),
+                    Arc::clone(&listing),
+                    &folder,
+                    changed,
+                ))
+            },
+            records,
+            label,
+            emit,
+        );
+    }
+
+    /// Follows one account over the relay `relay` makes each time it
+    /// starts. The records as last read are kept from one start to the
+    /// next, and go with the account: following another, or stopping,
+    /// leaves them behind.
+    fn follow_account(
+        &self,
+        relay: impl Fn(follow::Changed) -> Arc<dyn follow::Relay> + Send + Sync + 'static,
+        records: Arc<dyn follow::Records>,
+        label: String,
+        emit: follow::Emit,
+    ) {
+        let synced = follow::LastSynced::default();
         self.follow_with(Arc::new(move || {
-            let (client, reader, listing, folder) = (
-                client.clone(),
-                Arc::clone(&reader),
-                Arc::clone(&listing),
-                folder.clone(),
-            );
             follow::Following::start(
-                move |changed| {
-                    Arc::new(account::AccountRelay::start(
-                        client, reader, listing, &folder, changed,
-                    ))
-                },
+                &relay,
                 Arc::clone(&records),
+                Arc::clone(&synced),
                 label.clone(),
                 Arc::clone(&emit),
             )
@@ -219,14 +238,14 @@ impl Sessions {
             state.moved += 1;
             state.moved
         };
-        self.start(moved, &start);
+        Self::start(&self.state, moved, &start);
     }
 
     /// Starts following with `start`, outside the lock, and keeps it while
     /// nothing moved since `moved`.
-    fn start(&self, moved: u64, start: &Start) {
+    fn start(shared: &Mutex<State>, moved: u64, start: &Start) {
         let following = Arc::new(start());
-        let mut state = self.state();
+        let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if state.moved == moved && state.following.is_none() {
             state.following = Some(following);
             state.kept = None;
@@ -322,7 +341,8 @@ impl Sessions {
     }
 
     /// The app came back: following goes on, or starts anew where it
-    /// closed in the background.
+    /// closed in the background, on a thread of its own since it reads the
+    /// disk. The list stays as it stood until it has started.
     pub fn foreground(&self) {
         let (moved, start) = {
             let mut state = self.state();
@@ -332,7 +352,8 @@ impl Sessions {
                 _ => return,
             }
         };
-        self.start(moved, &start);
+        let shared = Arc::clone(&self.state);
+        std::thread::spawn(move || Self::start(&shared, moved, &start));
     }
 }
 
@@ -711,9 +732,9 @@ mod tests {
 
     mod background {
         use super::*;
-        use crate::sessions::follow::tests::{following, machine, serving, FakeRelay};
+        use crate::sessions::follow::tests::{following, machine, serving, FakeRelay, NoRecords};
         use crate::sessions::machine::tests::until;
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         /// Following over a new fake relay each start, with the relays
         /// started so far.
@@ -751,8 +772,110 @@ mod tests {
             sessions.network_changed();
             assert_eq!(*relays.lock().unwrap()[0].reconnected.lock().unwrap(), 0);
             sessions.foreground();
-            assert_eq!(relays.lock().unwrap().len(), 2, "it follows anew");
+            until("it follows anew", || relays.lock().unwrap().len() == 2);
             until("the machine told its sessions again", || held(&sessions));
+        }
+
+        #[test]
+        fn coming_back_starts_following_off_the_thread_it_is_told_on() {
+            let threads = Arc::new(Mutex::new(Vec::new()));
+            let started = Arc::clone(&threads);
+            let sessions = Sessions::closing_after(Duration::from_millis(1));
+            sessions.follow_with(Arc::new(move || {
+                started.lock().unwrap().push(std::thread::current().id());
+                following(&FakeRelay::new(), Arc::new(|_| {}))
+            }));
+            sessions.background();
+            until("following closed", || sessions.following().is_none());
+            sessions.foreground();
+            until("it follows anew", || threads.lock().unwrap().len() == 2);
+            assert_ne!(threads.lock().unwrap()[1], std::thread::current().id());
+        }
+
+        /// The records of [`synced`], which take a while to read once
+        /// `slow` is set.
+        #[derive(Default)]
+        struct SlowRecords {
+            slow: AtomicBool,
+            refreshed: AtomicUsize,
+        }
+
+        impl follow::Records for SlowRecords {
+            fn refresh(&self) -> bool {
+                self.refreshed.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+            fn read(&self) -> Synced {
+                if self.slow.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                synced()
+            }
+        }
+
+        type Lists = Arc<Mutex<Vec<List>>>;
+
+        /// Follows an account with one machine, asleep, and `records`.
+        fn follow_asleep(sessions: &Sessions, records: Arc<dyn follow::Records>) -> Lists {
+            let lists = Lists::default();
+            let told = Arc::clone(&lists);
+            sessions.follow_account(
+                |changed| {
+                    let relay = FakeRelay::new();
+                    *relay.changed.lock().unwrap() = Some(changed);
+                    relay.set(vec![machine(&device(1).to_string(), "asleep")]);
+                    relay
+                },
+                records,
+                "Pixel 9".into(),
+                Arc::new(move |list| told.lock().unwrap().push(list.clone())),
+            );
+            lists
+        }
+
+        #[test]
+        fn no_list_after_coming_back_drops_the_synced_sessions() {
+            let sessions = Sessions::closing_after(Duration::from_millis(1));
+            let records = Arc::new(SlowRecords::default());
+            let lists = follow_asleep(&sessions, Arc::clone(&records) as _);
+            until("the synced sessions are listed", || {
+                !sessions.list().sessions.is_empty()
+            });
+            let before = sessions.list();
+            until("the records were refreshed", || {
+                records.refreshed.load(Ordering::SeqCst) == 1
+            });
+
+            records.slow.store(true, Ordering::SeqCst);
+            sessions.background();
+            until("following closed", || sessions.following().is_none());
+            lists.lock().unwrap().clear();
+            sessions.foreground();
+            until("the records were refreshed again", || {
+                assert_eq!(sessions.list(), before);
+                records.refreshed.load(Ordering::SeqCst) == 2
+            });
+            until("the list was told", || !lists.lock().unwrap().is_empty());
+            for list in lists.lock().unwrap().iter() {
+                assert_eq!(*list, before);
+            }
+        }
+
+        #[test]
+        fn another_account_lists_nothing_of_the_one_before() {
+            let sessions = Sessions::default();
+            follow_asleep(&sessions, Arc::new(SlowRecords::default()));
+            until("the synced sessions are listed", || {
+                !sessions.list().sessions.is_empty()
+            });
+            let lists = follow_asleep(&sessions, Arc::new(NoRecords));
+            assert!(sessions.list().sessions.is_empty());
+            until("the list was told", || !lists.lock().unwrap().is_empty());
+            assert!(lists.lock().unwrap().iter().all(|l| l.sessions.is_empty()));
+
+            follow_asleep(&sessions, Arc::new(SlowRecords::default()));
+            sessions.stop();
+            assert_eq!(sessions.list(), List::signed_out());
         }
 
         #[test]

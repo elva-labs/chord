@@ -13,7 +13,9 @@
 //!
 //! The synced records are read again on a thread of their own when
 //! following starts and every [`RECORDS_EVERY`] after, and kept as read
-//! until the next time. Once stopped, following tells no list more.
+//! until the next time. What was read last is handed in and outlives one
+//! following, so the next one's first list has it. Once stopped, following
+//! tells no list more.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,6 +60,10 @@ pub trait Records: Send + Sync {
     fn read(&self) -> Synced;
 }
 
+/// One account's records as last read, none before the first read. Shared
+/// by each following of that account in turn.
+pub type LastSynced = Arc<Mutex<Option<Arc<Synced>>>>;
+
 /// Called with the list each time it changes.
 pub type Emit = Arc<dyn Fn(&List) + Send + Sync>;
 
@@ -88,8 +94,7 @@ struct Inner {
     last: Mutex<Option<List>>,
     /// Set under `last`, so no list is told once it is.
     stopped: AtomicBool,
-    /// The records as last read, none before the first read.
-    synced: Mutex<Option<Arc<Synced>>>,
+    synced: LastSynced,
     reading: AtomicBool,
     wake: Mutex<mpsc::Sender<Wake>>,
 }
@@ -110,10 +115,12 @@ pub fn wait_after(tries: u32) -> Duration {
 
 impl Following {
     /// Starts following. `relay` is made with what to call when what it
-    /// heard changes; the phone says hello to each machine as `label`.
+    /// heard changes; the phone says hello to each machine as `label`. The
+    /// list has what `synced` holds until `records` are read.
     pub fn start(
         relay: impl FnOnce(Changed) -> Arc<dyn Relay>,
         records: Arc<dyn Records>,
+        synced: LastSynced,
         label: String,
         emit: Emit,
     ) -> Self {
@@ -124,16 +131,18 @@ impl Following {
                 let _ = lock(&wake).send(Wake::Changed);
             })
         };
+        let relay = relay(changed);
+        let rows = relay.rows();
         let inner = Arc::new(Inner {
-            relay: relay(changed),
+            relay,
             records,
             label,
             emit,
             slots: Mutex::default(),
-            rows: Mutex::default(),
+            rows: Mutex::new(rows),
             last: Mutex::default(),
             stopped: AtomicBool::new(false),
-            synced: Mutex::default(),
+            synced,
             reading: AtomicBool::new(false),
             wake: Mutex::new(wake),
         });
@@ -367,7 +376,7 @@ pub(crate) mod tests {
         pub(crate) look_takes: Mutex<Duration>,
         pub(crate) reconnected: Mutex<usize>,
         pub(crate) stopped: AtomicBool,
-        changed: Mutex<Option<Changed>>,
+        pub(crate) changed: Mutex<Option<Changed>>,
     }
 
     impl FakeRelay {
@@ -494,6 +503,7 @@ pub(crate) mod tests {
                 given
             },
             Arc::new(NoRecords),
+            LastSynced::default(),
             "Pixel 9".into(),
             emit,
         )
@@ -640,6 +650,7 @@ pub(crate) mod tests {
                 given
             },
             Arc::clone(&records) as Arc<dyn Records>,
+            LastSynced::default(),
             "Pixel 9".into(),
             Arc::new(|_| {}),
         );
