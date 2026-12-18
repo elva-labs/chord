@@ -7401,11 +7401,8 @@ fn dated_before_the_run(dir: &Path, bare: &Path, args: &[&str]) {
 }
 
 #[test]
-fn a_forged_date_hides_no_work_in_another_repository() {
+fn a_branch_moved_under_a_forged_date_hides_no_work_in_another_repository() {
     for older in [false, true] {
-        hidden_work("apart-dated", older, "was pushed there", |dir, bare| {
-            dated_before_the_run(dir, bare, &["push", "-q", "origin", "work:main"]);
-        });
         hidden_work(
             "apart-dated-ref",
             older,
@@ -7420,6 +7417,61 @@ fn a_forged_date_hides_no_work_in_another_repository() {
                 );
             },
         );
+    }
+}
+
+#[test]
+fn a_push_to_the_default_branch_from_before_the_run_holds_nothing() {
+    for older in [false, true] {
+        let label = format!("apart-owner-{older}");
+        let (home, _dir, other, bare) = in_two_repositories(&label);
+        write(&other, "lib/owners.txt", "x\n");
+        commit(&other);
+        dated_before_the_run(&other, &bare, &["push", "-q", "origin", "main"]);
+        let pushed = git(&other, &["rev-parse", "main"]);
+        let tree_dir = worktree(&other, "work");
+        builds_in(home.path(), &tree_dir);
+        if older {
+            recorded_by_an_older_build(home.path());
+        }
+        let place = now_in(home.path(), &tree_dir);
+        assert_eq!(place.base.as_ref(), Some(&pushed), "{:?}", place.unsure);
+        assert_eq!(place.changed, Ok(vec![]));
+        assert!(!held_there(home.path(), &tree_dir));
+
+        write(&tree_dir, "lib/after.txt", "x\n");
+        commit(&tree_dir);
+        let place = now_in(home.path(), &tree_dir);
+        assert_eq!(place.base, Some(pushed));
+        assert_eq!(place.changed, Ok(vec!["lib/after.txt".to_string()]));
+        assert!(held_there(home.path(), &tree_dir));
+    }
+}
+
+#[test]
+fn a_push_since_the_run_began_or_with_no_readable_date_holds() {
+    for older in [false, true] {
+        hidden_work("apart-pushed", older, "was pushed there", |dir, bare| {
+            at_remote(dir, bare, &["push", "-q", "origin", "work:main"]);
+        });
+        for date in ["", " never +0000", " 99999999999999999999 +0000"] {
+            hidden_work("apart-undated", older, "was pushed there", |dir, bare| {
+                dated_before_the_run(dir, bare, &["push", "-q", "origin", "work:main"]);
+                let log = git::common_dir(dir)
+                    .unwrap()
+                    .join("logs/refs/remotes/origin/main");
+                let lines = std::fs::read_to_string(&log).unwrap();
+                let undated: String = lines
+                    .lines()
+                    .map(|line| {
+                        let (entry, message) = line.split_once('\t').unwrap();
+                        let (who, _) = entry.rsplit_once("> ").unwrap();
+                        format!("{who}>{date}\t{message}\n")
+                    })
+                    .collect();
+                std::fs::write(&log, undated).unwrap();
+            });
+        }
     }
 }
 

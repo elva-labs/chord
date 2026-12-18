@@ -1542,7 +1542,7 @@ impl Runs {
         let kept = apart_of(&members);
         let mut known = match kept {
             Some(kept) if kept.followed.is_some() || kept.no_remote => kept,
-            _ => default_branch::recorded_apart(&folder)
+            _ => default_branch::recorded_apart(&folder, run.at)
                 .unwrap_or_else(|| unfollowed(repository.to_string(), false)),
         };
         let read_as = |known: &Apart| Run {
@@ -1566,7 +1566,7 @@ impl Runs {
                 default_branch::cleared(None)
             ));
         } else if !known.sure && !heads.is_empty() {
-            match default_branch::confirmed(&read_as(&known), &members, others, patience) {
+            match default_branch::confirmed(&read_as(&known), run.at, &members, others, patience) {
                 Ok(tip) => {
                     known.sure = true;
                     known.pushed = None;
@@ -1680,7 +1680,7 @@ impl Runs {
         let before: Vec<Member> = before.into_iter().flat_map(|(_, there)| there).collect();
         let known = match apart_of(&before) {
             Some(kept) if kept.followed.is_some() || kept.no_remote => kept,
-            _ => default_branch::recorded_apart(folder).unwrap_or_else(|| {
+            _ => default_branch::recorded_apart(folder, run.at).unwrap_or_else(|| {
                 // A copy of a repository the run works in may have had its
                 // remote taken away.
                 let a_copy = || {

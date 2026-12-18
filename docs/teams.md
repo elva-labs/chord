@@ -453,11 +453,11 @@ measured by its own remote and never by the lead's:
 
 The run's sessions were at work before that member joined, so nothing the
 repository says of itself by then is taken on its word: not where its
-remote's branch is, and no date in git's log. The remote, its address and
+remote's branch is, nor when it got there. The remote, its address and
 its settings are recorded when the first member joins there, and hold for
 every member that joins there later. The branch counts once the remote at
 that address has the commit the branch is at here, and git's log shows no
-push to it from a repository of the run. The joining waits for none of
+push to it from a repository of the run since the run began. The joining waits for none of
 this. The next reading of the run asks the remote, with the same limits as
 for [the lead's](#the-remote-a-run-follows), and once it has confirmed the
 branch that is kept, and the branch is followed on from there as the lead's
@@ -467,9 +467,10 @@ Until then, or where the remote cannot confirm it, every file in the folder
 counts as new, and `gates` says why and what clears it. These hold until
 the gate's agent approves the change:
 
-- a push to that branch in git's log, whenever it was made, since the log
-  takes any date. A repository whose owner pushes to its default branch
-  from the same clone has one;
+- a push to that branch since the run began, by git's log in a repository
+  of the run. One from before the run holds nothing, as where the owner
+  pushes to the default branch from the same clone. One whose date cannot
+  be read holds;
 - a remote whose address is a path, or one whose default branch was never
   fetched;
 - a remote that was there when a member joined and has been removed since
@@ -999,7 +1000,9 @@ What the holds do not see:
   by its name, such as `git push origin main`. One to the remote's address,
   such as `git push https://example.com/p.git HEAD:main`, one from a clone no
   session of the run works in, one made through the host's API, and one whose
-  record was edited out before Chord next read the run leave none. The work is
+  record was edited out before Chord next read the run leave none. In
+  another repository than the lead's, one recorded under a forged date from
+  before the run does the same as a record edited out. The work is
   then on the remote's default branch as if merged there, and is left out of
   the change once fetched. Neither does one made after the remote-tracking
   branch was moved by hand to the commit pushed;

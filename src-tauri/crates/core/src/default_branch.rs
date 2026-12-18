@@ -22,9 +22,9 @@
 //! like any other, its dates and its log of the branch among it. The remote
 //! and its address are recorded as that member joins, and the branch counts
 //! once the remote at that address has the commit it is at here and no push
-//! from a repository of the run is known to have put it there; see
-//! [`recorded_apart`] and [`confirmed`]. The log is read only for what
-//! speaks against the branch: a push, or a gap.
+//! from a repository of the run since it began is known to have put it
+//! there; see [`recorded_apart`] and [`confirmed`]. The log is read only for
+//! what speaks against the branch: a push, or a gap.
 //!
 //! Which commits come before which is read from the commits' own objects,
 //! which nothing in the repository can change; see [`git::from_start`]. Git
@@ -193,13 +193,14 @@ pub(crate) fn recorded(dir: &Path) -> Option<Followed> {
 
 /// The default branch the folder, in a repository other than the lead's,
 /// follows now, with the remote still to confirm it; see [`confirmed`]. A
-/// commit the repository's log says was pushed to the branch is kept from
-/// here on, since the log may be gone later. Asks no remote.
-pub(crate) fn recorded_apart(dir: &Path) -> Option<Apart> {
+/// commit the repository's log says was pushed to the branch since the run
+/// began, at `began`, is kept from here on, since the log may be gone later.
+/// Asks no remote.
+pub(crate) fn recorded_apart(dir: &Path, began: i64) -> Option<Apart> {
     let followed = recorded(dir)?;
     let repo = git::open(dir).ok()?;
     let tip = Oid::from_str(&followed.tip).ok()?;
-    let pushed = pushed_in(&repo, &followed, &|commit| {
+    let pushed = pushed_in(&repo, &followed, Some(began), &|commit| {
         git::from_start(&repo, tip, commit)
     });
     Some(Apart {
@@ -229,13 +230,14 @@ pub(crate) struct Unconfirmed {
 }
 
 /// The commit the branch `run` follows is at here, once the remote at the
-/// address recorded has it, no push from a repository of the run is known
-/// to have put it or a commit before it there, and git's log of the branch
-/// shows no gap since it was recorded. When such a push was made is told
-/// only by the log, which takes any date, so one from before the run counts
-/// as well.
+/// address recorded has it, no push from a repository of the run since it
+/// began, at `began`, is known to have put it or a commit before it there,
+/// and git's log of the branch shows no gap since it was recorded. When a
+/// push was made is as the log has it: who can forge that can delete the
+/// entry as well.
 pub(crate) fn confirmed(
     run: &Run,
+    began: i64,
     members: &[Member],
     others: &[&Path],
     patience: Patience,
@@ -248,7 +250,7 @@ pub(crate) fn confirmed(
     };
     let told = || -> Result<Oid, Untaken> {
         let repo = git::open(&run.folder).map_err(|_| Untaken::Unrecorded)?;
-        let began = Oid::from_str(&followed.tip).map_err(|_| Untaken::Unrecorded)?;
+        let start = Oid::from_str(&followed.tip).map_err(|_| Untaken::Unrecorded)?;
         let here = format!("refs/remotes/{}/{}", followed.remote, followed.branch);
         let tip = repo
             .find_remote(&followed.remote)
@@ -263,16 +265,16 @@ pub(crate) fn confirmed(
             .and_then(|commit| Oid::from_str(commit).ok());
         let pushed = before
             .filter(|commit| holds(*commit))
-            .or_else(|| pushed_from(&repo, followed, members, others, &holds));
+            .or_else(|| pushed_from(&repo, followed, members, others, Some(began), &holds));
         if let Some(commit) = pushed {
             return Err(Untaken::Pushed(commit));
         }
         // A clone keeps no log of the branch until it first moves.
-        let unmoved = tip == began
+        let unmoved = tip == start
             && repo
                 .reflog(&here)
                 .is_ok_and(|log| !started_over(&log, run.at));
-        if !unmoved && !recorded_since(&repo, &here, tip, began, run.at) {
+        if !unmoved && !recorded_since(&repo, &here, tip, start, run.at) {
             return Err(Untaken::Unrecorded);
         }
         at_remote(&repo, tip, asked(run, followed, tip, members, patience)?)?;
@@ -561,7 +563,7 @@ fn taken(
         .and_then(|commit| Oid::from_str(commit).ok());
     let commit = before
         .filter(|commit| holds(*commit))
-        .or_else(|| pushed_from(repo, followed, members, others, &holds));
+        .or_else(|| pushed_from(repo, followed, members, others, None, &holds));
     if let Some(commit) = commit {
         return Err(Untaken::Pushed(commit));
     }
@@ -584,51 +586,69 @@ fn at_remote(repo: &Repository, tip: Oid, there: Oid) -> Result<(), Untaken> {
 }
 
 /// A commit for which `holds` pushed to the branch followed from the
-/// repository or from that of another folder of the run.
+/// repository or from that of another folder of the run, since `since`
+/// where that is given.
 fn pushed_from(
     repo: &Repository,
     followed: &Followed,
     members: &[Member],
     others: &[&Path],
+    since: Option<i64>,
     holds: &dyn Fn(Oid) -> bool,
 ) -> Option<Oid> {
-    pushed_in(repo, followed, holds).or_else(|| {
+    pushed_in(repo, followed, since, holds).or_else(|| {
         members
             .iter()
             .map(|member| member.folder.as_path())
             .chain(others.iter().copied())
             .filter_map(|folder| git::open(folder).ok())
             .filter(|other| other.commondir() != repo.commondir())
-            .find_map(|other| pushed_in(&other, followed, holds))
+            .find_map(|other| pushed_in(&other, followed, since, holds))
     })
 }
 
 /// A commit for which `holds` that the repository's records say was
 /// pushed to the branch followed, at any of its remotes, since another may
 /// be at the same address. Its worktrees share those records, so a push
-/// from any of them counts.
-fn pushed_in(repo: &Repository, followed: &Followed, holds: &dyn Fn(Oid) -> bool) -> Option<Oid> {
+/// from any of them counts. With `since`, one from before then does not,
+/// while one whose date cannot be read does.
+fn pushed_in(
+    repo: &Repository,
+    followed: &Followed,
+    since: Option<i64>,
+    holds: &dyn Fn(Oid) -> bool,
+) -> Option<Oid> {
     let branch = &followed.branch;
     let remotes = repo.remotes().ok()?;
     let named = remotes.iter().flatten().flatten();
     let found = named.chain([followed.remote.as_str()]).find_map(|remote| {
-        let log = repo
-            .reflog(&format!("refs/remotes/{remote}/{branch}"))
-            .ok()?;
-        let pushed = log
-            .iter()
-            .filter(|entry| {
-                entry
-                    .message()
-                    .ok()
-                    .flatten()
-                    .is_some_and(|by| by.starts_with("update by push"))
-            })
-            .map(|entry| entry.id_new())
-            .find(|commit| holds(*commit));
-        pushed
+        let log = repo.commondir().join("logs/refs/remotes").join(remote);
+        let log = std::fs::read(log.join(branch)).ok()?;
+        String::from_utf8_lossy(&log)
+            .lines()
+            .rev()
+            .filter_map(pushed_by)
+            .filter(|(_, at)| since.zip(*at).is_none_or(|(since, at)| at >= since))
+            .map(|(commit, _)| commit)
+            .find(|commit| holds(*commit))
     });
     found
+}
+
+/// The commit a line of git's log of a branch says was pushed, and when,
+/// none where its date cannot be read. None for any other line. Read here,
+/// since libgit2 passes over a line whose date it cannot read.
+fn pushed_by(line: &str) -> Option<(Oid, Option<i64>)> {
+    let (entry, message) = line.split_once('\t')?;
+    if !message.starts_with("update by push") {
+        return None;
+    }
+    let commit = Oid::from_str(entry.split(' ').nth(1)?).ok()?;
+    let at = entry
+        .rsplit_once("> ")
+        .and_then(|(_, date)| date.split(' ').next()?.parse().ok())
+        .filter(|at| *at > 0);
+    Some((commit, at))
 }
 
 /// Whether git's record of the branch `here` goes back without a gap from
