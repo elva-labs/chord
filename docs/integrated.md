@@ -180,8 +180,9 @@ worktree's index, branches and objects in the repository's own git
 directory, which is outside the sandbox, so a `git add` or a `git commit`
 there asks for approval. In Auto the user answers. In Auto review Codex's
 reviewer answers unless the session reads only or belongs to a
-[team run](teams.md#what-a-run-holds). In Auto and Auto review, a team member allowed to edit still needs the
-user's approval to stage or commit local changes there.
+[team run](teams.md#what-a-run-holds). In Auto and Auto review, a team
+member allowed to edit still needs the user's approval to stage or commit
+local changes there.
 
 Chord's tool server is attached to each thread through the
 thread's own configuration, under the name the hooks install it by, so it

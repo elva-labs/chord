@@ -4767,6 +4767,8 @@ fn reading_only_holds_each_turn_to_a_read_only_sandbox_and_lets_it_go() {
         json!({"id": 20, "result": {"decision": "decline"}})
     );
     assert_eq!(writes[1]["method"], "turn/steer");
+    let own = writes[1]["params"]["clientUserMessageId"].as_str().unwrap();
+    assert!(is_own_input(own), "{own}");
     assert!(writes[1]["params"]["input"][0]["text"]
         .as_str()
         .unwrap()
