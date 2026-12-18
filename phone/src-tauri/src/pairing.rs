@@ -544,6 +544,27 @@ impl Shared {
             }
             Ok(false) => {}
         }
+        match account.store.phone_unwiped() {
+            Ok(true) => {
+                self.set_view(
+                    Some(run),
+                    View::Stuck {
+                        trouble: Trouble::Unwiped,
+                    },
+                );
+                return;
+            }
+            Err(_) => {
+                self.set_view(
+                    Some(run),
+                    View::Stuck {
+                        trouble: Trouble::Unreadable,
+                    },
+                );
+                return;
+            }
+            Ok(false) => {}
+        }
         if leaving(account.store.folder()) {
             return self.wipe_then(run, account, Some(Ended::Removed));
         }
@@ -950,6 +971,10 @@ impl Keychain for SharedKeychain {
         self.0.delete(name)
     }
 
+    fn clear_service(&self, retain: &[&str]) -> Option<Result<(), KeychainError>> {
+        self.0.clear_service(retain)
+    }
+
     fn item_limit(&self) -> usize {
         self.0.item_limit()
     }
@@ -979,7 +1004,7 @@ pub fn wipe(store: &AccountStore) -> bool {
             }
         }
     }
-    if let Err(error) = store.wipe() {
+    if let Err(error) = store.wipe_phone() {
         eprintln!("chord-phone: the account's record was not wiped: {error}");
         gone = false;
     }

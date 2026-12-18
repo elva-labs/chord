@@ -607,6 +607,36 @@ impl AccountStore {
         Ok(())
     }
 
+    /// Wipes the phone-owned service, including records absent from a
+    /// damaged index. Without namespace enumeration an uncertain wipe
+    /// remains marked and cannot be mistaken for an empty store.
+    pub fn wipe_phone(&self) -> Result<(), Error> {
+        {
+            let held = self.lock()?;
+            let chain = &**held.keychain;
+            chain.set("phone-unwiped", b"1")?;
+            if let Some(result) = chain.clear_service(&["phone-unwiped", "phone-cancelling"]) {
+                result?;
+                self.shared.built.clear();
+                chain.delete("phone-unwiped")?;
+                return Ok(());
+            }
+            // An absent index after an interrupted wipe proves nothing.
+            if chain.get(INDEX_ITEM)?.is_none() {
+                return Err(Error::RecordsMayRemain);
+            }
+            read_index(chain)?;
+        }
+        self.wipe()?;
+        self.lock()?.keychain.delete("phone-unwiped")?;
+        Ok(())
+    }
+
+    /// A phone wipe was interrupted or could not establish complete deletion.
+    pub fn phone_unwiped(&self) -> Result<bool, Error> {
+        Ok(self.lock()?.keychain.get("phone-unwiped")?.is_some())
+    }
+
     /// Deletes everything kept for every account, for signing the machine
     /// out and for deleting the account. A wipe that fails partway leaves
     /// the machine in no account, and running it again finishes it.

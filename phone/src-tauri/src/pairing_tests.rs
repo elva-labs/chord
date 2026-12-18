@@ -285,7 +285,7 @@ impl Phone {
         Self::over(
             desk,
             Scratch::new("phone-pairing"),
-            MemoryKeychain::default(),
+            MemoryKeychain::service_owner(),
             Canned::default(),
             timing,
         )
@@ -1694,4 +1694,46 @@ fn cancel_is_not_acknowledged_if_its_intent_cannot_be_saved() {
     phone.pairing.cancel().unwrap();
     hold.release();
     phone.unpaired();
+}
+
+#[test]
+fn damaged_index_never_loses_the_unwiped_state_on_retry_or_restart() {
+    let (desk, phone) = paired();
+    phone.chain.set_service_owner(false);
+    until("following", || phone.follower.followed() == 1);
+    phone.chain.tamper("index", Some(b"damaged".to_vec()));
+    let phone = phone.restarted(&desk);
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Damaged
+        }
+    );
+    phone.pairing.reset().unwrap();
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
+    phone.pairing.retry().unwrap();
+    assert_eq!(
+        phone.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
+    let restarted = Phone::over(
+        &desk,
+        Scratch::new("damaged-index-restart"),
+        phone.chain.copy(),
+        Canned::default(),
+        QUICK,
+    );
+    assert_eq!(
+        restarted.pairing.view(),
+        View::Stuck {
+            trouble: Trouble::Unwiped
+        }
+    );
 }
