@@ -274,3 +274,23 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.getByTestId("welcome")).toBeVisible();
   });
 }
+
+test("returning from the background requires another Scan tap", async ({ page }) => {
+  await installFakePhone(page);
+  await page.goto("/");
+  await page.getByTestId("scan").click();
+  await expect(page.getByTestId("viewfinder")).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect((await heard(page)).scans).toBe(1);
+  await page.getByTestId("scan").click();
+  await expect(page.getByTestId("viewfinder")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).scans).toBe(2);
+});

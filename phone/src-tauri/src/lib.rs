@@ -73,6 +73,7 @@ struct Scanning {
     cancelled: bool,
     /// The camera of the scan under way was asked to show.
     showing: bool,
+    background: bool,
 }
 
 /// How often a cancelled scan's camera is put away again until the scan
@@ -88,13 +89,14 @@ impl Scans {
     /// Opens a scan, unless one is under way.
     fn begin(&self) -> Option<u64> {
         let mut state = self.state();
-        if state.open.is_some() {
+        if state.open.is_some() || state.background {
             return None;
         }
         state.count += 1;
         *state = Scanning {
             count: state.count,
             open: Some(state.count),
+            background: state.background,
             ..Scanning::default()
         };
         Some(state.count)
@@ -776,6 +778,10 @@ pub fn run() {
                     let _ = handle.emit(GATE_CHANGED, view);
                 }),
             );
+            let (camera_platform, camera_scans) = (platform.clone(), scans.clone());
+            gate.on_foreground(Arc::new(move |foreground| {
+                scan_foreground(camera_platform.clone(), camera_scans.clone(), foreground);
+            }));
             let handle = app.handle().clone();
             gate.on_network(on_its_own_thread(move |network| {
                 handle.state::<sessions::Sessions>().network(network);
@@ -978,5 +984,12 @@ mod review842 {
             Ok("pairing data")
         }));
         assert!(answer.is_err(), "locked command returned data");
+    }
+}
+
+fn scan_foreground(platform: Arc<dyn Platform>, scans: Arc<Scans>, foreground: bool) {
+    scans.state().background = !foreground;
+    if !foreground {
+        put_the_camera_away(platform, scans);
     }
 }

@@ -129,6 +129,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   }
 
   override fun onResume(activity: AppCompatActivity) {
+    send(JSObject().put("kind", "foreground").put("foreground", true))
     if (activity is MainActivity && activity !== shown) {
       attach(activity)
       cover(activity)
@@ -142,6 +143,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   }
 
   override fun onStop(activity: AppCompatActivity) {
+    send(JSObject().put("kind", "foreground").put("foreground", false))
     if (activity is MainActivity && activity === shown) cover(activity)
   }
 

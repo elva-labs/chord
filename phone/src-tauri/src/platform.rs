@@ -94,6 +94,7 @@ impl fmt::Debug for Scanned {
 /// Something the platform says changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
+    Foreground(bool),
     Lock(Lock),
     /// Whether the phone has a screen lock, a PIN, pattern or password.
     Secured(bool),

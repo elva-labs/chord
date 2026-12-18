@@ -10,12 +10,19 @@
   import PushedBar from "../pairing/PushedBar.svelte";
   import { phone } from "../phone";
   import { leaveScan } from "../pairing.svelte";
-  import { replace } from "../route.svelte";
+  import { home, replace } from "../route.svelte";
 
   onMount(() => {
     const root = document.documentElement;
     root.classList.add("scanning");
+    const hidden = () => {
+      if (document.visibilityState !== "hidden") return;
+      leaveScan(phone());
+      home();
+    };
+    document.addEventListener("visibilitychange", hidden);
     return () => {
+      document.removeEventListener("visibilitychange", hidden);
       root.classList.remove("scanning");
       leaveScan(phone());
     };

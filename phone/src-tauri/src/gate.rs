@@ -81,6 +81,7 @@ pub struct Gate {
     /// Whether `inner` is open, read without its lock.
     open: AtomicBool,
     moved: OnceLock<Moved>,
+    foreground: OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
     prompting: AtomicBool,
     told: Told,
 }
@@ -105,6 +106,7 @@ impl Gate {
             }),
             open: AtomicBool::new(false),
             moved: OnceLock::new(),
+            foreground: OnceLock::new(),
             prompting: AtomicBool::new(false),
             told,
         })
@@ -112,6 +114,10 @@ impl Gate {
 
     /// Calls `moved` with each network the platform reports, whether the
     /// app is open or not. Set before [`Gate::start`]; a second is ignored.
+    pub fn on_foreground(&self, foreground: Arc<dyn Fn(bool) + Send + Sync>) {
+        let _ = self.foreground.set(foreground);
+    }
+
     pub fn on_network(&self, moved: Moved) {
         let _ = self.moved.set(moved);
     }
@@ -280,6 +286,13 @@ impl Gate {
                         return;
                     }
                     self.set(&mut inner, State::Locked, true)
+                }
+                Change::Foreground(foreground) => {
+                    drop(inner);
+                    if let Some(told) = self.foreground.get() {
+                        told(foreground);
+                    }
+                    return;
                 }
                 Change::Network(network) => {
                     drop(inner);

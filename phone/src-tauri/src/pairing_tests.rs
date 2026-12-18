@@ -1843,3 +1843,21 @@ fn a_scan_rejected_before_provider_binding_stays_active_until_dismantled() {
     assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
     assert!(!app.scans.is_open());
 }
+
+#[test]
+fn backgrounding_ends_a_pending_camera_prompt_and_requires_a_new_scan() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    platform.hold_prompt();
+    let app = Arc::new(app_phone(platform.clone()));
+    let end = scanning(&app, &phone);
+    until("permission prompt", || platform.asking() == 1);
+    crate::scan_foreground(app.platform.clone(), app.scans.clone(), false);
+    crate::scan_foreground(app.platform.clone(), app.scans.clone(), true);
+    platform.allow(Ok(true));
+    // An answer to the old permission prompt cannot arm another camera.
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert_eq!(ending(&end), Some(Ok(crate::ScanEnd::Cancelled)));
+    assert_eq!(platform.scans_started(), 0);
+}
