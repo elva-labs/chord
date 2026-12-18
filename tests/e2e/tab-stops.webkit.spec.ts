@@ -689,10 +689,11 @@ for (const platform of PLATFORMS)
     await page.getByTestId("start-chat").focus();
     // Once round the window: the agent pane alone, its header then its
     // body, with no sessions and no search. The Chord account's mark at
-    // the status bar's end is the last stop; past it the browser's own
-    // window has the keyboard for one press.
+    // the status bar's end and the quick chats bubble are the last stops;
+    // past them the browser's own window has the keyboard for one press.
     const round = [
       "account-mark",
+      "quick-chats-bubble",
       null,
       ...platform.menu,
       "toggle-right",

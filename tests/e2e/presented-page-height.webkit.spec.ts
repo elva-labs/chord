@@ -274,7 +274,11 @@ for (const [host, { frame, show, inner }] of Object.entries(HOSTS)) {
         }
         return count;
       };
-      await expect.poll(async () => turns(await recorded(page))).toBeGreaterThanOrEqual(6);
+      // A machine that draws a few frames a second misses some of the turns,
+      // so the count has several times the three seconds that six take.
+      await expect
+        .poll(async () => turns(await recorded(page)), { timeout: 15_000 })
+        .toBeGreaterThanOrEqual(6);
       const heights = await recorded(page);
       expect(Math.min(...heights)).toBeGreaterThanOrEqual(218);
       expect(Math.max(...heights)).toBeLessThanOrEqual(Math.min(618, room));
