@@ -25,6 +25,7 @@
   import { followScreen } from "./screen.svelte";
   import { followSessions, following } from "./sessions.svelte";
   import { loadStage } from "./stage.svelte";
+  import { closeTalk } from "./talk.svelte";
 
   onMount(() => {
     const stops = [followScreen(phone()), followGate(phone()), followHistory()];
@@ -56,6 +57,12 @@
   /** A phone that follows no account yet shows Welcome. */
   const follows = $derived(following.list?.inAccount === true);
   const top = $derived(current());
+
+  // The conversation followed is let go once no screen shows it; while the
+  // app is locked over it, it is kept to catch up.
+  $effect(() => {
+    if (top.screen !== "session") closeTalk();
+  });
 </script>
 
 {#if open && asking}

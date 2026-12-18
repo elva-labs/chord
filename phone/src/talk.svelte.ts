@@ -74,6 +74,8 @@ export class Talk {
   phase = $state<Phase>("reading");
   /** Why the conversation could not be read. */
   why = $state<string | null>(null);
+  /** A process runs for the session; null until it is known. */
+  running = $state<boolean | null>(null);
   /** The session is being started again. */
   starting = $state(false);
   /** Why the last change of model or effort was refused. */
@@ -111,6 +113,13 @@ export class Talk {
     }
     this.#stop = stop;
     await this.#readAgain();
+  }
+
+  /** Reads the conversation again after it could not be read. */
+  retry(): Promise<void> {
+    this.phase = "reading";
+    this.why = null;
+    return this.#readAgain();
   }
 
   /** Lets the session go. */
@@ -215,6 +224,7 @@ export class Talk {
       );
     this.#lay(fresh, snapshot);
     this.conversation = fresh;
+    this.running = snapshot !== null;
     this.phase = "open";
     this.why = null;
   }
@@ -268,6 +278,7 @@ export class Talk {
     this.#start = (async () => {
       try {
         await this.#call("sessions_held_resume");
+        this.running = true;
         const snapshot = await this.#call<IntegratedSnapshot>("integrated_snapshot");
         this.conversation.beganHere(Date.now());
         this.#lay(this.conversation, snapshot);
