@@ -52,7 +52,7 @@
 </div>
 
 <style>
-  .list :global(.primary) { margin: 12px 20px; width: calc(100% - 40px); min-height: 48px; justify-content: center; border-radius: 12px; background: var(--accent); color: var(--on-accent); }
+  .list :global(.primary) { margin: 12px 20px; width: calc(100% - 40px); min-height: 48px; justify-content: center; border-radius: 12px; background: var(--accent); color: var(--on-accent, var(--surface)); }
   .list :global(.secondary) { justify-content: center; }
   .list :global(.metrics) { display: flex; flex-wrap: wrap; gap: 20px; margin: 16px 20px; }
   .list :global(.metrics > div) { display: flex; flex-direction: column; }

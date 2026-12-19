@@ -136,11 +136,11 @@ pub fn unknown_method(error: &str) -> bool {
 
 /// What a core can do that a peer cannot tell from its protocol or from a
 /// method it lacks, such as a parameter an older core passes over: the
-/// names in the `can` of its answer to a hello. This one advertises mode
-/// changes and compaction from the phone composer.
+/// names in the `can` of its answer to a hello. This one says it takes a
+/// change of permission mode and a compaction from a phone.
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 
-/// Histories can be selected by their account.
+/// Says a history and its images are read by the name of their account.
 pub const HISTORY_BY_ACCOUNT: &str = "historyByAccount";
 
 /// Whether the answer to a hello names `what` among what its core can do.

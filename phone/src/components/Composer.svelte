@@ -176,7 +176,6 @@
       <button bind:this={opener} class="more" aria-label="Composer controls" data-testid="composer-controls" onclick={() => (sheet = "controls")}>···</button>
     </div>
     <div class="end">
-
       {#if conversation.turn !== null}
         <button class="round stop tap" aria-label="Stop" data-testid="stop" disabled={conversation.interrupting || off !== null} onclick={onStop}><span class="stop-mark"></span></button>
       {/if}
@@ -205,7 +204,7 @@
       <button onclick={() => (sheet = "context")}><Icon name="circle" size={18} /><span class="words"><span>Context</span><span class="about">{context?.label ?? "Not reported"}</span></span><span class="value" data-testid="context">{context?.text ?? "Not reported"}</span></button>
     {:else if sheet === "mode"}
       {#each modes as choice (choice.value)}
-        <button disabled={!running || !controlsAvailable || choice.on} aria-pressed={choice.on === true} onclick={() => { pending = choice.value; if ((harnessModes.find(mode => mode.id === choice.value)?.standing ?? 5) > 1) sheet = "confirm"; else { onConfigure({ mode: choice.value }); closeSheet(); } }}><Icon name={choice.icon ?? "shield"} size={18} /><span class="words"><span>{choice.name}{choice.on ? " ✓" : ""}</span><span class="about">{choice.about}</span></span></button>
+        <button disabled={!running || !controlsAvailable} aria-pressed={choice.on === true} onclick={() => { if (choice.on) { closeSheet(); return; } pending = choice.value; if ((harnessModes.find(mode => mode.id === choice.value)?.standing ?? 5) > 1) sheet = "confirm"; else { onConfigure({ mode: choice.value }); closeSheet(); } }}><Icon name={choice.icon ?? "shield"} size={18} /><span class="words"><span>{choice.name}{choice.on ? " ✓" : ""}</span><span class="about">{choice.about}</span></span></button>
       {/each}
       {#if mode !== null}<button disabled aria-pressed={conversation.readsOnly}><Icon name="lock" size={18} /><span class="words"><span>Reads only · {conversation.readsOnly ? "On" : "Off"}</span><span class="about">Manage reading only and its role or team hold on the desktop.</span></span></button>{/if}
     {:else if sheet === "confirm" && pending !== null}
@@ -286,13 +285,6 @@
     gap: 8px;
   }
 
-
-  /* How wide the pills are at their least, which says whether they share
-     the row; the pills themselves take what they are given. */
-
-
-
-
   .end {
     flex: none;
     display: flex;
@@ -346,9 +338,6 @@
     white-space: nowrap;
   }
 
-  /* The model gives way, and the effort only to leave it some room. */
-
-
   .pill .name {
     min-width: 0;
     overflow: hidden;
@@ -362,7 +351,6 @@
   .pill:disabled {
     color: var(--ink-3);
   }
-
 
   .round {
     flex: none;
