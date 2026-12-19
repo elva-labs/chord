@@ -25,6 +25,8 @@ mod leaving;
 mod local_daemon;
 mod menu;
 mod notices;
+#[cfg(target_os = "macos")]
+mod only_copy;
 mod page_files;
 mod power;
 #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -4987,7 +4989,17 @@ fn move_failed(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(answer) = launch::answer(std::env::args()) {
+        // A reader that has gone is no reason to fail, as it is to println.
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("{answer}\n"));
+        return;
+    }
     let context: tauri::Context = tauri::generate_context!();
+    // Before anything is read, written or moved: the running copy has it.
+    #[cfg(target_os = "macos")]
+    if let Err(other) = only_copy::claim() {
+        return only_copy::refuse(other, context);
+    }
     if let Some(halt) = earlier::still_open() {
         return earlier::say(halt, None, context);
     }

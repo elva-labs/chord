@@ -158,3 +158,8 @@ describe("another machine's name", () => {
     expect(relayName("m-lab")).toBe("Ada's MacBook Pro");
   });
 });
+
+it("shows discovery as looking and never as refusal", () => {
+  expect(stateWords(machine({ state: "offline", looking: true }), Date.now())).toBe("Looking for this machine…");
+  expect(stateWords(machine({ state: "offline" }), Date.now())).toMatch(/^Offline/);
+});

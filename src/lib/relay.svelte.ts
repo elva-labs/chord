@@ -179,6 +179,7 @@ export function standingWords(who: string | null): { word: string; line: string;
 
 /** What the picker says of where a machine stands. */
 export function stateWords(machine: RelayMachine, now: number): string {
+  if (machine.looking || machine.state === "looking") return "Looking for this machine…";
   switch (machine.state) {
     case "online":
       return "Online";

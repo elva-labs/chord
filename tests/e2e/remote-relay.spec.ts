@@ -236,3 +236,16 @@ test.describe("a project on one of the account's machines out of reach", () => {
     expect(await remoteCalls(page)).not.toContain(`retry ${STUDIO}`);
   });
 });
+
+test("an unheard machine is looking and then offline without refusal advice", async ({ page }) => {
+  const machine = { ...LISTED.machines[0], machine: null, state: "offline", choosable: false, looking: true };
+  await open(page, { relay: LISTED.relay, machines: [machine] });
+  const row = page.getByTestId("relay-machine");
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("Looking for this machine");
+  await expect(row).toBeDisabled();
+  await page.evaluate((read) => (window as unknown as { __setRelay: (r: unknown) => void }).__setRelay(read),
+    { relay: LISTED.relay, machines: [{ ...machine, looking: false }] });
+  await expect(row).toContainText("Offline");
+  await expect(row).not.toContainText("Doesn't let");
+});

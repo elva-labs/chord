@@ -84,6 +84,15 @@ impl Peers {
         self.certificates.get(device)
     }
 
+    /// Verified devices allowed now that were not allowed before.
+    pub fn newly_allowed(&self, before: &Self) -> Vec<Id> {
+        self.certificates
+            .keys()
+            .filter(|id| self.allowed(id).is_ok() && before.allowed(id).is_err())
+            .copied()
+            .collect()
+    }
+
     /// The removal log these peers were read with.
     pub fn removals(&self) -> &RemovalLog {
         &self.removals

@@ -204,7 +204,7 @@ mod through_the_broker {
         token: String,
         port: u16,
         state: Mutex<RelayState>,
-        devices: DeviceList,
+        devices: Mutex<DeviceList>,
         removals: Vec<RemovalStatement>,
     }
 
@@ -249,7 +249,7 @@ mod through_the_broker {
         }
 
         fn devices(&self) -> Result<DeviceList, Unready> {
-            Ok(self.devices.clone())
+            Ok(self.devices.lock().unwrap().clone())
         }
 
         fn removals(&self, after: u32) -> Result<RemovalPage, Unready> {
@@ -283,7 +283,7 @@ mod through_the_broker {
             token: token.into(),
             port,
             state: Mutex::new(state),
-            devices,
+            devices: Mutex::new(devices),
             removals: Vec::new(),
         }
     }
@@ -416,6 +416,123 @@ mod through_the_broker {
                     .is_some_and(|h| h.openable && h.online)
             });
         }
+    }
+
+    #[test]
+    fn a_nonhosting_machine_answers_presence_with_an_explicit_refusal() {
+        crate::scratch::isolate();
+        let scratch = Scratch::new("closed-presence");
+        let key = ask(1);
+        let first = machine(0x41, &key);
+        let second = machine(0x42, &key);
+        let broker = Broker::start(false);
+        broker.allow(account(), first.id, "first");
+        broker.allow(account(), second.id, "second");
+        let list = listed(&[&first, &second]);
+        let start = |of: &Machine, token: &str| {
+            chord_link::relay_client::RelayClient::start(
+                Arc::new(fake(of, token, broker.port, RelayState::On, list.clone())),
+                chord_link::relay_client::NoHost,
+                vec![Carrier::PlainTcp],
+                scratch.path().join(format!("{token}-map")),
+                scratch.path().join(format!("{token}-removals")),
+                Arc::new(chord_link::relay_client::NoRecords),
+                Arc::new(|| {}),
+            )
+        };
+        let a = start(&first, "first");
+        until("first connected", || a.standing() == Standing::Connected);
+        let b = start(&second, "second");
+        until("explicit refusal", || {
+            b.heard()
+                .get(&first.id)
+                .is_some_and(|h| !h.openable && h.online)
+        });
+        let machines = [super::listed(0x41, "Mac", false)];
+        assert_eq!(b.rows(&machines)[0].state, "closed");
+        a.stop();
+        b.stop();
+    }
+
+    #[test]
+    fn a_paired_phone_recovers_when_the_host_reads_its_certificate() {
+        paired_phone_recovers(true);
+    }
+
+    #[test]
+    fn a_paired_phone_retries_for_a_host_that_only_answers_like_beta29() {
+        paired_phone_recovers(false);
+    }
+
+    fn paired_phone_recovers(announce: bool) {
+        crate::scratch::isolate();
+        let scratch = Scratch::new("late-phone-certificate");
+        let key = ask(1);
+        let host = machine(0x40, &key);
+        let phone = machine(0xd1, &key);
+        let broker = Broker::start(false);
+        broker.allow(account(), host.id, "host-token");
+        broker.allow(account(), phone.id, "phone-token");
+        let account_api = Arc::new(fake(
+            &host,
+            "host-token",
+            broker.port,
+            RelayState::On,
+            listed(&[&host]),
+        ));
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        let served = Served::new(core, hub, Duration::from_secs(60), None);
+        let status = Arc::new(Status::default());
+        served.host_over_relay(MACHINE, status.clone());
+        let handle = Runner {
+            account: account_api.clone(),
+            served,
+            status: status.clone(),
+            removals: scratch.path().join("host-removals.json"),
+            carriers: vec![Carrier::PlainTcp],
+            restart: None,
+            update: None,
+        }
+        .start();
+        until("host connected", || status.json()["state"] == "connected");
+        broker.next_published();
+        let complete = listed(&[&host, &phone]);
+        let phone = chord_link::relay_client::RelayClient::start(
+            Arc::new(fake(
+                &phone,
+                "phone-token",
+                broker.port,
+                RelayState::On,
+                listed(&[&host, &phone]),
+            )),
+            chord_link::relay_client::NoHost,
+            vec![Carrier::PlainTcp],
+            scratch.path().join("phone-map.json"),
+            scratch.path().join("phone-removals.json"),
+            Arc::new(chord_link::relay_client::NoRecords),
+            Arc::new(|| {}),
+        );
+        until("phone connected", || {
+            phone.standing() == Standing::Connected
+        });
+        until(
+            "the Mac ignored the phone before reading its certificate",
+            || handle.unknown_here() > 0,
+        );
+        let machines = [super::listed(0x40, "Mac", false)];
+        assert_eq!(phone.rows(&machines)[0].state, "looking");
+        assert!(!phone.rows(&machines)[0].choosable);
+        // The host reads the paired phone’s certificate.
+        *account_api.devices.lock().unwrap() = complete;
+        handle.read_peers(announce);
+        until("the phone hears the Mac", || {
+            phone.rows(&machines)[0].state == "online"
+        });
+        handle.read_peers(announce);
+        assert_eq!(phone.rows(&machines)[0].state, "online");
+        phone.stop();
+        handle.stop();
     }
 
     #[test]
@@ -1554,4 +1671,20 @@ mod through_the_broker {
         );
         assert_eq!(end, End::Closed(CloseReason::Done));
     }
+}
+
+#[test]
+fn unheard_is_offline_and_only_an_explicit_refusal_is_closed() {
+    let scratch = crate::scratch::Scratch::new("unheard-row");
+    let map = MachineMap::load(map_path(scratch.path()));
+    let machines = [listed(2, "Mac", false)];
+    assert_eq!(rows(&machines, &HashMap::new(), &map)[0].state, "offline");
+    map.learn("mac", id(2));
+    let refused = HashMap::from([(id(2), heard(false, true, RANGE.oldest, RANGE.newest))]);
+    assert_eq!(rows(&machines, &refused, &map)[0].state, "closed");
+    let mut row = rows(&machines, &HashMap::new(), &map).remove(0);
+    row.state = "looking";
+    let wire = serde_json::to_value(row).unwrap();
+    assert_eq!(wire["state"], "offline");
+    assert_eq!(wire["looking"], true);
 }
