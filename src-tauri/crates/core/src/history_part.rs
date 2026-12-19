@@ -33,11 +33,36 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
         ids.push(format!("{hash}:{count}"));
         *count += 1;
     }
-    // Everything through a turn's end stays with it, including its messages.
-    let mut edges = vec![0];
+    // A turn starts with the earliest message it answers. A message
+    // queued inside the previous turn joins the two into one window unit.
+    let mut messages = std::collections::HashMap::new();
     for (at, item) in history.items.iter().enumerate() {
-        if matches!(item.event, Event::TurnEnded { .. }) {
-            edges.push(at + 1);
+        if let Event::Message {
+            message,
+            text: Some(_),
+            ..
+        } = &item.event
+        {
+            messages.entry(message.as_str()).or_insert(at);
+        }
+    }
+    let mut edges = vec![0];
+    let mut ended = None;
+    for (at, item) in history.items.iter().enumerate() {
+        match &item.event {
+            Event::TurnStarted { messages: taken } => {
+                let start = taken
+                    .iter()
+                    .filter_map(|id| messages.get(id.as_str()))
+                    .copied()
+                    .min()
+                    .unwrap_or(at);
+                if ended.is_some_and(|end| start > end) && edges.last() != Some(&start) {
+                    edges.push(start);
+                }
+            }
+            Event::TurnEnded { .. } => ended = Some(at),
+            _ => {}
         }
     }
     let len = history.items.len();
@@ -262,6 +287,48 @@ mod tests {
         .unwrap();
         assert_eq!(reset["part"]["missing"], true);
         assert!(!reset["items"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_queued_message_stays_with_the_turn_that_answers_it() {
+        use crate::integrated::MessageState;
+        let mut history = transcript(3, 10_000);
+        history.items.insert(
+            2,
+            Said {
+                at: 1,
+                model: None,
+                event: Event::Message {
+                    sender: None,
+                    message: "queued".into(),
+                    state: MessageState::Queued,
+                    error: None,
+                    text: Some("Next question".into()),
+                    images: vec![],
+                    goal: false,
+                    by: None,
+                },
+            },
+        );
+        history.items[4].event = Event::TurnStarted {
+            messages: vec!["queued".into()],
+        };
+        let all = read(history.clone(), Read::default()).unwrap();
+        let before_last = all["part"]["ids"][7].as_str().unwrap().to_string();
+        let earlier = read(
+            history,
+            Read {
+                before: Some(before_last),
+                after: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(earlier["items"].as_array().unwrap().len(), 7);
+        assert!(earlier["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["event"]["message"] == "queued"));
     }
 
     #[test]

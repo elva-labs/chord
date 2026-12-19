@@ -78,6 +78,8 @@ pub type Moved = Arc<dyn Fn(Network) + Send + Sync>;
 pub struct Gate {
     platform: Arc<dyn Platform>,
     inner: Mutex<Inner>,
+    history: Mutex<Option<Arc<crate::history_cache::Cache>>>,
+    history_io: Arc<Mutex<()>>,
     /// Whether `inner` is open, read without its lock.
     open: AtomicBool,
     moved: OnceLock<Moved>,
@@ -101,6 +103,8 @@ impl Gate {
     pub fn new(platform: Arc<dyn Platform>, told: Told) -> Arc<Self> {
         Arc::new(Gate {
             platform,
+            history: Mutex::new(None),
+            history_io: Arc::new(Mutex::new(())),
             inner: Mutex::new(Inner {
                 state: State::Starting,
                 locks: 0,
@@ -129,10 +133,39 @@ impl Gate {
             .platform
             .keychain()
             .map_err(|e| Failure::new(e.to_string()))?;
-        inner.outgoing = Some(crate::outgoing::Words::new(
-            generation, account, folder, chain,
+        let words = crate::outgoing::Words::new(generation, account, folder.clone(), chain);
+        let keys = words
+            .key(true)
+            .map_err(Failure::new)?
+            .ok_or_else(|| Failure::new("No saved words key."))?;
+        let mut history = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *history = Some(crate::history_cache::Cache::new(
+            generation,
+            account,
+            folder,
+            keys,
+            self.history_io.clone(),
         ));
+        inner.outgoing = Some(words);
         Ok(())
+    }
+
+    /// Clones a worker handle without holding an account lock during IO.
+    pub fn history(&self, generation: u64) -> Result<Arc<crate::history_cache::Cache>, Failure> {
+        let inner = self.inner();
+        if inner.state != State::Open {
+            return Err(Failure::new("Chord is locked."));
+        }
+        self.history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|cache| cache.generation == generation)
+            .cloned()
+            .ok_or_else(|| Failure::new("The account changed."))
     }
 
     /// Reads the outgoing words while unlocked and bound to this generation.
@@ -181,10 +214,19 @@ impl Gate {
         chain
             .delete(crate::outgoing::KEY)
             .map_err(|e| e.to_string())?;
+        if let Some(history) = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            history.revoke();
+        }
         let folder = self
             .platform
             .no_backup_folder()
             .map_err(|e| e.to_string())?;
+        crate::history_cache::clear_files(&folder)?;
         crate::outgoing::clear(chain.as_ref(), &folder)
     }
 
@@ -446,6 +488,41 @@ mod tests {
             .gate
             .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
             .is_err());
+    }
+
+    #[test]
+    fn history_handles_are_revoked_with_the_outgoing_key_and_bound_to_the_generation() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        let cache = first.gate.history(1).unwrap();
+        cache.save(
+            "m".into(),
+            "s".into(),
+            serde_json::json!({"items":[],"cut":false}),
+        );
+        assert!(cache.read("m".into(), "s".into()).is_some());
+        first.gate.clear_outgoing().unwrap();
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        assert!(cache.read("m".into(), "s".into()).is_none());
+        assert!(first.gate.history(1).is_err());
+        first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([2; 16]))
+            .unwrap();
+        assert!(first.gate.history(1).is_err());
+        assert!(first
+            .gate
+            .history(2)
+            .unwrap()
+            .read("m".into(), "s".into())
+            .is_none());
     }
 
     #[test]

@@ -105,11 +105,14 @@ not receive biometric data or the phone's PIN.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Conversation contents and request answers are held in memory while the app
-is running. Drafts and untaken words are sealed in an app-private file
-excluded from backup. An independent random key lives in Android’s
-Keystore-backed keychain. The app clears its conversation and outgoing
-words when it leaves the account or the phone has no screen lock.
+Request answers are held in memory while the app is running. Drafts,
+untaken words and read conversation text are sealed in app-private storage
+excluded from backup. An independent random key lives in Android's
+Keystore-backed keychain. Conversation history uses a separate envelope
+bound to the account and purpose, under the same key as outgoing words.
+Images are never saved there. The app deletes that key before clearing
+saved words and history when it leaves the account, is removed, or the
+phone has no screen lock.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -185,6 +188,15 @@ when it catches up after reconnecting. Retries pause while the app is locked
 or hidden or the machine is disconnected. An empty or missing history keeps
 messages already shown and is checked three more times in the background.
 A snapshot alone updates live state without replacing the thread.
+
+A previously opened conversation shows its saved text immediately, including
+while its computer is away. It says As last read in the existing status
+line until a fresh read completes. History saves run on a worker without
+holding the page or the account lock. At most 1 MiB is kept per conversation
+and 8 MiB in all, before sealing. Older complete turns leave a conversation
+first; the least recently opened conversations leave the cache first.
+Opening a conversation updates that order; background saves do not.
+A damaged cache is ignored and can be replaced by a live read.
 
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone

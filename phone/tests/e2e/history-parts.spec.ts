@@ -47,6 +47,7 @@ for (const scheme of ["light", "dark"] as const) {
     });
     await thread.evaluate(el => { el.scrollTop = 100; });
     await expect(page.getByTestId("show-earlier-messages")).toBeDisabled();
+    await thread.evaluate(el => { el.scrollTop = 150; });
     const anchor = page.getByTestId("user-message").filter({ hasText: "Question 76:" });
     const before = (await anchor.boundingBox())!.y;
     await page.evaluate(() => (window as unknown as { release: () => void }).release());

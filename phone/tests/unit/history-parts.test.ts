@@ -86,3 +86,61 @@ test("kept history opens offline without waiting for any machine call", async ()
   await vi.waitFor(() => expect(talk.phase).toBe("open"));
   expect(questions(talk)).toEqual(["Question 1"]); expect(talk.asLastRead).toBe(true);
 });
+
+test("a complete part rereads a receipt taken between history and snapshot", async () => {
+  const { fake, talk } = setup(); const outbox = outboxOf("m", "s");
+  const { relaySnapshot } = await import("../conversations");
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false)); fake.answerCall("integrated_send", () => null);
+  await fake.phone.conversationFollow("m", "s"); await outbox.send(fake.phone, "old", "Was taken", [], 0);
+  let reads = 0;
+  fake.answerCall("integrated_history", () => {
+    const read = part(0); reads++;
+    if (reads > 1) {
+      read.items[0].event = { type: "message", message: "old", text: "Was taken", images: [], state: "sent", error: null };
+      read.items[1].event = { type: "turnStarted", messages: ["old"] };
+    }
+    return read;
+  });
+  await talk.open(); expect(reads).toBe(2); expect(outbox.unsent).toHaveLength(0);
+});
+
+test("an interrupted multi-part catch-up commits neither the new text nor its cursor", async () => {
+  const { fake, talk } = setup(); let opening = true; let drop = true;
+  const requested: unknown[] = [];
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    if (opening) return part(2);
+    requested.push(request);
+    if ((request as {after?: string}).after === "2:3") { const read = part(3); read.part!.after = true; return read; }
+    if (drop) throw new Error("away"); return part(4);
+  });
+  await talk.open(); opening = false; await talk.retry();
+  expect(questions(talk)).toEqual(["Question 2"]);
+  drop = false; await talk.retry();
+  expect(requested[2]).toEqual({ after: "2:3" });
+  expect(questions(talk)).toEqual(["Question 2", "Question 3", "Question 4"]);
+});
+
+test("a forgotten cursor with an empty tail clears rewound text", async () => {
+  const { fake, talk } = setup(); fake.answerCall("integrated_history", () => part(2)); await talk.open();
+  fake.answerCall("integrated_history", () => ({ items: [], cut: false, part: { ids: [], before: false, after: false, missing: true, shortened: false } }));
+  await talk.retry(); expect(questions(talk)).toEqual([]);
+});
+
+test("a partial history cannot supply a whole-history duplicate-word count", async () => {
+  const { fake, talk } = setup(); const { relaySnapshot } = await import("../conversations");
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false)); fake.answerCall("integrated_send", () => null);
+  fake.answerCall("integrated_history", () => part(2)); await talk.open(); await talk.send("Question 2");
+  expect(outboxOf("m", "s").unsent[0].alike).toBe(-1);
+});
+
+test("live words read after the history survive a cold offline opening", async () => {
+  const { fake, talk } = setup(); let saved: ReadHistory | null = null;
+  fake.phone.historyCache = async (_, __, history) => { if (history) { saved = structuredClone(history); return null; } return saved; };
+  fake.answerCall("integrated_history", () => part(0)); await talk.open();
+  for (const { event } of part(1).items) fake.tellItem({ event: { ...event, id: "live-run" } });
+  await vi.waitFor(() => expect(saved?.live).toHaveLength(4));
+  talk.close(); fake.phone.conversationFollow = () => new Promise<number>(() => {});
+  const reopened = new Talk(fake.phone, "m", "s"); talks.push(reopened); void reopened.open();
+  await vi.waitFor(() => expect(reopened.phase).toBe("open"));
+  expect(questions(reopened)).toEqual(["Question 0", "Question 1"]);
+});

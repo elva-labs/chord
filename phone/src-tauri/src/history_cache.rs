@@ -1,0 +1,416 @@
+//! Bounded, account-bound history in the no-backup folder. The worker owns
+//! disk IO; callers queue saves without waiting for it or an account lock.
+use chord_link::account_crypto::{
+    envelope::{open_record, seal_record, RecordPlace},
+    keyring::EpochKeys,
+    wire::Id,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+        Arc, Mutex,
+    },
+};
+
+const FILE: &str = "history.sealed";
+const PARTIAL: &str = "history.partial";
+pub const PER_CONVERSATION: usize = 1024 * 1024;
+pub const TOTAL: usize = 8 * 1024 * 1024;
+
+pub struct Cache {
+    pub generation: u64,
+    alive: Arc<AtomicBool>,
+    tx: SyncSender<Work>,
+    pending: Arc<Mutex<Vec<Entry>>>,
+}
+enum Work {
+    Stop,
+    Read(String, String, mpsc::Sender<Option<Value>>),
+    Save,
+    #[cfg(test)]
+    Flush(mpsc::Sender<()>),
+}
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    machine: String,
+    token: String,
+    history: Value,
+}
+
+impl Cache {
+    pub fn new(
+        generation: u64,
+        account: Id,
+        folder: PathBuf,
+        keys: EpochKeys,
+        io: Arc<Mutex<()>>,
+    ) -> Arc<Self> {
+        let alive = Arc::new(AtomicBool::new(true));
+        let running = alive.clone();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let pending = Arc::new(Mutex::new(Vec::<Entry>::new()));
+        let queued = pending.clone();
+        std::thread::spawn(move || {
+            let place = RecordPlace {
+                account: &account,
+                kind: "phone-history",
+                id: "history",
+                version: 1,
+                schema: 1,
+            };
+            let guard = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut entries: Vec<Entry> = fs::metadata(folder.join(FILE))
+                .ok()
+                .filter(|m| m.len() <= (TOTAL + 4096) as u64)
+                .and_then(|_| fs::read(folder.join(FILE)).ok())
+                .and_then(|bytes| open_record(&keys, &place, &bytes).ok())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            drop(guard);
+            // Oldest opened first. A read moves the entry to the end.
+            while let Ok(work) = rx.recv() {
+                let _guard = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+                let updates = std::mem::take(
+                    &mut *queued
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                let changed = !updates.is_empty();
+                for mut update in updates {
+                    strip_images(&mut update.history);
+                    if !bound_history(&mut update.history) {
+                        continue;
+                    }
+                    if let Some(at) = entries
+                        .iter()
+                        .position(|e| e.machine == update.machine && e.token == update.token)
+                    {
+                        entries[at].history = update.history;
+                    } else {
+                        entries.push(update);
+                    }
+                }
+                let flushed: Option<mpsc::Sender<()>> = match work {
+                    Work::Stop => break,
+                    #[cfg(test)]
+                    Work::Flush(reply) => Some(reply),
+                    Work::Read(machine, token, reply) => {
+                        let found = entries
+                            .iter()
+                            .position(|e| e.machine == machine && e.token == token)
+                            .map(|at| entries.remove(at));
+                        let history = found.as_ref().map(|e| e.history.clone());
+                        if let Some(entry) = found {
+                            entries.push(entry);
+                        }
+                        let _ = reply.send(history);
+                        None
+                    }
+                    Work::Save => {
+                        if !changed {
+                            continue;
+                        }
+                        None
+                    }
+                };
+                while serde_json::to_vec(&entries).map_or(usize::MAX, |v| v.len()) > TOTAL
+                    && !entries.is_empty()
+                {
+                    entries.remove(0);
+                }
+                if let Ok(plain) = serde_json::to_vec(&entries) {
+                    if let Ok(bytes) = seal_record(&keys, &place, &plain) {
+                        if running.load(Ordering::SeqCst) {
+                            let _ = replace(&folder, &bytes);
+                        }
+                    }
+                }
+                if let Some(reply) = flushed {
+                    let _ = reply.send(());
+                }
+                // Key deletion revokes queued and in-flight writes. A write
+                // finishing after deletion removes its own orphaned ciphertext.
+                if !running.load(Ordering::SeqCst) {
+                    let _ = clear_files(&folder);
+                    break;
+                }
+            }
+        });
+        Arc::new(Self {
+            generation,
+            alive,
+            tx,
+            pending,
+        })
+    }
+
+    pub fn read(&self, machine: String, token: String) -> Option<Value> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.tx.send(Work::Read(machine, token, tx)).ok()?;
+        let read = rx.recv().ok().flatten();
+        if self.alive.load(Ordering::SeqCst) {
+            read
+        } else {
+            None
+        }
+    }
+
+    pub fn save(&self, machine: String, token: String, history: Value) {
+        if !self.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(entry) = pending
+            .iter_mut()
+            .find(|e| e.machine == machine && e.token == token)
+        {
+            entry.history = history;
+        } else {
+            if pending.len() == 16 {
+                pending.remove(0);
+            }
+            pending.push(Entry {
+                machine,
+                token,
+                history,
+            });
+        }
+        let _ = self.tx.try_send(Work::Save);
+    }
+    /// Called only after key deletion succeeds.
+    pub fn revoke(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let _ = self.tx.try_send(Work::Stop);
+    }
+}
+
+fn strip_images(value: &mut Value) {
+    match value {
+        Value::Object(values) => {
+            for (key, value) in values {
+                if key == "images" {
+                    *value = Value::Array(vec![]);
+                } else {
+                    strip_images(value);
+                }
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(strip_images),
+        _ => {}
+    }
+}
+fn bound_history(history: &mut Value) -> bool {
+    loop {
+        if serde_json::to_vec(history).map_or(usize::MAX, |v| v.len()) <= PER_CONVERSATION {
+            return history["items"].is_array();
+        }
+        let source = if history["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+        {
+            "items"
+        } else {
+            "live"
+        };
+        let Some(items) = history[source].as_array_mut() else {
+            return false;
+        };
+        let Some(end) = items
+            .iter()
+            .position(|item| item["event"]["type"] == "turnEnded")
+        else {
+            return false;
+        };
+        let count = end + 1;
+        items.drain(..count);
+        if source == "items" {
+            if let Some(ids) = history["part"]["ids"].as_array_mut() {
+                ids.drain(..count.min(ids.len()));
+            }
+        }
+        history["cut"] = Value::Bool(true);
+        if history["part"].is_object() {
+            history["part"]["before"] = Value::Bool(true);
+        }
+    }
+}
+fn replace(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(folder.join(PARTIAL))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(folder.join(PARTIAL), folder.join(FILE))?;
+    #[cfg(unix)]
+    fs::File::open(folder)?.sync_all()?;
+    Ok(())
+}
+pub fn clear_files(folder: &Path) -> Result<(), String> {
+    for name in [FILE, PARTIAL] {
+        match fs::remove_file(folder.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("The saved history could not be removed.".into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chord_link::{account_crypto::keyring::EpochKey, scratch::Scratch};
+    use serde_json::json;
+    fn keys() -> EpochKeys {
+        EpochKeys::from_keys(vec![EpochKey::from_bytes(1, &mut [7; 32])]).unwrap()
+    }
+    fn cache(home: &Scratch, account: u8) -> Arc<Cache> {
+        Cache::new(
+            1,
+            Id::from([account; 16]),
+            home.path().to_path_buf(),
+            keys(),
+            Arc::new(Mutex::new(())),
+        )
+    }
+    fn flush(cache: &Cache) {
+        let (tx, rx) = mpsc::channel();
+        cache.tx.send(Work::Flush(tx)).unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    }
+    fn history(text: &str) -> Value {
+        json!({"items":[{"at":1,"event":{"type":"text","text":text,"images":[{"data":"DO NOT KEEP","ref":"image"}]}},{"at":2,"event":{"type":"turnEnded"}}],"cut":false,"part":{"ids":["1","2"],"before":false,"after":false}})
+    }
+    #[test]
+    fn ciphertext_restarts_for_its_account_without_any_images() {
+        let home = Scratch::new("history-cache-restart");
+        let first = cache(&home, 1);
+        first.save("m".into(), "s".into(), history("Private conversation"));
+        flush(&first);
+        let bytes = fs::read(home.path().join(FILE)).unwrap();
+        assert!(!bytes.windows(20).any(|p| p == b"Private conversation"));
+        let reopened = cache(&home, 1);
+        let read = reopened.read("m".into(), "s".into()).unwrap();
+        assert_eq!(read["items"][0]["event"]["text"], "Private conversation");
+        assert_eq!(read["items"][0]["event"]["images"], json!([]));
+        flush(&reopened);
+        let other = cache(&home, 2);
+        assert!(other.read("m".into(), "s".into()).is_none());
+        flush(&other);
+        first.revoke();
+        reopened.revoke();
+        other.revoke();
+    }
+    #[test]
+    fn per_conversation_bound_keeps_complete_recent_turns_and_aligned_ids() {
+        let text = "x".repeat(400_000);
+        let one = history(&text);
+        let mut value = one.clone();
+        value["items"] = json!([
+            one["items"][0],
+            one["items"][1],
+            one["items"][0],
+            one["items"][1],
+            one["items"][0],
+            one["items"][1]
+        ]);
+        value["part"]["ids"] = json!(["1", "2", "3", "4", "5", "6"]);
+        assert!(bound_history(&mut value));
+        assert!(serde_json::to_vec(&value).unwrap().len() <= PER_CONVERSATION);
+        assert_eq!(value["items"].as_array().unwrap().len(), 4);
+        assert_eq!(value["part"]["ids"], json!(["3", "4", "5", "6"]));
+        assert_eq!(value["cut"], true);
+    }
+    #[test]
+    fn global_bound_evicts_the_least_recently_opened_not_the_last_saved() {
+        let home = Scratch::new("history-cache-eviction");
+        let cache = cache(&home, 1);
+        let large = history(&"x".repeat(900_000));
+        for n in 0..9 {
+            cache.save("m".into(), n.to_string(), large.clone());
+            flush(&cache);
+        }
+        assert!(cache.read("m".into(), "0".into()).is_some());
+        flush(&cache);
+        // Saving an older entry does not count as opening it.
+        cache.save("m".into(), "1".into(), large.clone());
+        flush(&cache);
+        cache.save("m".into(), "9".into(), large);
+        flush(&cache);
+        assert!(cache.read("m".into(), "1".into()).is_none());
+        assert!(cache.read("m".into(), "0".into()).is_some());
+        flush(&cache);
+        assert!(fs::metadata(home.path().join(FILE)).unwrap().len() < (TOTAL + 4096) as u64);
+    }
+    #[test]
+    fn a_queued_save_never_waits_for_io_and_can_be_revoked_while_it_waits() {
+        let home = Scratch::new("history-cache-slow-disk");
+        let io = Arc::new(Mutex::new(()));
+        let guard = io.lock().unwrap();
+        let cache = Cache::new(
+            1,
+            Id::from([1; 16]),
+            home.path().to_path_buf(),
+            keys(),
+            io.clone(),
+        );
+        cache.save("m".into(), "s".into(), history("private"));
+        let (tx, rx) = mpsc::channel();
+        cache.tx.send(Work::Flush(tx)).unwrap();
+        cache.revoke();
+        drop(guard);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(30)).is_err());
+        assert!(!home.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn a_full_wake_queue_coalesces_to_the_latest_words() {
+        let home = Scratch::new("history-cache-coalesce"); let io = Arc::new(Mutex::new(()));
+        let guard = io.lock().unwrap();
+        let cache = Cache::new(1, Id::from([1;16]), home.path().to_path_buf(), keys(), io.clone());
+        for n in 0..100 { cache.save("m".into(), "s".into(), history(&n.to_string())); }
+        drop(guard); flush(&cache);
+        assert_eq!(cache.read("m".into(), "s".into()).unwrap()["items"][0]["event"]["text"], "99");
+    }
+
+    #[test]
+    fn revocation_refuses_stale_handles_and_queued_saves() {
+        let home = Scratch::new("history-cache-revoke");
+        let cache = cache(&home, 1);
+        cache.save("m".into(), "s".into(), history("private"));
+        flush(&cache);
+        cache.revoke();
+        clear_files(home.path()).unwrap();
+        cache.save("m".into(), "s".into(), history("stale"));
+        assert!(cache.read("m".into(), "s".into()).is_none());
+        assert!(!home.path().join(FILE).exists());
+    }
+}

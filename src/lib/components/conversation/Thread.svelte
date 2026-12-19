@@ -1335,7 +1335,7 @@
   onscroll={() => {
     onscroll();
     look();
-    if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void showEarlier();
+    if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void conversation.earlierMore();
   }}
   onpointerdown={(e) => {
     touched = performance.now();

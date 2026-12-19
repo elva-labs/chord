@@ -2493,6 +2493,32 @@ mod tests {
         // Counted: everything but the images' bytes, a few KB at most.
         let apart_bytes = apart.to_string().len();
         assert!(apart_bytes < 4 * 1024, "{apart_bytes} bytes");
+        assert!(whole.get("part").is_none());
+        let mut part_params = params.clone();
+        part_params["part"] = json!({});
+        let part = dispatch(
+            &core(),
+            "integrated_history",
+            part_params.clone(),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(part["items"], apart["items"]);
+        assert_eq!(part["part"]["missing"], false);
+        let last = part["part"]["ids"].as_array().unwrap().last().unwrap();
+        part_params["part"] = json!({"after":last});
+        let delta = dispatch(
+            &core(),
+            "integrated_history",
+            part_params.clone(),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(delta["items"], json!([]));
+        part_params["part"] = json!({"before":"forgotten"});
+        let reset = dispatch(&core(), "integrated_history", part_params, no_output).unwrap();
+        assert_eq!(reset["part"]["missing"], true);
+        assert_eq!(reset["items"], part["items"]);
         let messages: Vec<&Value> = apart["items"]
             .as_array()
             .unwrap()

@@ -436,25 +436,30 @@ export class Talk {
     const [snapshot, first] = await Promise.all([snapshotting, history]);
     if (this.#closed || this.#again) return;
     const waiting = snapshot?.messages ?? [];
-    let earlier = first;
-    let combined = earlier.read === null ? null : joinHistory(keptHistory, earlier.read, "after");
-    while (combined?.part?.after) {
-      const read = await this.#call<ReadHistory | null>("integrated_history", { part: { after: combined.part.ids.at(-1) } });
-      if (this.#closed || this.#again) return;
-      if (!read) break;
-      if (read.part?.after && read.part.ids.at(-1) === combined.part.ids.at(-1)) throw new Error("History did not advance.");
-      combined = joinHistory(combined, read, "after");
-    }
-    if (combined !== null) earlier = { read: combined, why: null };
+    const collect = async (read: ReadHistory | null): Promise<ReadHistory | null> => {
+      let combined = read === null ? null : joinHistory(keptHistory, read, "after");
+      while (combined?.part?.after) {
+        const next = await this.#call<ReadHistory | null>("integrated_history", { part: { after: combined.part.ids.at(-1) } });
+        if (this.#closed || this.#again) return combined;
+        if (!next) throw new Error("History was unavailable during catch-up.");
+        if (next.part?.after && next.part.ids.at(-1) === combined.part.ids.at(-1)) throw new Error("History did not advance.");
+        combined = joinHistory(combined, next, "after");
+      }
+      return combined;
+    };
+    let earlier = { ...first, read: await collect(first.read) };
+    if (this.#closed || this.#again) return;
     // Taken between the two answers: the run no longer has it, and the
     // history had it only after.
-    if (!earlier.read?.part && earlier.why === null && this.#outbox.missing(held, { history: earlier.read, waiting }).length > 0) {
+    if ((!earlier.read?.part || (!earlier.read.part.before && !earlier.read.part.shortened)) && earlier.why === null && this.#outbox.missing(held, { history: earlier.read, waiting }).length > 0) {
       const later = await reading();
       if (this.#closed || this.#again) return;
-      if (later.why === null) earlier = later;
+      if (later.why === null) earlier = { ...later, read: await collect(later.read) };
+      if (this.#closed || this.#again) return;
     }
     if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
-    const incomplete = earlier.read === null || (earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
+    const reset = earlier.read?.part?.missing === true;
+    const incomplete = earlier.read === null || (!reset && earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
     // An empty read cannot erase messages already shown.
     const stays = incomplete && (snapshot !== null || this.phase === "open");
     const fresh = stays ? this.conversation : new Conversation();
@@ -462,7 +467,7 @@ export class Talk {
     // the session they are of.
     const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
     if (earlier.read === null && fresh !== this.conversation) fresh.unread(earlier.why);
-    else if (earlier.read !== null && earlier.read.items.length > 0)
+    else if (earlier.read !== null && (earlier.read.items.length > 0 || reset))
       fresh.lay(
         { items: earlier.read.items.map((item) => withImagesOf(item, of)), cut: earlier.read.cut },
         snapshot === null ? null : runOf(snapshot),
@@ -498,7 +503,7 @@ export class Talk {
     this.#earlierState();
     this.running = snapshot !== null;
     this.phase = "open";
-    this.asLastRead = false;
+    this.asLastRead = stays && this.asLastRead;
     this.why = null;
     this.#keepHistory();
     if (stays && this.#emptyTries++ < 3) this.#scheduleRetry();
@@ -715,7 +720,7 @@ export class Talk {
       process. */
   async send(text: string, images: IntegratedImage[] = []) {
     const id = this.#outbox.idFor(text, images);
-    const alike = this.phase !== "open" || this.catchingUp ? -1 : Object.values(this.conversation.messages).filter(
+    const alike = this.phase !== "open" || this.catchingUp || this.#history?.cut || this.#history?.part?.shortened ? -1 : Object.values(this.conversation.messages).filter(
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
     this.conversation.sending(id, text, images);
