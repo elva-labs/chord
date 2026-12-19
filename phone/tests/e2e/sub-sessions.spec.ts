@@ -152,3 +152,27 @@ test("rounded rails connect dots and end at each level's last child", async ({ p
   await expect(page.getByTestId("session-rail-in")).toHaveCount(0);
   await expect(page.getByTestId("session-rail-stem")).toHaveCount(0);
 });
+
+/** A look with a strong background of its own, dark. */
+const DUSK = { look: { look: "modern", palette: "indigo", backgrounds: { indigo: { dots: [{ hue: 282, chroma: 0.85 }, { hue: 352, chroma: 0.8 }], harmony: "free", strength: 0.6, grain: 0.3 } }, cards: { indigo: 0.2 } }, themes: [] };
+
+test("the lines to sub-sessions take the background's own line colour", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.clock.install({ time: NOW });
+  await installFakePhone(page, { sessions: fixture(), appearance: DUSK });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-background-rested", /.*/);
+  await page.locator('[data-testid="session-branch"][data-token="parent"]').getByTestId("sub-sessions-fold").first().click();
+  const rail = page.locator(".rail-in").first();
+  await expect(rail).toBeVisible();
+  const colours = await rail.evaluate((line) => {
+    const probe = document.createElement("i");
+    probe.style.color = "var(--tint-part-line-strong)";
+    document.body.append(probe);
+    const wanted = getComputedStyle(probe).color;
+    probe.remove();
+    return { line: getComputedStyle(line).borderLeftColor, wanted };
+  });
+  expect(colours.line).toBe(colours.wanted);
+  if (process.env.CHORD_PHONE_SHOTS) await page.screenshot({ animations: "disabled", scale: "css", path: process.env.CHORD_PHONE_SHOTS + "/sub-sessions-dusk.png" });
+});
