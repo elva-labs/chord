@@ -32,3 +32,77 @@ test("6 pressed send, the lock refuses the follow: the words are in the sealed c
   expect(saved).toContain("A long message");
 });
 
+
+test("Talk refreshes connection state after an unlock with no sessions event", async () => {
+  const { following } = await import("../../src/sessions.svelte");
+  const { relaySnapshot } = await import("../conversations");
+  const fake = fakePhone(); let list = DOWN;
+  following.list = DOWN;
+  fake.phone.sessions = vi.fn(async () => list);
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+  fake.answerCall("integrated_history", () => empty);
+  const talk = new Talk(fake.phone, "m", "s"); await talk.open();
+  expect(fake.calls).toEqual([]);
+  fake.tell({ state: "locked", ask: false }); list = UP;
+  fake.tell({ state: "open", ask: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(talk.phase).toBe("open");
+  expect(fake.phone.sessions).toHaveBeenCalled(); talk.close();
+});
+
+test("a non-lock follow refusal retains the synchronously enqueued words", async () => {
+  const fake = fakePhone(); fake.setSessions(UP);
+  fake.phone.conversationFollow = vi.fn(async () => { throw { message: "follow refused" }; });
+  const talk = new Talk(fake.phone, "m", "s");
+  await talk.send("Keep this despite a refused follow");
+  expect(outboxOf("m", "s").unsent[0]).toMatchObject({ text: "Keep this despite a refused follow", state: "failed" });
+  expect(savedOutboxes()).toContain("Keep this despite a refused follow"); talk.close();
+});
+
+test("taking back during a retry waits for machine withdrawal before drafting", async () => {
+  const { relaySnapshot } = await import("../conversations");
+  const fake = fakePhone(); fake.setSessions(UP);
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+  fake.answerCall("integrated_history", () => empty);
+  let attempts = 0;
+  let accept!: () => void; let withdraw!: () => void;
+  fake.answerCall("integrated_send", () => { if (++attempts === 1) throw { message: AWAY }; return new Promise<void>((done) => { accept = done; }); });
+  fake.answerCall("integrated_withdraw", () => new Promise<void>((done) => { withdraw = done; }));
+  const talk = new Talk(fake.phone, "m", "s"); await talk.open();
+  const sending = talk.send("Withdraw this retry"); await vi.advanceTimersByTimeAsync(2000);
+  const outbox = outboxOf("m", "s"); const message = talk.conversation.messages[outbox.unsent[0].id];
+  expect(message.state).toBe("sending");
+  const taking = talk.takeBack(message); await vi.advanceTimersByTimeAsync(0);
+  expect(outbox.text).toBe(""); expect(outbox.unsent).toHaveLength(1);
+  accept(); await sending; withdraw(); await taking;
+  expect(fake.calls.filter((call) => call.method === "integrated_withdraw")).toHaveLength(1);
+  expect(outbox.text).toBe("Withdraw this retry"); expect(outbox.unsent).toEqual([]);
+  expect(talk.conversation.messages[message.id]).toBeUndefined(); talk.close();
+});
+
+test("a restored held message is withdrawn at the machine before its words return", async () => {
+  const { relaySnapshot } = await import("../conversations");
+  const fake = fakePhone(); fake.setSessions(UP); await fake.phone.conversationFollow("m", "s");
+  const receipt = { message: ID, state: "queued", error: null, text: "Held elsewhere", images: [] };
+  fake.answerCall("integrated_snapshot", () => ({ ...relaySnapshot(false), messages: [receipt] }));
+  fake.answerCall("integrated_history", () => empty);
+  const outbox = outboxOf("m", "s");
+  outbox.restore(fake.phone, { machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: ID, text: "Held elsewhere", images: [], state: "held", error: null, alike: 0, doubtful: false, asked: false, missingImages: false }] });
+  const talk = new Talk(fake.phone, "m", "s"); await talk.open(); await vi.advanceTimersByTimeAsync(0);
+  let finish!: () => void;
+  fake.answerCall("integrated_withdraw", () => new Promise<void>((done) => { finish = done; }));
+  const taking = talk.takeBack(talk.conversation.messages[ID]); await vi.advanceTimersByTimeAsync(0);
+  expect(outbox.text).toBe(""); finish(); await taking;
+  expect(outbox.text).toBe("Held elsewhere"); expect(sends(fake)).toBe(0); talk.close();
+});
+
+test("a withdrawal refusal never copies a possibly taken message into the composer", async () => {
+  const { relaySnapshot } = await import("../conversations");
+  const fake = fakePhone(); fake.setSessions(UP);
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false)); fake.answerCall("integrated_history", () => empty);
+  fake.answerCall("integrated_send", () => null); fake.answerCall("integrated_withdraw", () => { throw { message: "the agent took it" }; });
+  const talk = new Talk(fake.phone, "m", "s"); await talk.open(); await talk.send("Already taken");
+  const outbox = outboxOf("m", "s");
+  await expect(talk.takeBack(talk.conversation.messages[outbox.unsent[0].id])).rejects.toMatchObject({ message: "the agent took it" });
+  expect(outbox.text).toBe(""); talk.close();
+});

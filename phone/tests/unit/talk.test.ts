@@ -292,7 +292,8 @@ test("a message goes to the session it was written to, also once another is open
   await settle();
   expect(sends).toEqual([{ token: TOKEN, text: "Delete the old branch" }]);
   expect(standing(second)).toEqual([]);
-  expect(fake.calls.filter((call) => call.method === "integrated_snapshot").at(-1)?.token).toBe("tok-2");
+  expect(fake.followed()).toEqual({ machine: MACHINE, token: "tok-2" });
+  expect(fake.calls.some((call) => call.method === "integrated_snapshot" && call.token === "tok-2")).toBe(true);
 });
 
 test("a start that answers for another session sends nothing", async () => {

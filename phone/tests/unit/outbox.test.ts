@@ -33,7 +33,7 @@ for (const outcome of ["waiting", "history", "ended", "ended-taken", "unknown", 
     await vi.advanceTimersByTimeAsync(2000);
     await sent;
     expect(tries).toBe(outcome === "ended" || outcome === "duplicate" ? 2 : 1);
-    expect(box.unsent[0].state).toBe(outcome === "unknown" || outcome === "cut" || outcome === "uncounted" ? "dropped" : "held");
+    expect(box.unsent[0]?.state).toBe(outcome === "unknown" || outcome === "cut" || outcome === "uncounted" ? "dropped" : ["history", "ended-taken", "renumbered"].includes(outcome) ? undefined : "held");
     expect(fake.calls.filter((call) => call.method === "integrated_send").every((call) => call.params.message === "id")).toBe(true);
   });
 }
@@ -60,7 +60,7 @@ test("durable words keep text, bound images and exclude every request answer", a
   box.text = "Keep all of this text";
   box.images = [{ data: "x".repeat(3 * 1024 * 1024), mediaType: "image/png" } as never];
   box.keepAsk("secret", { own: ["never keep this"], secret: [true], deny: "nor this answer" });
-  const saved = box.saved(() => []);
+  const saved = box.saved();
   expect(saved.text).toBe("Keep all of this text");
   expect(saved.images).toEqual([]);
   expect(saved.missingImages).toBe(true);
@@ -121,7 +121,7 @@ test("a held message restored after its run ended is found in history without an
   await fake.phone.conversationFollow("m", "s");
   fake.answerCall("integrated_send", () => null);
   await box.send(fake.phone, "stable-id", "Already taken", [], 0);
-  const saved = box.saved((images) => images);
+  const saved = box.saved();
   box.clear();
   fake.answerCall("integrated_snapshot", () => { throw { message: NOT_RUNNING }; });
   fake.answerCall("integrated_history", () => ({ cut: false, items: [{ at: 1, event: { type: "turnStarted", messages: ["stable-id"] } }] }));
@@ -129,6 +129,6 @@ test("a held message restored after its run ended is found in history without an
   boxes.push(restored);
   restored.restore(fake.phone, saved);
   await vi.advanceTimersByTimeAsync(0);
-  expect(restored.unsent[0].state).toBe("held");
+  expect(restored.unsent).toEqual([]);
   expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
 });

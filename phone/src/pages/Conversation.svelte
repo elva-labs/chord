@@ -87,6 +87,9 @@
   const outbox = $derived(outboxOf(machine, token));
 
   const queued = $derived(conversation?.waiting.filter((message) => message.state === "queued") ?? []);
+  const agentWaitLine = $derived(conversation !== null && conversation.open.length > 0
+    ? "Waits for the turn. Answer the request below to send it now"
+    : "Waiting for the agent to finish what it is doing");
   const waiting = $derived({
     sendNow: () => void talk?.sendNow().catch(() => {}),
     // One the agent took already stays in the thread.
@@ -96,12 +99,8 @@
     },
     lineFor: (id: string) => outbox.unsent.some((message) => message.id === id && message.state === "waiting" && !message.heldBefore)
       ? reachable ? "Waiting to send" : `Goes when ${place} is back`
-      : "Waiting for the agent to finish what it is doing",
-    line:
-      outbox.unsent.some((message) => message.state === "waiting") ? `Goes when ${place} is back` :
-      conversation !== null && conversation.open.length > 0
-        ? "Waits for the turn. Answer the request below to send it now"
-        : "Waiting for the agent to finish what it is doing",
+      : agentWaitLine,
+    line: agentWaitLine,
     canSend: queued.length > 0 && !outbox.unsent.some((message) => message.state === "waiting"),
     canTake: true,
     title: `Adds ${queued.length > 1 ? `the ${queued.length} waiting messages` : "this"} to the running turn`,

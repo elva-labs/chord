@@ -666,6 +666,7 @@ export class Talk {
       if (!completed(error)) throw error;
     });
     this.#outbox.settle(message.id);
+    this.conversation.forget(message.id);
     if (message.sender == null) this.#outbox.draft(text, images);
   }
 

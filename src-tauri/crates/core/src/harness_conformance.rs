@@ -811,6 +811,21 @@ fn conversation(
         &[],
     )
     .unwrap();
+    let duplicate = "0199aaaa-0000-7000-8000-0000000c0de1";
+    assert_eq!(
+        send(&sessions, &started.id, duplicate, "Say hello", &[]).unwrap_err(),
+        format!("message {duplicate} was sent already"),
+        "{who}: run ledger reply"
+    );
+    let mut front = crate::api::Core::in_home(recorder.clone(), dir.to_path_buf());
+    front.integrated = Arc::clone(&sessions);
+    assert_eq!(
+        front
+            .integrated_send_as(&started.id, duplicate, "Say hello", &[], &[], None)
+            .unwrap_err(),
+        "that message was sent already",
+        "{who}: phone API reply"
+    );
     let turn = match wait("turnEnded") {
         Ok(turn) => turn,
         Err(e) => {

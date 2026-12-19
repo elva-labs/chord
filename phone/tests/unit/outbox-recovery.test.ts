@@ -119,7 +119,7 @@ test("13 a message the machine held, let go of meanwhile, is not sent by itself 
   const fake = fakePhone(); fake.setSessions(UP); await fake.phone.conversationFollow("m", "s");
   fake.answerCall("integrated_send", () => null);
   const b = box(); await b.send(fake.phone, ID, "Hi", [], 0);
-  const saved = JSON.parse(JSON.stringify(b.saved((i) => i)));
+  const saved = JSON.parse(JSON.stringify(b.saved()));
   fake.answerCall("integrated_snapshot", () => ({ messages: [] })); fake.answerCall("integrated_history", () => empty);
   const c = box(); c.restore(fake.phone, saved);
   await vi.advanceTimersByTimeAsync(5000);
@@ -145,4 +145,40 @@ test.each([
     waiting: receipt === null ? [] : [{ message: ID, state: receipt, error: null } as never],
     history: history === null ? null : { cut: history === "cut", items } as never,
   }, sameRun)).toBe(expected);
+});
+
+test("a desktop withdrawal receipt settles a restored held message without another send", async () => {
+  const fake = fakePhone(); fake.setSessions(UP); await fake.phone.conversationFollow("m", "s");
+  fake.answerCall("integrated_snapshot", () => ({ messages: [{ message: ID, state: "withdrawn" }] }));
+  fake.answerCall("integrated_history", () => empty);
+  const restored = box();
+  restored.restore(fake.phone, { machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: ID, text: "Returned on desktop", images: [], state: "held", error: null, alike: 0, doubtful: false, asked: false, missingImages: false }] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(restored.unsent).toEqual([]); expect(sends(fake)).toBe(0); expect(restored.text).toBe("");
+});
+
+test("reattached images retain the original retry id across repeated restarts", async () => {
+  const fake = fakePhone(); fake.setSessions(UP); await fake.phone.conversationFollow("m", "s");
+  const words = box();
+  words.restore(fake.phone, { machine: "m", token: "s", text: "", images: [], missingImages: false, doubts: [], unsent: [{ id: ID, text: "With this picture", images: [], state: "waiting", error: null, alike: 0, doubtful: true, asked: false, missingImages: true }] });
+  const restored = box(); restored.restore(fake.phone, words.saved());
+  const message = { id: ID, text: "With this picture", images: [] } as never;
+  restored.putBack(message);
+  expect(restored.idFor("With this picture", [{ data: "image", mediaType: "image/png" } as never])).toBe(ID);
+  fake.answerCall("integrated_snapshot", () => ({ messages: [{ message: ID, state: "taken" }] }));
+  await restored.send(fake.phone, ID, "With this picture", [{ data: "image", mediaType: "image/png" } as never], 0);
+  expect(sends(fake)).toBe(0); expect(restored.unsent).toEqual([]);
+});
+
+test("a resumed run's ledger is used when its first message's reply is lost", async () => {
+  const fake = fakePhone(); fake.setSessions(UP); await fake.phone.conversationFollow("m", "s");
+  let runs = false, attempts = 0;
+  fake.answerCall("integrated_snapshot", () => { if (!runs) throw { message: NOT_RUNNING }; return { messages: [], run: "new-run", instance: "same-desktop" }; });
+  fake.answerCall("integrated_history", () => null);
+  fake.answerCall("sessions_held_resume", () => { runs = true; return { machine: "m", token: "s" }; });
+  fake.answerCall("integrated_send", () => { attempts++; if (!runs) throw { message: NOT_RUNNING }; if (attempts === 2) throw { message: "no answer", unsure: true }; return null; });
+  const outbox = box(); const sent = outbox.send(fake.phone, ID, "After restart", [], 0);
+  await vi.advanceTimersByTimeAsync(2000); await sent;
+  expect(attempts).toBe(3); expect(outbox.unsent[0].state).toBe("held");
+  expect(fake.calls.filter((call) => call.method === "integrated_send").every((call) => call.params.message === ID)).toBe(true);
 });
