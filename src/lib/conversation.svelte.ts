@@ -1582,11 +1582,14 @@ export class Conversation {
     // The commands that wait or run, a running one with its output so far.
     for (const told of snapshot.commands ?? []) this.#command(told, now, null);
     for (const told of snapshot.messages) {
+      const known = this.messages[told.message];
+      // One the agent took stands in the transcript, where it was said:
+      // it is drawn from there, and only a message shown here is settled.
+      if (told.state === "taken" && known === undefined) continue;
       if (told.state === "dropped" || told.state === "taken") {
         this.#message(told, now);
         continue;
       }
-      const known = this.messages[told.message];
       if (known === undefined) {
         this.messages[told.message] = {
           id: told.message,

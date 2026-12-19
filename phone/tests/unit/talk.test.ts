@@ -1019,6 +1019,7 @@ test.each([false, true])("a late receipt reconciles the phone after put-back=%s"
   closeTalk();
   const again = talkFor(fake.phone, MACHINE, TOKEN);
   await settle();
-  expect(again.conversation.messages[message.id]).toMatchObject({ state: "taken", error: null });
+  // It stands in the history that was read, and is not drawn after it.
+  expect(words(again)).not.toContain("late words");
   expect(outboxOf(MACHINE, TOKEN).unsent).toHaveLength(0);
 });

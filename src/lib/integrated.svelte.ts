@@ -3467,13 +3467,13 @@ export function interrupt(key: string) {
   if (link.conversation.current === null && !link.conversation.working) return;
   // Only a turn has an end to wait for; with none running the interrupt
   // stops waiting on what was left at work, and nothing is stopping.
-  if (link.conversation.current !== null) link.conversation.interrupting = true;
   const conversation = link.conversation;
   const turn = conversation.current;
   clearStop(link);
-  if (turn !== null) link.conversation.interrupting = true;
+  // The clock runs from the request: one that is never answered is told
+  // of like a turn that does not end.
+  awaitStop(link, conversation, turn);
   core().integratedInterrupt(link.handle)
-    .then(() => awaitStop(link, conversation, turn))
     .catch(() => {
       if (link.conversation === conversation && (turn === null || conversation.current === turn)) stopLate(link);
     });

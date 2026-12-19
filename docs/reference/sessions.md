@@ -1372,8 +1372,8 @@ is chosen. It shows how much of the context window the conversation takes. While
 the agent works its Send button is a Stop button, and a message sent
 meanwhile stands under the thread, marked as waiting, until the turn that
 takes it. Stopping stays visible until the turn ends. If the turn has not
-ended ten seconds after the stop request is acknowledged, or the request
-fails, the Stop button becomes usable again. The composer explains that
+ended ten seconds after the stop was asked for, or the request fails, the
+Stop button becomes usable again. The composer explains that
 Stop in the session menu ends the agent's process and that the same
 conversation can be resumed. Ending the process can lose background work
 and requires the user's choice. The notice goes away when the turn ends

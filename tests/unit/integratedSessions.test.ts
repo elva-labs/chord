@@ -1941,6 +1941,21 @@ describe("an integrated session behind its row", () => {
     expect(link.nowError).toBeNull();
   });
 
+  it("gives up on a stop whose request is never answered", async () => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    vi.spyOn(fake, "interrupt").mockReturnValue(new Promise(() => {}) as never);
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    interrupt(session.key);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(conversationOf(session.key).interrupting).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(conversationOf(session.key).interrupting).toBe(false);
+    expect(linkFor(session.key).nowError).toContain("choose Stop");
+  });
+
   it("settles a stop that races the end of a turn without stopping background work", async () => {
     const { session, handle } = await started();
     send(session.key, "go");

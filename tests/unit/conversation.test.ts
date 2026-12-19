@@ -1644,9 +1644,16 @@ describe("late message confirmation", () => {
     conversation.apply(receipt);
     expect(conversation.messages[M1]).toMatchObject({ state: "taken", error: null, text: "late words" });
     if (putBack) expect(conversation.messages[M2].state).toBe("sent");
+    // A window that attaches later reads it from the transcript, once.
     const reload = new Conversation();
     reload.restore({ ...fake.snapshot(id), messages: [receipt] });
-    expect(reload.messages[M1]).toMatchObject({ state: "taken", error: null, text: "late words" });
+    expect(reload.messages[M1]).toBeUndefined();
+    expect(reload.entries).toEqual([]);
+    const shown = new Conversation();
+    shown.apply({ ...receipt, state: "dropped", error: "Not confirmed by the agent. It may still arrive." });
+    shown.restore({ ...fake.snapshot(id), messages: [receipt] });
+    expect(shown.messages[M1]).toMatchObject({ state: "taken", error: null, text: "late words" });
+    expect(shown.entries.filter((entry) => entry.kind === "user")).toHaveLength(1);
     expect(reload.entries.filter((entry) => entry.kind === "note")).toEqual([]);
   });
 });
