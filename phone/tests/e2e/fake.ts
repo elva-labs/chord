@@ -380,6 +380,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       for (const listener of sessionListeners) listener(next);
     };
     page.__TELL_EVENT__ = tellEvent;
+    page.__SET_CONVERSATION__ = (token: string, next: FakeConversation) => { conversations[token] = next; };
     page.__TELL_AGAIN__ = () => tellItem({ again: "missed" });
     page.__END_STARTS__ = () => starts.splice(0).forEach((end) => end());
     page.__SET_PAIRING__ = tellPairing;
@@ -444,4 +445,9 @@ export async function setPairing(page: Page, view: PairingView) {
 
 export async function setAppearance(page: Page, value: AccountAppearance) {
   await page.evaluate(value => (window as unknown as { __SET_APPEARANCE__: (v: AccountAppearance) => void }).__SET_APPEARANCE__(value), value);
+}
+
+
+export async function setConversation(page: Page, token: string, conversation: FakeConversation) {
+  await page.evaluate(({ token, conversation }) => (window as unknown as { __SET_CONVERSATION__: (token: string, conversation: FakeConversation) => void }).__SET_CONVERSATION__(token, conversation), { token, conversation });
 }

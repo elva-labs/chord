@@ -1,4 +1,5 @@
 import { accountPhone } from "./phone";
+import { following } from "./sessions.svelte";
 /**
  * The conversation the phone shows: one session of one machine, built
  * from its events with the desktop's own `Conversation`.
@@ -89,7 +90,8 @@ export class Talk {
   #newest = 0;
   #following = false;
   #refollowing = false;
-  #closed = false;
+  #closed = $state(false);
+  #closing: Promise<void> = Promise.resolve();
   /** Events heard while the conversation is read, or while the session
       starts, laid once that is done. */
   #held: FollowedEvent[] | null = null;
@@ -117,6 +119,7 @@ export class Talk {
       if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
       this.#retryTimer = null;
     } else if (!was && !this.#closed) {
+      this.#retryDelay = 1000;
       for (const work of this.#deferred) work();
       this.#deferred.clear();
       if (this.#retryPending) void this.#readAgain();
@@ -142,6 +145,8 @@ export class Talk {
 
   constructor(phone: Phone, machine: string, token: string) {
     this.#phone = accountPhone(phone);
+    const list = following.list;
+    if (list !== null) this.#connected = list.relay.state === "connected" && list.machines.some((row) => row.device === machine && row.follows === "held");
     this.machine = machine;
     this.token = token;
     this.#outbox = outboxOf(machine, token);
@@ -191,14 +196,14 @@ export class Talk {
 
   /** Lets the session go. What was written to it stays in its outbox. */
   close() {
-    if (this.#closed) return;
+    if (this.#closed) return this.#closing;
     this.#closed = true;
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
     this.#deferred.clear();
     this.#outbox.shown = null;
     this.#stop();
     for (const timer of this.#timers) clearTimeout(timer);
-    void this.#phone.conversationUnfollow(this.machine, this.token).catch(() => {});
+    return this.#closing = this.#phone.conversationUnfollow(this.machine, this.token).catch(() => {});
   }
 
   /** Asks of this session, waiting out a lock of the app. */
@@ -312,8 +317,8 @@ export class Talk {
         }
       } catch (error) {
         const open = this.phase === "open";
-        this.phase = open || quiet ? "open" : "failed";
-        this.why = open ? null : words(error);
+        this.phase = open || quiet ? "open" : !this.#active ? "reading" : "failed";
+        this.why = open || !this.#active ? null : words(error);
         const held = this.#held ?? [];
         this.#held = null;
         for (const event of held) this.#apply(this.conversation, event);
@@ -362,9 +367,9 @@ export class Talk {
       if (later.why === null) earlier = later;
     }
     if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
-    const missing = earlier.read === null;
-    // Nothing to read and nothing wrong: what is on screen stays.
-    const stays = missing && (snapshot !== null || this.phase === "open");
+    const incomplete = earlier.read === null || (earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
+    // An empty read cannot erase messages already shown.
+    const stays = incomplete && (snapshot !== null || this.phase === "open");
     const fresh = stays ? this.conversation : new Conversation();
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
@@ -397,7 +402,7 @@ export class Talk {
       if (answer) fresh.answering(request.request, answer.error === null, answer.error);
     }
     fresh.interrupting = this.#stopping !== null && this.#stopping === this.run && fresh.turn !== null;
-    if (!missing) this.#emptyTries = 0;
+    if (!incomplete) this.#emptyTries = 0;
     this.catchingUp = false;
     this.#retryDelay = 1000;
     this.conversation = fresh;
@@ -670,6 +675,13 @@ export class Talk {
 }
 
 let current: Talk | null = null;
+let stopping: Promise<void> = Promise.resolve();
+
+function stopCurrent(): Promise<void> {
+  const closed = current?.close();
+  if (closed !== undefined) stopping = Promise.all([stopping, closed]).then(() => {});
+  return stopping;
+}
 
 /** The conversation of `token` on `machine`: the one open already, caught
     up, or a new one, which lets the last go. */
@@ -678,15 +690,26 @@ export function talkFor(phone: Phone, machine: string, token: string): Talk {
     void current.catchUp();
     return current;
   }
-  current?.close();
+  const shown = shownTalk(machine, token);
+  const stopped = stopCurrent();
   const talk = new Talk(phone, machine, token);
+  if (shown?.phase === "open") {
+    talk.conversation = shown.conversation;
+    talk.phase = "open";
+    talk.catchingUp = true;
+  }
   current = talk;
-  void talk.open();
+  void stopped.then(() => talk.open());
   return talk;
+}
+
+/** The thread already shown for this session, including a closed follow. */
+export function shownTalk(machine: string, token: string): Talk | null {
+  return current?.machine === machine && current.token === token ? current : null;
 }
 
 /** Lets the conversation open go, as when the screen leaves it. */
 export function closeTalk() {
-  current?.close();
+  void stopCurrent();
   current = null;
 }
