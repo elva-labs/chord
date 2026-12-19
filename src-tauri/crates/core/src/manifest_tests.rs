@@ -1094,13 +1094,14 @@ fn listed_with_other_grok(on: bool) -> (Listed, Scratch) {
         let hash = list(&home, &empty, &vars).remove(0).hash;
         set(&home, "grok.toml", true, hash.as_deref(), &vars).unwrap();
     }
-    let listed = list(&home, &empty, &vars).remove(0);
+    let registry = crate::adapter::Registry::with_manifests(Some(&home));
+    let listed = list(&home, &registry, &vars).remove(0);
     (listed, home)
 }
 
 #[cfg(unix)]
 #[test]
-fn the_listing_names_another_program_of_the_same_name_only_for_a_file_that_is_on() {
+fn the_listing_names_another_program_only_for_a_loaded_file() {
     let (on, _home) = listed_with_other_grok(true);
     assert_eq!(on.found, None);
     assert!(on
