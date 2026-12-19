@@ -105,6 +105,7 @@ val rustlsVersion = providers.of(RustlsVersion::class.java) {
 }
 
 dependencies {
+    debugImplementation("androidx.work:work-runtime:2.12.0")
     implementation("androidx.camera:camera-lifecycle:1.5.1")
     implementation(rustlsVersion.map { "org.rustls:rustls-platform-verifier:$it" })
     implementation("androidx.webkit:webkit:1.18.0")
@@ -119,3 +120,35 @@ dependencies {
 }
 
 apply(from = file("tauri.build.gradle.kts"))
+
+abstract class VerifyNotificationSpikeAbsent : DefaultTask() {
+    @get:InputFile
+    abstract val mergedManifest: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val document = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            .apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(mergedManifest.get().asFile)
+        val elements = document.getElementsByTagName("*")
+        for (index in 0 until elements.length) {
+            val element = elements.item(index) as org.w3c.dom.Element
+            val name = element.getAttributeNS("http://schemas.android.com/apk/res/android", "name")
+            check(!name.contains("NotificationSpike") && !name.contains("NotificationNative")) {
+                "Notification spike component in release manifest"
+            }
+            check(!name.startsWith("androidx.work.")) { "Debug WorkManager component in release manifest" }
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val verify = tasks.register<VerifyNotificationSpikeAbsent>(
+            "verify${variant.name.replaceFirstChar { it.uppercase() }}NotificationSpikeAbsent"
+        ) {
+            mergedManifest.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.MERGED_MANIFEST))
+        }
+        tasks.named("check") { dependsOn(verify) }
+    }
+}

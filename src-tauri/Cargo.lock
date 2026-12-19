@@ -789,9 +789,12 @@ dependencies = [
 name = "chord-phone"
 version = "1.0.0-beta.30"
 dependencies = [
+ "android-native-keyring-store",
  "chord-link",
  "getrandom 0.4.3",
+ "jni 0.21.1",
  "jni 0.22.4",
+ "keyring-core",
  "ndk-context",
  "rustls",
  "rustls-platform-verifier",

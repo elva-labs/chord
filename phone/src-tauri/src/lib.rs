@@ -17,11 +17,17 @@
 //! Every command is async, so none runs on the main thread: on Android a
 //! call into the platform's Kotlin waits on that thread.
 
+mod account;
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(all(debug_assertions, target_os = "android"))]
+mod background_android;
 pub mod conversation;
 pub mod edge;
 pub mod gate;
+#[cfg(debug_assertions)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod notification_spike;
 pub mod pairing;
 pub mod platform;
 #[cfg(debug_assertions)]
@@ -30,6 +36,8 @@ pub mod probe;
 mod reports;
 pub mod sessions;
 pub mod stage;
+#[cfg(all(debug_assertions, target_os = "android"))]
+mod stores_android;
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -783,29 +791,13 @@ fn pairing_while_open(gate: Arc<Gate>, told: pairing::Told) -> pairing::Told {
 /// what it keeps in the app's folder: none when the build talks to none,
 /// or the stores did not open.
 fn account(app: &tauri::AppHandle, platform: &dyn Platform) -> Option<pairing::Account> {
-    use chord_link::account_api::Api;
-    use chord_link::account_signin::device::SystemClock;
-    use chord_link::account_signin::http::Ureq;
-    use chord_link::account_signin::Client;
-    use chord_link::account_store::AccountStore;
-
-    let issuer = stage::configured().issuer?;
     let keychain = platform.keychain().ok()?;
     let folder = app.path().app_data_dir().ok()?;
-    if let Err(error) = std::fs::create_dir_all(&folder) {
-        eprintln!("chord-phone: the app's folder was not made: {error}");
-        return None;
-    }
-    let store = AccountStore::new(pairing::SharedKeychain(keychain), &folder);
-    let http = Arc::new(Ureq::new());
-    let api = Api::without_sign_in(&issuer, http.clone()).ok()?;
-    let client = Client::phone(&issuer, http, store.clone(), SystemClock).ok()?;
-    Some(pairing::Account {
-        api,
-        store,
-        client,
-        calls: Default::default(),
-    })
+    account::open(
+        &folder,
+        keychain,
+        Arc::new(chord_link::account_signin::http::Ureq::new()),
+    )
 }
 
 /// Closes the connections a while after the app goes into the background,
