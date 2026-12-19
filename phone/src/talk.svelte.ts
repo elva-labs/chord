@@ -363,7 +363,9 @@ export class Talk {
     }
     if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
     const missing = earlier.read === null;
-    const fresh = missing && snapshot !== null ? this.conversation : new Conversation();
+    // Nothing to read and nothing wrong: what is on screen stays.
+    const stays = missing && (snapshot !== null || this.phase === "open");
+    const fresh = stays ? this.conversation : new Conversation();
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
     const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
@@ -376,7 +378,7 @@ export class Talk {
     this.#lay(fresh, snapshot);
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
-    this.#outbox.reconcile(held, { history: missing && snapshot !== null ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting });
+    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting });
     this.#showUnsent(fresh);
     for (const id of this.#outbox.asked) {
       if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);
@@ -402,7 +404,7 @@ export class Talk {
     this.running = snapshot !== null;
     this.phase = "open";
     this.why = null;
-    if (missing && snapshot !== null && this.#emptyTries++ < 3) this.#scheduleRetry();
+    if (stays && this.#emptyTries++ < 3) this.#scheduleRetry();
   }
 
   /** Shows the messages the agent has not taken under what was read. */

@@ -1092,6 +1092,28 @@ for (const missing of [null, "The session has no conversation to read."]) {
   });
 }
 
+for (const missing of [null, "The session has no conversation to read."]) {
+  test(`missing history (${missing}) of a session at rest leaves what is shown`, async () => {
+    vi.useFakeTimers();
+    const fake = machine();
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    try {
+      await talk.open();
+      expect(words(talk)).toContain("Three files.");
+      fake.setRun(null);
+      fake.answerCall("integrated_history", () => { if (missing) throw { message: missing }; return null; });
+      await talk.retry();
+      expect(talk.running).toBe(false);
+      expect(talk.phase).toBe("open");
+      expect(words(talk)).toContain("Three files.");
+      fake.answerCall("integrated_history", () => HISTORY);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(words(talk)).toContain("Three files.");
+      expect(talk.catchingUp).toBe(false);
+    } finally { talk.close(); vi.useRealTimers(); }
+  });
+}
+
 for (const background of ["locked", "hidden", "disconnected"] as const) {
   test(`retry pauses while ${background} and resumes immediately with a pending timer`, async () => {
     vi.useFakeTimers();
