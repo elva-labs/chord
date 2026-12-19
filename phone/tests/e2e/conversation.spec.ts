@@ -49,9 +49,10 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.getByTestId("conversation-title")).toHaveText("Bound the relay's frame queue");
     await expect(page.locator(".top small")).toHaveText("chord · studio · Claude Code");
     await expect(page.getByText("Doing the host side now")).toBeVisible();
-    await expect(page.getByTestId("model-pill")).toHaveText("Opus");
-    await expect(page.getByTestId("effort-pill")).toHaveText("High");
-    await expect(page.getByTestId("context")).toHaveText("38%");
+    await page.getByTestId("composer-controls").click();
+    await expect(page.getByTestId("model-pill")).toContainText("Opus");
+    await expect(page.getByTestId("effort-pill")).toContainText("High");
+    await expect(page.getByTestId("context")).toContainText("38%");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(412);
     await shoot(page, `conversation-following-${scheme}`);
   });
@@ -95,6 +96,7 @@ test("a message written while a turn runs waits under the thread, goes now, or c
 
 test("the model and the effort are changed from their sheets", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await page.getByTestId("composer-controls").click();
   await page.getByTestId("model-pill").click();
   const sheet = page.getByTestId("model-sheet");
   await expect(sheet.getByTestId("model-sheet-choice")).toHaveCount(3);
@@ -102,11 +104,13 @@ test("the model and the effort are changed from their sheets", async ({ page }) 
   await shoot(page, "conversation-model-light");
   await sheet.getByTestId("model-sheet-choice").filter({ hasText: "Sonnet" }).click();
   await expect(page.getByTestId("model-sheet")).toHaveCount(0);
-  await expect(page.getByTestId("model-pill")).toHaveText("Sonnet");
+  await page.getByTestId("composer-controls").click();
+  await expect(page.getByTestId("model-pill")).toContainText("Sonnet");
 
   await page.getByTestId("effort-pill").click();
   await page.getByTestId("effort-sheet").locator('[data-value="low"]').click();
-  await expect(page.getByTestId("effort-pill")).toHaveText("Low");
+  await page.getByTestId("composer-controls").click();
+  await expect(page.getByTestId("effort-pill")).toContainText("Low");
   const changes = (await heard(page)).calls.filter((call) => call.method === "integrated_configure").map((call) => call.params);
   expect(changes).toEqual([{ model: "sonnet" }, { effort: "low" }]);
 });
@@ -138,7 +142,9 @@ test("an image picked with the paperclip is scaled down before it is sent", asyn
 
 test("a session with no process starts again when written to, once", async ({ page }) => {
   await openConversation(page, { snapshot: null, history: relayDone() }, { sessions: list({ running: false, live: false }) });
+  await page.getByTestId("composer-controls").click();
   await expect(page.getByTestId("model-pill")).toBeDisabled();
+  await page.keyboard.press("Escape");
   await page.getByTestId("composer-field").fill("Now open a PR for it");
   await page.getByTestId("send").click();
   await expect(page.getByText("Now open a PR for it")).toBeVisible();
@@ -271,14 +277,15 @@ test("a message that could not be sent is there, marked, after reading again, le
 test.describe("a sheet", () => {
   test.beforeEach(async ({ page }) => {
     await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
-    await page.getByTestId("model-pill").click();
+    await page.getByTestId("composer-controls").click();
+  await page.getByTestId("model-pill").click();
     await expect(page.getByTestId("model-sheet")).toHaveAttribute("aria-modal", "true");
   });
 
   const closed = async (page: Page) => {
     await expect(page.getByTestId("model-sheet")).toHaveCount(0);
     await expect(page.getByTestId("conversation")).toBeVisible();
-    await expect(page.getByTestId("model-pill")).toBeFocused();
+    await expect(page.getByTestId("composer-controls")).toBeFocused();
   };
 
   test("takes the focus, keeps it, and gives it back on Escape", async ({ page }) => {
@@ -302,6 +309,7 @@ test.describe("a sheet", () => {
   test("goes on a press above it, and leaves one way back", async ({ page }) => {
     await page.getByTestId("model-sheet-shade").click({ position: { x: 200, y: 100 } });
     await closed(page);
+    await page.getByTestId("composer-controls").click();
     await page.getByTestId("effort-pill").click();
     await expect(page.getByTestId("effort-sheet")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -338,13 +346,13 @@ for (const width of [320, 360, 412])
     test(`the composer keeps every control in reach at ${width} px${large ? " with text at 200%" : ""}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
       await openConversation(page, { snapshot: longNames(), history: relayDone() });
-      await expect(page.getByTestId("effort-pill")).toHaveText("Extra high");
+      await expect(page.getByTestId("composer-controls")).toHaveText("···");
       if (large) await twiceTheText(page);
       await page.getByTestId("composer-field").fill("Go on");
       expect(await page.getByTestId("composer-field").evaluate((field) => field.scrollHeight - field.clientHeight)).toBeLessThanOrEqual(0);
       await shoot(page, `composer-${width}${large ? "-large" : ""}`);
       const within = await box(page, "composer");
-      const controls = ["attach", "model-pill", "effort-pill", "context", "send"];
+      const controls = ["attach", "composer-controls", "send"];
       const boxes = await Promise.all(controls.map((control) => box(page, control)));
       for (const [at, one] of boxes.entries()) {
         expect(one.x, controls[at]).toBeGreaterThanOrEqual(within.x);
@@ -353,11 +361,6 @@ for (const width of [320, 360, 412])
         for (const other of boxes.slice(at + 1))
           expect(one.x + one.width <= other.x || other.x + other.width <= one.x || one.y + one.height <= other.y, controls[at]).toBe(true);
       }
-      // Each pill shows some of its name.
-      for (const pill of ["model-pill", "effort-pill"])
-        expect(await page.getByTestId(pill).locator(".name").evaluate((name) => name.clientWidth)).toBeGreaterThan(30);
-      if (!large)
-        expect(await page.getByTestId("effort-pill").locator(".name").evaluate((name) => name.scrollWidth <= name.clientWidth)).toBe(true);
       await page.getByTestId("send").click();
       expect(await sent(page)).toHaveLength(1);
     });
@@ -380,16 +383,6 @@ for (const width of [320, 360, 412])
     }
   });
 
-test("a short model and effort stand beside each other at their own widths", async ({ page }) => {
-  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
-  const model = await box(page, "model-pill");
-  const effort = await box(page, "effort-pill");
-  const send = await box(page, "send");
-  expect(Math.round(effort.x - model.x - model.width)).toBe(6);
-  expect(Math.abs(send.y + send.height / 2 - model.y - model.height / 2)).toBeLessThan(1);
-  expect(await page.getByTestId("model-pill").locator(".name").evaluate((name) => name.scrollWidth <= name.clientWidth)).toBe(true);
-});
-
 /** Whether presses up to 23 pixels from the middle of an element, each
     way, all land on it. */
 const takesPresses = (page: Page, testid: string) =>
@@ -409,7 +402,7 @@ test("every control takes presses over 48 pixels", async ({ page }) => {
   await page.getByTestId("composer-field").fill("Keep the cap configurable");
   await page.getByTestId("send").click();
   await expect(page.getByTestId("take-back")).toBeVisible();
-  for (const control of ["back", "attach", "model-pill", "effort-pill", "stop", "send-now", "take-back"])
+  for (const control of ["back", "attach", "composer-controls", "stop", "send-now", "take-back"])
     expect(await takesPresses(page, control), control).toEqual([]);
 
   const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -424,6 +417,7 @@ test("every control takes presses over 48 pixels", async ({ page }) => {
 for (const scheme of ["light", "dark"] as const)
   test(`the context share and the placeholder are read at 4.5 to 1, ${scheme}`, async ({ page }) => {
     await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() }, { scheme });
+    await page.getByTestId("composer-controls").click();
     await expect(page.getByTestId("context")).toBeVisible();
     const ratios = await page.evaluate(() => {
       const drawing = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
@@ -860,3 +854,77 @@ for (const queued of [false, true]) {
     await reopened.close();
   });
 }
+
+for (const width of [360, 412]) for (const scheme of ["light", "dark"] as const) {
+  test(`composer controls at ${width} px in ${scheme}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    const snapshot = relaySnapshot(false);
+    snapshot.settings.mode = "default";
+    snapshot.ready = { ...snapshot.ready!, modes: [
+      { value: "default", name: "Ask first", description: "Asks before making changes" },
+      { value: "bypassPermissions", name: "Bypass permissions", description: "Changes anything without asking" },
+    ], commands: [{ name: "review", description: "Review changes", hint: null, skill: false, builtin: true, source: null }] };
+    await openConversation(page, { snapshot, history: relayDone() }, { scheme });
+    await page.getByTestId("composer-field").fill("Keep this draft");
+    await shoot(page, `controls-${width}-${scheme}-composer`);
+    for (const id of ["attach", "mode-pill", "composer-controls", "send"]) {
+      expect(await takesPresses(page, id), id).toEqual([]);
+    }
+    await page.getByTestId("mode-pill").click();
+    await shoot(page, `controls-${width}-${scheme}-mode`);
+    await page.getByRole("button", { name: /Bypass permissions.*Changes/ }).click();
+    expect((await heard(page)).calls.filter(call => call.method === "integrated_configure")).toHaveLength(0);
+    await shoot(page, `controls-${width}-${scheme}-confirm`);
+    await page.getByRole("button", { name: "Use Bypass permissions", exact: true }).click();
+    await expect.poll(async () => (await heard(page)).calls.some(call => call.params.mode === "bypassPermissions")).toBe(true);
+    await page.getByTestId("composer-controls").click();
+    await shoot(page, `controls-${width}-${scheme}-sheet`);
+    await page.getByRole("button", { name: "Commands and skills" }).click();
+    await page.getByRole("searchbox").fill("review");
+    await shoot(page, `controls-${width}-${scheme}-commands`);
+    await page.getByRole("button", { name: /\/review/ }).click();
+    await expect(page.getByTestId("composer-field")).toHaveValue("/review Keep this draft");
+    expect(await sent(page)).toHaveLength(0);
+    await page.getByTestId("composer-controls").click();
+    await page.getByRole("button", { name: "Compact", exact: true }).click();
+    await shoot(page, `controls-${width}-${scheme}-compact`);
+    await page.getByRole("button", { name: "Compact conversation", exact: true }).click();
+    await expect.poll(async () => (await heard(page)).calls.some(call => call.method === "integrated_compact")).toBe(true);
+    await expect(page.getByTestId("composer-field")).toHaveValue("/review Keep this draft");
+    await page.getByTestId("composer-controls").click();
+    await page.getByRole("button", { name: /^Context/ }).click();
+    await shoot(page, `controls-${width}-${scheme}-context`);
+    await page.keyboard.press("Escape");
+    await twiceTheText(page);
+    await page.getByTestId("composer-field").fill("Check the retry button with large text.");
+    await shoot(page, `controls-${width}-${scheme}-large`);
+    for (const id of ["attach", "mode-pill", "composer-controls", "send"]) {
+      expect(await takesPresses(page, id), id).toEqual([]);
+    }
+    await page.getByTestId("composer-controls").click();
+    await twiceTheText(page, ".sheet, .sheet *");
+    await shoot(page, `controls-${width}-${scheme}-large-sheet`);
+  });
+}
+
+test("an older machine disables permission changes and compact", async ({ page }) => {
+  const snapshot = relaySnapshot(false);
+  snapshot.settings.mode = "default";
+  snapshot.ready = { ...snapshot.ready!, modes: [{ value: "default", name: "Ask first", description: "Asks first" }, { value: "bypassPermissions", name: "Bypass permissions", description: "Acts without asking" }] };
+  await openConversation(page, { snapshot, history: relayDone(), composerSupport: false });
+  await page.getByTestId("mode-pill").click();
+  await expect(page.getByRole("button", { name: /Bypass permissions.*Acts/ })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("composer-controls").click();
+  await expect(page.getByRole("button", { name: "Compact", exact: true })).toBeDisabled();
+  expect((await heard(page)).calls.some(call => call.method === "integrated_compact")).toBe(false);
+});
+test("compact during a turn says it waits and preserves the draft", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await page.getByTestId("composer-field").fill("Keep this draft");
+  await page.getByTestId("composer-controls").click();
+  await page.getByRole("button", { name: "Compact", exact: true }).click();
+  await page.getByRole("button", { name: "Compact after this turn", exact: true }).click();
+  await expect.poll(async () => (await heard(page)).calls.some(call => call.method === "integrated_compact")).toBe(true);
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep this draft");
+});

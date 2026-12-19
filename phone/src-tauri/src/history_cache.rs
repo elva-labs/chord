@@ -393,12 +393,25 @@ mod tests {
 
     #[test]
     fn a_full_wake_queue_coalesces_to_the_latest_words() {
-        let home = Scratch::new("history-cache-coalesce"); let io = Arc::new(Mutex::new(()));
+        let home = Scratch::new("history-cache-coalesce");
+        let io = Arc::new(Mutex::new(()));
         let guard = io.lock().unwrap();
-        let cache = Cache::new(1, Id::from([1;16]), home.path().to_path_buf(), keys(), io.clone());
-        for n in 0..100 { cache.save("m".into(), "s".into(), history(&n.to_string())); }
-        drop(guard); flush(&cache);
-        assert_eq!(cache.read("m".into(), "s".into()).unwrap()["items"][0]["event"]["text"], "99");
+        let cache = Cache::new(
+            1,
+            Id::from([1; 16]),
+            home.path().to_path_buf(),
+            keys(),
+            io.clone(),
+        );
+        for n in 0..100 {
+            cache.save("m".into(), "s".into(), history(&n.to_string()));
+        }
+        drop(guard);
+        flush(&cache);
+        assert_eq!(
+            cache.read("m".into(), "s".into()).unwrap()["items"][0]["event"]["text"],
+            "99"
+        );
     }
 
     #[test]

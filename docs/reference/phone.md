@@ -288,16 +288,17 @@ account deletes the independent key first, then the current, temporary and
 set-aside files. Ordinary locking keeps them sealed and refuses reads
 until unlock. A key without its file, or a file without its key, is an
 empty outbox. The record envelope binds the file to its purpose and account.
-Earlier keychain copies move to sealed files and are synced before their
-entries are removed.
 
-Saving uses no account lock and never rewrites the account’s keys. A save
+A failed read is retried before any save is allowed. A failed key query
+leaves the file in place.
+
+Saving runs off the app thread, uses no account lock and releases the app
+lock before writing. It never rewrites the account’s keys. A save
 writes a temporary file, syncs it, renames it over the current file, and
 syncs the containing directory. An error is reported as an unconfirmed
 save, while sending remains available. Unreadable files are renamed beside
 the current file, with at most one set-aside copy. A second unreadable
-current file is retained in place; saving reports an error rather than
-overwriting either copy.
+file replaces the previous set-aside copy so saving can continue.
 
 The saved envelope contains session destinations, draft text, untaken
 message text, ids, delivery state and receipt evidence. Conversation
@@ -306,3 +307,30 @@ A draft or message that had images keeps its words and asks for its images
 to be attached again after reopening. Such messages are not sent
 automatically. Continuous typing is saved at least every three seconds.
 An unreadable saved copy stays untouched while the app remains usable.
+
+## Composer controls
+
+The composer stays inside the conversation card. Its paperclip picks images;
+its permission pill shows the harness's mode, and its ellipsis opens the
+composer controls. Model, effort and context details are in that sheet.
+Every control has a touch target of at least 48 pixels.
+
+Permission modes use the harness's names and descriptions. Changing one asks
+for confirmation on the phone. A reading-only hold stays on when the
+permission mode changes; its role or team is managed on the desktop.
+
+Commands and skills can be searched by name or description. Picking one
+inserts its slash command before the draft without sending. Send runs it.
+Compact asks the machine to summarise the conversation, after the current
+turn when one runs. The draft stays in the composer. Context shows the latest
+reported token counts; missing counts are labelled as not reported.
+
+A session without a process shows its last known settings and disables
+changes until it starts again. Machines that do not advertise phone composer
+support disable permission changes and compact.
+
+The phone can change a followed run's permission mode in addition to its
+model and effort. It can also request compaction of that run. It cannot
+supply another run's identity, compaction instructions, reading-only changes,
+or harness-specific settings through those requests. Existing restrictions
+on starting sessions, terminal access and reading files remain in effect.

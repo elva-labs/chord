@@ -107,6 +107,8 @@ pub struct Machine {
     resumed: AtomicBool,
     /// The machine reads a history by its account's name.
     by_account: AtomicBool,
+    composer: AtomicBool,
+    composer_harnesses: Mutex<Value>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -160,6 +162,8 @@ impl Machine {
             said,
             resumed: AtomicBool::new(false),
             by_account: AtomicBool::new(false),
+            composer: AtomicBool::new(false),
+            composer_harnesses: Mutex::new(Value::Null),
         });
         machine.start(carried, label)?;
         Ok(machine)
@@ -223,6 +227,20 @@ impl Machine {
         self.by_account.load(Ordering::SeqCst)
     }
 
+    /// Whether the machine advertises the phone's composer controls.
+    pub fn composer_controls(&self) -> bool {
+        self.composer.load(Ordering::SeqCst)
+    }
+
+    /// The phone's controls for the harness named by its session row.
+    pub fn composer_harness(&self, harness: &str) -> Value {
+        lock(&self.composer_harnesses)
+            .as_array()
+            .and_then(|list| list.iter().find(|h| h["id"] == harness))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
     /// Says hello over `carried` and asks the sessions.
     fn start(&self, carried: Carried, label: &str) -> Result<(), String> {
         self.connection.reopen_carried(carried);
@@ -234,6 +252,11 @@ impl Machine {
             if answer["resumed"] != true {
                 self.resumed.store(false, Ordering::SeqCst);
             }
+            *lock(&self.composer_harnesses) = answer["composerHarnesses"].clone();
+            self.composer.store(
+                can(answer, chord_link::protocol::PHONE_COMPOSER),
+                Ordering::SeqCst,
+            );
             self.by_account
                 .store(can(answer, HISTORY_BY_ACCOUNT), Ordering::SeqCst);
         }
@@ -775,6 +798,24 @@ pub(crate) mod tests {
             Some("not allowed".to_string())
         );
         until("the stream is ended", || far.ended.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn composer_controls_require_an_explicit_capability() {
+        for supported in [false, true] {
+            let (carried, _far) = FarEnd::start(Box::new(move |method, _| match method {
+                "hello" => {
+                    let mut answer = hello_ok()?;
+                    if supported {
+                        answer["can"] = json!([chord_link::protocol::PHONE_COMPOSER]);
+                    }
+                    Ok(answer)
+                }
+                _ => Ok(json!({ "rows": [] })),
+            }));
+            let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+            assert_eq!(machine.composer_controls(), supported);
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@ import type { AccountSettings, AccountAppearance, ConversationItem, GateState, G
     and what its history holds. */
 export interface FakeConversation {
   partItems?: number;
+  composerSupport?: boolean;
   snapshot: IntegratedSnapshot | null;
   history: IntegratedHistory | null;
   /** Why the history could not be read, where it could not. */
@@ -120,7 +121,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       switch (method) {
         case "integrated_snapshot":
           if (followed.snapshot === null) throw notRunning;
-          return followed.snapshot;
+          return followed.snapshot === null ? null : { ...followed.snapshot, phoneComposer: followed.composerSupport !== false, phoneHarness: { modes: [], compact: true } };
         case "integrated_answer":
         case "integrated_reply": {
           if (followed.snapshot === null) throw notRunning;
@@ -171,6 +172,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_withdraw":
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
           return null;
+        case "integrated_compact": return null;
         case "integrated_configure": {
           if (followed.snapshot === null) throw notRunning;
           const settings = { ...followed.snapshot.settings, ...params };

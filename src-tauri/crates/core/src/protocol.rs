@@ -56,7 +56,7 @@ struct HelloParams {
 
 /// The answer to the first request on a connection: the protocol picked
 /// from the app's range and this one, and the daemon's build version.
-fn hello(params: Value) -> Result<Value, String> {
+fn hello(core: &Core, params: Value) -> Result<Value, String> {
     let p: HelloParams = parse(params)?;
     if p.protocol[0] > p.protocol[1] {
         return Err(format!(
@@ -71,7 +71,11 @@ fn hello(params: Value) -> Result<Value, String> {
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [HISTORY_BY_ACCOUNT, HISTORY_PARTS],
+            "can": [HISTORY_BY_ACCOUNT, HISTORY_PARTS, chord_link::protocol::PHONE_COMPOSER],
+            "composerHarnesses": core.harnesses().iter().map(|h| json!({
+                "id": h.id, "modes": h.modes, "readsOnly": h.reads_only,
+                "compact": h.caps.compacts_when_asked,
+            })).collect::<Vec<_>>(),
         })),
         Err(behind) => Err(refusal(version, ours, p.protocol, behind)),
     }
@@ -1103,7 +1107,7 @@ fn run(
     make_output: impl FnOnce(&str) -> Output,
 ) -> Result<Value, String> {
     match method {
-        "hello" => hello(params),
+        "hello" => hello(core, params),
         "ping" => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
         "home" => Ok(json!(core
             .home()
@@ -2809,6 +2813,7 @@ mod tests {
         assert_eq!(answer["resumed"], false);
         assert!(can(&answer, HISTORY_BY_ACCOUNT));
         assert!(can(&answer, HISTORY_PARTS));
+        assert!(can(&answer, chord_link::protocol::PHONE_COMPOSER));
 
         let newer = json!({"client": "c", "label": "laptop", "protocol": [PROTOCOL, PROTOCOL + 5]});
         let answer = dispatch(&core(), "hello", newer, no_output).unwrap();

@@ -32,7 +32,7 @@ import { withImagesOf } from "$lib/historyImages";
 import { aroundSnapshot, runOf, seqOf, snapshotSeq } from "$lib/snapshotPlace";
 import { isOwn, mcpName } from "$lib/thread";
 import type { Part } from "$lib/conversation.svelte";
-import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, PermissionChoice } from "./core";
+import type { HistoryOf, IntegratedHistory, IntegratedImage, IntegratedRunsOn, IntegratedSnapshot, IntegratedSettings, HarnessMode, ReadsOnlyHold, PermissionChoice } from "./core";
 import { onceOpen } from "./gate.svelte";
 import { outboxOf, type Outbox } from "./outbox.svelte";
 import { ANOTHER_RUN, unsure, completed, NO_CONVERSATION, NOT_RUNNING, words, type ConversationItem, type ConversationMethod, type FollowedEvent, type Phone } from "./phone";
@@ -66,6 +66,8 @@ export function onlyOnTheMachine(conversation: Conversation, shown?: Request): b
   const turn = conversation.turn;
   return turn !== null && conversation.entries.some((entry) => entry.kind === "agent" && entry.turn === turn.id && waits(entry.parts));
 }
+
+type HarnessControls = { modes: HarnessMode[]; readsOnly: ReadsOnlyHold; compact: boolean };
 
 export class Talk {
   readonly machine: string;
@@ -534,6 +536,8 @@ export class Talk {
       say where the snapshot stands among them, what the events say the
       session waits on counts over it. */
   #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null) {
+    this.harnessControls = (snapshot as (IntegratedSnapshot & { phoneHarness?: HarnessControls }) | null)?.phoneHarness ?? null;
+    this.controlsAvailable = (snapshot as (IntegratedSnapshot & { phoneComposer?: boolean }) | null)?.phoneComposer === true;
     this.instance = snapshot?.instance ?? null;
     this.run = snapshot?.run ?? null;
     const held = this.#held ?? [];
@@ -724,8 +728,7 @@ export class Talk {
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
     this.conversation.sending(id, text, images);
-    await this.#outbox.send(this.#phone, id, text, images, alike,
-      this.#following ? undefined : () => onceOpen(() => this.#phone.conversationFollow(this.machine, this.token)));
+    await this.#outbox.send(this.#phone, id, text, images, alike);
   }
 
   /** Puts a message that was not sent, or not answered, back into the
@@ -743,23 +746,38 @@ export class Talk {
   /** Takes a message that waits back into the composer, once the agent
       let go of it. */
   async takeBack(message: Message) {
-    const { text, images } = message;
+    this.#outbox.withdrawing(message);
     await this.#call("integrated_withdraw", { message: message.id }).catch((error) => {
-      if (!completed(error)) throw error;
+      if (!completed(error)) { this.answerNotice = words(error); throw error; }
     });
-    this.#outbox.settle(message.id);
+    this.#outbox.withdrawn(message.id);
     this.conversation.forget(message.id);
-    if (message.sender == null) this.#outbox.draft(text, images);
   }
 
-  /** Switches the model or the effort. */
-  async configure(change: Partial<Pick<IntegratedSettings, "model" | "effort">>) {
+  /** Switches the model, effort or permission mode. */
+  async configure(change: Partial<Pick<IntegratedSettings, "model" | "effort" | "mode">>) {
     this.configureError = null;
     try {
       const settings = await this.#call<IntegratedRunsOn>("integrated_configure", change);
       this.conversation.settings = { model: settings.model, mode: settings.mode, effort: settings.effort };
     } catch (error) {
       if (!completed(error)) this.configureError = words(error);
+    }
+  }
+
+  harnessControls = $state<HarnessControls | null>(null);
+  controlsAvailable = $state(false);
+  compactUnavailable = $state(false);
+  compactError = $state<string | null>(null);
+
+  /** Asks the machine to compact, after its current turn where one runs. */
+  async compact() {
+    this.compactError = null;
+    try {
+      await this.#call("integrated_compact");
+    } catch (error) {
+      if (words(error).startsWith("no such method")) this.compactUnavailable = true;
+      else if (!completed(error)) this.compactError = words(error);
     }
   }
 

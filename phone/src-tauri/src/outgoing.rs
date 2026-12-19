@@ -25,6 +25,7 @@ pub const FILE: &str = "outgoing.sealed";
 pub const ASIDE: &str = "outgoing.aside";
 const PARTIAL: &str = "outgoing.partial";
 
+#[derive(Clone)]
 pub struct Words {
     pub generation: u64,
     account: Id,
@@ -73,12 +74,7 @@ impl Words {
     }
 
     pub fn read(&self) -> Result<Option<String>, String> {
-        self.migrate()?;
-        let result = self.read_current();
-        if result.is_err() && self.folder.join(FILE).is_file() {
-            self.set_aside()?;
-        }
-        result
+        self.read_current()
     }
 
     fn read_current(&self) -> Result<Option<String>, String> {
@@ -90,20 +86,30 @@ impl Words {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.to_string()),
         };
-        let opened = open_record(&key, &self.place(), &bytes)
-            .map_err(|_| "The saved words could not be opened.")?;
-        let words = String::from_utf8(opened).map_err(|_| "The saved words could not be read.")?;
-        if !readable(&words) {
-            return Err("The saved words have an unreadable format.".into());
+        let result = (|| {
+            let opened = open_record(&key, &self.place(), &bytes)
+                .map_err(|_| "The saved words could not be opened.")?;
+            let words =
+                String::from_utf8(opened).map_err(|_| "The saved words could not be read.")?;
+            if !readable(&words) {
+                return Err("The saved words have an unreadable format.");
+            }
+            Ok(Some(words))
+        })();
+        if result.is_err() {
+            self.set_aside()?;
         }
-        Ok(Some(words))
+        result.map_err(String::from)
     }
 
     pub fn write(&self, words: &str) -> Result<(), String> {
-        self.migrate()?;
         fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
-        if self.folder.join(FILE).exists() && self.read_current().is_err() {
-            self.set_aside()?;
+        if self.folder.join(FILE).exists() {
+            if let Err(error) = self.read_current() {
+                if self.folder.join(FILE).exists() {
+                    return Err(error);
+                }
+            }
         }
         let key = self.key(true)?.ok_or("No saved words key.")?;
         let bytes = seal_record(&key, &self.place(), words.as_bytes())
@@ -111,36 +117,7 @@ impl Words {
         self.replace(&bytes).map_err(|e| e.to_string())
     }
 
-    /// Transfers the earlier keychain envelopes only after their sealed files are synced.
-    fn migrate(&self) -> Result<(), String> {
-        for (old, name) in [("phone-outbox-v1", FILE), ("phone-outbox-aside-v1", ASIDE)] {
-            let Some(bytes) = self.chain.get(old).map_err(|e| e.to_string())? else {
-                continue;
-            };
-            fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
-            let key = self.key(true)?.ok_or("No saved words key.")?;
-            if !self.folder.join(name).exists() {
-                let sealed = seal_record(&key, &self.place(), &bytes)
-                    .map_err(|_| "The earlier words could not be sealed.")?;
-                self.replace_named(&sealed, name, |_| Ok(()))
-                    .map_err(|e| e.to_string())?;
-            } else if name == ASIDE {
-                let existing = fs::read(self.folder.join(name)).map_err(|e| e.to_string())?;
-                if open_record(&key, &self.place(), &existing).ok().as_deref()
-                    != Some(bytes.as_slice())
-                {
-                    return Err("Earlier saved words are still kept aside.".into());
-                }
-            }
-            self.chain.delete(old).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
     fn set_aside(&self) -> Result<(), String> {
-        if self.folder.join(ASIDE).exists() {
-            return Err("Earlier saved words are still kept aside.".into());
-        }
         fs::rename(self.folder.join(FILE), self.folder.join(ASIDE)).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         File::open(&self.folder)
@@ -192,8 +169,32 @@ impl Words {
     }
 }
 
+pub fn metadata(words: &str) -> Option<serde_json::Value> {
+    // JSON permits unpaired UTF-16 escapes from a webview string. Validation
+    // uses replacement characters; the original JSON remains sealed verbatim.
+    let mut normalized = String::new();
+    let mut chars = words.chars().peekable();
+    while let Some(c) = chars.next() {
+        normalized.push(c);
+        if c != '\\' {
+            continue;
+        }
+        let Some(next) = chars.next() else { break };
+        normalized.push(next);
+        if next == 'u' {
+            let digits: String = chars.by_ref().take(4).collect();
+            if u16::from_str_radix(&digits, 16).is_ok_and(|n| (0xd800..=0xdfff).contains(&n)) {
+                normalized.push_str("fffd");
+            } else {
+                normalized.push_str(&digits);
+            }
+        }
+    }
+    serde_json::from_str(&normalized).ok()
+}
+
 fn readable(words: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(words) else {
+    let Some(value) = metadata(words) else {
         return false;
     };
     let optional_bool = |v: &serde_json::Value| v.is_null() || v.is_boolean();
@@ -232,7 +233,7 @@ fn readable(words: &str) -> bool {
 
 pub fn clear(chain: &dyn Keychain, folder: &Path) -> Result<(), String> {
     chain.delete(KEY).map_err(|e| e.to_string())?;
-    for file in [FILE, PARTIAL, ASIDE, "outgoing.aside.partial"] {
+    for file in [FILE, PARTIAL, ASIDE] {
         match fs::remove_file(folder.join(file)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -244,10 +245,6 @@ pub fn clear(chain: &dyn Keychain, folder: &Path) -> Result<(), String> {
         File::open(folder)
             .and_then(|folder| folder.sync_all())
             .map_err(|e| e.to_string())?;
-    }
-    // These entries belong to older outgoing envelopes, never account keys.
-    for key in ["phone-outbox-v1", "phone-outbox-aside-v1"] {
-        chain.delete(key).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -356,30 +353,6 @@ mod tests {
     }
 
     #[test]
-    fn earlier_keychain_words_move_to_sealed_files_before_their_entries_are_deleted() {
-        let home = Scratch::new("outgoing-migrate");
-        let chain = MemoryKeychain::default();
-        let words = store(&home, &chain, 1);
-        chain.set("phone-outbox-v1", EMPTY.as_bytes()).unwrap();
-        let newer = br#"{"version":2,"boxes":[]}"#;
-        chain.set("phone-outbox-aside-v1", newer).unwrap();
-        assert_eq!(words.read().unwrap().as_deref(), Some(EMPTY));
-        for name in ["phone-outbox-v1", "phone-outbox-aside-v1"] {
-            assert!(chain.get(name).unwrap().is_none());
-        }
-        let key = words.key(false).unwrap().unwrap();
-        assert_eq!(
-            open_record(
-                &key,
-                &words.place(),
-                &fs::read(home.path().join(ASIDE)).unwrap()
-            )
-            .unwrap(),
-            newer
-        );
-    }
-
-    #[test]
     fn restart_uses_one_separate_key_and_only_ciphertext_reaches_the_file() {
         let home = Scratch::new("outgoing-restart");
         let chain = MemoryKeychain::default();
@@ -400,7 +373,7 @@ mod tests {
         assert!(chain.get("phone-outbox-v1").unwrap().is_none());
     }
     #[test]
-    fn account_and_purpose_are_bound_and_unreadable_copies_are_renamed_once() {
+    fn account_and_purpose_are_bound_and_the_latest_bad_copy_is_kept() {
         let home = Scratch::new("outgoing-account");
         let chain = MemoryKeychain::default();
         let first = store(&home, &chain, 1);
@@ -419,7 +392,7 @@ mod tests {
         assert!(open_record(&key, &wrong, &fs::read(home.path().join(FILE)).unwrap()).is_err());
         fs::write(home.path().join(FILE), b"broken").unwrap();
         assert!(other.read().is_err());
-        assert_eq!(fs::read(home.path().join(ASIDE)).unwrap(), original);
+        assert_eq!(fs::read(home.path().join(ASIDE)).unwrap(), b"broken");
     }
     #[test]
     fn missing_key_or_file_is_empty_and_a_partial_write_is_never_read() {
@@ -479,5 +452,47 @@ mod tests {
             first.write(EMPTY).unwrap();
             assert_eq!(first.read().unwrap().as_deref(), Some(EMPTY));
         }
+    }
+
+    #[test]
+    fn review_a_key_that_cannot_be_read_for_a_moment_costs_no_words() {
+        use chord_link::account_store::KeychainError;
+        let home = Scratch::new("review-transient");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        words.write(EMPTY).unwrap();
+        chain.refuse_item(KEY, Some(KeychainError::Failed("busy".into())));
+        assert!(words.read().is_err());
+        chain.refuse_item(KEY, None);
+        assert_eq!(words.read().unwrap().as_deref(), Some(EMPTY));
+    }
+    #[test]
+    fn review_saving_goes_on_after_a_second_unreadable_copy() {
+        let home = Scratch::new("review-second");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        for _ in 0..2 {
+            words.write(r#"{"version":2,"boxes":[]}"#).unwrap();
+            let _ = words.read();
+        }
+        words.write(EMPTY).unwrap();
+    }
+    #[test]
+    fn a_surrogate_draft_preserves_original_json_and_session_metadata() {
+        let home = Scratch::new("surrogate-words");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        let original = r#"{"version":1,"boxes":[{"machine":"m","token":"s","text":"a\ud83d","images":[],"unsent":[],"doubts":[]}]}"#;
+        words.write(original).unwrap();
+        let read = words.read().unwrap().unwrap();
+        assert_eq!(read, original);
+        let parsed = metadata(&read).unwrap();
+        assert_eq!(parsed["boxes"][0]["machine"], "m");
+        assert_eq!(parsed["boxes"][0]["token"], "s");
+    }
+
+    #[test]
+    fn review_a_lone_surrogate_is_readable() {
+        assert!(readable(r#"{"version":1,"boxes":[{"machine":"m","token":"s","text":"a\\ud83d","images":[],"unsent":[],"doubts":[]}]}"#.replace("\\\\","\\").as_str()));
     }
 }

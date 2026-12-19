@@ -583,6 +583,39 @@ mod tests {
     }
 
     #[test]
+    fn background_delivery_preserves_visible_events_and_answer_capability() {
+        let watch = Watch::default();
+        watch.follow("studio", "t-1", None);
+        assert!(watch.resuming("studio", "t-1"));
+        let from = watch.follow("lab", "t-2", Some("int-3".into()));
+        watch.heard("studio", event("int-3", "the other machine's"));
+        watch.resumed("studio", "t-1", Some("int-3"));
+        assert_eq!(
+            watch.followed(),
+            Some(Followed {
+                machine: "lab".into(),
+                token: "t-2".into(),
+                run: Some("int-3".into()),
+            })
+        );
+        watch.heard("lab", event("int-3", "still visible"));
+        assert_eq!(texts(&watch.since(from).unwrap()), ["still visible"]);
+        assert_eq!(watch.followed().unwrap().run.as_deref(), Some("int-3"));
+        let answer = crate::conversation::shape(
+            "integrated_answer",
+            &serde_json::json!({"run":"int-3", "request":"ask-1", "choice":"yes"}),
+            &watch.followed().unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(answer["id"], "int-3");
+        assert_eq!(answer["request"], "ask-1");
+        let written = watch.writing("studio", "t-1", None).unwrap();
+        assert_eq!(written.run.as_deref(), Some("int-3"));
+        assert_eq!(watch.writing("lab", "t-1", None), None, "never followed");
+    }
+
+    #[test]
     fn a_session_followed_again_during_its_start_is_read_again_once_it_ends() {
         let watch = Watch::default();
         watch.follow("studio", "t-1", None);

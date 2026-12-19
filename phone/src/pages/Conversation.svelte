@@ -155,7 +155,7 @@
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}
-    <div class="card" data-card data-testid="conversation-card" data-phase={talk.phase}>
+    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || !reachable)} data-card data-testid="conversation-card" data-phase={talk.phase}>
       {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
       {#if talk.phase === "failed"}
         <div class="status">
@@ -164,7 +164,7 @@
         </div>
       {/if}
       {#if talk.phase === "reading" && conversation.entries.length === 0 && conversation.below.length === 0}
-        <div class="status"><p class="line quiet" data-testid="conversation-reading">{reachable ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
+        <div class="status"><p class="line" class:quiet={reachable} data-testid="conversation-reading">{reachable ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
       {/if}
       {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
@@ -204,12 +204,17 @@
           {off}
           bind:text={outbox.text}
           bind:images={outbox.images}
+          harnessModes={talk.harnessControls?.modes ?? []}
+          controlsAvailable={talk.controlsAvailable}
+          compactAvailable={talk.controlsAvailable && talk.harnessControls?.compact === true && !talk.compactUnavailable}
+          onCompact={() => void talk?.compact()}
           onStop={() => void talk?.stop()}
           onSend={(said, attached) => void talk?.send(said, attached)}
           onConfigure={(change) => void talk?.configure(change)}
         />
       {/if}
       {#if outbox.notice || outgoing.error}<p class="note" role="status">{outbox.notice ?? outgoing.error}</p>{/if}
+      {#if talk.compactError}<p class="note error" role="alert">{talk.compactError}</p>{/if}
       {#if talk.answerNotice}<p class="note" role="status">{talk.answerNotice}</p>{/if}
       {#if talk.stopError}<p class="note error" role="alert">{talk.stopError}</p>{/if}
       {#if talk.configureError !== null}
@@ -222,7 +227,8 @@
 {#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
 
 <style>
-  .status { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .status { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+  .card.unread { box-shadow: var(--card-cast); }
   .status .line { flex: none; }
 
   .conversation {
