@@ -277,6 +277,17 @@ open on the machine until it is back. Update there does so only for
 projects opened through the relay; see
 [remote](../remote.md#updating-it).
 
+A project on an unreachable machine stays in its stored place across saves
+and restarts. It is listed with its machine's existing offline status and
+can still be closed for good. When the machine returns, the project opens
+in that place without restarting Chord. A folder the machine answers is
+gone is dropped, as a missing local folder is. The project that was in front
+at the quit comes forward only while its first attempt has not found the
+machine away and nothing has been chosen since. After the machine is found
+away, its late return leaves the screen alone, including the session on
+screen. The saved front project and session remain the choices for the next
+start until the user chooses another.
+
 A new start clears the previous start's error as it begins, whether started
 by hand, by a tool or on another machine. Only a failure of the new start
 is shown.

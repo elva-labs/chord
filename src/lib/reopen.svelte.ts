@@ -32,6 +32,7 @@ import { compareVersions } from "$lib/version";
 import {
   isOpen,
   restoredInFront,
+  remembersFront,
   untouched,
   workspace,
 } from "$lib/workspace.svelte";
@@ -641,7 +642,8 @@ export function reopen(
   // front, while nothing else is on screen. No other session is opened in
   // its place.
   const front = (project: string | null) => {
-    if (project === null || activeSession() !== null) return;
+    if (project === null || workspace.away.includes(project) ||
+        activeSession() !== null) return;
     const wanted = active === null ? undefined : forProject(project).find((session) => session.id === active);
     if (wanted === undefined) return;
     sessions.active = wanted.key;
@@ -708,9 +710,12 @@ export function reopen(
       const writer = { version: app.version, run: app.run ?? wrote };
       if (ending) return;
       const shown = activeSession()?.id ?? null;
-      // While the session on screen at the quit waits for its machine and
-      // nothing has been chosen since, it stays the one on record.
-      const kept = held.some((entry) => entry.id === active) && untouched();
+      // An away machine's saved front stays on record until a choice,
+      // including after its rows return without coming onto the screen.
+      const saved = [...held, ...open].find((entry) => entry.id === active);
+      const kept = (held.some((entry) => entry.id === active) && untouched()) ||
+        (saved !== undefined && workspace.away.includes(saved.project) &&
+          remembersFront(saved.project));
       write(
         [
           ...sessions.all.filter(onRecord).map((session) => ({

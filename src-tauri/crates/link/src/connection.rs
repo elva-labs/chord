@@ -65,7 +65,7 @@ pub struct Peer {
 
 /// A call waiting for its answer: the opening it went out on, and where
 /// the answer goes.
-type Waiting = (u64, mpsc::Sender<Result<Value, String>>);
+type Waiting = (u64, mpsc::Sender<Result<Result<Value, String>, String>>);
 
 /// What ends one opening's stream, where this end's lines go, and what the
 /// stream said.
@@ -342,8 +342,8 @@ impl Connection {
                     let sender = self.pending.lock().expect("pending lock").remove(&id);
                     if let Some((_, sender)) = sender {
                         let _ = sender.send(match error {
-                            Some(error) => Err(error),
-                            None => Ok(result.unwrap_or(Value::Null)),
+                            Some(error) => Ok(Err(error)),
+                            None => Ok(Ok(result.unwrap_or(Value::Null))),
                         });
                     }
                 }
@@ -448,13 +448,13 @@ impl Connection {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        self.send(method, params, timeout, None, false)
+        self.send(method, params, timeout, None, false)?
     }
 
     /// The same as [`Connection::call`], over the opening `opening` only:
     /// once the stream ended, or another was opened, nothing is sent.
     pub fn call_on(&self, opening: u64, method: &str, params: Value) -> Result<Value, String> {
-        self.send(method, params, CALL_TIMEOUT, Some(opening), false)
+        self.send(method, params, CALL_TIMEOUT, Some(opening), false)?
     }
 
     /// The hello that opens every opening, naming where this end was in
@@ -464,7 +464,16 @@ impl Connection {
         if let Some(resume) = self.place.lock().expect("place lock").resume() {
             params["resume"] = resume;
         }
-        self.send("hello", params, timeout, None, true)
+        self.send("hello", params, timeout, None, true)?
+    }
+
+    /// Keeps a refusal from the peer separate from a request that got no answer.
+    pub fn call_answer(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Result<Value, String>, String> {
+        self.send(method, params, CALL_TIMEOUT, None, false)
     }
 
     fn send(
@@ -474,7 +483,7 @@ impl Connection {
         timeout: Duration,
         on: Option<u64>,
         hello: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Result<Value, String>, String> {
         if !self.is_alive() {
             return Err(self.explain("not connected"));
         }

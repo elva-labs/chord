@@ -35,6 +35,7 @@ import {
 import {
   reset as resetWorkspace,
   restore,
+  retryProjects,
   workspace,
 } from "$lib/workspace.svelte";
 import {
@@ -51,7 +52,7 @@ import { resetSwitches, switches } from "$lib/switches.svelte";
 
 /** The answer a host gives for a project on it, held until released. */
 const host = vi.hoisted(() => ({
-  release: (_ok: boolean) => {},
+  release: (_ok: boolean | null) => {},
 }));
 
 /** What the core answers when a row asks for the integrated session under
@@ -92,8 +93,9 @@ vi.mock("$lib/core", () => ({
     integratedSnapshot: () => snapshots.answer(),
     projectInfo: async (path: string) => {
       if (path.startsWith("chord://")) {
-        const ok = await new Promise<boolean>((resolve) => (host.release = resolve));
-        if (!ok) throw new Error("no answer");
+        const ok = await new Promise<boolean | null>((resolve) => (host.release = resolve));
+        if (ok === null) throw new Error("machine unreachable");
+        if (!ok) throw { kind: "projectInfo", message: "folder gone" };
       }
       return { path, name: path, repository: path, isGit: true };
     },
@@ -1043,6 +1045,21 @@ describe("a project on another machine", () => {
     flushSync();
     expect(activeSession()?.id).toBe("there");
     expect(forProject(A).map((session) => session.status)).toEqual(["dormant"]);
+  });
+
+  it("keeps the session while its machine is away and restores it on return", async () => {
+    const arrived = await restoring("there", R);
+    host.release(null);
+    await vi.waitFor(() => expect(workspace.offline).toEqual([R]));
+    flushSync();
+    expect(record().open.map((item) => item.id)).toContain("there");
+    retryProjects("chord://lab");
+    host.release(true);
+    await arrived();
+    flushSync();
+    expect(workspace.active).toBe(A);
+    expect(activeSession()).toBeNull();
+    expect(record().active).toBe("there");
   });
 
   it("opens no session when the one on screen cannot come back", async () => {

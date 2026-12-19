@@ -516,3 +516,19 @@ fn a_timeout_leaves_a_sent_answer_unsettled() {
     assert!(unanswered(&error));
     connection.close();
 }
+
+#[test]
+fn a_peer_refusal_is_distinct_from_an_unanswered_call() {
+    let (connection, _events) = connection();
+    assert!(connection.call_answer("project_info", Value::Null).is_err());
+    let (carried, mut far) = stream("gone");
+    connection.reopen_carried(carried);
+    let (answer, ()) = meanwhile(
+        || connection.call_answer("project_info", Value::Null),
+        move || {
+            let asked = far.asked();
+            far.says(json!({ "id": asked["id"], "error": "not connected" }));
+        },
+    );
+    assert_eq!(answer.unwrap().unwrap_err(), "not connected");
+}
