@@ -514,8 +514,20 @@
   /** When the user last scrolled the thread themselves: the wheel, a
       touch, a key that scrolls, or the scrollbar. */
   let scrolledBy = Number.NEGATIVE_INFINITY;
+  /** User scrolling includes inertia until the browser reports its end. */
+  let scrolling = false;
   /** The scroll bar is held down, for as long as it is. */
   let dragging = false;
+  function endScroll() {
+    heard();
+    scrolling = false;
+  }
+
+  $effect(() => {
+    document.addEventListener("visibilitychange", endScroll);
+    return () => document.removeEventListener("visibilitychange", endScroll);
+  });
+
   const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
   /** Where the foot was when the user last scrolled: a scroll can be heard
@@ -525,6 +537,7 @@
 
   function userScrolls() {
     scrolledBy = performance.now();
+    scrolling = true;
     // From here on a scroll is the user's, wherever it lands.
     ownTop = Number.NEGATIVE_INFINITY;
     footTop = Number.NEGATIVE_INFINITY;
@@ -553,7 +566,7 @@
     // neither is the user leaving the foot. A move nobody here made, such
     // as a screen reader bringing what it reads into view, stays where it
     // was put.
-    if (performance.now() - scrolledBy > 1000) return;
+    if (!scrolling) return;
     if (Math.abs(top - ownTop) < 2) return;
     if (scroller.scrollHeight - top - scroller.clientHeight < 32) {
       pinned = true;
@@ -1012,8 +1025,8 @@
     const scrolled = scroller.scrollTop - lookedTop;
     const moved = kept.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset + scrolled;
     if (Math.abs(moved) < 0.5) return;
-    const scrolling = dragging || performance.now() - scrolledBy < 1000 || performance.now() - glided < 1000;
-    if (scrolling && range().from > 0 && space.above - moved >= 0) {
+    const moving = scrolling || dragging || performance.now() - scrolledBy < 1000 || performance.now() - glided < 1000;
+    if (moving && range().from > 0 && space.above - moved >= 0) {
       space.above -= moved;
       paint();
       return;
@@ -1104,6 +1117,7 @@
     const at = rowAt.get(key);
     if (at === undefined || scroller === null || box === null) return null;
     moves += 1;
+    endScroll();
     if (at < rows.length - 1 || inside !== null) {
       pinned = false;
       behind = false;
@@ -1221,6 +1235,7 @@
         across.scrollTo({ left: across.scrollLeft + at.left - side.left - side.width / 3, behavior: glide ? "smooth" : "instant" });
     }
     if (Math.abs(by) < 1) return false;
+    endScroll();
     pinned = false;
     const top = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + by));
     ownTop = top;
@@ -1331,6 +1346,8 @@
     onscroll();
     look();
   }}
+  onscrollend={endScroll}
+  ontouchstart={endScroll}
   onpointerdown={(e) => {
     touched = performance.now();
     // A press on the scrollbar itself scrolls, until it is let go. The

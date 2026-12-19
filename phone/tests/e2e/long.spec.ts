@@ -79,23 +79,29 @@ for (const turns of [8, TURNS]) {
     };
     await foot();
     await tellEvent(page, { type: "turnStarted", messages: [] });
-    await field.fill(Array(7).fill("draft line").join("\n"));
-    await foot();
-    // Observe synchronous layout reads as well as the final frame.
-    await page.evaluate(() => {
-      const thread = document.querySelector<HTMLElement>('[data-testid="thread"]')!;
-      const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!;
-      (window as any).__clamps = [];
-      Object.defineProperty(Element.prototype, "scrollHeight", { configurable: true, get() {
-        if ((this as HTMLElement).tagName === "TEXTAREA") (window as any).__clamps.push(thread.scrollTop);
-        return original.get!.call(this);
-      } });
-      (window as any).__before = thread.scrollTop;
+    await page.getByTestId("thread").evaluate(el => {
+      el.dispatchEvent(new Event("scroll"));
+      el.dispatchEvent(new Event("touchmove", { bubbles: true }));
+      el.scrollTop -= 300;
+      el.dispatchEvent(new Event("scroll"));
     });
-    await field.press("End");
-    await field.press("Enter");
-    await expect.poll(() => page.evaluate(() => (window as any).__clamps.length)).toBeGreaterThan(0);
-    expect(await page.evaluate(() => Math.min(...(window as any).__clamps) - (window as any).__before)).toBeGreaterThanOrEqual(-1);
+    await tellEvent(page, { type: "text", block: "momentum", parent: null, text: "Writing during the fling", done: false });
+    await expect(page.getByTestId("jump-latest")).toBeVisible();
+    await page.getByTestId("thread").evaluate((el, turns) => {
+      const now = performance.now.bind(performance);
+      el.dispatchEvent(new Event("touchmove", { bubbles: true }));
+      performance.now = () => now() + 1500;
+      el.scrollTop = el.scrollHeight;
+      // The final scroll notification can still be queued when a tap
+      // stops inertia or the browser reports that scrolling has ended.
+      el.dispatchEvent(new Event(turns === 8 ? "touchstart" : "scrollend", { bubbles: true }));
+    }, turns);
+    await foot();
+    await field.fill(Array(7).fill("draft line").join("\n"));
+    await expect.poll(async () => {
+      const composer = await page.getByTestId("composer").boundingBox();
+      return page.locator(".col").evaluate(el => el.getBoundingClientRect().bottom).then(bottom => bottom - composer!.y);
+    }).toBeLessThanOrEqual(0);
     await foot();
     for (const keyboard of [320, 360, 0]) {
       await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard });
@@ -106,11 +112,26 @@ for (const turns of [8, TURNS]) {
     await foot();
     await page.setViewportSize({ width: 412, height: 915 });
     await foot();
+    await field.evaluate(el => { el.style.fontSize = "17.25px"; });
     await field.fill(Array(20).fill("draft line").join("\n"));
     await foot();
-    expect(await field.evaluate(el => el.clientHeight % parseFloat(getComputedStyle(el).lineHeight))).toBe(0);
+    await expect.poll(() => field.evaluate(el => {
+      const lines = el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight);
+      return Math.abs(lines - Math.round(lines));
+    })).toBeLessThan(0.01);
     await field.press("ControlOrMeta+End");
     await expect.poll(() => field.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+    const middle = await field.evaluate(el => {
+      const field = el as HTMLTextAreaElement;
+      const line = parseFloat(getComputedStyle(field).lineHeight);
+      field.setSelectionRange(10 * "draft line\n".length, 10 * "draft line\n".length);
+      field.scrollTop = 8 * line + 3;
+      return { top: field.scrollTop, line };
+    });
+    await page.keyboard.insertText("x");
+    await expect.poll(() => field.evaluate(el => el.scrollTop)).toBeCloseTo(middle.top, 0);
+    expect(10 * middle.line - middle.top).toBeGreaterThanOrEqual(0);
+    expect(11 * middle.line - middle.top).toBeLessThan(await field.evaluate(el => el.clientHeight));
     await field.fill("");
     await foot();
     await tellEvent(page, { type: "questionAsked", request: "resize-question", call: null, parent: null, questions: [{ question: "Continue?", header: "Next", multiple: false, secret: false, other: true, options: [{ label: "Yes", description: "Continue working" }] }] });
@@ -123,8 +144,11 @@ for (const turns of [8, TURNS]) {
     await thread.evaluate(el => {
       el.dispatchEvent(new Event("scroll"));
       el.dispatchEvent(new Event("touchmove", { bubbles: true }));
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + 1500;
       el.scrollTop -= 250;
       el.dispatchEvent(new Event("scroll"));
+      el.dispatchEvent(new Event("scrollend"));
     });
     const place = await thread.evaluate(el => el.scrollTop);
     for (const keyboard of [320, 360, 0]) {

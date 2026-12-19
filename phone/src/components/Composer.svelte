@@ -90,9 +90,16 @@
     measure.value = field.value;
     field.parentElement!.append(measure);
     const line = parseFloat(getComputedStyle(field).lineHeight);
-    field.style.height = `${Math.min(measure.scrollHeight, Math.floor(168 / line) * line)}px`;
+    field.style.height = `${Math.min(7, Math.max(1, Math.round(measure.scrollHeight / line))) * line}px`;
+    const caret = field.selectionDirection === "backward" ? field.selectionStart : field.selectionEnd;
+    measure.value = field.value.slice(0, caret) + "\u200b";
+    const caretTop = (Math.max(1, Math.round(measure.scrollHeight / line)) - 1) * line;
     measure.remove();
-    field.scrollTop = Math.ceil(field.scrollTop / line) * line;
+    if (document.activeElement === field) {
+      if (caretTop < field.scrollTop) field.scrollTop = caretTop;
+      else if (caretTop + line > field.scrollTop + field.clientHeight)
+        field.scrollTop = caretTop + line - field.clientHeight;
+    }
   }
 
   $effect(() => {
@@ -226,7 +233,7 @@
     color: var(--ink);
     font: inherit;
     font-size: 15.5px;
-    line-height: 24px !important;
+    line-height: 1.5 !important;
   }
 
   textarea::placeholder {
