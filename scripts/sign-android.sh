@@ -27,3 +27,4 @@ actual=$(sed -n 's/^.* certificate SHA-256 digest: //p' "$keydir/verified")
 [[ "$actual" == "$expected" ]] || { echo 'APK signing certificate mismatch' >&2; exit 1; }
 grep -qx 'Number of signers: 1' "$keydir/verified"
 node scripts/check-android-apk.mjs "$output"
+node scripts/check-android-registrars.mjs "$output"

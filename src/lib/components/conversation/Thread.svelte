@@ -1648,6 +1648,7 @@
     data-from={from?.workbench ? "workbench" : from?.plugin ? "plugin" : from?.id}
     data-copy-host="message"
   >
+    {#if words.text.trim() !== "" || images.length > 0}
     <header class="who" title={at === null ? undefined : exactTime(at)}>
       {#if at !== null}<time class="said-at" datetime={new Date(at).toISOString()}>{exactTime(at)}</time>{/if}
       {#if from === null}
@@ -1704,6 +1705,7 @@
                 >{/if}{/if}{/each}</p
         >{/if}
     </div>
+    {/if}
     {#if words.agent !== undefined}
       {@const shown = `${said.id}:agent`}
       {@const settings = agentSettings?.(words.agent.title) ?? ""}
@@ -1838,7 +1840,11 @@
       <p class="state">Sending</p>
     {:else if said.state === "dropped"}
       <p class="state bad">
-        Not answered{#if said.error}: <Plain text={said.error} />{/if}
+        {#if said.error === "Not confirmed by the agent. It may still arrive."}
+          <Plain text={said.error} />
+        {:else}
+          Not answered{#if said.error}: <Plain text={said.error} />{/if}
+        {/if}
         {#if putBack}
           <button class="link" tabindex="-1" data-thread-item onclick={() => putBack(said)} data-testid="put-back">Put back in the composer</button>
         {/if}

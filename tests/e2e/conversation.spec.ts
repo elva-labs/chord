@@ -875,6 +875,51 @@ test.describe("the composer", () => {
     await expect(page.getByTestId("session-row")).toContainText("First line");
   });
 
+  test("keeps an unconfirmed message sent during a wait available to send again", async ({ page }) => {
+    await openIntegrated(page);
+    await input(page).fill("go");
+    await page.keyboard.press("Enter");
+    await agent(page, `f.startTurn("${H}"); f.startTool("${H}", "mcp__chord__wait", {}); f.task("${H}", null, { kind: "shell", background: true });`);
+    await input(page).fill("message during wait");
+    await page.keyboard.press("Enter");
+    await agent(page, `const m = f.calls.filter(c => c.method === "send").at(-1).message; f.endTurn("${H}"); f.drop("${H}", m, "Not confirmed by the agent. It may still arrive.");`);
+    const said = page.getByTestId("user-message").filter({ hasText: "message during wait" });
+    await expect(said).toBeVisible();
+    await expect(said).toContainText("may still arrive");
+    await said.getByTestId("put-back").click();
+    await expect(input(page)).toHaveValue("message during wait");
+  });
+
+  test("removes Put back when a late message is confirmed", async ({ page }) => {
+    await openIntegrated(page);
+    await input(page).fill("late words");
+    await page.keyboard.press("Enter");
+    await agent(page, `const m = f.calls.find(c => c.method === "send").message; f.drop("${H}", m, "Not confirmed by the agent. It may still arrive.");`);
+    const said = page.getByTestId("user-message");
+    await expect(said.getByTestId("put-back")).toBeVisible();
+    await expect(said).toContainText("Not confirmed by the agent. It may still arrive.");
+    await agent(page, `const m = f.calls.find(c => c.method === "send").message; f.emit("${H}", { type: "message", message: m, state: "taken", text: "late words", images: [], error: null });`);
+    await expect(said).toHaveAttribute("data-state", "taken");
+    await expect(said.getByTestId("put-back")).toHaveCount(0);
+    await expect(said).not.toContainText("Not confirmed");
+  });
+
+  test("offers recovery when a stop is acknowledged without ending the turn", async ({ page }) => {
+    await openIntegrated(page);
+    await page.keyboard.type("go");
+    await page.keyboard.press("Enter");
+    await agent(page, `f.startTurn("${H}"); f.interrupt = () => {};`);
+    await page.clock.install();
+    await page.getByTestId("stop").click();
+    await expect(page.getByTestId("composer-now")).toHaveCount(0);
+    await page.clock.fastForward(10_000);
+    await expect(page.getByTestId("composer-now")).toContainText("choose Stop");
+    await expect(page.getByTestId("stop")).toBeEnabled();
+    await expect(page.getByText("Stopping", { exact: true })).toHaveCount(0);
+    await agent(page, `f.endTurn("${H}");`);
+    await expect(page.getByTestId("composer-now")).toHaveCount(0);
+  });
+
   test("turns Send into Stop while the agent works, shows a message sent meanwhile as waiting, and stops on Escape", async ({ page }) => {
     await openIntegrated(page);
     await page.keyboard.type("go");

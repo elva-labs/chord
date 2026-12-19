@@ -254,7 +254,13 @@ export class Outbox {
   reconcile(held: readonly string[], read: Read) {
     const missing = this.missing(held, read);
     for (const message of [...this.#unsent]) {
-      if (read.waiting.some((told) => told.message === message.id)) this.#held(message);
+      const receipt = read.waiting.find((told) => told.message === message.id);
+      if (receipt?.state === "taken") this.settle(message.id);
+      else if (receipt?.state === "dropped") {
+        message.state = "dropped";
+        message.error = receipt.error;
+        message.doubtful = false;
+      } else if (receipt !== undefined) this.#held(message);
       else if (read.history !== null && took(read.history, message)) this.settle(message.id);
       else if (missing.includes(message.id)) {
         message.state = "dropped";
