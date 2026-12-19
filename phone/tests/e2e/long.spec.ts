@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { IntegratedEventBody, IntegratedHistory } from "../../src/core";
 import { relaySnapshot, said } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { installFakePhone } from "./fake";
+import { installFakePhone, moveInsets, tellEvent } from "./fake";
 
 /**
  * A conversation of a few thousand parts draws only what is near the view,
@@ -62,3 +62,76 @@ test("a conversation of a few thousand parts draws only what is near the view", 
   await expect(page.getByText("Question 0: what does the relay do with frame 0?")).toBeVisible();
   expect(await drawn()).toBeLessThan(120);
 });
+
+for (const turns of [8, TURNS]) {
+  test(`composer resizing keeps the foot with ${turns} turns`, async ({ page }) => {
+    const history = longHistory();
+    history.items = history.items.slice(-turns * 11);
+    await installFakePhone(page, {
+      sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("long", "Conversation", { harness: "claude-code", running: true })] },
+      conversations: { long: { snapshot: relaySnapshot(), history } },
+    });
+    await page.goto("/");
+    await page.locator('[data-testid="session-row"][data-token="long"]').click();
+    const field = page.getByTestId("composer-field");
+    const foot = async () => {
+      await expect.poll(() => page.getByTestId("thread").evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+    };
+    await foot();
+    await tellEvent(page, { type: "turnStarted", messages: [] });
+    await field.fill(Array(7).fill("draft line").join("\n"));
+    await foot();
+    // Observe synchronous layout reads as well as the final frame.
+    await page.evaluate(() => {
+      const thread = document.querySelector<HTMLElement>('[data-testid="thread"]')!;
+      const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!;
+      (window as any).__clamps = [];
+      Object.defineProperty(Element.prototype, "scrollHeight", { configurable: true, get() {
+        if ((this as HTMLElement).tagName === "TEXTAREA") (window as any).__clamps.push(thread.scrollTop);
+        return original.get!.call(this);
+      } });
+      (window as any).__before = thread.scrollTop;
+    });
+    await field.press("End");
+    await field.press("Enter");
+    await expect.poll(() => page.evaluate(() => (window as any).__clamps.length)).toBeGreaterThan(0);
+    expect(await page.evaluate(() => Math.min(...(window as any).__clamps) - (window as any).__before)).toBeGreaterThanOrEqual(-1);
+    await foot();
+    for (const keyboard of [320, 360, 0]) {
+      await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard });
+      await tellEvent(page, { type: "text", block: "live-resize", parent: null, text: "More words while composing.\n".repeat(10), done: false });
+      await foot();
+    }
+    await page.setViewportSize({ width: 412, height: 650 });
+    await foot();
+    await page.setViewportSize({ width: 412, height: 915 });
+    await foot();
+    await field.fill(Array(20).fill("draft line").join("\n"));
+    await foot();
+    expect(await field.evaluate(el => el.clientHeight % parseFloat(getComputedStyle(el).lineHeight))).toBe(0);
+    await field.press("ControlOrMeta+End");
+    await expect.poll(() => field.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+    await field.fill("");
+    await foot();
+    await tellEvent(page, { type: "questionAsked", request: "resize-question", call: null, parent: null, questions: [{ question: "Continue?", header: "Next", multiple: false, secret: false, other: true, options: [{ label: "Yes", description: "Continue working" }] }] });
+    await expect(page.getByTestId("conversation-ask")).toBeVisible();
+    await foot();
+    await tellEvent(page, { type: "answered", request: "resize-question", choice: "allow", answers: null, message: null });
+    await expect(field).toBeVisible();
+    await foot();
+    const thread = page.getByTestId("thread");
+    await thread.evaluate(el => {
+      el.dispatchEvent(new Event("scroll"));
+      el.dispatchEvent(new Event("touchmove", { bubbles: true }));
+      el.scrollTop -= 250;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    const place = await thread.evaluate(el => el.scrollTop);
+    for (const keyboard of [320, 360, 0]) {
+      await field.fill("one\ntwo\nthree");
+      await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard });
+      await tellEvent(page, { type: "text", block: "live-below", parent: null, text: "Writing below the reader.\n".repeat(10), done: false });
+      await expect.poll(() => thread.evaluate(el => el.scrollTop)).toBeCloseTo(place, 0);
+    }
+  });
+}
