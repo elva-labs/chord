@@ -7,6 +7,8 @@ import { childrenOf } from "$lib/orchestrator.svelte";
 import { reopen } from "$lib/reopen.svelte";
 import { attention, resetAttention } from "$lib/attention.svelte";
 import {
+  checkRestoredWaiting,
+  checkWaitingStore,
   activeSession,
   create,
   exact,
@@ -106,6 +108,39 @@ beforeEach(() => {
 afterEach(() => quit());
 
 describe("a row unread at the quit", () => {
+  it("drops a restored mark when a newer core tombstone says the row was put away", () => {
+    const one = live(A, "one");
+    markUnread(one.key);
+    restart();
+    checkWaitingStore({ mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {}, versions: { one: 3 }, tombstones: { [A]: { one: 3 } } });
+    expect(row("one").unread).toBe(false);
+  });
+
+  it("keeps a new unseen turn when evidence arrives for an older saved mark", () => {
+    const one = live(A, "one");
+    markUnread(one.key);
+    restart();
+    const back = row("one");
+    back.changedAt += 1;
+    checkRestoredWaiting(back, Number.MAX_SAFE_INTEGER, false, false);
+    expect(back.unread).toBe(true);
+  });
+
+  it.each([
+    [200, false, false, false],
+    [50, false, false, true],
+    [200, true, false, true],
+    [200, false, true, true],
+  ] as const)("checks a restored mark against core turn %s, unread %s, question %s", (turn, unread, question, expected) => {
+    const one = live(A, "one");
+    one.activeAt = 100;
+    markUnread(one.key);
+    restart();
+    const back = row("one");
+    checkRestoredWaiting(back, turn, unread, question);
+    expect(back.unread).toBe(expected);
+  });
+
   it("comes back unread with the line under its name, and says nothing", () => {
     const one = live(A, "one");
     const two = live(A, "two");

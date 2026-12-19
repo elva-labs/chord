@@ -632,6 +632,27 @@ test.describe("what a starter is told", () => {
     );
   });
 
+  test("puts reported ended and failed child rows away after a restart", async ({ page }) => {
+    await started(page, "s-1", "Fix cache", "session-2");
+    await started(page, "s-2", "Fix deps", "session-3");
+    await rows(page).first().click();
+    for (const [index, clean] of [[2, true], [3, false]] as const) {
+      await page.evaluate(({ index, clean }) => {
+        (window as unknown as { __endPty: (event: unknown) => void }).__endPty({ id: `pty-${index}`, code: clean ? 0 : 1, clean });
+      }, { index, clean });
+    }
+    await push(page, { id: "report", tool: "sessions", session: "session-1" });
+    await answered(page, "report");
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("chord.open") ?? "{}").open?.filter((s: { over?: boolean }) => s.over).length)).toBe(2);
+    await page.clock.install();
+    await page.reload();
+    const kids = page.getByTestId("started-session");
+    await expect(kids).toHaveCount(2);
+    await page.clock.runFor(5 * 60_000);
+    await expect(kids).toHaveCount(0);
+    await expect(rows(page).first()).toBeVisible();
+  });
+
   test("puts a finished session's row away a few minutes after its starter heard, and a line brings it back", async ({
     page,
   }) => {

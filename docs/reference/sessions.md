@@ -302,10 +302,16 @@ again is left out. A session another session started comes back under its
 starter, where it stood among the others, with the starter folded or
 open as it was at the quit, and a line sent to it, by the user or by its
 starter, starts it in its row. One Chord had put away before the
-quit stays put away, one whose work was over at the quit is put away by
-the same rest as before it, and one the quit cut off at work stays until
-it is woken, closed or stopped; see
+quit stays put away, one whose work was over at the quit is put away after
+the same five minutes as before it, including one whose process ended or
+whose start failed after its starter heard the result. One the quit cut off
+at work stays until its starter lists its end, it is woken, closed or stopped; see
 [orchestrator](../orchestrator.md#when-the-work-is-over).
+
+Restored unread marks are checked against the core's account of the last
+turn and whether it was read, and against newer records of rows put away.
+A read of an older turn does not clear a newer unseen turn. An unanswered question keeps its mark. Restoring several
+marks together logs their storage source and count.
 
 A question or a permission request an in-Chord session waited on when the
 app quit, updated or stopped unexpectedly comes back on its card when the
@@ -349,9 +355,9 @@ quit. What happens after it is news as it would have been before. The
 session the restore puts on screen is not read by being put there, nor by
 the window being looked at: unread, it waits as a mark made on screen does,
 until another session has been on screen and the user comes back to it,
-writes to it, or marks it read. A session that ended before the quit is not
-among the rows that come back, and its unread with it, a session another
-session started as much as any other. A version that does not keep what
+writes to it, or marks it read. A session another session started keeps
+its row and unread mark even when its process ended before the quit. An ended session with no starter
+is not among the rows that come back. A version that does not keep what
 waits, run in between, leaves the rows to come back read.
 
 ## What a row says
