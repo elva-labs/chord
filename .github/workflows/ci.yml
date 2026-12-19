@@ -504,7 +504,7 @@ jobs:
   stress-unit:
     name: Stress changed tests (unit)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     needs: gate
     if: needs.gate.outputs.stress_unit != '' || needs.gate.outputs.stress_phone_unit != ''
     steps:

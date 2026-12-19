@@ -25,6 +25,10 @@ fn recorded_folder_existed() -> bool {
 }
 
 impl Core {
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
     pub fn approve_account_change(
         &self,
         kind: &str,
