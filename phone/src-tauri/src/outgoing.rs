@@ -169,7 +169,7 @@ impl Words {
     }
 }
 
-fn readable(words: &str) -> bool {
+pub fn metadata(words: &str) -> Option<serde_json::Value> {
     // JSON permits unpaired UTF-16 escapes from a webview string. Validation
     // uses replacement characters; the original JSON remains sealed verbatim.
     let mut normalized = String::new();
@@ -190,7 +190,11 @@ fn readable(words: &str) -> bool {
             }
         }
     }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&normalized) else {
+    serde_json::from_str(&normalized).ok()
+}
+
+fn readable(words: &str) -> bool {
+    let Some(value) = metadata(words) else {
         return false;
     };
     let optional_bool = |v: &serde_json::Value| v.is_null() || v.is_boolean();
@@ -473,6 +477,20 @@ mod tests {
         }
         words.write(EMPTY).unwrap();
     }
+    #[test]
+    fn a_surrogate_draft_preserves_original_json_and_session_metadata() {
+        let home = Scratch::new("surrogate-words");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        let original = r#"{"version":1,"boxes":[{"machine":"m","token":"s","text":"a\ud83d","images":[],"unsent":[],"doubts":[]}]}"#;
+        words.write(original).unwrap();
+        let read = words.read().unwrap().unwrap();
+        assert_eq!(read, original);
+        let parsed = metadata(&read).unwrap();
+        assert_eq!(parsed["boxes"][0]["machine"], "m");
+        assert_eq!(parsed["boxes"][0]["token"], "s");
+    }
+
     #[test]
     fn review_a_lone_surrogate_is_readable() {
         assert!(readable(r#"{"version":1,"boxes":[{"machine":"m","token":"s","text":"a\\ud83d","images":[],"unsent":[],"doubts":[]}]}"#.replace("\\\\","\\").as_str()));

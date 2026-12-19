@@ -292,10 +292,7 @@ async fn outgoing(
     }
     guarded(&phone, "outgoing", || {
         let words = phone.gate.outbox(account)?;
-        if let Some(saved) = words
-            .as_ref()
-            .and_then(|words| serde_json::from_str::<serde_json::Value>(words).ok())
-        {
+        if let Some(saved) = words.as_ref().and_then(|words| outgoing::metadata(words)) {
             if let Some(boxes) = saved["boxes"].as_array() {
                 for entry in boxes {
                     if let (Some(machine), Some(token)) =
