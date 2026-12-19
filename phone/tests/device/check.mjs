@@ -88,12 +88,15 @@ async function typePin(what, windows, before = () => {}) {
 }
 
 /** Turns the screen off and waits for the keyguard, which comes up a
-    moment later. A phone woken before then is unlocked, as it is for a
+    moment later, and for the phone to be asleep, which can be later still.
+    A phone woken before the keyguard is up is unlocked, as it is for a
     person who turns the screen straight back on, and its keyguard closes
-    the prompt the app shows meanwhile. */
+    the prompt the app shows meanwhile. One woken while it is still going
+    to sleep can go on counting as locked once its keyguard is passed. */
 async function sleepPhone() {
   shell("input keyevent KEYCODE_SLEEP");
   await until("the keyguard", () => /\bmKeyguardShowing=true\b/.test(shell("dumpsys activity activities")));
+  await until("the phone asleep", () => /\bmWakefulness=Asleep\b/.test(shell("dumpsys power")));
 }
 
 /** Wakes the phone and enters the PIN on the keyguard. */
