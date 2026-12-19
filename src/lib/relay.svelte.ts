@@ -15,6 +15,8 @@
 import { core, type RelayMachine, type RelayStanding } from "$lib/core";
 import { PLATFORM_NAMES, chordAccount, isPhone, loadMachines, seenWords } from "$lib/chordAccount.svelte";
 
+import { retryProjects } from "$lib/workspace.svelte";
+
 export const relay = $state({
   standing: { state: "starting" } as RelayStanding,
   machines: [] as RelayMachine[],
@@ -64,6 +66,7 @@ export async function readRelay() {
     relay.machines = read.machines.filter((machine) => !isPhone(machine.platform));
     relay.phones = read.machines.filter((machine) => isPhone(machine.platform));
     for (const machine of relay.machines) {
+      if (machine.machine !== null && machine.state === "online") retryProjects(`chord://${machine.machine}`);
       if (machine.machine !== null && machine.name !== null) relay.names[machine.machine] = machine.name;
     }
   } catch {

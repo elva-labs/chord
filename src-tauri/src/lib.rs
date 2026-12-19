@@ -1397,8 +1397,11 @@ async fn project_info(
         Route::Remote { host, rest } => {
             let project = remotes
                 .connection(&host)?
-                .call("project_info", json!({ "path": rest }))?;
-            Ok(remote::project_homeward(&host, project))
+                .call_answer("project_info", json!({ "path": rest }))?;
+            match project {
+                Ok(project) => Ok(remote::project_homeward(&host, project)),
+                Err(message) => Ok(json!({ "projectInfoError": message })),
+            }
         }
     })
     .await

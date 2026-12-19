@@ -4,7 +4,7 @@ import { untrack } from "svelte";
 import { core, type HarnessId, type ProjectInfo, type Workflow } from "$lib/core";
 import { closeOwner } from "$lib/browser.svelte";
 import { lastSegment } from "$lib/paths";
-import { isFromSsh, isRemote } from "$lib/remotePath";
+import { hostOf, isFromSsh, isRemote } from "$lib/remotePath";
 import { capsOf, harnessLoad } from "$lib/harness.svelte";
 import { accountToStart } from "$lib/accounts.svelte";
 import { focusPane, layout } from "$lib/layout.svelte";
@@ -46,6 +46,7 @@ const KEY = "chord.workspace";
 
 export const workspace = $state({
   open: [] as ProjectInfo[],
+  offline: [] as string[],
   /** Projects kept from when Chord reached machines over ssh, by path.
       Nothing reaches them: they are listed for the user to see and remove,
       and the core is never asked about them. */
@@ -185,7 +186,7 @@ export function projectLabel(path: string): string {
 }
 
 export function isOpen(path: string): boolean {
-  return workspace.open.some((project) => project.path === path);
+  return !workspace.offline.includes(path) && workspace.open.some((project) => project.path === path);
 }
 
 function sameIdentity(
@@ -499,6 +500,11 @@ export function close(path: string) {
   // The sessions go first, then every shell of the project at once: a
   // session's busy shells are stopped here before the read its closing
   // starts can hand them on to the project.
+  waitingProjects.delete(path);
+  cancelledProjects.get(path)?.();
+  cancelledProjects.delete(path);
+  workspace.offline = workspace.offline.filter((kept) => kept !== path);
+  restoring?.pending.delete(path);
   closeProject(path);
   ownerGone(`project:${path}`);
   closeShells(path);
@@ -530,6 +536,14 @@ export function makeInactive(path: string) {
   const shown = onScreen() === path;
   file(path);
   if (shown) leaveFront(path);
+}
+
+const waitingProjects = new Map<string, () => void>();
+const cancelledProjects = new Map<string, () => void>();
+
+/** Retries stored projects when the existing machine signals say it is back. */
+export function retryProjects(host: string) {
+  for (const [path, retry] of waitingProjects) if (hostOf(path) === host) retry();
 }
 
 function save() {
@@ -635,7 +649,9 @@ export function restoredInFront() {
  * settles then. One on another machine is put in when it answers, at its
  * stored place among those open, so a host that is slow or gone holds nothing
  * else up; the map returned names each such project with a promise that
- * settles once it is in the list or has been given up. A directory that is
+ * settles once it is described or confirmed gone. An unreachable machine
+ * keeps its projects listed offline and on record, and existing machine
+ * return signals ask for them again. A directory that is
  * gone is dropped quietly rather than opening on an error. A project kept
  * from ssh is listed apart, as `workspace.leftover`.
  *
@@ -691,7 +707,10 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
     path,
     info: core()
       .projectInfo(path)
-      .catch(() => null),
+      .catch((error: unknown) => {
+        if (remote(path) && !(typeof error === "object" && error !== null && "kind" in error && error.kind === "projectInfo")) return undefined;
+        return null;
+      }),
   }));
 
   const insert = (info: ProjectInfo) => {
@@ -705,7 +724,7 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
     if (wanted !== null && (isOpen(wanted) || isChatsFolder(wanted))) {
       if (workspace.active !== wanted) target = wanted;
     } else if (localIn && workspace.active === null) {
-      target = workspace.open[0]?.path ?? null;
+      target = workspace.open.find((project) => !workspace.offline.includes(project.path))?.path ?? null;
     }
     if (target === null) return;
     activate(target);
@@ -714,18 +733,44 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
   };
 
   for (const entry of asked.filter((entry) => remote(entry.path))) {
-    const arrived = entry.info.then(async (info) => {
-      if (restores !== mine) return;
+    let resolve!: () => void;
+    const arrived = new Promise<void>((done) => (resolve = done));
+    cancelledProjects.set(entry.path, resolve);
+    let busy = false;
+    const accept = async (info: ProjectInfo | null | undefined) => {
+      if (restores !== mine || !state.pending.has(entry.path)) return;
+      if (info === undefined) {
+        if (!workspace.open.some((project) => project.path === entry.path)) {
+          workspace.offline.push(entry.path);
+          workspace.open.splice(placeAmong(workspace.open.map((project) => project.path), entry.path, paths), 0,
+            { path: entry.path, name: lastSegment(entry.path), repository: null, isGit: false });
+        }
+        save();
+        return;
+      }
       if (info !== null) {
         await ensureSessionStore(info.path);
-        if (restores !== mine) return;
-        insert(info);
+        if (restores !== mine || !state.pending.has(entry.path)) return;
       }
+      workspace.open = workspace.open.filter((project) => project.path !== entry.path);
+      workspace.offline = workspace.offline.filter((path) => path !== entry.path);
+      if (info !== null) insert(info);
+      waitingProjects.delete(entry.path);
+      cancelledProjects.delete(entry.path);
       state.pending.delete(entry.path);
       front();
       save();
       finish();
+      resolve();
+    };
+    waitingProjects.set(entry.path, () => {
+      if (busy) return;
+      busy = true;
+      void core().projectInfo(entry.path).then(accept, (error: unknown) =>
+        accept(typeof error === "object" && error !== null && "kind" in error && error.kind === "projectInfo" ? null : undefined))
+        .finally(() => (busy = false));
     });
+    void entry.info.then(accept);
     arriving.set(entry.path, arrived);
   }
 
@@ -736,7 +781,7 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
   const local = await Promise.all(here.map((entry) => entry.info));
   await chatsAsked;
   if (restores !== mine) return arriving;
-  for (const info of local) if (info !== null) insert(info);
+  for (const info of local) if (info != null) insert(info);
   for (const entry of here) state.pending.delete(entry.path);
   localIn = true;
   front();
@@ -747,6 +792,9 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
 /** Test seam. */
 export function reset() {
   restoring = null;
+  waitingProjects.clear();
+  cancelledProjects.clear();
+  workspace.offline = [];
   unwatch();
   chosen = false;
   restores += 1;

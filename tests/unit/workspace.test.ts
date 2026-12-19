@@ -8,6 +8,7 @@ import {
   removeLeftover,
   reset,
   restore,
+  retryProjects,
   startSession,
   workspace,
 } from "$lib/workspace.svelte";
@@ -22,6 +23,7 @@ import {
 /** Folders waiting to be taken, and the window's word that more are. */
 const fake = vi.hoisted(() => {
   const state = {
+    away: false,
     waiting: [] as string[],
     told: null as (() => void) | null,
     /** How long each path takes to be described, and how many are being. */
@@ -32,7 +34,8 @@ const fake = vi.hoisted(() => {
   };
   const core = {
     projectInfo: async (path: string) => {
-      if (path.endsWith("/gone")) throw new Error("gone");
+      if (path.endsWith("/gone")) throw { kind: "projectInfo", message: "gone" };
+      if (path.startsWith("chord://") && state.away) throw new Error("arbitrary transport failure");
       state.describing += 1;
       state.mostAtOnce = Math.max(state.mostAtOnce, state.describing);
       await new Promise((resolve) => setTimeout(resolve, state.delays[path] ?? 0));
@@ -74,6 +77,7 @@ function stored(): { open: string[]; active: string | null } {
 
 beforeEach(() => {
   reset();
+  fake.state.away = false;
   resetSessions();
   fake.state.waiting = [];
   fake.state.tabsClosed = [];
@@ -86,6 +90,40 @@ beforeEach(() => {
 });
 
 describe("restoring the open projects", () => {
+  it("keeps an unavailable machine through saves and restarts, then opens in place", async () => {
+    const remote = "chord://lab/project";
+    fake.state.away = true;
+    localStorage.setItem("chord.workspace", JSON.stringify({ open: [remote, "/local"], active: remote }));
+    await restore();
+    await vi.waitFor(() => expect(workspace.offline).toEqual([remote]));
+    await openPath("/chosen");
+    expect(stored().open).toEqual([remote, "/local", "/chosen"]);
+    reset();
+    const arriving = await restore();
+    await vi.waitFor(() => expect(workspace.offline).toEqual([remote]));
+    await openPath("/another");
+    expect(stored().open).toEqual([remote, "/local", "/chosen", "/another"]);
+    fake.state.away = false;
+    retryProjects("chord://lab");
+    await Promise.all(arriving.values());
+    expect(workspace.open.map((project) => project.path)).toEqual([remote, "/local", "/chosen", "/another"]);
+    expect(workspace.active).toBe("/another");
+    expect(workspace.offline).toEqual([]);
+  });
+
+  it("lets the user permanently close an offline project", async () => {
+    fake.state.away = true;
+    const remote = "chord://lab/project";
+    localStorage.setItem("chord.workspace", JSON.stringify({ open: [remote, "/local"], active: "/local" }));
+    await restore();
+    await vi.waitFor(() => expect(workspace.offline).toEqual([remote]));
+    close(remote);
+    expect(stored().open).toEqual(["/local"]);
+    fake.state.away = false;
+    retryProjects("chord://lab");
+    expect(workspace.open.map((project) => project.path)).toEqual(["/local"]);
+  });
+
   it("describes them all at once and lists them in the stored order", async () => {
     localStorage.setItem(
       "chord.workspace",

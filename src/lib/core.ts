@@ -218,7 +218,11 @@ const tauriCore: Core = {
 
   copyFile: (from, to) => invoke<void>("copy_file", { from, to }),
 
-  projectInfo: (path) => invoke<ProjectInfo>("project_info", { path }),
+  projectInfo: async (path) => {
+    const answer = await invoke<ProjectInfo | { projectInfoError: string }>("project_info", { path });
+    if ("projectInfoError" in answer) throw Object.assign(new Error(answer.projectInfoError), { kind: "projectInfo" });
+    return answer;
+  },
 
   async setWindowTitle(title) {
     await getCurrentWindow().setTitle(title);
