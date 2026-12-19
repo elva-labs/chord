@@ -743,12 +743,28 @@ impl SessionData {
                 }
                 for id in &targets {
                     let mut seen = BTreeSet::new();
-                    let mut at = Some(id);
-                    while let Some(here) = at {
-                        if !seen.insert(here) {
-                            return false;
+                    let mut pending = Vec::new();
+                    if let Some(entry) = next.get(id) {
+                        pending.extend(entry.from.iter().chain(entry.back.iter()).cloned());
+                    }
+                    let mut cycle = false;
+                    while let Some(here) = pending.pop() {
+                        if &here == id {
+                            cycle = true;
+                            break;
                         }
-                        at = next.get(here).and_then(|entry| entry.from.as_ref());
+                        if !seen.insert(here.clone()) {
+                            continue;
+                        }
+                        if let Some(entry) = next.get(&here) {
+                            pending.extend(entry.from.iter().chain(entry.back.iter()).cloned());
+                        }
+                    }
+                    if cycle {
+                        if let Some(entry) = next.get_mut(id) {
+                            entry.from = None;
+                            entry.back = None;
+                        }
                     }
                 }
                 if next == self.continuations {
@@ -1966,7 +1982,7 @@ mod tests {
             also: BTreeMap::new(),
         };
         store.update(&cycle, None).unwrap();
-        assert!(!store.get().unwrap().data.continuations.contains_key("old"));
+        assert_eq!(store.get().unwrap().data.continuations["old"].from, None);
     }
 
     #[test]
@@ -2034,6 +2050,37 @@ mod tests {
             )]),
         });
         assert_eq!(data.continuations["good"].from.as_deref(), Some("parent"));
+    }
+
+    #[test]
+    fn review_mixed_cycle_is_settled() {
+        let mut data = SessionData::default();
+        data.apply(&Change::Continuation {
+            id: "new".into(),
+            from: Some("old".into()),
+            back: None,
+            took: None,
+            legacy: true,
+            also: BTreeMap::from([(
+                "old".into(),
+                Continuation {
+                    back: Some("new".into()),
+                    ..Continuation::default()
+                },
+            )]),
+        });
+        assert!(
+            !(data
+                .continuations
+                .get("new")
+                .and_then(|e| e.from.as_deref())
+                == Some("old")
+                && data
+                    .continuations
+                    .get("old")
+                    .and_then(|e| e.back.as_deref())
+                    == Some("new"))
+        );
     }
 
     #[test]
