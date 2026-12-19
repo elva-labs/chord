@@ -921,3 +921,123 @@ fn a_project_with_a_live_record_is_not_off_when_another_record_of_it_is_gone() {
         .unwrap();
     assert!(a.engine.forget_switched_off(T0 + 9_000).unwrap());
 }
+
+#[test]
+fn an_idle_stream_look_reads_no_keychain_items() {
+    use crate::account_store::keychain::MemoryKeychain;
+
+    let world = World::new();
+    let keychain = MemoryKeychain::default();
+    let a = world.machine_with_keychain(2, keychain.clone()).started(T0);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 1)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/w").unwrap();
+    a.engine
+        .sessions_here(&[], &[], &[work(&work_id, &project)], T0 + 2)
+        .unwrap();
+
+    let before = keychain.reads();
+    let tasks = a.engine.stream_tasks(T0 + 3, None).unwrap();
+    assert!(tasks.sessions_on);
+    assert!(tasks.pending_deletes.is_empty());
+    assert_eq!(keychain.reads() - before, 0);
+}
+
+/// Leaves several snapshot streams marked for deletion in the mirror.
+fn deleting_snapshots(a: &Machine) -> Vec<crate::account_crypto::wire::Id> {
+    use crate::work_snapshot::WorkSnapshot;
+
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 1)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let streams: Vec<_> = (10..14).map(id).collect();
+    let mut works = Vec::new();
+    for (i, stream) in streams.iter().enumerate() {
+        let work_id = a.engine.work_id(&format!("/w/{i}")).unwrap();
+        let snapshot = WorkSnapshot {
+            stream: Some(stream.to_string()),
+            head: Some("00".repeat(32)),
+            at: T0 + 2,
+            size: 1,
+            too_large: false,
+            left_out: Vec::new(),
+            left_out_more: 0,
+        };
+        assert!(a
+            .engine
+            .set_work_snapshot(&work_id, &project, None, Some(&snapshot), true, T0 + 2)
+            .unwrap());
+        works.push(work_id);
+    }
+    let mut locked = a.engine.folder().lock().unwrap();
+    for work_id in works {
+        locked
+            .state
+            .records
+            .get_mut(kinds::WORK.kind)
+            .unwrap()
+            .get_mut(&work_id)
+            .unwrap()
+            .deleting = true;
+    }
+    locked.save().unwrap();
+    streams
+}
+
+#[test]
+fn a_stream_look_reads_credentials_once_for_several_streams() {
+    use crate::account_store::keychain::MemoryKeychain;
+
+    let world = World::new();
+    let keychain = MemoryKeychain::default();
+    let a = world.machine_with_keychain(2, keychain.clone()).started(T0);
+    let streams = deleting_snapshots(&a);
+    let before = keychain.reads();
+    let tasks = a.engine.stream_tasks(T0 + 3, None).unwrap();
+    assert_eq!(tasks.pending_deletes, streams);
+    // One account read: the index item and the account item.
+    assert_eq!(keychain.reads() - before, 2);
+}
+
+#[test]
+fn each_stream_look_notices_changed_refused_and_removed_credentials() {
+    use crate::account_crypto::device::DeviceKeys;
+    use crate::account_store::keychain::{KeychainError, MemoryKeychain};
+
+    let world = World::new();
+    let keychain = MemoryKeychain::default();
+    let a = world.machine_with_keychain(2, keychain.clone()).started(T0);
+    let streams = deleting_snapshots(&a);
+    let found = || {
+        let mut streams = a.engine.deleting_work_streams().unwrap();
+        streams.sort();
+        streams
+    };
+    assert_eq!(found(), streams);
+    a.store
+        .update(&id(1), |record| {
+            record.set_device(id(3), DeviceKeys::generate());
+            Ok(())
+        })
+        .unwrap();
+    assert!(a.engine.deleting_work_streams().unwrap().is_empty());
+    a.store
+        .update(&id(1), |record| {
+            record.set_device(id(2), DeviceKeys::generate());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(found(), streams);
+    keychain.refuse(Some(KeychainError::Refused("test refusal".into())));
+    assert!(a.engine.stream_tasks(T0 + 3, None).is_err());
+    keychain.refuse(None);
+    assert_eq!(found(), streams);
+    a.store.wipe().unwrap();
+    assert!(matches!(
+        a.engine.stream_tasks(T0 + 4, None),
+        Err(crate::account_sync::engine::Error::KeysNotHeld)
+    ));
+}
