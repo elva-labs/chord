@@ -480,4 +480,32 @@ mod tests {
             assert_eq!(first.read().unwrap().as_deref(), Some(EMPTY));
         }
     }
+
+    #[test]
+    fn review_a_key_that_cannot_be_read_for_a_moment_costs_no_words() {
+        use chord_link::account_store::KeychainError;
+        let home = Scratch::new("review-transient");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        words.write(EMPTY).unwrap();
+        chain.refuse_item(KEY, Some(KeychainError::Failed("busy".into())));
+        assert!(words.read().is_err());
+        chain.refuse_item(KEY, None);
+        assert_eq!(words.read().unwrap().as_deref(), Some(EMPTY));
+    }
+    #[test]
+    fn review_saving_goes_on_after_a_second_unreadable_copy() {
+        let home = Scratch::new("review-second");
+        let chain = MemoryKeychain::default();
+        let words = store(&home, &chain, 1);
+        for _ in 0..2 {
+            words.write(r#"{"version":2,"boxes":[]}"#).unwrap();
+            let _ = words.read();
+        }
+        words.write(EMPTY).unwrap();
+    }
+    #[test]
+    fn review_a_lone_surrogate_is_readable() {
+        assert!(readable(r#"{"version":1,"boxes":[{"machine":"m","token":"s","text":"a\\ud83d","images":[],"unsent":[],"doubts":[]}]}"#.replace("\\\\","\\").as_str()));
+    }
 }
