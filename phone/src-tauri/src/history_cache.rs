@@ -26,6 +26,7 @@ pub const TOTAL: usize = 8 * 1024 * 1024;
 pub struct Cache {
     pub generation: u64,
     alive: Arc<AtomicBool>,
+    enabled: AtomicBool,
     tx: SyncSender<Work>,
     pending: Arc<Mutex<Vec<Entry>>>,
 }
@@ -38,6 +39,8 @@ enum Work {
 }
 #[derive(Serialize, Deserialize)]
 struct Entry {
+    #[serde(default)]
+    opened: u64,
     machine: String,
     token: String,
     history: Value,
@@ -73,6 +76,8 @@ impl Cache {
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default();
             drop(guard);
+            let mut clock = entries.iter().map(|e| e.opened).max().unwrap_or(0);
+            let mut opened = std::collections::HashMap::new();
             // Oldest opened first. A read moves the entry to the end.
             while let Ok(work) = rx.recv() {
                 let _guard = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -96,6 +101,10 @@ impl Cache {
                     {
                         entries[at].history = update.history;
                     } else {
+                        update.opened = opened
+                            .get(&(update.machine.clone(), update.token.clone()))
+                            .copied()
+                            .unwrap_or(0);
                         entries.push(update);
                     }
                 }
@@ -104,12 +113,24 @@ impl Cache {
                     #[cfg(test)]
                     Work::Flush(reply) => Some(reply),
                     Work::Read(machine, token, reply) => {
+                        clock = clock.saturating_add(1);
+                        opened.insert((machine.clone(), token.clone()), clock);
+                        if opened.len() > 64 {
+                            if let Some(key) = opened
+                                .iter()
+                                .min_by_key(|(_, value)| *value)
+                                .map(|(key, _)| key.clone())
+                            {
+                                opened.remove(&key);
+                            }
+                        }
                         let found = entries
                             .iter()
                             .position(|e| e.machine == machine && e.token == token)
                             .map(|at| entries.remove(at));
                         let history = found.as_ref().map(|e| e.history.clone());
-                        if let Some(entry) = found {
+                        if let Some(mut entry) = found {
+                            entry.opened = clock;
                             entries.push(entry);
                         }
                         let _ = reply.send(history);
@@ -122,6 +143,7 @@ impl Cache {
                         None
                     }
                 };
+                entries.sort_by_key(|entry| entry.opened);
                 while serde_json::to_vec(&entries).map_or(usize::MAX, |v| v.len()) > TOTAL
                     && !entries.is_empty()
                 {
@@ -148,19 +170,20 @@ impl Cache {
         Arc::new(Self {
             generation,
             alive,
+            enabled: AtomicBool::new(true),
             tx,
             pending,
         })
     }
 
     pub fn read(&self, machine: String, token: String) -> Option<Value> {
-        if !self.alive.load(Ordering::SeqCst) {
+        if !self.enabled.load(Ordering::SeqCst) {
             return None;
         }
         let (tx, rx) = mpsc::channel();
         self.tx.send(Work::Read(machine, token, tx)).ok()?;
         let read = rx.recv().ok().flatten();
-        if self.alive.load(Ordering::SeqCst) {
+        if self.enabled.load(Ordering::SeqCst) {
             read
         } else {
             None
@@ -168,14 +191,14 @@ impl Cache {
     }
 
     pub fn save(&self, machine: String, token: String, history: Value) {
-        if !self.alive.load(Ordering::SeqCst) {
+        if !self.enabled.load(Ordering::SeqCst) {
             return;
         }
         let mut pending = self
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !self.alive.load(Ordering::SeqCst) {
+        if !self.enabled.load(Ordering::SeqCst) {
             return;
         }
         if let Some(entry) = pending
@@ -188,6 +211,7 @@ impl Cache {
                 pending.remove(0);
             }
             pending.push(Entry {
+                opened: 0,
                 machine,
                 token,
                 history,
@@ -195,13 +219,19 @@ impl Cache {
         }
         let _ = self.tx.try_send(Work::Save);
     }
-    /// Called only after key deletion succeeds.
-    pub fn revoke(&self) {
-        self.alive.store(false, Ordering::SeqCst);
+    /// Stops access immediately, including when key deletion needs a retry.
+    pub fn disable(&self) {
+        self.enabled.store(false, Ordering::SeqCst);
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+    }
+
+    /// Called only after key deletion succeeds.
+    pub fn revoke(&self) {
+        self.disable();
+        self.alive.store(false, Ordering::SeqCst);
         let _ = self.tx.try_send(Work::Stop);
     }
 }
@@ -412,6 +442,42 @@ mod tests {
             cache.read("m".into(), "s".into()).unwrap()["items"][0]["event"]["text"],
             "99"
         );
+    }
+
+    #[test]
+    fn a_late_first_save_keeps_the_order_in_which_conversations_were_opened() {
+        let home = Scratch::new("history-cache-late-save");
+        let cache = cache(&home, 1);
+        let large = history(&"x".repeat(900_000));
+        assert!(cache.read("m".into(), "a".into()).is_none());
+        assert!(cache.read("m".into(), "b".into()).is_none());
+        cache.save("m".into(), "b".into(), large.clone());
+        flush(&cache);
+        cache.save("m".into(), "a".into(), large.clone());
+        flush(&cache);
+        for n in 0..8 {
+            let token = n.to_string();
+            cache.read("m".into(), token.clone());
+            cache.save("m".into(), token, large.clone());
+            flush(&cache);
+        }
+        assert!(cache.read("m".into(), "a".into()).is_none());
+        assert!(cache.read("m".into(), "b".into()).is_some());
+        flush(&cache);
+    }
+
+    #[test]
+    fn refused_key_deletion_can_disable_access_without_deleting_ciphertext() {
+        let home = Scratch::new("history-cache-disabled");
+        let cache = cache(&home, 1);
+        cache.save("m".into(), "s".into(), history("private"));
+        flush(&cache);
+        cache.disable();
+        assert!(cache.read("m".into(), "s".into()).is_none());
+        cache.save("m".into(), "s".into(), history("late"));
+        assert!(home.path().join(FILE).exists());
+        cache.revoke();
+        clear_files(home.path()).unwrap();
     }
 
     #[test]

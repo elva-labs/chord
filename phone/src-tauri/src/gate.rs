@@ -220,6 +220,14 @@ impl Gate {
     }
 
     fn erase_outgoing(&self) -> Result<(), String> {
+        if let Some(history) = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            history.disable();
+        }
         let chain = self.platform.keychain().map_err(|e| e.to_string())?;
         chain
             .delete(crate::outgoing::KEY)
