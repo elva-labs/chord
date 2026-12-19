@@ -69,6 +69,34 @@ pub const PROBE_WAIT: Duration = Duration::from_secs(10);
 /// so its answer is dropped as one to nothing asked.
 const PROBE: &str = r#"{"id":18446744073709551615,"method":"ping"}"#;
 
+/// A finite discovery burst, shared by hosting and non-hosting clients.
+struct Discovery {
+    started: Instant,
+    step: usize,
+}
+
+impl Discovery {
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            step: 0,
+        }
+    }
+    fn deadline(&self) -> Option<Instant> {
+        [1, 3, 7, 15, 31]
+            .get(self.step)
+            .map(|seconds| self.started + Duration::from_secs(*seconds))
+    }
+    /// Whether a due step asks again; the final step ends discovery.
+    fn take(&mut self, now: Instant) -> Option<bool> {
+        if now < self.deadline()? {
+            return None;
+        }
+        self.step += 1;
+        Some(self.step < 5)
+    }
+}
+
 /// Whether a `here` on `connection`, sent to every device when `to_all`
 /// and carrying `flags`, probes the sessions held with its device, whose
 /// last `here` taken came on `before`. A `here` on the same connection does
@@ -144,6 +172,7 @@ pub(super) fn start<H: Hosts>(
                 events,
                 receiver,
                 me: None,
+                discovery: None,
                 peers: Peers::default(),
                 up: None,
                 replaced: Vec::new(),
@@ -246,6 +275,7 @@ struct Running<H: Hosts> {
     number: u64,
     carrier: usize,
     peers_read: Instant,
+    discovery: Option<Discovery>,
     /// The connection number of the last `here` taken from each device.
     connections: HashMap<Id, u64>,
     opening: HashMap<Id, Pending>,
@@ -415,6 +445,8 @@ impl<H: Hosts> Running<H> {
         self.me = Some(me);
         self.sync_host();
         self.say_here(number, false);
+        self.discovery = Some(Discovery::new(Instant::now()));
+        lock(&self.shared).discovering = true;
         self.stand(Standing::Connected);
         Ok(())
     }
@@ -471,9 +503,13 @@ impl<H: Hosts> Running<H> {
     /// Says to every device that this one is here, asking each to answer.
     /// This device does not let itself be opened.
     fn ask(&mut self, connection: u64) {
+        self.announce(connection, None, true);
+    }
+
+    fn announce(&mut self, connection: u64, to: Option<Id>, answer: bool) {
         let Some(me) = &self.me else { return };
         let here = Here {
-            flags: here_flags::ANSWER,
+            flags: if answer { here_flags::ANSWER } else { 0 },
             frames_oldest: 1,
             frames_newest: 1,
             protocol: RANGE,
@@ -489,7 +525,7 @@ impl<H: Hosts> Running<H> {
         }
         .frame(&body)
         .expect("a here fits in a frame");
-        let _ = self.publish_at_once(None, frame);
+        let _ = self.publish_at_once(to, frame);
     }
 
     /// Serves the connection that is up until it drops or the runner stops.
@@ -569,6 +605,19 @@ impl<H: Hosts> Running<H> {
                     {
                         self.reread(None);
                     }
+                    match self.discovery.as_mut().and_then(|burst| burst.take(now)) {
+                        Some(true) => {
+                            if let Some(number) = self.up.as_ref().map(|up| up.number) {
+                                self.say_here(number, false);
+                            }
+                        }
+                        Some(false) => {
+                            self.discovery = None;
+                            lock(&self.shared).discovering = false;
+                            (self.changed)();
+                        }
+                        None => {}
+                    }
                     self.poll(now);
                     self.host_poll(now);
                 }
@@ -586,6 +635,9 @@ impl<H: Hosts> Running<H> {
             };
         if let Some(up) = &self.up {
             deadline = deadline.min(up.renew_at);
+        }
+        if let Some(due) = self.discovery.as_ref().and_then(Discovery::deadline) {
+            deadline = deadline.min(due);
         }
         for pending in self.opening.values() {
             deadline = deadline.min(pending.opening.deadline());
@@ -780,6 +832,11 @@ impl<H: Hosts> Running<H> {
         };
         let head = here.removals;
         if self.peers.allowed(&from).is_ok() {
+            if !self.host.hosting() && here.flags & here_flags::ANSWER != 0 {
+                if let Some(number) = self.up.as_ref().map(|up| up.number) {
+                    self.announce(number, Some(from), false);
+                }
+            }
             self.present(from, connection, here, to_all, now);
         }
         if !self.peers.removals().holds(&head) && self.wanted.get(&from) != Some(&head) {
@@ -1076,6 +1133,8 @@ impl<H: Hosts> Running<H> {
 
     /// The connection dropped: every session and every open with it.
     fn dropped(&mut self, why: &str) {
+        self.discovery = None;
+        lock(&self.shared).discovering = false;
         for (_, held) in self.sessions.drain() {
             *lock(&held.why) = why.to_string();
         }
@@ -1167,6 +1226,7 @@ impl<H: Hosts> Running<H> {
                 if withheld && !self.withheld {
                     eprintln!("the server withholds a removal another device holds: nothing is opened through the relay until it gives it");
                 }
+                let added = peers.newly_allowed(&self.peers);
                 self.withheld = withheld;
                 self.peers = peers;
                 self.sent
@@ -1184,6 +1244,15 @@ impl<H: Hosts> Running<H> {
                 }
                 self.end_unallowed();
                 self.sync_host();
+                if !withheld && !self.host.hosting() {
+                    if let Some(number) = self.up.as_ref().map(|up| up.number) {
+                        for device in added {
+                            if self.me.as_ref().is_some_and(|me| me.device != device) {
+                                self.announce(number, Some(device), false);
+                            }
+                        }
+                    }
+                }
             }
             Err(Unready::SignedOut) => {
                 self.host_close_all(CloseReason::Removed, Instant::now());

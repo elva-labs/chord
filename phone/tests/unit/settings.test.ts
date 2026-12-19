@@ -66,3 +66,7 @@ it('restricts pictures to GitHub avatars and raster data URLs', () => {
   expect(profilePicture('data:image/svg+xml,<svg/>')).toBeNull();
   expect(profilePicture('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA');
 });
+
+it('describes discovery without refusal advice', () => {
+  expect(computerSummary([{ id: 'mac', name: 'Mac', state: 'looking' }])).toBe('Looking for Mac');
+});

@@ -30,6 +30,22 @@ pub fn folders(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<PathBu
         .collect()
 }
 
+/// What the program prints in place of starting the app, where its command
+/// line asks for its help or its version.
+pub fn answer(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter().skip(1).find_map(|arg| match arg.as_str() {
+        "-h" | "--help" => Some(
+            "usage: chord [folder ...]\n\
+                 Starts Chord and opens each folder named in it.\n\n  \
+                 -h, --help     show this help\n  \
+                 -v, --version  show the version of Chord"
+                .into(),
+        ),
+        "-v" | "--version" => Some(format!("chord {}", env!("CARGO_PKG_VERSION"))),
+        _ => None,
+    })
+}
+
 /// Puts folders on the list and tells the window.
 pub fn request(app: &AppHandle, folders: Vec<PathBuf>) {
     if crate::ending::under_way(app) {
@@ -167,6 +183,21 @@ mod tests {
             folders(named, &dir),
             vec![dir.join("project"), elsewhere.to_path_buf()]
         );
+    }
+
+    #[test]
+    fn help_and_version_are_answered_and_nothing_else_is() {
+        let version = format!("chord {}", env!("CARGO_PKG_VERSION"));
+        for flag in ["-v", "--version"] {
+            assert_eq!(answer(args(&["chord", flag])).as_ref(), Some(&version));
+        }
+        for flag in ["-h", "--help"] {
+            let help = answer(args(&["chord", "project", flag])).unwrap();
+            assert!(help.starts_with("usage: chord"), "{help}");
+        }
+        assert_eq!(answer(args(&["chord"])), None);
+        assert_eq!(answer(args(&["--help"])), None);
+        assert_eq!(answer(args(&["chord", "help", "--verbose"])), None);
     }
 
     #[test]
