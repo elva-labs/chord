@@ -687,3 +687,38 @@ test("reports alone have a fold without a user header or bubble", async ({ page 
   await report.getByTestId("workbench-reports").click();
   await expect(report.getByTestId("workbench-reports-text")).toBeVisible();
 });
+
+test("a removed session becomes read-only after its grace", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await setSessions(page, { ...list(), sessions: [] });
+  await expect(page.getByTestId("conversation-gone")).toHaveCount(0);
+  await page.clock.runFor(5000);
+  await expect(page.getByTestId("conversation-gone")).toBeVisible();
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await expect(page.getByTestId("composer-field")).toHaveCount(0);
+});
+
+test("a failed refresh keeps a draft and recovers when the connection returns", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Keep while catching up");
+  await page.evaluate(() => {
+    const state = window as unknown as { __CHORD_PHONE__: { conversationCall: (...args: unknown[]) => Promise<unknown> }; __FAIL_HISTORY__: boolean };
+    const call = state.__CHORD_PHONE__.conversationCall;
+    state.__FAIL_HISTORY__ = true;
+    state.__CHORD_PHONE__.conversationCall = (...args) => {
+      if (state.__FAIL_HISTORY__ && args[2] === "integrated_history") return Promise.reject({ message: "Timed out" });
+      return call(...args);
+    };
+  });
+  await tellAgain(page);
+  await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep while catching up");
+  await setSessions(page, list({}, { follows: "synced" }));
+  await page.evaluate(() => { (window as unknown as { __FAIL_HISTORY__: boolean }).__FAIL_HISTORY__ = false; });
+  await setSessions(page, list());
+  await expect(page.getByTestId("conversation-catching-up")).toHaveCount(0);
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep while catching up");
+});

@@ -144,6 +144,12 @@ A conversation stays on screen while the phone reads it again after a gap
 or a lost connection. A failed history or snapshot read leaves the thread,
 unsent message and pending answer in place. The phone retries with growing
 pauses, up to a minute, and tries immediately when it catches up after
-reconnecting. A temporary omission from the sessions list keeps the open
-conversation visible. A failed first read explains the error and offers
-Try again.
+reconnecting. Retries pause while the app is locked or hidden or the machine
+is disconnected. A successful history replaces the old one even when it
+is shorter or cut. A missing transcript with a live snapshot keeps the
+messages already shown and is checked three more times in the background.
+
+A missing session stays visible while its machine is away and for five
+seconds while the machine is followed. If it is still missing, the phone
+says it is gone, keeps its conversation readable and removes the composer.
+A failed first read explains the error and offers Try again.
