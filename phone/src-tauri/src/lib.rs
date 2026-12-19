@@ -282,10 +282,13 @@ async fn outgoing(
 ) -> Result<Option<String>, Failure> {
     let words = words.map(Zeroizing::new);
     if let Some(words) = words.as_ref() {
-        return edge("outgoing", || {
-            phone.gate.keep_outbox(account, words)?;
+        let gate = Arc::clone(&phone.gate);
+        let words = words.clone();
+        return blocking("outgoing", move || {
+            gate.keep_outbox(account, &words)?;
             Ok(None)
-        });
+        })
+        .await;
     }
     guarded(&phone, "outgoing", || {
         let words = phone.gate.outbox(account)?;

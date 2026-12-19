@@ -78,6 +78,7 @@ pub type Moved = Arc<dyn Fn(Network) + Send + Sync>;
 pub struct Gate {
     platform: Arc<dyn Platform>,
     inner: Mutex<Inner>,
+    outgoing_io: Mutex<()>,
     /// Whether `inner` is open, read without its lock.
     open: AtomicBool,
     moved: OnceLock<Moved>,
@@ -106,6 +107,7 @@ impl Gate {
                 locks: 0,
                 outgoing: None,
             }),
+            outgoing_io: Mutex::new(()),
             open: AtomicBool::new(false),
             moved: OnceLock::new(),
             foreground: OnceLock::new(),
@@ -137,6 +139,7 @@ impl Gate {
 
     /// Reads the outgoing words while unlocked and bound to this generation.
     pub fn outbox(&self, generation: u64) -> Result<Option<String>, Failure> {
+        let _io = self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner());
         let inner = self.inner();
         if inner.state != State::Open {
             return Err(Failure::new("Chord is locked."));
@@ -146,6 +149,8 @@ impl Gate {
             .as_ref()
             .filter(|words| words.generation == generation)
             .ok_or_else(|| Failure::new("The account changed."))?;
+        let words = words.clone();
+        drop(inner);
         words.read().map_err(Failure::new)
     }
 
@@ -157,6 +162,7 @@ impl Gate {
             }
             return Err(Failure::new("Chord is locked."));
         }
+        let _io = self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner());
         let inner = self.inner();
         if !matches!(inner.state, State::Open | State::Locked) {
             return Err(Failure::new("Chord is locked."));
@@ -166,13 +172,17 @@ impl Gate {
             .as_ref()
             .filter(|words| words.generation == generation)
             .ok_or_else(|| Failure::new("The account changed."))?;
+        let words = words.clone();
+        drop(inner);
         words.write(text).map_err(Failure::new)
     }
 
     /// Revokes access before deleting the key and both saved copies.
     pub fn clear_outgoing(&self) -> Result<(), Failure> {
+        let _io = self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner());
         let mut inner = self.inner();
         inner.outgoing = None;
+        drop(inner);
         self.erase_outgoing().map_err(Failure::new)
     }
 
@@ -339,6 +349,8 @@ impl Gate {
     }
 
     fn heard(&self, change: Change) {
+        let _io = matches!(change, Change::Secured(false))
+            .then(|| self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner()));
         let view = {
             let mut inner = self.inner();
             let state = inner.state;
@@ -446,6 +458,15 @@ mod tests {
             .gate
             .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
             .is_err());
+    }
+
+    #[test]
+    fn outgoing_io_does_not_hold_the_app_lock() {
+        let first = opened();
+        let _io = first.gate.outgoing_io.lock().unwrap();
+        first.platform.set_lock(Lock::Locked);
+        assert_eq!(first.gate.view().state, State::Locked);
+        assert!(first.gate.inner.try_lock().is_ok());
     }
 
     #[test]

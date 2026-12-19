@@ -646,8 +646,7 @@ export class Talk {
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
     this.conversation.sending(id, text, images);
-    await this.#outbox.send(this.#phone, id, text, images, alike,
-      this.#following ? undefined : () => onceOpen(() => this.#phone.conversationFollow(this.machine, this.token)));
+    await this.#outbox.send(this.#phone, id, text, images, alike);
   }
 
   /** Puts a message that was not sent, or not answered, back into the
@@ -665,13 +664,12 @@ export class Talk {
   /** Takes a message that waits back into the composer, once the agent
       let go of it. */
   async takeBack(message: Message) {
-    const { text, images } = message;
+    this.#outbox.withdrawing(message);
     await this.#call("integrated_withdraw", { message: message.id }).catch((error) => {
-      if (!completed(error)) throw error;
+      if (!completed(error)) { this.answerNotice = words(error); throw error; }
     });
-    this.#outbox.settle(message.id);
+    this.#outbox.withdrawn(message.id);
     this.conversation.forget(message.id);
-    if (message.sender == null) this.#outbox.draft(text, images);
   }
 
   /** Switches the model, effort or permission mode. */

@@ -84,3 +84,24 @@ test("a taken back message written again unchanged goes out", async () => {
   expect([n, left]).toEqual([2, 1]);
 });
 
+
+
+test("a withdrawal event before its reply returns the words exactly once and retires the id", async () => {
+  const { relaySnapshot } = await import("../conversations");
+  const fake = fakePhone(); fake.setSessions(UP);
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+  fake.answerCall("integrated_history", () => empty);
+  fake.answerCall("integrated_send", () => null);
+  let finish!: () => void;
+  fake.answerCall("integrated_withdraw", () => new Promise<void>((resolve) => { finish = resolve; }));
+  const talk = new Talk(fake.phone, "m", "s"); await talk.open(); await talk.send("Keep once");
+  const o = outboxOf("m", "s"); const id = o.unsent[0].id;
+  const pending = talk.takeBack(talk.conversation.messages[id]);
+  await vi.advanceTimersByTimeAsync(0);
+  o.heard({ type: "message", message: id, state: "withdrawn", error: null, text: null, images: [] } as never);
+  expect(o.text).toBe("Keep once");
+  finish(); await pending;
+  expect(o.text).toBe("Keep once");
+  expect(o.idFor("Keep once", [])).not.toBe(id);
+  talk.close();
+});

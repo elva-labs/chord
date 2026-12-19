@@ -256,16 +256,17 @@ account deletes the independent key first, then the current, temporary and
 set-aside files. Ordinary locking keeps them sealed and refuses reads
 until unlock. A key without its file, or a file without its key, is an
 empty outbox. The record envelope binds the file to its purpose and account.
-Earlier keychain copies move to sealed files and are synced before their
-entries are removed.
 
-Saving uses no account lock and never rewrites the account’s keys. A save
+A failed read is retried before any save is allowed. A failed key query
+leaves the file in place.
+
+Saving runs off the app thread, uses no account lock and releases the app
+lock before writing. It never rewrites the account’s keys. A save
 writes a temporary file, syncs it, renames it over the current file, and
 syncs the containing directory. An error is reported as an unconfirmed
 save, while sending remains available. Unreadable files are renamed beside
 the current file, with at most one set-aside copy. A second unreadable
-current file is retained in place; saving reports an error rather than
-overwriting either copy.
+file replaces the previous set-aside copy so saving can continue.
 
 The saved envelope contains session destinations, draft text, untaken
 message text, ids, delivery state and receipt evidence. Conversation

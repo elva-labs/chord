@@ -37,3 +37,19 @@ test("a load that fails for a moment does not cost the saved words", async () =>
   expect(end).toContain("A long draft from before");
 });
 
+
+
+test("saving waits for a successful read and retries while the key is unavailable", async () => {
+  const fake = fakePhone(); let reads = 0; let writes = 0;
+  fake.phone.outgoing = async (words?: string) => {
+    if (words !== undefined) { writes++; return null; }
+    reads++; throw { message: "Key unavailable" };
+  };
+  const stop = followOutgoing(fake.phone);
+  await vi.advanceTimersByTimeAsync(0);
+  outboxOf("m", "s").text = "Keep editing"; flushSync();
+  await vi.advanceTimersByTimeAsync(5000);
+  stop();
+  expect(reads).toBeGreaterThan(1);
+  expect(writes).toBe(0);
+});

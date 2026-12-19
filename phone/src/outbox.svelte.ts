@@ -259,7 +259,8 @@ export class Outbox {
     const { message: id, state } = event;
     const message = this.#unsent.find((unsent) => unsent.id === id);
     const failed = message?.state === "failed";
-    if (state === "taken" || state === "withdrawn") this.settle(id);
+    if (state === "withdrawn") this.withdrawn(id);
+    else if (state === "taken") this.settle(id);
     else if (message !== undefined && state === "dropped") {
       message.state = "dropped";
       message.error = event.error ?? NOT_TAKEN;
@@ -268,6 +269,20 @@ export class Outbox {
     // A run that let one go takes the same words under a new id.
     if (state === "dropped" || state === "withdrawn") this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
     return failed;
+  }
+
+  #withdrawals = new Map<string, { text: string; images: IntegratedImage[] }>();
+
+  withdrawing(message: Message) {
+    if (message.sender == null && !this.#withdrawals.has(message.id)) this.#withdrawals.set(message.id, { text: message.text, images: message.images });
+  }
+
+  withdrawn(id: string) {
+    const draft = this.#withdrawals.get(id);
+    this.#withdrawals.delete(id);
+    this.#doubts = this.#doubts.filter((doubt) => doubt.id !== id);
+    this.settle(id);
+    if (draft) this.draft(draft.text, draft.images);
   }
 
   #held(message: Unsent) {
@@ -299,7 +314,10 @@ export class Outbox {
       // A read started before this delivery cannot declare its receipt missing.
       if (receipt === undefined && !inHistory && !(message.state === "held" && held.includes(message.id))) continue;
       switch (deliveryDecision(message, read)) {
-        case "taken": this.settle(message.id); break;
+        case "taken":
+          if (receipt?.state === "withdrawn") this.withdrawn(message.id);
+          else this.settle(message.id);
+          break;
         case "held": this.#held(message); break;
         case "dropped":
           message.state = "dropped";
@@ -319,7 +337,7 @@ export class Outbox {
   /** The id to send a message under: the one it had where it was put back
       and is unchanged, and its machine may have it. */
   idFor(text: string, images: readonly IntegratedImage[]): string {
-    return this.#doubts.find((doubt) => same(doubt, text, images))?.id ?? crypto.randomUUID();
+    return this.#doubts.find((doubt) => same(doubt, text, images) && !this.#unsent.some((message) => message.id === doubt.id))?.id ?? crypto.randomUUID();
   }
 
   /** Delivers a message once those before it were, starting the session
@@ -364,12 +382,14 @@ export class Outbox {
           return;
         }
         if (!waits()) return;
+        if (message.missingImages) { message.state = "dropped"; message.error = "Attach the images again. Their words were kept."; return; }
         const params = { message: id, text, images };
         if (message.run === undefined) {
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
           message.run = snapshot?.run ?? null;
           message.instance = snapshot?.instance ?? null;
         }
+        const previouslyDoubtful = message.doubtful;
         message.doubtful = true;
         try { await persistNow?.(); }
         catch { /* The in-memory delivery remains available when sealing fails. */ }
@@ -377,10 +397,10 @@ export class Outbox {
         message.state = "sending";
         this.shown?.sending?.(id);
         try {
-          await this.#call(phone, "integrated_send", params);
+          await this.#call(phone, "integrated_send", params).catch((error) => { if (outOfReach(error) && !previouslyDoubtful) message.doubtful = false; throw error; });
         } catch (error) {
           if (words(error) !== NOT_RUNNING) throw error;
-          message.doubtful = false;
+          message.doubtful = previouslyDoubtful;
           await this.#startAgain(phone);
           if (!waits()) return;
           const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
@@ -397,7 +417,6 @@ export class Outbox {
         if (!waits()) return;
         const why = words(error);
         if (outOfReach(error) || unsure(error)) {
-          if (outOfReach(error)) message.doubtful = false;
           if (unsure(error) && message.doubtful) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== id), message];
           message.state = "waiting";
           this.shown?.waiting?.(id);
@@ -462,7 +481,7 @@ export class Outbox {
       answers and its history cannot be read, the user is asked once
       whether to send `message` anyway. */
   async #gotThere(phone: Phone, message: Unsent): Promise<boolean> {
-    const doubts = this.#doubts;
+    const doubts = this.#doubts.filter((doubt) => doubt.id === message.id || !this.#unsent.some((pending) => pending.id === doubt.id));
     const settled = () => (this.#doubts = this.#doubts.filter((doubt) => !doubts.includes(doubt)));
     if (doubts.every((doubt) => doubt.asked)) {
       settled();
@@ -484,7 +503,8 @@ export class Outbox {
     // The run first: what it has no longer is in the history by then.
     const waits = await waiting();
     if (waits.some((receipt) => receipt.message === message.id && (receipt.state === "taken" || receipt.state === "withdrawn"))) {
-      this.settle(message.id);
+      if (waits.some((receipt) => receipt.message === message.id && receipt.state === "withdrawn")) this.withdrawn(message.id);
+      else this.settle(message.id);
       this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
       return true;
     }
@@ -593,7 +613,7 @@ export class Outbox {
     this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
     this.#doubts = saved.doubts;
     this.#unsent = saved.unsent.map((message) => {
-      if (message.missingImages || message.images.length > 0) return { ...message, images: [], missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
+      if ((message.missingImages || message.images.length > 0) && message.state !== "held") return { ...message, images: [], missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
       }
@@ -614,6 +634,7 @@ export class Outbox {
     this.#unsent = [];
     this.#doubts = [];
     this.#asks.clear();
+    this.#withdrawals.clear();
     this.deliveries.clear();
     this.text = "";
     this.images = [];
@@ -640,7 +661,6 @@ export function clearOutboxes() {
   for (const box of boxes.values()) box.clear();
   boxes.clear();
   loaded = false;
-  protectedCopy = false;
   outgoing.ready = false;
   outgoing.error = null;
   revision = untrack(() => revision + 1);
@@ -648,8 +668,6 @@ export function clearOutboxes() {
 
 export const outgoing = $state({ ready: false, error: null as string | null });
 let loaded = false;
-let protectedCopy = false;
-let preservedInitial = "";
 let persistNow: (() => Promise<void>) | null = null;
 
 export function savedOutboxes() {
@@ -668,18 +686,18 @@ export function followOutgoing(phone: Phone): () => void {
   let checkpoint: ReturnType<typeof setTimeout> | null = null;
 
   const flush = () => {
+    if (!loaded || stopped) return Promise.resolve();
     if (timer !== null) clearTimeout(timer);
     timer = null;
-    if (protectedCopy && untrack(savedOutboxes) === preservedInitial) return Promise.resolve();
     if (checkpoint !== null) clearTimeout(checkpoint);
     checkpoint = null;
     const words = untrack(savedOutboxes);
-    const write = writes.then(async () => { await scoped.outgoing?.(words); protectedCopy = false; if (!stopped) outgoing.error = null; });
+    const write = writes.then(async () => { await scoped.outgoing?.(words); if (!stopped) outgoing.error = null; });
     writes = write.catch(() => { if (!stopped) outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again."; });
     return write;
   };
   const hidden = () => { if (document.visibilityState === "hidden") void flush().catch(() => {}); };
-  void (async () => {
+  const load = async () => {
     try {
       if (!loaded && scoped.outgoing) {
         const words = await scoped.outgoing();
@@ -691,26 +709,28 @@ export function followOutgoing(phone: Phone): () => void {
         }
       }
     } catch {
-      protectedCopy = true;
-      preservedInitial = untrack(savedOutboxes);
-      outgoing.error = "The saved words could not be read. They are kept aside on this phone.";
-    }
-      if (stopped) return;
-      loaded = true;
-      persistNow = flush;
       outgoing.ready = true;
-      dispose = $effect.root(() => {
-        $effect(() => {
-          void revision;
-          for (const box of boxes.values()) box.edited();
-          tracked = true;
-          if (timer !== null) clearTimeout(timer);
-          timer = setTimeout(() => void flush().catch(() => {}), 300);
-          checkpoint ??= setTimeout(() => void flush().catch(() => {}), 3000);
-        });
+      outgoing.error = "The saved words could not be read. Trying again…";
+      if (!stopped) timer = setTimeout(() => void load(), 2000);
+      return;
+    }
+    if (stopped) return;
+    loaded = true;
+    persistNow = flush;
+    outgoing.ready = true;
+    dispose = $effect.root(() => {
+      $effect(() => {
+        void revision;
+        for (const box of boxes.values()) box.edited();
+        tracked = true;
+        if (timer !== null) clearTimeout(timer);
+        timer = setTimeout(() => void flush().catch(() => {}), 300);
+        checkpoint ??= setTimeout(() => void flush().catch(() => {}), 3000);
       });
-      document.addEventListener("visibilitychange", hidden);
-  })();
+    });
+    document.addEventListener("visibilitychange", hidden);
+  };
+  void load();
   return () => { if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); if (checkpoint !== null) clearTimeout(checkpoint); };
 }
 

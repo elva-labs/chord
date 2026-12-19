@@ -50,12 +50,12 @@ test("Talk refreshes connection state after an unlock with no sessions event", a
   expect(fake.phone.sessions).toHaveBeenCalled(); talk.close();
 });
 
-test("a non-lock follow refusal retains the synchronously enqueued words", async () => {
+test("sending uses the admitted destination without changing the follow", async () => {
   const fake = fakePhone(); fake.setSessions(UP);
   fake.phone.conversationFollow = vi.fn(async () => { throw { message: "follow refused" }; });
   const talk = new Talk(fake.phone, "m", "s");
   await talk.send("Keep this despite a refused follow");
-  expect(outboxOf("m", "s").unsent[0]).toMatchObject({ text: "Keep this despite a refused follow", state: "failed" });
+  expect(outboxOf("m", "s").unsent[0]).toMatchObject({ text: "Keep this despite a refused follow", state: "held" });
   expect(savedOutboxes()).toContain("Keep this despite a refused follow"); talk.close();
 });
 
@@ -104,5 +104,5 @@ test("a withdrawal refusal never copies a possibly taken message into the compos
   const talk = new Talk(fake.phone, "m", "s"); await talk.open(); await talk.send("Already taken");
   const outbox = outboxOf("m", "s");
   await expect(talk.takeBack(talk.conversation.messages[outbox.unsent[0].id])).rejects.toMatchObject({ message: "the agent took it" });
-  expect(outbox.text).toBe(""); talk.close();
+  expect(outbox.text).toBe(""); expect(talk.answerNotice).toBe("the agent took it"); talk.close();
 });
