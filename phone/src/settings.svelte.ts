@@ -42,11 +42,12 @@ export function computersOf(devices: AccountSettings['devices'], followed: impor
 }
 
 export function computerSummary(computers: ReturnType<typeof computersOf>): string {
-  const states = ['online', 'asleep', 'offline', 'closed', 'connecting', 'update', 'app_update'];
+  const states = ['looking', 'online', 'asleep', 'offline', 'closed', 'connecting', 'update', 'app_update'];
   const words = states.flatMap(state => {
     const names = computers.filter(c => c.state === state).map(c => c.name);
     if (!names.length) return [];
     const joined = names.length < 2 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+    if (state === 'looking') return [`Looking for ${joined}`];
     const label = state === 'update' || state === 'app_update' ? 'needs an update' : state;
     return [`${joined} ${label}`];
   });

@@ -67,7 +67,7 @@ pub struct MachineView {
     pub name: Option<String>,
     pub platform: String,
     /// As the relay says: `online`, `update`, `app_update`, `asleep`,
-    /// `offline` or `closed`.
+    /// `looking`, `offline` or `closed`.
     pub state: &'static str,
     /// When the account last saw it, in seconds.
     pub last_seen: u64,

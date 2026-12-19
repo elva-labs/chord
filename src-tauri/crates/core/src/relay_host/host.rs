@@ -60,6 +60,11 @@ pub struct Host {
     chord_version: String,
     /// The connection's number, which its `here` carries.
     connection: u64,
+    clock: Option<(Instant, u64)>,
+    #[cfg(test)]
+    pub(crate) announce_new_peers: bool,
+    #[cfg(test)]
+    pub(crate) unknown_here: usize,
     sessions: HashMap<Id, Held>,
     /// The checks of record versions it holds, which it answers itself
     /// with no version, since a host follows no kind of record.
@@ -88,6 +93,11 @@ impl Host {
             protocol,
             chord_version: chord_version.to_string(),
             connection: 0,
+            clock: None,
+            #[cfg(test)]
+            announce_new_peers: true,
+            #[cfg(test)]
+            unknown_here: 0,
             sessions: HashMap::new(),
             checks: Checks::new(Arc::new(NoRecords)),
             seen: SeenOpens::default(),
@@ -152,6 +162,7 @@ impl Host {
             self.send_again(None, now);
         }
         self.connection = connection;
+        self.clock = Some((now, unix));
         let frame = self.here_frame(unix, !renewing);
         if let Some(pacer) = &mut self.pacer {
             pacer.sent(now, frame.len());
@@ -171,8 +182,25 @@ impl Host {
     /// Takes in new peers, and closes the sessions of every device that may
     /// no longer open this host.
     pub fn set_peers(&mut self, peers: Peers, withheld: bool, now: Instant) -> Vec<Out> {
+        let added = peers.newly_allowed(&self.peers);
+        #[cfg(test)]
+        let added = if self.announce_new_peers {
+            added
+        } else {
+            Vec::new()
+        };
         self.peers = peers;
         self.withheld = withheld;
+        if !withheld && self.connection != 0 {
+            for device in added {
+                if device != self.me.device {
+                    let (at, unix) = self.clock.expect("a connected host has a clock");
+                    let frame =
+                        self.here_frame(unix + now.saturating_duration_since(at).as_secs(), false);
+                    self.queue(Some(device), frame);
+                }
+            }
+        }
         let allowed = |device: &Id| self.peers.allowed(device).is_ok();
         self.sent.keep_devices(allowed);
         self.connections.retain(|device, _| allowed(device));
@@ -425,6 +453,10 @@ impl Host {
         unix: u64,
     ) -> Vec<Out> {
         let Some(certificate) = self.peers.counted(&from) else {
+            #[cfg(test)]
+            {
+                self.unknown_here += 1;
+            }
             return Vec::new();
         };
         let Ok(here) = verify_here(

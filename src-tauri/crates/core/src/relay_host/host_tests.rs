@@ -818,3 +818,61 @@ fn closing_every_session_on_a_shared_connection_publishes_the_closes_ahead_of_wh
     assert_eq!(sent, [(Some(world.client.id), FrameKind::Close)]);
     assert_eq!(world.host.waiting(), waited);
 }
+
+#[test]
+fn reading_a_new_phones_certificate_announces_the_host_to_it() {
+    let mut world = world();
+    let old = peers(
+        &world.ask,
+        &listed(&[&world.host_machine]),
+        RemovalLog::default(),
+    );
+    world.host.set_peers(old, false, world.t0);
+    world.host.connected(1, UNIX, false, world.t0);
+    let frame = client_here(&world, 2);
+    let topic = to_host(&world.client, &world.host_machine);
+    assert!(published(&world.host.heard(&topic, &frame, world.t0, UNIX)).is_empty());
+    let new = peers(
+        &world.ask,
+        &listed(&[&world.host_machine, &world.client]),
+        RemovalLog::default(),
+    );
+    let out = world.host.set_peers(new.clone(), false, world.t0);
+    assert!(published(&out)
+        .iter()
+        .any(|(to, header, _)| *to == Some(world.client.id) && header.kind == FrameKind::Here));
+    assert!(published(
+        &world
+            .host
+            .set_peers(new, false, world.t0 + Duration::from_secs(60))
+    )
+    .is_empty());
+}
+
+#[test]
+fn new_unverified_or_removed_certificates_receive_no_announcement() {
+    let mut world = world();
+    let old = peers(
+        &world.ask,
+        &listed(&[&world.host_machine]),
+        RemovalLog::default(),
+    );
+    world.host.set_peers(old, false, world.t0);
+    world.host.connected(1, UNIX, false, world.t0);
+    let stranger = machine(0xc1, &ask(2));
+    let invalid = peers(
+        &world.ask,
+        &listed(&[&world.host_machine, &stranger]),
+        RemovalLog::default(),
+    );
+    assert!(published(&world.host.set_peers(invalid, false, world.t0)).is_empty());
+    let removed = Peers::new(
+        &account(),
+        &world.ask.public(),
+        &listed(&[&world.host_machine, &world.client]),
+        RemovalLog::default(),
+        [world.client.id],
+    );
+    assert!(published(&world.host.set_peers(removed.clone(), false, world.t0)).is_empty());
+    assert!(published(&world.host.set_peers(removed, false, world.t0)).is_empty());
+}

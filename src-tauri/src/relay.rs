@@ -23,8 +23,7 @@ use chord_core::client::Carried;
 use chord_core::desktop_host::{self, HostingSettings, KeepAwake, PowerHold};
 use chord_core::relay::mqtt::Carrier;
 use chord_core::relay_client::{
-    map_path, removals_path, rows, Attached, Hosting, Listed, RelayClient, Standing,
-    DESKTOP_UPDATES,
+    map_path, removals_path, Attached, Hosting, Listed, RelayClient, Standing, DESKTOP_UPDATES,
 };
 use chord_core::relay_host::ClientAccount;
 use chord_core::remote_path::relay_host;
@@ -274,7 +273,7 @@ impl Relay {
                 })
             })
             .collect();
-        let rows = rows(&listed, &client.heard(), client.machines());
+        let rows = client.rows(&listed);
         {
             let mut names = lock(&self.names);
             for row in &rows {

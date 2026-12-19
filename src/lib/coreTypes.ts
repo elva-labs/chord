@@ -2254,7 +2254,8 @@ export interface RelayMachine {
   /** `online`, `update` (its Chord is too old for this app), `app_update`
       (this app is too old for it), `asleep` (it said it was going to
       sleep), `offline`, or `closed` (it does not let itself be opened). */
-  state: "online" | "update" | "app_update" | "asleep" | "offline" | "closed";
+  looking?: boolean;
+  state: "online" | "update" | "app_update" | "asleep" | "offline" | "closed" | "looking";
   /** Whether choosing it opens it. */
   choosable: boolean;
   chordVersion: string;

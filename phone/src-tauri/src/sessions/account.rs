@@ -15,7 +15,7 @@ use chord_link::account_signin::Client;
 use chord_link::connection::Carried;
 use chord_link::relay::mqtt::Carrier;
 use chord_link::relay_client::{
-    map_path, removals_path, rows, ClientAccount, Listed, NoHost, RelayClient, Row, Standing,
+    map_path, removals_path, ClientAccount, Listed, NoHost, RelayClient, Row, Standing,
 };
 
 use super::follow::{wait_after, Changed, Records, Relay};
@@ -205,7 +205,7 @@ impl Relay for AccountRelay {
     /// so each is offline.
     fn rows(&self) -> Vec<Row> {
         let connected = self.relay.standing() == Standing::Connected;
-        let mut rows = rows(&self.listed(), &self.relay.heard(), self.relay.machines());
+        let mut rows = self.relay.rows(&self.listed());
         if !connected {
             for row in &mut rows {
                 row.state = "offline";
