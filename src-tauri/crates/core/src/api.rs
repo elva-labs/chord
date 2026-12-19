@@ -5387,11 +5387,7 @@ impl Core {
     ) -> Vec<transcripts::Transcript> {
         let registry = self.registry.snapshot();
         match self.records(&registry, agent, config_dir) {
-            Some((records, ctx)) => {
-                let list = records.list(&ctx, project);
-                self.recover_continuations(records, &ctx, project, &list);
-                list
-            }
+            Some((records, ctx)) => records.list(&ctx, project),
             None => Vec::new(),
         }
     }
@@ -5406,63 +5402,8 @@ impl Core {
     ) -> Vec<Vec<transcripts::Transcript>> {
         let registry = self.registry.snapshot();
         match self.records(&registry, agent, config_dir) {
-            Some((records, ctx)) => {
-                let lists = records.list_many(&ctx, projects);
-                for (project, list) in projects.iter().zip(&lists) {
-                    self.recover_continuations(records, &ctx, project, list);
-                }
-                lists
-            }
+            Some((records, ctx)) => records.list_many(&ctx, projects),
             None => vec![Vec::new(); projects.len()],
-        }
-    }
-
-    fn recover_continuations(
-        &self,
-        records: &dyn crate::records::Records,
-        ctx: &crate::records::RecordsCtx,
-        project: &Path,
-        list: &[transcripts::Transcript],
-    ) {
-        let Ok(store) = self.session_store() else {
-            return;
-        };
-        let Ok(stored) = store.get() else {
-            return;
-        };
-        if !stored.stored || stored.unreadable {
-            return;
-        }
-        let data = stored.data;
-        let candidates: Vec<String> = list.iter().map(|one| one.id.clone()).collect();
-        for one in list {
-            if data.continuations.contains_key(&one.id)
-                || data.continuation_checked.contains(&one.id)
-                || data.continuation_deferred.get(&one.id) == Some(&(one.modified, one.size))
-            {
-                continue;
-            }
-            let Some(first) =
-                records.first_message(ctx, project, one.cwd.as_deref().map(Path::new), &one.id)
-            else {
-                let _ = store.update(
-                    &crate::session_store::Change::DeferContinuation {
-                        id: one.id.clone(),
-                        modified: one.modified,
-                        size: one.size,
-                    },
-                    None,
-                );
-                continue;
-            };
-            let from = crate::going_on::source(&first, &candidates).filter(|from| from != &one.id);
-            let _ = store.update(
-                &crate::session_store::Change::ScanContinuation {
-                    id: one.id.clone(),
-                    from,
-                },
-                None,
-            );
         }
     }
 
@@ -6628,89 +6569,104 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn continuation_recovery_reads_each_first_message_once_across_restarts() {
-        use crate::records::{Records, RecordsCtx};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        struct Firsts(AtomicUsize);
-        impl Records for Firsts {
+    fn review_listing_has_no_recovery_writes_at_start_scale() {
+        struct ManyRecords(usize);
+        impl crate::records::Records for ManyRecords {
             fn list_many(
                 &self,
-                _: &RecordsCtx,
-                _: &[PathBuf],
+                _: &crate::records::RecordsCtx,
+                projects: &[PathBuf],
             ) -> Vec<Vec<transcripts::Transcript>> {
-                vec![]
+                projects
+                    .iter()
+                    .map(|_| {
+                        (0..self.0)
+                            .map(|i| transcripts::Transcript {
+                                id: format!("conversation-{i}"),
+                                modified: 1,
+                                active: None,
+                                size: 10,
+                                title: None,
+                                cwd: None,
+                            })
+                            .collect()
+                    })
+                    .collect()
             }
-            fn title(&self, _: &RecordsCtx, _: &str) -> Option<String> {
+            fn going_on(
+                &self,
+                _: &crate::records::RecordsCtx,
+                _: &Path,
+                _: Option<&Path>,
+                _: &str,
+                _: &crate::records::TakeUp,
+            ) -> crate::going_on::GoingOn {
+                crate::going_on::GoingOn {
+                    briefing: Some(crate::going_on::briefing(None, None, &[], None)),
+                    ..crate::going_on::whole()
+                }
+            }
+            fn title(&self, _: &crate::records::RecordsCtx, _: &str) -> Option<String> {
                 None
             }
             fn history(
                 &self,
-                _: &RecordsCtx,
+                _: &crate::records::RecordsCtx,
                 _: &Path,
                 _: Option<&Path>,
                 _: &str,
             ) -> Result<crate::integrated::History, String> {
-                unreachable!()
-            }
-            fn first_message(
-                &self,
-                _: &RecordsCtx,
-                _: &Path,
-                _: Option<&Path>,
-                session: &str,
-            ) -> Option<String> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                if session == "unreadable" {
-                    return None;
-                }
-                Some(if session == "new" {
-                    crate::going_on::with_source(
-                        crate::going_on::GoingOn {
-                            briefing: Some(crate::going_on::briefing(None, None, &[], None)),
-                            ..crate::going_on::whole()
-                        },
-                        "old",
-                    )
-                    .briefing
-                    .unwrap()
-                } else {
-                    "Main Build".into()
-                })
+                panic!("listing must not read conversation bodies")
             }
         }
-        let home = Scratch::new("continuation-recovery");
-        let core = core_at(&home);
-        core.session_store_hand_over(crate::session_store::SessionData::default())
-            .unwrap();
-        let registry = adapter::Registry::default();
-        let config = home.join("made-up-account");
-        let (_, ctx) = core
-            .records(&registry, "claude-code", config.to_str())
-            .unwrap();
-        let records = Firsts(AtomicUsize::new(0));
-        let mut list: Vec<_> = ["new", "unrelated", "unreadable"]
-            .iter()
-            .map(|id| transcripts::Transcript {
-                id: (*id).into(),
-                modified: 1,
-                active: None,
-                size: 1,
-                title: Some("Main Build".into()),
-                cwd: None,
-            })
-            .collect();
-        core.recover_continuations(&records, &ctx, &home, &list);
-        let restarted = core_at(&home);
-        restarted.recover_continuations(&records, &ctx, &home, &list);
-        assert_eq!(records.0.load(Ordering::SeqCst), 3);
-        let data = restarted.session_store_get().unwrap().data;
-        assert_eq!(data.continuations["new"].from.as_deref(), Some("old"));
-        assert!(!data.continuations.contains_key("unrelated"));
-        assert!(data.continuation_checked.contains("unrelated"));
-        assert_eq!(data.continuation_deferred["unreadable"], (1, 1));
-        list[2].size = 2;
-        restarted.recover_continuations(&records, &ctx, &home, &list);
-        assert_eq!(records.0.load(Ordering::SeqCst), 4);
+        struct Many(ManyRecords);
+        impl adapter::Harness for Many {
+            fn describe(&self) -> &adapter::Description {
+                &FIXED_HARNESS
+            }
+            fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("not started".into())
+            }
+            fn resume(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("not started".into())
+            }
+            fn records(&self) -> Option<&dyn crate::records::Records> {
+                Some(&self.0)
+            }
+        }
+        for count in [1500, 5000] {
+            let home = Scratch::new("listing-cost");
+            let mut registry = adapter::Registry::default();
+            registry
+                .register(Arc::new(Many(ManyRecords(count))))
+                .unwrap();
+            let core = core_at_with_registry(&home, registry);
+            let before = core
+                .session_store_hand_over(crate::session_store::SessionData::default())
+                .unwrap()
+                .data;
+            let began = std::time::Instant::now();
+            assert_eq!(core.sessions_list(&home, "fixed", None).len(), count);
+            println!("listing {count}: {:?}; recovery writes: 0", began.elapsed());
+            assert_eq!(core.session_store_get().unwrap().data, before);
+            let briefing = core
+                .taken_up(
+                    "fixed",
+                    &home,
+                    None,
+                    "explicit-origin",
+                    None,
+                    "made-up-token",
+                    true,
+                )
+                .unwrap()
+                .briefing
+                .unwrap();
+            assert!(briefing.contains("Earlier conversation id: \"explicit-origin\"."));
+        }
     }
 
     #[test]

@@ -40,8 +40,6 @@
   import { followSessionStore, followWaiting, loadRemembered } from "$lib/sessions.svelte";
   import { followGoals } from "$lib/goals.svelte";
   import { loadUsed } from "$lib/projects.svelte";
-  import { prepareReopen } from "$lib/reopenHistory";
-  import { hostOf } from "$lib/remotePath";
   import { appEnding, reopen, settleWhen } from "$lib/reopen.svelte";
   import { core } from "$lib/core";
   import { followClients } from "$lib/clients.svelte";
@@ -146,14 +144,9 @@
         },
         () => {},
       );
-    const restored = Promise.all([restore(), listening, sessionStoreReady]).then(async ([arriving]) => {
-      await prepareReopen(open().filter((project) => hostOf(project) === null));
-      arrivals = new Map([...arriving].map(([project, ready]) => [project, ready.then(() => prepareReopen([project]))]));
-      const folderReady = (ready: Promise<string | null>) => ready.then(async (folder) => {
-        if (folder !== null) await prepareReopen([folder]);
-        return folder;
-      });
-      if (!closed) stopReopen = reopen(arrivals, folderReady(dirKnown), folderReady(chatsKnown));
+    const restored = Promise.all([restore(), listening, sessionStoreReady]).then(([arriving]) => {
+      arrivals = arriving;
+      if (!closed) stopReopen = reopen(arrivals, dirKnown, chatsKnown);
     });
     const startHooks = () => startChecks(open, arrivals);
     void restored.then(startHooks, startHooks);

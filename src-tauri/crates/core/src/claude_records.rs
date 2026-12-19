@@ -54,17 +54,6 @@ impl Records for ClaudeCodeRecords {
     /// Read from the session's transcript in the project, or in the folder
     /// under it the session ran in. A conversation held at the point it
     /// went back to reads as far as that point.
-    fn first_message(
-        &self,
-        ctx: &RecordsCtx,
-        project: &Path,
-        cwd: Option<&Path>,
-        session: &str,
-    ) -> Option<String> {
-        let path = crate::claude_history::find(&ctx.dir, project, cwd, session)?;
-        crate::claude_history::first_said(&path)
-    }
-
     fn history(
         &self,
         ctx: &RecordsCtx,

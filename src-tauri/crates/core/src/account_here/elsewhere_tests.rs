@@ -161,10 +161,7 @@ fn the_briefing_names_the_machine_and_lists_what_reached_the_account() {
     let notes = briefing_notes(&held).unwrap();
     let text = crate::going_on::elsewhere_briefing("Mac\nmini", &notes);
     let text = crate::going_on::text_with_source(&text, "source-conversation");
-    assert_eq!(
-        crate::going_on::source(&text, &[]).as_deref(),
-        Some("source-conversation")
-    );
+    assert!(text.contains("Earlier conversation id: \"source-conversation\"."));
     assert!(text.contains("ran on Mac mini"), "{text}");
     assert!(text.contains(crate::going_on::OWED_ELSEWHERE), "{text}");
     assert!(!text.contains("close them by number"), "{text}");

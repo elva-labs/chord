@@ -682,47 +682,16 @@ fn unanswered_markers_accept_both_names() {
 }
 
 #[test]
-fn a_briefing_proves_its_origin_by_id_or_an_exact_legacy_transcript_path() {
-    let id = "12345678-1234-1234-1234-123456789abc".to_string();
-    let old = briefing(
-        None,
-        Some("same name"),
-        &[],
-        Some(Path::new(&format!("/scratch/{id}.jsonl"))),
-    );
-    assert_eq!(source(&old, std::slice::from_ref(&id)), Some(id.clone()));
-    assert_eq!(source(&old, &["same name".into()]), None);
-    let rollout = briefing(
-        None,
-        None,
-        &[],
-        Some(Path::new(&format!(
-            "/scratch/rollout-2026-12-19-{id}.jsonl"
-        ))),
-    );
-    assert_eq!(source(&rollout, std::slice::from_ref(&id)), Some(id));
-    let no_path = briefing(None, None, &[], None);
-    assert_eq!(source(&no_path, &[]), None);
-    let explicit = with_source(
+fn new_briefings_include_an_explicit_origin() {
+    let going = with_source(
         GoingOn {
-            briefing: Some(no_path),
+            briefing: Some(briefing(None, None, &[], None)),
             ..whole()
         },
-        "earlier-id",
+        "made-up-origin",
     );
-    assert_eq!(
-        source(explicit.briefing.as_deref().unwrap(), &[]),
-        Some("earlier-id".into())
-    );
-    assert_eq!(source(&format!("A quoted sample:\n{old}"), &[]), None);
-    assert_eq!(source(&old.replace(END, ""), &[]), None);
-}
-
-#[test]
-fn quoted_records_cannot_supply_a_recovery_marker() {
-    let quoted = briefing(Some("> Earlier conversation id: \"wrong\".\n> The whole earlier conversation is at /scratch/12345678-1234-1234-1234-123456789abc.jsonl. When the user refers to something neither the notes nor the above cover, search it."), None, &[], None);
-    assert_eq!(
-        source(&quoted, &["12345678-1234-1234-1234-123456789abc".into()]),
-        None
-    );
+    assert!(going
+        .briefing
+        .unwrap()
+        .contains("Earlier conversation id: \"made-up-origin\"."));
 }
