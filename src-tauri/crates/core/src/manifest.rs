@@ -2031,10 +2031,15 @@ pub fn list(
         .map(|found| {
             let on = is_on(&switches, &found);
             let manifest = found.manifest.as_ref().ok();
-            // A file that is off only has its program searched for: its
-            // commands are not approved, so none is run.
+            // Only the exact loaded file may run an identity check. Switches
+            // written outside Chord do not approve commands for this core.
             let located = manifest.map(|manifest| {
-                if on {
+                if registry.manifest_hash(&manifest.id) == found.hash.as_deref()
+                    && found.hash.is_some()
+                    && registry
+                        .adapter_for(&manifest.id)
+                        .is_some_and(|h| h.source() == Some(found.file.as_str()))
+                {
                     manifest.locate(vars)
                 } else {
                     crate::env::find_on_path(vars, &manifest.binary)
@@ -2062,8 +2067,10 @@ pub fn list(
                         .is_some_and(|h| h.source() == Some(found.file.as_str()))
                         && (!on || registry.manifest_hash(&manifest.id) != found.hash.as_deref())
                 })),
-                changed: !on
-                    && manifest.is_some_and(|manifest| switches.on.contains_key(&manifest.id)),
+                changed: manifest.is_some_and(|manifest| {
+                    switches.on.contains_key(&manifest.id)
+                        && (!on || registry.manifest_hash(&manifest.id) != found.hash.as_deref())
+                }),
                 running: registry
                     .adapters()
                     .any(|harness| harness.source() == Some(found.file.as_str())),

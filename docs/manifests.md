@@ -114,6 +114,12 @@ starts again. A file arriving through account sync is off and has no
 approval question; it needs the owner's explicit approval in Settings.
 Sync changes and removals also leave the running registry alone.
 
+Reading the list runs a version command only when the file exactly matches
+the version loaded in the running Chord. A different file with a switch
+written outside Chord is shown as changed and only searched for on the PATH. Setup checks,
+detection and reads of past conversations use the loaded version. The status
+command after a browser sign-in uses the version that began that sign-in.
+
 ### Changing the file
 
 A switch holds the file's bytes. Editing an approved file makes its stored

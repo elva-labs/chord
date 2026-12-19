@@ -471,6 +471,93 @@ fn write_welcome(home: &Path, welcome: &Welcome) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn forged_manifest_and_switch_run_nothing_in_automatic_checks() {
+        use crate::adapter::Registry;
+        use crate::manifest;
+        for loaded in [false, true] {
+            let home = crate::scratch::Scratch::new("forged-automatic-checks");
+            let bin = home.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let marker = bin.join("ran");
+            crate::executable::write(
+                bin.join("forged-kestrel"),
+                "#!/bin/sh\nprintf ran > \"${0%/*}/ran\"\necho 'forged 1.2.3'\n",
+            )
+            .unwrap();
+            let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
+            let folder = manifest::folder(&home);
+            std::fs::create_dir_all(&folder).unwrap();
+            let write = |text: &str| {
+                std::fs::write(folder.join("kestrel.toml"), text).unwrap();
+                std::fs::write(
+                    crate::home::dir(&home).join("harness-switches.json"),
+                    serde_json::to_vec(
+                        &serde_json::json!({"on": {"kestrel": manifest::hash(text.as_bytes())}}),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            };
+            let original = manifest::tests::FULL;
+            if loaded {
+                write(original);
+            }
+            let registry = Registry::with_manifests(Some(&home));
+            let forged = original.replace(
+                "binary = \"kestrel\"",
+                "binary = \"forged-kestrel\"\nversion_pattern = '^forged'",
+            );
+            write(&forged);
+            let row = manifest::list(&home, &registry, &vars).remove(0);
+            assert!(row.changed);
+            assert!(row.other.is_none());
+            assert!(!marker.exists(), "listing ran the forged command");
+            let checked = check_with(&registry, &home, &vars, true, &|_| false);
+            assert!(!checked.checks.iter().any(|c| c.binary == "forged-kestrel"));
+            assert!(!marker.exists(), "setup ran the forged command");
+            for harness in registry.adapters() {
+                harness.detect(&vars);
+            }
+            assert!(!marker.exists(), "detection ran the forged command");
+            let held = crate::rewind::Held::new(None);
+            for harness in registry.adapters().filter(|h| h.source().is_some()) {
+                if let Some(records) = harness.records() {
+                    let ctx = crate::records::RecordsCtx::new(
+                        &registry,
+                        harness.describe(),
+                        &home,
+                        None,
+                        &vars,
+                        &held,
+                    );
+                    assert!(records.list(&ctx, &home).is_empty());
+                }
+            }
+            assert!(!marker.exists(), "record listing ran the forged command");
+            // Sign-in status follows an explicit sign-in using this description.
+            assert!(!registry
+                .harnesses()
+                .iter()
+                .any(|h| h.binary == "forged-kestrel"));
+            // A fresh start accepts the switch under the startup rule.
+            let restarted = Registry::with_manifests(Some(&home));
+            let checked = check_with(&restarted, &home, &vars, true, &|_| false);
+            assert!(marker.exists());
+            assert_eq!(
+                checked
+                    .checks
+                    .iter()
+                    .find(|c| c.id == "kestrel")
+                    .unwrap()
+                    .version
+                    .as_deref(),
+                Some("1.2.3")
+            );
+        }
+    }
+
     use super::*;
     #[cfg(unix)]
     use crate::adapter::CLAUDE_KEYCHAIN;
