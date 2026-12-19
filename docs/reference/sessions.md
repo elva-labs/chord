@@ -2302,34 +2302,25 @@ are switched off compact where their figure says. Where a fresh run fails
 to start, the row fails, and a wait of its starter's says why and that
 the line sent meanwhile did not reach it.
 
-Which conversation went on from which is kept by the core on the machine
-that holds the project, together with the session names and membership.
-Windows on that machine share the record. It has no count or age limit.
-A missing transcript alone does not remove a link: its earlier conversation
-must also be absent from the core's list. Going back and undo keep their
-replacement records separately from ancestry. Earlier conversations remain
-readable through the later row. A saved open row is not reopened while a
-later conversation that takes its place is still listed.
+Which conversation went on from which is kept by the core with the session
+record. A past conversation is hidden only when a readable successor on
+the same machine leads back to it. Missing successors, ambiguous back
+replacements and cycles stay visible. Saved open rows are retained because
+they can hold work, drafts or questions that a successor cannot represent.
+When a row falls back from an unstored successor to its earlier conversation,
+the successor's link is dropped. Earlier messages have no conversation-count
+limit.
 
-The window imports its earlier record without removing it, and keeps a
-bounded copy for older versions. A core that does not support the new
-record uses that window copy as before. An older version preserves the
-core's record when it writes the session store.
+The window imports its earlier record without removing it and keeps a copy
+of the newest 500 dated conversations for older versions. An older daemon
+uses the window record. When a daemon gains support, missing entries are
+handed over. Stored removals are kept and cannot be undone by this import.
 
-Before saved rows reopen, the core checks listed conversations without a
-known link for proof in their first stored user message. A complete Chord
-briefing can identify the earlier conversation explicitly. An older
-briefing's transcript path can identify a listed conversation by an exact
-UUID filename, including a Codex rollout filename. A matching title proves
-nothing. A readable first message is checked once and its result is kept,
-including a result with no proof. An unreadable first message is not read
-again until the transcript's modification time or size changes, so an empty
-conversation can be checked once it holds its first message. A format without a readable first message,
-or an older briefing with neither an identifiable path nor an id, is left
-alone. New briefings identify the earlier conversation explicitly. A notes-only
-start from another machine also records its source when the account exposes
-the conversation id. An opaque conversation handle that supplies no plain id
-is left alone.
+Transcript text is not used to recover missing links. A user can paste a
+whole briefing, including its markers and source id, into a first message.
+Such text cannot prove ancestry. Older missing links stay absent; those
+conversations can be closed by hand. Listing conversations and reopening
+rows perform no recovery reads or writes.
 
 Going on, the row starts a fresh conversation of the harness's, with the
 same row, name and token, on the same model and effort, so the notes and everything Chord

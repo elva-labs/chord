@@ -127,15 +127,11 @@ file. A test holds the settings file as the last releases wrote it, with
 content made up for it, and a change to the shape of a file adds one.
 The session store's optional continuation table keeps ancestry and reversible
 replacements independently of row and token versions. Empty entries record
-intentional removals. A separate set records completed checks of a
-conversation's first message, including checks that proved no origin. Unreadable first messages keep the
-transcript modification time and size until they change. A
-version without these fields reads the session store as before and preserves
-them as unknown top-level values. Continuation entries preserve unknown
-fields when their known relationships change. Legacy window records fill
-only entries the core has never recorded, so importing them cannot undo a
-removal. A daemon that rejects the continuation change leaves the window
-using its legacy record.
+intentional removals. Each entry is read separately; an entry of an unknown
+shape is preserved without preventing other entries from being read. Unknown
+fields within known entries survive updates. Older versions preserve the table
+as an unknown top-level value. Recovery cache fields are preserved but unused.
+Legacy records fill missing entries and cannot undo a stored removal.
 
 [The databases](#the-databases) have rules of their own.
 A version that reads past what it does not know, as the account sync
