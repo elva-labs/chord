@@ -38,3 +38,20 @@ describe("who sent a message", () => {
     expect(senderOf({ id: "m-plugin" })).toMatchObject({ plugin: true });
   });
 });
+
+it("uses the core's sender ahead of the legacy local mark", () => {
+  sentBy("m", WORKBENCH);
+  expect(senderOf({ id: "m", sender: { kind: "plugin", name: "Calendar" } })).toMatchObject({ name: "the Calendar plugin", plugin: true });
+  expect(senderOf({ id: "remote", sender: { kind: "session", token: "token", name: "Builder" } })).toMatchObject({ name: "Builder" });
+  expect(senderOf({ id: "m", sender: null })).toBeNull();
+  expect(senderOf({ id: "m" })).toMatchObject({ workbench: true });
+  expect(senderOf({ id: "own" })).toBeNull();
+});
+
+it("falls back to the desktop's saved author for a message sent before core authors", () => {
+  localStorage.setItem("chord.senders", JSON.stringify({ "before-core": pluginMark("local", "Calendar") }));
+  resetSenders();
+  expect(senderOf({ id: "before-core" })).toMatchObject({ name: "the Calendar plugin", plugin: true });
+  expect(senderOf({ id: "before-core", sender: null })).toBeNull();
+  expect(senderOf({ id: "before-core", sender: { kind: "session", token: "token", name: "Builder" } })).toMatchObject({ name: "Builder" });
+});

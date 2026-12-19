@@ -687,6 +687,11 @@ pub struct Remotes {
 }
 
 impl Remotes {
+    #[cfg(all(test, unix))]
+    pub(crate) fn for_test() -> Arc<Self> {
+        Self::with(Box::<standing_tests::Fake>::default())
+    }
+
     pub fn new(app: AppHandle) -> Arc<Self> {
         Self::with(Box::new(AppReach { app }))
     }
@@ -2702,7 +2707,7 @@ mod standing_tests {
     }
 
     #[derive(Default)]
-    struct Fake {
+    pub(super) struct Fake {
         /// What each opening of "chord://lab" does, in turn.
         plans: Mutex<VecDeque<Plan>>,
         /// What each opening of another host does, in turn.

@@ -1280,8 +1280,7 @@ impl SessionStore {
         Ok(())
     }
 
-    /// The goal kept for conversation `id`, if any, with what is owed to
-    /// it applied, as [`SessionStore::get`] does.
+    /// The goal of a conversation.
     pub fn goal(&self, id: &str) -> Result<Option<Goal>, String> {
         Ok(self.get()?.data.goals.get(id).cloned())
     }

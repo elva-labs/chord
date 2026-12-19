@@ -86,6 +86,7 @@ export interface Message {
   goal?: boolean;
   /** The computer that sent it, where the machine named one. */
   by?: By;
+  sender?: import("$lib/coreTypes").MessageSender | null;
 }
 
 /** What was said before, as it is laid: each item with the agent's id for
@@ -1593,6 +1594,8 @@ export class Conversation {
       if (known === undefined) {
         this.messages[told.message] = {
           id: told.message,
+          ...(told.by === undefined ? {} : { by: told.by }),
+          ...(told.sender === undefined ? {} : { sender: told.sender }),
           text: told.text ?? "",
           images: told.images,
           state: told.state === "queued" ? "queued" : "sent",
@@ -1601,7 +1604,11 @@ export class Conversation {
           placed: false,
         };
         this.order.push(told.message);
-      } else if (known.state === "sending") known.state = told.state === "queued" ? "queued" : "sent";
+      } else {
+        if (known.state === "sending") known.state = told.state === "queued" ? "queued" : "sent";
+        if (told.by !== undefined) known.by = told.by;
+        if (told.sender !== undefined) known.sender = told.sender;
+      }
     }
   }
 
@@ -1673,6 +1680,7 @@ export class Conversation {
       message.text = event.text;
       message.images = event.images;
     }
+    if (event.sender !== undefined) message.sender = event.sender;
     if (event.goal === true) message.goal = true;
     if (event.by !== undefined && event.state !== "withdrawn" && message.by === undefined) message.by = event.by;
     switch (event.state) {

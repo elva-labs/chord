@@ -131,6 +131,7 @@ pub mod manifest_sync;
 pub mod mcp;
 mod mcp_apps;
 pub mod media_copies;
+mod message_authors;
 pub mod migrate;
 pub mod network;
 mod newer_keys;

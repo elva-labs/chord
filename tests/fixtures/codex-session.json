@@ -163,6 +163,7 @@
     "error": null,
     "images": [],
     "message": "00000000-0000-4000-8000-000000000001",
+    "sender": null,
     "state": "sent",
     "text": "Run the tests",
     "type": "message"
@@ -307,6 +308,7 @@
     "error": null,
     "images": [],
     "message": "00000000-0000-4000-8000-000000000002",
+    "sender": null,
     "state": "sent",
     "text": "And again",
     "type": "message"

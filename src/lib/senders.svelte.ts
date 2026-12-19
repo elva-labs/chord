@@ -1,3 +1,5 @@
+import { messageSender } from "$lib/messageSender";
+import type { MessageSender } from "$lib/coreTypes";
 import { lastSegment } from "$lib/paths";
 import { pluginOfMark } from "$lib/pluginStarts.svelte";
 import { conversationOfToken, sessions, shownName } from "$lib/sessions.svelte";
@@ -111,7 +113,14 @@ export function sentFrom(message: string): string | null {
     for is named by the name it went by, where that is kept, and otherwise
     as another session: neither its id nor the token the message was sent
     under is anything a person reads. */
-export function senderOf(message: { id: string }): Sender | null {
+export function senderOf(message: { id: string; sender?: MessageSender | null }): Sender | null {
+  if (message.sender !== undefined) {
+    const author = messageSender(message);
+    if (author === null || message.sender?.kind !== "session") return author;
+    const token = message.sender.token;
+    const row = sessions.all.find((candidate) => candidate.token === token || candidate.id === token);
+    return { ...author, id: row?.id ?? conversationOfToken(token), key: row?.key ?? null };
+  }
   const from = senders.byMessage[message.id] ?? null;
   if (from === null) return null;
   if (from === WORKBENCH) return { id: null, key: null, name: "Chord", workbench: true };
@@ -290,4 +299,14 @@ export function leftOut(message: string, count: number) {
     could not. */
 export function leftOutOf(message: string): number | null {
   return uncarried.of[message] ?? null;
+}
+
+/** The sender transported with new messages; local marks remain a legacy fallback. */
+export function senderFor(message: string): MessageSender | undefined {
+  const from = sentFrom(message);
+  if (from === null) return undefined;
+  if (from === WORKBENCH) return { kind: "chord" };
+  const plugin = pluginOfMark(from);
+  if (plugin !== null) return { kind: "plugin", name: plugin };
+  return { kind: "session", token: from, name: senderOf({ id: message })?.name ?? "another session" };
 }

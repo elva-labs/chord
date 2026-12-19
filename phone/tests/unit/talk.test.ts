@@ -1226,3 +1226,15 @@ test("sending and answering survive a failed reading followed by a good one", as
     expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
   } finally { talk.close(); }
 });
+
+test.each([undefined, null, { kind: "plugin" as const, name: "Calendar" }])("take back preserves the composer for a plugin: %j", async (sender) => {
+  const fake = machine(snapshot({ messages: [{ ...said("authored", "same words", "queued"), ...(sender === undefined ? {} : { sender }) }] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    const box = outboxOf(MACHINE, TOKEN);
+    box.draft("draft already here", []);
+    await talk.takeBack(talk.conversation.messages.authored);
+    expect(box.text).toBe(sender ? "draft already here" : "same words\ndraft already here");
+  } finally { talk.close(); }
+});

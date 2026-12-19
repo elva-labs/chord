@@ -16,6 +16,7 @@
   import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import RequestCard from "$lib/components/conversation/RequestCard.svelte";
+  import { messageSender } from "$lib/messageSender";
   import Thread from "$lib/components/conversation/Thread.svelte";
   import type { Message } from "$lib/conversation.svelte";
   import type { RequestAnswers } from "$lib/requestAsk";
@@ -134,7 +135,7 @@
   {#if session === undefined}
     <div class="card">
       <p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>
-      {#if conversation !== null}<Thread {conversation} stalled root={kept?.project ?? ""} intro={null} {agent} />{/if}
+      {#if conversation !== null}<Thread sender={messageSender} {conversation} stalled root={kept?.project ?? ""} intro={null} {agent} />{/if}
     </div>
   {:else if terminal}
     <div class="card plain"><p class="line" data-testid="conversation-terminal">Runs in a terminal on {place}. Read it on the desktop.</p></div>
@@ -151,6 +152,7 @@
         <p class="line quiet" data-testid="conversation-reading">Reading the conversation…</p>
       {:else}
         <Thread
+          sender={messageSender}
           {conversation}
           stalled={!reachable}
           root={session.project}
