@@ -36,7 +36,7 @@
   {#if !open}
     {#each attention as child}
       <button class="attention" data-testid="sub-session-attention" onclick={() => onOpen(child.session)}>
-        <i class="request-dot" aria-hidden="true"></i><span>{child.session.title ?? child.session.harness} {child.session.waits === "permission" ? "needs permission" : "needs you"}</span><span aria-hidden="true">↗</span>
+        <i class="request-dot" aria-hidden="true"></i><span class="who">{child.session.title ?? child.session.harness}</span> <span class="asks">{child.session.waits === "permission" ? "needs permission" : "needs you"}</span><span aria-hidden="true">↗</span>
       </button>
     {/each}
   {/if}
@@ -60,13 +60,15 @@
 
   .summary {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
     min-height: 48px;
-    width: calc(100% - 30px);
-    margin-left: 30px;
-    padding: 8px 10px;
+    width: calc(100% - 20px);
+    margin-left: 20px;
+    /* The tap keeps its 48 pixels and reaches a little into the space below. */
+    margin-bottom: -10px;
+    padding: 4px 10px 20px;
     border: 0;
     border-radius: var(--radius);
     background: none;
@@ -147,12 +149,16 @@
     text-align: left;
   }
 
-  .attention span:first-of-type {
-    flex: 1;
+  .who {
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .asks {
+    flex: 1 0 auto;
   }
 
   .request-dot {
