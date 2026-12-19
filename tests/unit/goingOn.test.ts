@@ -60,6 +60,7 @@ const {
   takeStoredContinuations,
   hasListedSuccessor,
   goOnAtFigure,
+  goOnFromElsewhere,
   tokensText,
   wentOn,
   wentOnFrom,
@@ -130,6 +131,22 @@ describe("core lineage", () => {
     goOnAtFigure(row({ resumedFrom: null }), "live-id", COLD);
     identified("row-1", "fresh-id");
     expect(writes).toEqual([{ project: "/p", change: { op: "continuation", id: "fresh-id", from: "live-id", back: null, took: "live-id" } }]);
+  });
+
+  it("writes a source link when a notes-only conversation from another machine starts locally", async () => {
+    const writes: unknown[] = [];
+    onContinuationWrite((_project, change) => writes.push(change));
+    takeStoredContinuations(null, { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} });
+    const session = row({ resumedFrom: null });
+    goOnFromElsewhere(session, "source-on-other-machine", "SOURCE BRIEFING");
+    expect(await takeUp(session)).toBeNull();
+    identified(session.key, "fresh-local-id");
+    expect(writes).toEqual([{ op: "continuation", id: "fresh-local-id", from: "source-on-other-machine", back: null, took: "source-on-other-machine" }]);
+    expect(briefingFor(session.key)).toBeNull();
+    replacedBy(session.key, "fresh-local-id", "back-id");
+    expect(wentOn(session.key)?.briefing).toBe("SOURCE BRIEFING");
+    replacedBy(session.key, "back-id", "fresh-local-id");
+    expect(briefingFor(session.key)).toBeNull();
   });
 
   it("routes a continuation on another machine to that machine's store", async () => {

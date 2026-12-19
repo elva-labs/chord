@@ -148,6 +148,7 @@ fn a_session_its_notes_and_its_work_reach_the_other_machine_and_not_its_own() {
     assert_eq!(one.project, project);
     assert_eq!(one.title.as_deref(), Some("Storage meter in Settings"));
     assert_eq!(one.harness.as_deref(), Some("claude"));
+    assert_eq!(one.conversation.as_deref(), Some("c0ffee"));
     assert_eq!(one.harness_account.as_deref(), Some("personal"));
     assert!(one.running);
     assert_eq!(one.state_at, Some(T0 + 100));

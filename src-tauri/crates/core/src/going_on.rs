@@ -183,20 +183,37 @@ fn without_unanswered(text: &str) -> &str {
 /// Gives a fresh conversation an explicit, machine-readable origin.
 pub fn with_source(mut going: GoingOn, id: &str) -> GoingOn {
     if let Some(text) = &mut going.briefing {
-        if let Some(rest) = text.strip_prefix(HEAD) {
-            *text = format!(
-                "{HEAD}\n\nEarlier conversation id: {}.{rest}",
-                serde_json::to_string(id).unwrap()
-            );
-        }
+        *text = text_with_source(text, id);
     }
     going
+}
+
+/// Adds an origin to a local or another machine's Chord briefing.
+pub fn text_with_source(text: &str, id: &str) -> String {
+    match text.split_once('\n') {
+        Some((head, rest)) if briefing_head(head) => format!(
+            "{head}\n\nEarlier conversation id: {}.\n{rest}",
+            serde_json::to_string(id).unwrap()
+        ),
+        _ => text.to_string(),
+    }
+}
+
+fn briefing_head(head: &str) -> bool {
+    head == HEAD
+        || (head.starts_with(
+            "From Chord, not the user: this conversation goes on from one of yours that ran on ",
+        ) && head.ends_with("What you need to go on is below."))
 }
 
 /// Reads only Chord's unquoted origin in the first message. Legacy paths
 /// prove an origin only when their filename names one listed UUID exactly.
 pub fn source(first: &str, candidates: &[String]) -> Option<String> {
-    let body = first.strip_prefix(HEAD)?;
+    let (head, _) = first.split_once('\n')?;
+    if !briefing_head(head) {
+        return None;
+    }
+    let body = first.strip_prefix(head)?;
     let (body, after) = body.split_once(&format!("\n{END}"))?;
     if !after.is_empty() && !after.starts_with('\n') {
         return None;

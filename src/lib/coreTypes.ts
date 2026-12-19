@@ -3340,6 +3340,7 @@ export interface AccountStorage {
 
 /** A session of another of the user's machines, in a project that syncs. */
 export interface ElsewhereSession {
+  conversation?: string | null;
   token: string;
   /** The `project` record id, which `AccountSyncedProject.id` matches. */
   project: string;

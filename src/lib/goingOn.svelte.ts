@@ -99,6 +99,7 @@ let held: Record<string, Went> | null = null;
 /** When each briefing kept was last written, where that is known. */
 const heldAt: Record<string, number> = {};
 
+const externalStarts = new Map<string, { from: string; briefing?: string }>();
 const projects = new Map<string, string>();
 const listedByHost = new Map<string | null, Set<string>>();
 const listedByProject = new Map<string, Set<string>>();
@@ -106,6 +107,7 @@ const listedByProject = new Map<string, Set<string>>();
 /** Takes the conversations the project currently lists on disk. */
 export function takeListedTranscripts(project: string, ids: string[]) {
   listedByProject.set(project, new Set(ids));
+  for (const id of ids) projects.set(id, project);
 }
 const supported = new Set<string | null>();
 const persisted = new Map<string, SessionContinuation>();
@@ -135,6 +137,7 @@ export function takeStoredContinuations(host: string | null, data: SessionStoreD
   for (const id of new Set([...Object.keys(going.lineage), ...Object.keys(going.back), ...Object.keys(going.took)])) {
     const project = projects.get(id) ?? projects.get(going.lineage[id]);
     if (project === undefined || hostOf(project) !== host || data.continuations[id] !== undefined || persisted.has(id)) continue;
+    projects.set(id, project);
     const entry = entryOf(id);
     persisted.set(id, entry);
     writeContinuation(project, { op: "continuation", id, ...entry, legacy: true });
@@ -353,7 +356,11 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
   const always = how.always === true;
   delete going.runs[session.key];
   delete lost[session.key];
-  if (from === null) return null;
+  if (from === null) {
+    const earlier = externalStarts.get(session.key);
+    if (earlier !== undefined) goOnFromElsewhere(session, earlier.from, earlier.briefing);
+    return null;
+  }
   const never = unanswered.get(session.key) === from && how.running !== true;
   if (!always && whole.delete(session.key) && !never) {
     logUsage(session, "resume", { from, whole: true, asked: true });
@@ -440,6 +447,14 @@ export async function judgeAtFigure(session: Session, id: string): Promise<{ jud
 export function goOnAtFigure(session: Session, from: string, judged: GoingOn) {
   projects.set(from, session.project);
   going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
+}
+
+/** A fresh local session goes on from another machine's known conversation.
+    Its first prompt already carries the briefing. */
+export function goOnFromElsewhere(session: Session, from: string, briefing?: string) {
+  externalStarts.set(session.key, { from, briefing });
+  projects.set(from, session.project);
+  going.runs[session.key] = { from, context: null, briefing: null, spoken: true, ...(briefing === undefined ? {} : { given: briefing }) };
 }
 
 /** The fresh run the row went on with at its figure is up: the usage log
@@ -619,6 +634,7 @@ export function identified(key: string, id: string) {
   const went = going.runs[key];
   if (went === undefined || id === went.from || id === went.id) return;
   went.id = id;
+  externalStarts.delete(key);
   const project = projects.get(went.from);
   if (project !== undefined) projects.set(id, project);
   load();
@@ -809,6 +825,7 @@ export function wholeLineageOf(id: string): string[] {
 
 /** The row's run no longer counts as one that went on. */
 export function forgetWent(key: string) {
+  externalStarts.delete(key);
   letGo(going.runs[key]);
   delete going.runs[key];
 }
@@ -850,6 +867,7 @@ export function resetGoingOn() {
   for (const id of Object.keys(going.back)) delete going.back[id];
   for (const id of Object.keys(going.took)) delete going.took[id];
   for (const key of Object.keys(beforeBack)) delete beforeBack[key];
+  externalStarts.clear();
   projects.clear();
   listedByHost.clear();
   listedByProject.clear();

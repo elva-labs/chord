@@ -125,6 +125,7 @@ pub struct ElsewhereView {
     pub title: Option<String>,
     pub harness: Option<String>,
     pub harness_account: Option<String>,
+    pub conversation: Option<String>,
     pub started: Option<u64>,
     pub last_turn: Option<u64>,
     pub machine_id: String,
@@ -386,7 +387,11 @@ impl super::AccountHere {
             .ok_or("that session is not on another machine")?;
         let machine = one.machine.as_deref().unwrap_or("another machine");
         let notes = briefing_notes(&one.notes).ok_or("It kept no notes")?;
-        Ok(crate::going_on::elsewhere_briefing(machine, &notes))
+        let text = crate::going_on::elsewhere_briefing(machine, &notes);
+        Ok(match one.conversation.as_deref() {
+            Some(id) => crate::going_on::text_with_source(&text, id),
+            None => text,
+        })
     }
 }
 
@@ -618,6 +623,7 @@ fn view(
         title: one.title,
         harness: one.harness,
         harness_account: one.harness_account,
+        conversation: one.conversation,
         started: one.started,
         last_turn: one.last_turn,
         turn,
