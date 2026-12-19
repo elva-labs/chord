@@ -32,7 +32,8 @@ const ON_THE_RUN: &[(&str, &[&str])] = &[
     ("integrated_send", &["message", "text", "images"]),
     ("integrated_send_now", &[]),
     ("integrated_withdraw", &["message"]),
-    ("integrated_configure", &["model", "effort"]),
+    ("integrated_configure", &["model", "effort", "mode"]),
+    ("integrated_compact", &[]),
     ("integrated_answer", &["request", "choice", "message"]),
     ("integrated_reply", &["request", "answers"]),
     ("integrated_interrupt", &[]),
@@ -177,6 +178,9 @@ pub fn call(
             .map_err(Failure::of_call)?;
         // The run the snapshot is of, for what acts on it to name.
         if method == "integrated_snapshot" && answer.is_object() {
+            answer["phoneHarness"] =
+                row.map_or(Value::Null, |row| machine.composer_harness(&row.harness));
+            answer["phoneComposer"] = json!(machine.composer_controls());
             answer["run"] = json!(followed.run);
             answer["instance"] = json!(instance);
         }
@@ -285,16 +289,42 @@ mod tests {
         assert_eq!(
             shape(
                 "integrated_configure",
-                &json!({ "model": "opus", "mode": "bypassPermissions" }),
+                &json!({ "model": "opus", "mode": "bypassPermissions", "readsOnly": false, "agent": {"speed": "priority"}, "id": "int-9" }),
                 &followed(Some("int-1")),
                 None
             ),
-            Ok(json!({ "id": "int-1", "model": "opus" }))
+            Ok(json!({ "id": "int-1", "model": "opus", "mode": "bypassPermissions" }))
         );
         assert_eq!(
             shape("integrated_snapshot", &json!({}), &followed(None), None),
             Err(Failure::new(NOT_RUNNING))
         );
+    }
+
+    #[test]
+    fn compact_takes_only_the_followed_run() {
+        assert_eq!(
+            shape(
+                "integrated_compact",
+                &json!({ "id": "another", "instructions": "discard everything", "after": true }),
+                &followed(Some("int-1")),
+                None,
+            ),
+            Ok(json!({ "id": "int-1" }))
+        );
+        assert_eq!(
+            shape("integrated_compact", &json!({}), &followed(None), None),
+            Err(Failure::new(NOT_RUNNING))
+        );
+        for method in ["integrated_start", "pty_write", "read_file"] {
+            assert!(shape(
+                method,
+                &json!({}),
+                &followed(Some("int-1")),
+                Some(&row(Some("int-1")))
+            )
+            .is_err());
+        }
     }
 
     #[test]
@@ -488,7 +518,9 @@ mod tests {
         };
         assert_eq!(
             ask("integrated_snapshot"),
-            Ok(json!({ "state": "asking", "run": "int-1", "instance": null }))
+            Ok(
+                json!({ "state": "asking", "run": "int-1", "instance": null, "phoneComposer": false, "phoneHarness": null })
+            )
         );
         assert!(ask("integrated_answer").unwrap_err().unsure);
         assert!(!ask("integrated_reply").unwrap_err().unsure);

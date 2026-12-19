@@ -187,11 +187,16 @@
           {off}
           bind:text={outbox.text}
           bind:images={outbox.images}
+          harnessModes={talk.harnessControls?.modes ?? []}
+          controlsAvailable={talk.controlsAvailable}
+          compactAvailable={talk.controlsAvailable && talk.harnessControls?.compact === true && !talk.compactUnavailable}
+          onCompact={() => void talk?.compact()}
           onStop={() => void talk?.stop()}
           onSend={(said, attached) => void talk?.send(said, attached)}
           onConfigure={(change) => void talk?.configure(change)}
         />
       {/if}
+      {#if talk.compactError}<p class="note error" role="alert">{talk.compactError}</p>{/if}
       {#if talk.answerNotice}<p class="note" role="status">{talk.answerNotice}</p>{/if}
       {#if talk.stopError}<p class="note error" role="alert">{talk.stopError}</p>{/if}
       {#if talk.configureError !== null}

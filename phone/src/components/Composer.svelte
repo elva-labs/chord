@@ -1,27 +1,13 @@
 <script lang="ts">
-  /**
-   * The phone's composer at the foot of the conversation: what is written,
-   * the images picked with the paperclip, the model and the effort as two
-   * pills, how much of the context is taken, and the round send. Return
-   * starts a new line; only the round button sends. A message written while
-   * a turn runs waits for it under the thread, as on the desktop.
-   *
-   * The pills shrink before anything else in their row does, down to the
-   * start of the model's name; where not even that has room beside the rest
-   * of it, as on a narrow phone or with large text, the context and the
-   * send stand in a row of their own. Every button takes presses over 48
-   * pixels each way, however small it is drawn.
-   *
-   * The pills open a sheet of the models or efforts the agent offered. A
-   * session that runs no process shows what it last ran on and offers no
-   * change until it runs again.
-   */
+  /** The phone's draft, attachments and session controls inside its card. */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import { effortChoices, effortName, modelChoices, type Choice } from "$lib/runChoices";
   import { modelName as nameOfModel, tokens } from "$lib/thread";
+  import { modeChoices, modeName, modeWord, permissionIcon } from "$lib/permissionChoices";
+  import ControlSheet from "./ControlSheet.svelte";
   import ChoiceSheet from "./ChoiceSheet.svelte";
-  import type { IntegratedImage, IntegratedSettings } from "../core";
+  import type { IntegratedImage, IntegratedSettings, HarnessMode } from "../core";
   import { readyImage } from "../images";
   import { screen } from "../screen.svelte";
 
@@ -33,19 +19,33 @@
     running: boolean;
     /** Why nothing can be sent now, where nothing can. */
     off?: string | null;
+    onCompact?: () => void;
+    compactAvailable?: boolean;
+    controlsAvailable?: boolean;
+    harnessModes?: HarnessMode[];
     onStop?: () => void;
     onSend: (text: string, images: IntegratedImage[]) => void;
-    onConfigure: (change: Partial<Pick<IntegratedSettings, "model" | "effort">>) => void;
+    onConfigure: (change: Partial<Pick<IntegratedSettings, "model" | "effort" | "mode">>) => void;
     /** What is written, bound so a message taken back comes into it. */
     text?: string;
     images?: IntegratedImage[];
   }
 
-  let { conversation, agent, running, off = null, onStop, onSend, onConfigure, text = $bindable(""), images = $bindable([]) }: Props = $props();
+  let { conversation, agent, running, off = null, onCompact, compactAvailable = false, controlsAvailable = false, harnessModes = [], onStop, onSend, onConfigure, text = $bindable(""), images = $bindable([]) }: Props = $props();
 
   let field = $state<HTMLTextAreaElement | null>(null);
   let picker = $state<HTMLInputElement | null>(null);
-  let sheet = $state<"model" | "effort" | null>(null);
+  let sheet = $state<"model" | "effort" | "mode" | "controls" | "commands" | "compact" | "context" | "confirm" | null>(null);
+  let opener = $state<HTMLButtonElement | null>(null);
+  function closeSheet() { sheet = null; queueMicrotask(() => opener?.focus({ preventScroll: true })); }
+  let pending = $state<string | null>(null);
+  let search = $state("");
+  const modes = $derived(modeChoices(conversation, (value) => {
+    const mode = harnessModes.find((known) => known.id === value);
+    return { about: mode?.description ?? null, standing: mode?.standing ?? -1, icon: permissionIcon(mode?.standing ?? null, value) };
+  }));
+  const mode = $derived(conversation.settings.mode);
+  const commands = $derived((conversation.ready?.commands ?? []).filter((command) => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(search.toLowerCase())));
   let reading = $state(0);
 
   const models = $derived(modelChoices(conversation));
@@ -59,8 +59,6 @@
   const modelName = $derived(
     models.find((choice) => choice.on)?.name ?? nameOfModel(conversation, conversation.settings.model ?? lastModel),
   );
-  /** The least of the model's name that its pill shows beside the rest. */
-  const shortest = $derived(modelName === null || modelName.length <= 9 ? modelName : `${modelName.slice(0, 8)}…`);
   const effort = $derived(conversation.settings.effort);
   const canSend = $derived(off === null && reading === 0 && (text.trim() !== "" || images.length > 0));
 
@@ -109,6 +107,11 @@
 
   function send() {
     if (!canSend) return;
+    if (compactAvailable && /^\/compact(?:\s|$)/.test(text)) {
+      onCompact?.();
+      text = text.replace(/^\/compact\s*/, "");
+      return;
+    }
     onSend(text.trim(), images);
     text = "";
     images = [];
@@ -130,7 +133,7 @@
     }
   }
 
-  function choose(kind: "model" | "effort", choices: Choice[]) {
+  function choose(kind: "model" | "effort" | "mode", choices: Choice[]) {
     if (!running || choices.length === 0) return;
     sheet = kind;
   }
@@ -167,27 +170,12 @@
     <div class="picks">
       <button class="clip tap" aria-label="Attach images" data-testid="attach" onclick={() => picker?.click()}><Icon name="clip" size={18} /></button>
       <input bind:this={picker} type="file" accept="image/*" multiple hidden data-testid="attach-input" onchange={picked} />
-      <div class="pills">
-        <div class="least" aria-hidden="true">
-          {#if shortest !== null}<span class="pill" data-words={shortest}>{#if running && models.length > 0}<i></i>{/if}</span>{/if}
-          {#if effort !== null}<span class="pill" data-words={effortName(effort)}>{#if running && efforts.length > 0}<i></i>{/if}</span>{/if}
-        </div>
-        <div class="fit">
-          {#if modelName !== null}
-            <button class="pill model tap" disabled={!running || models.length === 0} data-testid="model-pill" onclick={() => choose("model", models)}
-              ><span class="name">{modelName}</span>{#if running && models.length > 0}<Icon name="down" size={12} />{/if}</button
-            >
-          {/if}
-          {#if effort !== null}
-            <button class="pill tap" disabled={!running || efforts.length === 0} data-testid="effort-pill" onclick={() => choose("effort", efforts)}
-              ><span class="name">{effortName(effort)}</span>{#if running && efforts.length > 0}<Icon name="down" size={12} />{/if}</button
-            >
-          {/if}
-        </div>
-      </div>
+      {#if mode !== null}
+        <button class="pill mode" aria-label="Permission mode: {modeName(conversation, mode)}" data-testid="mode-pill" onclick={() => (sheet = "mode")}><Icon name={conversation.readsOnly ? "lock" : (modes.find(choice => choice.value === mode)?.icon ?? "shield")} size={14} /><span class="name">{conversation.readsOnly ? "Reads only" : modeWord(conversation, mode)}</span><Icon name="down" size={12} /></button>
+      {/if}
+      <button bind:this={opener} class="more" aria-label="Composer controls" data-testid="composer-controls" onclick={() => (sheet = "controls")}>···</button>
     </div>
     <div class="end">
-      {#if context !== null}<span class="pct" aria-label={context.label} data-testid="context">{context.text}</span>{/if}
       {#if conversation.turn !== null}
         <button class="round stop tap" aria-label="Stop" data-testid="stop" disabled={conversation.interrupting || off !== null} onclick={onStop}><span class="stop-mark"></span></button>
       {/if}
@@ -201,12 +189,52 @@
 </div>
 
 {#if sheet === "model"}
-  <ChoiceSheet title="Model" choices={models} testid="model-sheet" onPick={(model) => onConfigure({ model })} onClose={() => (sheet = null)} />
+  <ChoiceSheet title="Model" choices={models} testid="model-sheet" onPick={(model) => onConfigure({ model })} onClose={closeSheet} />
 {:else if sheet === "effort"}
-  <ChoiceSheet title="Effort" choices={efforts} testid="effort-sheet" onPick={(effort) => onConfigure({ effort })} onClose={() => (sheet = null)} />
+  <ChoiceSheet title="Effort" choices={efforts} testid="effort-sheet" onPick={(effort) => onConfigure({ effort })} onClose={closeSheet} />
+{:else if sheet !== null}
+  <ControlSheet title={sheet === "controls" ? "Composer controls" : sheet === "commands" ? "Commands and skills" : sheet === "mode" ? "Permission mode" : sheet === "confirm" ? `Use ${pending === null ? "" : modeName(conversation, pending)}?` : sheet === "context" ? "Context" : "Compact conversation"} testid={`${sheet}-sheet`} onClose={closeSheet}>
+    {#if !running}<p>The session is not running. These are its last settings. Send a message to start it again.</p>{/if}
+    {#if sheet === "controls"}
+      <button onclick={() => (sheet = "mode")} disabled={mode === null}><Icon name="shield" size={18} /><span class="words"><span>Permission mode</span></span><span class="value">{mode === null ? "Not reported" : modeName(conversation, mode)}</span></button>
+      <button aria-label="Commands and skills" disabled={!running || (conversation.ready?.commands.length ?? 0) === 0} onclick={() => { search = ""; sheet = "commands"; }}><Icon name="plan" size={18} /><span class="words"><span>Commands and skills</span><span class="about">Search the agent's list</span></span><Icon name="chev" /></button>
+      <button aria-label="Compact" disabled={!running || !compactAvailable || conversation.compacting} onclick={() => (sheet = "compact")}><Icon name="sort" size={18} /><span class="words"><span>Compact</span><span class="about">Summarise the conversation</span></span><Icon name="chev" /></button>
+      <button disabled={!running || models.length === 0} data-testid="model-pill" onclick={() => choose("model", models)}><Icon name="thought" size={18} /><span class="words"><span>Model</span></span><span class="value">{modelName ?? "Not reported"}</span></button>
+      <button disabled={!running || efforts.length === 0} data-testid="effort-pill" onclick={() => choose("effort", efforts)}><Icon name="bolt" size={18} /><span class="words"><span>Effort</span></span><span class="value">{effort === null ? "Not reported" : effortName(effort)}</span></button>
+      <button onclick={() => (sheet = "context")}><Icon name="circle" size={18} /><span class="words"><span>Context</span><span class="about">{context?.label ?? "Not reported"}</span></span><span class="value" data-testid="context">{context?.text ?? "Not reported"}</span></button>
+    {:else if sheet === "mode"}
+      {#each modes as choice (choice.value)}
+        <button disabled={!running || !controlsAvailable} aria-pressed={choice.on === true} onclick={() => { if (choice.on) { closeSheet(); return; } pending = choice.value; if ((harnessModes.find(mode => mode.id === choice.value)?.standing ?? 5) > 1) sheet = "confirm"; else { onConfigure({ mode: choice.value }); closeSheet(); } }}><Icon name={choice.icon ?? "shield"} size={18} /><span class="words"><span>{choice.name}{choice.on ? " ✓" : ""}</span><span class="about">{choice.about}</span></span></button>
+      {/each}
+      {#if mode !== null}<button disabled aria-pressed={conversation.readsOnly}><Icon name="lock" size={18} /><span class="words"><span>Reads only · {conversation.readsOnly ? "On" : "Off"}</span><span class="about">Manage reading only and its role or team hold on the desktop.</span></span></button>{/if}
+    {:else if sheet === "confirm" && pending !== null}
+      <p>{modes.find((choice) => choice.value === pending)?.about}</p>
+      <p>This changes permissions on the machine where {agent} runs.</p>
+      <button class="primary" onclick={() => { onConfigure({ mode: pending! }); sheet = null; }}>Use {modeName(conversation, pending)}</button>
+      <button class="secondary" onclick={() => (sheet = "mode")}>Keep {mode === null ? "current mode" : modeName(conversation, mode)}</button>
+    {:else if sheet === "commands"}
+      <p>Picking inserts a command or skill. Send runs it. Your draft stays in the field.</p>
+      <input type="search" aria-label="Search commands and skills" placeholder="Search commands and skills" bind:value={search} />
+      {#each commands as command (command.name)}
+        <button onclick={() => { text = `/${command.name} ${text}`; sheet = null; }}><span class="words"><span>/{command.name}</span><span class="about">{command.skill ? "Skill" : "Command"}{command.description === null ? "" : ` · ${command.description}`}</span></span></button>
+      {:else}<p>No command or skill matches. Try another name.</p>{/each}
+    {:else if sheet === "compact"}
+      <p>{conversation.turn !== null ? `Compacts once ${agent} is done with this turn.` : `${agent} will summarise this conversation to free up context.`}</p>
+      <p>Your draft stays here. {agent} will keep a summary so you can continue the conversation.</p>
+      <button class="primary" disabled={!running || !compactAvailable} onclick={() => { onCompact?.(); sheet = null; }}>{conversation.turn !== null ? "Compact after this turn" : "Compact conversation"}</button>
+      <button onclick={() => (sheet = null)}>Cancel</button>
+    {:else if sheet === "context"}
+      <div class="metrics"><div><strong>{context?.text ?? "—"}</strong><span>Context used</span></div><div><strong>{conversation.context?.used == null ? "—" : tokens(conversation.context.used)} / {conversation.context?.size == null ? "—" : tokens(conversation.context.size)}</strong><span>Tokens</span></div></div>
+      <p>{context?.label ?? "Context counts have not been reported."}</p>
+      <p>Counts are the latest reported by {agent}.</p>
+      <button disabled={!running || !compactAvailable} onclick={() => (sheet = "compact")}>Compact conversation</button>
+    {/if}
+  </ControlSheet>
 {/if}
 
 <style>
+  .more { flex: none; width: 48px; height: 48px; border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 24px; }
+  .pill.mode { min-width: 48px; min-height: 48px; flex: 0 1 auto; }
   .composer {
     flex: none;
     margin: 0 10px 10px;
@@ -232,7 +260,7 @@
     background: none;
     color: var(--ink);
     font: inherit;
-    font-size: 15.5px;
+    font-size: 1rem;
     line-height: 1.5 !important;
   }
 
@@ -255,37 +283,6 @@
     align-items: center;
     /* Room for the paperclip's presses beside the pill's. */
     gap: 8px;
-  }
-
-  .pills {
-    flex: 1 1 min-content;
-    min-width: 0;
-  }
-
-  /* How wide the pills are at their least, which says whether they share
-     the row; the pills themselves take what they are given. */
-  .least {
-    height: 0;
-    display: flex;
-    gap: 6px;
-    overflow: hidden;
-    visibility: hidden;
-  }
-
-  .least .pill::before {
-    content: attr(data-words);
-  }
-
-  .least i {
-    flex: none;
-    width: 12px;
-  }
-
-  .fit {
-    contain: inline-size;
-    display: flex;
-    align-items: center;
-    gap: 6px;
   }
 
   .end {
@@ -312,8 +309,8 @@
 
   .clip {
     flex: none;
-    width: 32px;
-    height: 32px;
+    width: 48px;
+    height: 48px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -337,19 +334,8 @@
     box-shadow: inset 0 0 0 1px var(--rule-strong);
     color: var(--ink-2);
     font: inherit;
-    font-size: 13.5px;
+    font-size: .875rem;
     white-space: nowrap;
-  }
-
-  /* The model gives way, and the effort only to leave it some room. */
-  .pill.model {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: none;
-  }
-
-  .least .pill {
-    max-width: none;
   }
 
   .pill .name {
@@ -366,16 +352,10 @@
     color: var(--ink-3);
   }
 
-  .pct {
-    margin-right: 4px;
-    font-size: 13px;
-    color: var(--quiet-ink);
-  }
-
   .round {
     flex: none;
-    width: 38px;
-    height: 38px;
+    width: 48px;
+    height: 48px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
