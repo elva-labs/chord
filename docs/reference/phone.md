@@ -153,3 +153,12 @@ A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone
 says it is gone, keeps its conversation readable and removes the composer.
 A failed first read explains the error and offers Try again.
+
+## Message authors
+
+A message names its plugin, its sending session, or Chord when the machine
+kept that author. Messages without an author read as the user's own,
+including those from older machines and histories whose harness does not
+preserve message ids. A waiting message from the user or a
+plugin offers Take back. A plugin's words are removed without being put in
+the composer. Another session's and Chord's messages cannot be taken back.

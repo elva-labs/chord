@@ -157,6 +157,7 @@ pub struct Core {
     /// Serializes publication with starts and tracks terminal harnesses.
     harness_reload: Arc<Mutex<HashMap<String, String>>>,
     manifest_watcher: Mutex<Option<HarnessMonitor>>,
+    authors: crate::message_authors::Authors,
     pub sessions: Arc<Sessions>,
     /// The integrated sessions, beside the ptys.
     pub integrated: Arc<crate::integrated::Sessions>,
@@ -581,8 +582,8 @@ impl Core {
         Self::at_home(sink, home_directory())
     }
 
-    #[cfg(test)]
-    pub(crate) fn in_home(sink: Arc<dyn Sink>, home: PathBuf) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn in_home(sink: Arc<dyn Sink>, home: PathBuf) -> Self {
         Self::at_home(sink, Some(home))
     }
 
@@ -689,6 +690,7 @@ impl Core {
         }));
         Self {
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
+            authors: crate::message_authors::Authors::new(home.as_deref()),
             registry,
             saved_harnesses: Mutex::default(),
             harness_reload: Arc::default(),
@@ -3904,6 +3906,40 @@ impl Core {
     /// chose for it, which the turn that answers it names. With questions
     /// in `answering`, the message is the user's reply to those of them
     /// still open, in place of an answer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn integrated_send_as(
+        &self,
+        id: &str,
+        message: &str,
+        text: &str,
+        images: &[crate::integrated::Image],
+        answering: &[String],
+        sender: Option<crate::integrated::MessageSender>,
+    ) -> Result<(), String> {
+        let sender = sender.and_then(crate::integrated::MessageSender::trusted);
+        if crate::integrated::given(&self.integrated, id, message) {
+            return Err("that message was sent already".into());
+        }
+        let reservation = self.authors.reserve(message, sender.as_ref())?;
+        if let Err(error) = crate::integrated::send_as(
+            &self.integrated,
+            id,
+            message,
+            text,
+            images,
+            answering,
+            sender,
+        ) {
+            if !crate::integrated::given(&self.integrated, id, message) {
+                self.authors.forget(message, reservation);
+            }
+            return Err(error);
+        }
+        self.fork_said(id);
+        Ok(())
+    }
+
+    /// Sends the user's message without an explicit author.
     pub fn integrated_send(
         &self,
         id: &str,
@@ -4218,11 +4254,19 @@ impl Core {
         }
     }
 
-    /// What a conversation said and did before, read from where its agent
-    /// keeps it under the account whose configuration directory is given,
-    /// or the agent's own, through the harness's records. None for an
-    /// agent whose history is not read here; an error where the agent could
-    /// not read it.
+    /// Adds the authors kept by this machine to the harness's history.
+    fn history_senders(&self, history: &mut crate::integrated::History) {
+        for said in &mut history.items {
+            if let crate::integrated::Event::Message {
+                message, sender, ..
+            } = &mut said.event
+            {
+                *sender = self.authors.get(message).map(Some);
+            }
+        }
+    }
+
+    /// Reads the harness's conversation with its kept authors.
     pub fn integrated_history(
         &self,
         agent: &str,
@@ -4235,7 +4279,9 @@ impl Core {
         let Some((records, ctx)) = self.records(&registry, agent, config_dir) else {
             return Ok(None);
         };
-        records.history(&ctx, project, cwd, session).map(Some)
+        let mut history = records.history(&ctx, project, cwd, session)?;
+        self.history_senders(&mut history);
+        Ok(Some(history))
     }
 
     /// The history [`Core::integrated_history`] reads, with its images
@@ -4255,6 +4301,7 @@ impl Core {
         };
         ctx.images_apart = true;
         let mut history = records.history(&ctx, project, cwd, session)?;
+        self.history_senders(&mut history);
         history.images_apart();
         Ok(Some(history))
     }
@@ -6188,6 +6235,201 @@ fn size(cols: u16, rows: u16) -> PtySize {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn author_write_failures_and_a_stalled_writer_do_not_hold_sends() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::StorageFull,
+        ] {
+            let (mut core, _, _home, project) = held_by_a_window("author-write-failure");
+            core.authors = crate::message_authors::Authors::test_writer(move || {
+                Err(std::io::Error::from(kind))
+            });
+            let started = window_starts_it(&core, &project).unwrap();
+            core.integrated_send_as(
+                &started.id,
+                "00000000-0000-4000-8000-000000000001",
+                "go",
+                &[],
+                &[],
+                Some(crate::integrated::MessageSender::Chord),
+            )
+            .unwrap();
+            core.authors.flush();
+            assert!(crate::integrated::given(
+                &core.integrated,
+                &started.id,
+                "00000000-0000-4000-8000-000000000001"
+            ));
+            crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        }
+        let (mut core, recorder, home, project) = held_by_a_window("author-unreadable-file");
+        let started = window_starts_it(&core, &project).unwrap();
+        let author_file = crate::home::dir(&home).join("message-authors.json");
+        std::fs::create_dir_all(&author_file).unwrap();
+        core.authors = crate::message_authors::Authors::new(Some(&home));
+        let session_file = core.session_store().unwrap().path().to_path_buf();
+        let before = std::fs::read(&session_file).unwrap();
+        recorder.events.lock().unwrap().clear();
+        core.integrated_send_as(
+            &started.id,
+            "00000000-0000-4000-8000-000000000001",
+            "go",
+            &[],
+            &[],
+            Some(crate::integrated::MessageSender::Chord),
+        )
+        .unwrap();
+        core.authors.flush();
+        assert!(crate::integrated::given(
+            &core.integrated,
+            &started.id,
+            "00000000-0000-4000-8000-000000000001"
+        ));
+        assert_eq!(std::fs::read(&session_file).unwrap(), before);
+        assert!(!recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == crate::session_store::SESSION_STORE_CHANGED));
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        let (mut core, _, _home, project) = held_by_a_window("author-writer-stalled");
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let (release, stalled) = mpsc::channel();
+        struct Release(mpsc::Sender<()>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let release = Release(release);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        core.authors = crate::message_authors::Authors::test_writer(move || {
+            if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                entered.send(()).unwrap();
+                stalled.recv().unwrap();
+            }
+            Ok(())
+        });
+        let started = window_starts_it(&core, &project).unwrap();
+        let core = Arc::new(core);
+        core.integrated_send_as(
+            &started.id,
+            "00000000-0000-4000-8000-000000000001",
+            "one",
+            &[],
+            &[],
+            Some(crate::integrated::MessageSender::Chord),
+        )
+        .unwrap();
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (sent, received) = mpsc::channel();
+        let sending = {
+            let core = core.clone();
+            let id = started.id.clone();
+            std::thread::spawn(move || {
+                sent.send(core.integrated_send_as(
+                    &id,
+                    "00000000-0000-4000-8000-000000000002",
+                    "two",
+                    &[],
+                    &[],
+                    Some(crate::integrated::MessageSender::Chord),
+                ))
+                .unwrap();
+            })
+        };
+        let went = received.recv_timeout(Duration::from_secs(10));
+        drop(release);
+        sending.join().unwrap();
+        went.unwrap().unwrap();
+        core.authors.flush();
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_and_malformed_protocol_authors_do_not_refuse_messages() {
+        let (core, _, _home, project) = held_by_a_window("author-protocol-lenient");
+        let started = window_starts_it(&core, &project).unwrap();
+        for (at, sender) in [
+            serde_json::json!({"kind":"future","name":"Future"}),
+            serde_json::json!({"kind":"plugin","name":false}),
+            serde_json::json!(["bad"]),
+            serde_json::json!(42),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let message = format!("00000000-0000-4000-8000-{at:012}");
+            crate::protocol::dispatch(
+                &core,
+                "integrated_send",
+                serde_json::json!({"id":started.id,"message":message,"text":"go","sender":sender}),
+                |_: &str| -> Output { Box::new(|_: &[u8]| true) },
+            )
+            .unwrap();
+            assert!(crate::integrated::given(
+                &core.integrated,
+                &started.id,
+                &message
+            ));
+            assert!(core.authors.get(&message).is_none());
+        }
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    #[test]
+    fn a_phone_cannot_reuse_a_kept_authors_message_id() {
+        let home = Scratch::new("api-message-author-reuse");
+        let core = core_at(&home);
+        let author = crate::integrated::MessageSender::Chord;
+        core.authors.reserve("m", Some(&author)).unwrap();
+        let answer = crate::caller::acting(Some(crate::caller::By::default()), || {
+            core.integrated_send_as("other-run", "m", "different words", &[], &[], None)
+        });
+        assert_eq!(answer.unwrap_err(), "that message was sent already");
+        assert_eq!(core.authors.get("m"), Some(author));
+        core.authors.flush();
+    }
+
+    #[test]
+    fn message_authors_are_read_from_history_after_a_core_restart() {
+        let home = Scratch::new("api-message-author-history");
+        let claude = home.join("claude");
+        let project = std::path::Path::new("/projects/demo");
+        let dir = crate::claude_records::directory_for(&claude, project);
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
+        std::fs::write(dir.join(format!("{session}.jsonl")), concat!(
+            "{\"type\":\"user\",\"uuid\":\"m-1\",\"message\":{\"role\":\"user\",\"content\":\"same words\"}}\n",
+            "{\"type\":\"assistant\",\"uuid\":\"a-1\",\"parentUuid\":\"m-1\",\"message\":{\"id\":\"a\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done\"}],\"stop_reason\":\"end_turn\"}}\n"
+        )).unwrap();
+        let author = crate::integrated::MessageSender::Session {
+            token: "token".into(),
+            name: "Builder".into(),
+        };
+        let core = core_at(&home);
+        core.authors.reserve("m-1", Some(&author)).unwrap();
+        core.authors.flush();
+        let restarted = core_at(&home);
+        let history = restarted
+            .integrated_history(
+                "claude-code",
+                project,
+                None,
+                session,
+                Some(&claude.to_string_lossy()),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(history.items.iter().any(|said| matches!(&said.event, crate::integrated::Event::Message { sender: Some(Some(sender)), .. } if sender == &author)));
+    }
+
     use super::*;
     use crate::events::testing::Recorder;
 
@@ -6722,6 +6964,7 @@ pub(crate) mod tests {
         }));
         Core {
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
+            authors: crate::message_authors::Authors::new(Some(home)),
             registry,
             saved_harnesses: Mutex::default(),
             harness_reload: Arc::default(),
@@ -11046,6 +11289,7 @@ pub(crate) mod tests {
                 "id": id,
                 "message": "00000000-0000-4000-8000-000000000001",
                 "text": "Sent from the phone",
+                "sender": {"kind":"plugin","name":"Impostor"},
             }),
             Some(phone()),
             no_output,
@@ -11077,6 +11321,7 @@ pub(crate) mod tests {
         };
         assert_eq!(sent["id"], id);
         assert_eq!(sent["by"]["client"], "c-phone");
+        assert_eq!(sent.get("sender"), None);
         crate::integrated::stop(&core.integrated, &id).unwrap();
     }
 
@@ -11150,6 +11395,7 @@ pub(crate) mod tests {
         };
         assert_eq!(sent["id"], id);
         assert_eq!(sent["by"]["client"], "c-phone");
+        assert_eq!(sent.get("sender"), None);
 
         let again = call(
             "sessions_held_resume",

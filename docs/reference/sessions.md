@@ -1946,6 +1946,41 @@ session that has ended stays as it ended, and a harness that runs only in a
 terminal has nothing to move. A session on another machine moves as one
 here does.
 
+## Message authors
+
+Messages may carry an optional structured author: a plugin's name, Chord,
+or a session's token and display name. The session computer's own window
+may supply it. The core drops authors supplied by other clients, including
+phones and windows on other computers. This is separate from the computer
+recorded as `by`. Names are plain text, at most 100 characters, with control
+and invisible formatting characters removed.
+
+The first message event and waiting snapshots carry the author. The core
+loads a separate author file in Chord's folder once and holds the newest
+2,000 authored messages in memory. It keeps no entry for the user's own
+messages. A background writer coalesces changes and replaces the file
+atomically. Author-file I/O never holds a send;
+failures are logged and delivery continues. Author names read from disk
+are cleaned by the same rules as names supplied by a window, including
+removal of invisible formatting characters. Unknown or malformed sender
+metadata is ignored, including when a newer window adds a sender kind.
+
+History reads look up authors in memory by message id where the harness
+preserves that id. Claude Code and Codex preserve message ids; Antigravity
+and generic ACP history use generated ids and cannot recover authors from
+this record. A client cannot send under an id whose author is still in
+the cache, including after a persistence failure.
+
+An explicit null author marks a message the core knows is the user's own
+and overrides the desktop's saved sender. A message another client sent
+carries no author at all, so the window that sent it goes on naming its
+author from what it saved, and others read it as the user's. A structured core author also
+wins over the desktop's storage. When the field is absent, as with an older
+core, a message sent before core authors, or history with no cached author,
+the desktop uses its saved sender by message id. Without either source the
+message is the user's. The phone has no legacy sender storage. Older peers
+ignore the optional field. Authors are never inferred from message text.
+
 ## Dropping files
 
 A file dropped on a terminal is its path, typed there with spaces and shell

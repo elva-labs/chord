@@ -2264,3 +2264,9 @@ has to do itself:
   [orchestrator](orchestrator.md#when-the-user-writes-to-it).
   Past sessions are listed from the transcripts, in-Chord ones among
   them.
+
+## Message authors
+
+The core carries and keeps the author of a message separately from the
+computer that sent it. Other windows and phones draw that author too.
+See [message authors](reference/sessions.md#message-authors).
