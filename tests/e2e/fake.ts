@@ -1499,8 +1499,9 @@ export async function installFakeCore(
         // What the machine holds: what a test put in `__setup`, or Claude
         // Code, Codex and git found and Antigravity CLI not. Each read is counted
         // in `__setupReads` and whether it was fresh kept in `__setupFresh`;
-        // `__setupFails` makes the read fail.
-        setupChecks: async (fresh?: boolean) => {
+        // `__setupFails` makes the read fail. Another machine, asked for by
+        // a project there, holds the agents the test has.
+        setupChecks: async (fresh?: boolean, project?: string) => {
           const w = window as unknown as {
             __setup?: unknown;
             __setupReads?: number;
@@ -1515,7 +1516,7 @@ export async function installFakeCore(
             name,
             binary,
             agent,
-            path: `/usr/local/bin/${binary}`,
+            path: project !== undefined && agent && !agents.includes(id) ? null : `/usr/local/bin/${binary}`,
             version,
             signedIn: agent ? true : null,
             install: { command: `install ${binary}`, link: `https://example.com/${binary}` },

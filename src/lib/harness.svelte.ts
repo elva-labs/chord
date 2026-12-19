@@ -22,7 +22,10 @@ const remoteCatalogs = new SvelteMap<string, { list: HarnessDescriptor[]; instal
 /** The installed harnesses on the machine that owns a project. */
 export function installedAt(path: string | null): HarnessId[] {
   const host = path === null ? null : hostOf(path);
-  return host === null ? installed() : remoteCatalogs.get(host)?.installed ?? installed();
+  const there = host === null ? undefined : remoteCatalogs.get(host)?.installed;
+  // Where the machine's checks found none, what runs here is offered, and
+  // the start says when it is not there.
+  return there === undefined || there.length === 0 ? installed() : there;
 }
 
 /** Why the core could not describe its harnesses, or null. */

@@ -15645,7 +15645,6 @@ pub(crate) mod tests {
     }
 
     /// A run of `agent`, as the core keeps one for a session it started.
-    #[cfg(unix)]
     fn run_of(agent: &str) -> Run {
         Run {
             harness_agent: None,
