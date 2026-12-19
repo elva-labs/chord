@@ -248,6 +248,9 @@ temporary storage and removes it on exit. The signed APK must pass
 alias, and have one signer. Its packaged manifest must have the production
 identity, Android 11 minimum, no debugging, backup or cleartext traffic,
 and only the expected permissions.
+`scripts/check-android-registrars.mjs` fails when shrinking has dropped a
+constructor the barcode reader starts through, which no debug build shows;
+the APK a pull request builds is checked the same way.
 
 ## Signing
 
