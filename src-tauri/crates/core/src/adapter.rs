@@ -2188,8 +2188,10 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
 /// keeps its adapters alive independently of later publications.
 #[derive(Clone, Debug)]
 pub struct SharedRegistry {
-    current: std::sync::Arc<std::sync::RwLock<std::sync::Arc<Registry>>>,
+    current: std::sync::Arc<RegistryCell>,
 }
+
+type RegistryCell = std::sync::RwLock<std::sync::Arc<Registry>>;
 
 impl From<Registry> for SharedRegistry {
     fn from(registry: Registry) -> Self {
@@ -2198,9 +2200,12 @@ impl From<Registry> for SharedRegistry {
 }
 
 impl SharedRegistry {
-    pub fn new(registry: Registry) -> Self {
+    pub fn new(mut registry: Registry) -> Self {
         Self {
-            current: std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(registry))),
+            current: std::sync::Arc::new_cyclic(|owner| {
+                registry.owner = Some(owner.clone());
+                std::sync::RwLock::new(std::sync::Arc::new(registry))
+            }),
         }
     }
 
@@ -2208,18 +2213,20 @@ impl SharedRegistry {
         self.current.read().expect("registry lock").clone()
     }
 
-    pub fn publish(&self, registry: Registry) {
+    pub fn publish(&self, mut registry: Registry) {
+        registry.owner = Some(std::sync::Arc::downgrade(&self.current));
         *self.current.write().expect("registry lock") = std::sync::Arc::new(registry);
     }
 }
 
 /// The harnesses available to one core, in the order they are offered.
-/// Built once at startup, before the core starts. Enabling or disabling a
-/// manifest takes effect on restart. Clones share harnesses and retain this
-/// startup list.
+/// An immutable snapshot whose clones retain the same adapters. Services
+/// obtain a current snapshot from the shared owner for each operation.
 #[derive(Clone)]
 pub struct Registry {
+    owner: Option<std::sync::Weak<RegistryCell>>,
     harnesses: Vec<std::sync::Arc<dyn Harness>>,
+    manifest_hashes: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -2233,6 +2240,8 @@ impl std::fmt::Debug for Registry {
 impl Default for Registry {
     fn default() -> Self {
         Self {
+            owner: None,
+            manifest_hashes: Default::default(),
             harnesses: vec![
                 std::sync::Arc::new(ClaudeCode),
                 std::sync::Arc::new(Codex),
@@ -2243,6 +2252,15 @@ impl Default for Registry {
 }
 
 impl Registry {
+    /// The owner's current snapshot, or this standalone registry's snapshot.
+    pub fn current(&self) -> std::sync::Arc<Self> {
+        self.owner
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|owner| owner.read().expect("registry lock").clone())
+            .unwrap_or_else(|| std::sync::Arc::new(self.clone()))
+    }
+
     /// The built-in harnesses, then each manifest harness turned on on the
     /// machine whose home is `home`, in its file's order. One whose id is
     /// taken is left out, as the settings say.
@@ -2254,7 +2272,70 @@ impl Registry {
                 eprintln!("{file}: {error}");
             }
         }
+        if let Some(home) = home {
+            for file in crate::manifest::found(home) {
+                if let (Ok(manifest), Some(hash)) = (file.manifest, file.hash) {
+                    if registry.adapter_for(&manifest.id).is_some() {
+                        registry.manifest_hashes.insert(manifest.id, hash);
+                    }
+                }
+            }
+        }
         registry
+    }
+
+    /// Builds the next list without changing this snapshot. An adapter in
+    /// use stays the same even if its file or switch has changed.
+    pub(crate) fn reloaded(
+        &self,
+        home: &Path,
+        in_use: &std::collections::HashSet<String>,
+    ) -> Result<Self, String> {
+        let enabled = crate::manifest::checked_on(home, self)?;
+        let mut next = Self {
+            harnesses: self
+                .harnesses
+                .iter()
+                .filter(|h| h.source().is_none())
+                .cloned()
+                .collect(),
+            owner: None,
+            manifest_hashes: Default::default(),
+        };
+        for (file, hash, manifest) in enabled {
+            let id = manifest.id.clone();
+            if in_use.contains(&id) {
+                if let Some(old) = self.harnesses.iter().find(|h| h.id() == id) {
+                    next.harnesses.push(old.clone());
+                    if let Some(hash) = self.manifest_hashes.get(&id) {
+                        next.manifest_hashes.insert(id, hash.clone());
+                    }
+                    continue;
+                }
+            }
+            next.harnesses.push(std::sync::Arc::new(
+                crate::manifest_harness::ManifestHarness::new(&file, manifest),
+            ));
+            next.manifest_hashes.insert(id, hash);
+        }
+        for old in self
+            .harnesses
+            .iter()
+            .filter(|h| h.source().is_some() && in_use.contains(h.id()))
+        {
+            if next.adapter_for(old.id()).is_none() {
+                next.harnesses.push(old.clone());
+                if let Some(hash) = self.manifest_hashes.get(old.id()) {
+                    next.manifest_hashes
+                        .insert(old.id().to_string(), hash.clone());
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn manifest_hash(&self, id: &str) -> Option<&str> {
+        self.manifest_hashes.get(id).map(String::as_str)
     }
 
     /// Adds a harness after the others, or names its id when already registered.
@@ -2602,6 +2683,7 @@ mod tests {
                 std::sync::Arc::new(Described(quiet)),
                 std::sync::Arc::new(Described(description)),
             ],
+            ..Registry::default()
         };
         let defaults = crate::workflow::Workflows::for_registry(&registry);
         assert_eq!(defaults.list[0].orchestrator.agent, "gemini");
@@ -2624,6 +2706,7 @@ mod tests {
 
         let codex = Registry {
             harnesses: vec![std::sync::Arc::new(Codex)],
+            ..Registry::default()
         };
         assert_eq!(
             crate::workflow::Workflows::for_registry(&codex).list[0]

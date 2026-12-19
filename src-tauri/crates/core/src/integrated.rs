@@ -1197,7 +1197,7 @@ struct Payload<'a> {
 
 /// What an agent needs to be started as an integrated session.
 pub struct Launch<'a> {
-    /// The core's startup registry.
+    /// The registry snapshot this launch keeps for its adapters.
     pub registry: &'a crate::adapter::Registry,
     /// Where it runs.
     pub project: &'a Path,

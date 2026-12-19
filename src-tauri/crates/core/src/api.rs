@@ -121,6 +121,9 @@ struct GoalUndo<'a> {
 
 pub struct Core {
     registry: adapter::SharedRegistry,
+    /// Serializes publication with starts and tracks terminal harnesses.
+    harness_reload: Arc<Mutex<HashMap<String, String>>>,
+    manifest_watcher: Mutex<Option<notify::RecommendedWatcher>>,
     pub sessions: Arc<Sessions>,
     /// The integrated sessions, beside the ptys.
     pub integrated: Arc<crate::integrated::Sessions>,
@@ -653,6 +656,8 @@ impl Core {
         }));
         Self {
             registry,
+            harness_reload: Arc::default(),
+            manifest_watcher: Mutex::default(),
             sessions: Arc::new(Sessions::default()),
             integrated,
             processes: crate::processes::Processes::default(),
@@ -881,7 +886,7 @@ impl Core {
         self.home.as_deref()
     }
 
-    /// The startup registry used by this core and its services.
+    /// The current immutable registry used by this core and its services.
     pub fn registry(&self) -> Arc<adapter::Registry> {
         self.registry.snapshot()
     }
@@ -892,9 +897,113 @@ impl Core {
         crate::setup::agent_on_path(&registry)
     }
 
+    /// Reconciles approved files with the current adapters. Starts and
+    /// publication share a lock so a start cannot escape the in-use check.
+    pub fn reload_harnesses(&self) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        Self::reload_registry(
+            &self.registry,
+            home,
+            &self.harness_reload,
+            &self.sessions,
+            &self.runs,
+            &self.integrated,
+        )
+    }
+
+    fn reload_registry(
+        registry: &adapter::SharedRegistry,
+        home: &Path,
+        terminals: &Mutex<HashMap<String, String>>,
+        sessions: &Sessions,
+        runs: &Mutex<HashMap<String, Run>>,
+        integrated: &crate::integrated::Sessions,
+    ) -> Result<(), String> {
+        let mut terminals = terminals.lock().expect("harness reload lock");
+        terminals.retain(|id, _| sessions.holds(id));
+        let mut in_use: std::collections::HashSet<String> = terminals.values().cloned().collect();
+        for (id, run) in runs.lock().expect("runs lock").iter() {
+            if integrated.holds(id) {
+                in_use.insert(run.agent.clone());
+            }
+        }
+        let current = registry.snapshot();
+        let next = current.reloaded(home, &in_use)?;
+        crate::mcp::publish_harnesses(home, &next)?;
+        registry.publish(next);
+        Ok(())
+    }
+
+    /// Watches manifests and their separate approval file. The callback
+    /// shares the same publication gate as explicit changes and starts.
+    fn watch_manifests(&self) -> Result<(), String> {
+        use notify::Watcher;
+        let Some(home) = self.home.clone() else {
+            return Ok(());
+        };
+        let folder = crate::manifest::folder(&home);
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let folder = std::fs::canonicalize(&folder).map_err(|error| error.to_string())?;
+        let parent = std::fs::canonicalize(crate::home::dir(&home)).map_err(|error| error.to_string())?;
+        let mut kept = self.manifest_watcher.lock().expect("manifest watcher lock");
+        if kept.is_some() {
+            return Ok(());
+        }
+        let (registry, terminals, sessions, runs, integrated, sink) = (
+            self.registry.clone(),
+            Arc::clone(&self.harness_reload),
+            Arc::clone(&self.sessions),
+            Arc::clone(&self.runs),
+            Arc::clone(&self.integrated),
+            Arc::clone(&self.sink),
+        );
+        let watched_home = home.clone();
+        let watched_folder = folder.clone();
+        let switches = parent.join("harness-switches.json");
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                let Ok(event) = event else { return };
+                if matches!(
+                    event.kind,
+                    notify::EventKind::Access(_) | notify::EventKind::Other
+                ) {
+                    return;
+                }
+                if !event.paths.iter().any(|path| {
+                    path == &switches
+                        || (path.starts_with(&watched_folder)
+                            && path.extension().is_some_and(|ext| ext == "toml"))
+                }) {
+                    return;
+                }
+                let _ = Self::reload_registry(
+                    &registry,
+                    &watched_home,
+                    &terminals,
+                    &sessions,
+                    &runs,
+                    &integrated,
+                );
+                crate::events::emit(&sink, "harnesses_changed", &serde_json::json!({}));
+            })
+            .map_err(|error| error.to_string())?;
+        watcher
+            .watch(&folder, notify::RecursiveMode::NonRecursive)
+            .map_err(|error| error.to_string())?;
+        watcher
+            .watch(
+                &parent,
+                notify::RecursiveMode::NonRecursive,
+            )
+            .map_err(|error| error.to_string())?;
+        *kept = Some(watcher);
+        Ok(())
+    }
+
     /// The harnesses this machine drives, described as its own settings
     /// have them stand: the list a window, local or remote, is given.
     pub fn harnesses(&self) -> Vec<adapter::Description> {
+        let _ = self.reload_harnesses();
         let registry = self.registry.snapshot();
         registry.harnesses_at(self.home())
     }
@@ -1704,6 +1813,10 @@ impl Core {
     /// any hook is installed yet: installing one later just starts the lines
     /// coming.
     pub fn start(&self) -> Result<(), String> {
+        if let Err(error) = self.watch_manifests() {
+            eprintln!("could not watch harnesses: {error}");
+        }
+        let _ = self.reload_harnesses();
         let registry = self.registry.snapshot();
         match &self.home {
             Some(home) => {
@@ -1779,6 +1892,7 @@ impl Core {
     /// What this machine has of what the app needs, with the login shell
     /// read afresh when `fresh` is set. See the setup module.
     pub fn setup_checks(&self, fresh: bool) -> Result<crate::setup::Setup, String> {
+        let _ = self.reload_harnesses();
         let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home folder")?;
         Ok(crate::setup::check(&registry, home, fresh))
@@ -1787,6 +1901,7 @@ impl Core {
     /// The manifest files on this machine, as the settings list them. See
     /// the manifest module.
     pub fn manifest_harnesses(&self) -> Result<Vec<crate::manifest::Listed>, String> {
+        let _ = self.reload_harnesses();
         let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home folder")?;
         let listed = crate::manifest::list(home, &registry, &env::environment().vars);
@@ -1843,7 +1958,8 @@ impl Core {
                 let Some(by) = sync.removed.get(&id) else {
                     continue;
                 };
-                if listed.iter().any(|row| row.file == file) {
+                if let Some(row) = listed.iter_mut().find(|row| row.file == file) {
+                    row.removed_by = Some(by.clone().unwrap_or_default());
                     continue;
                 }
                 listed.push(crate::manifest::Listed {
@@ -1872,7 +1988,7 @@ impl Core {
     /// Turns the manifest in `file` on or off on this machine. Turning it on
     /// takes `hash`, the hash its listing gave, and is refused where the
     /// file has changed since or its program is not on the PATH. It takes
-    /// effect on the next start.
+    /// effect at once unless a session uses the loaded adapter.
     pub fn manifest_harness_set(
         &self,
         file: &str,
@@ -1886,14 +2002,18 @@ impl Core {
             on,
             hash,
             &env::environment().vars,
-        ))
+        ))?;
+        let _ = self.reload_harnesses();
+        Ok(())
     }
 
     /// Removes the manifest in `file` from this machine and drops its
     /// switch, where the file still has `hash`, the hash its listing gave.
     pub fn manifest_harness_remove(&self, file: &str, hash: &str) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        self.synced(crate::manifest::remove(home, file, hash))
+        self.synced(crate::manifest::remove(home, file, hash))?;
+        let _ = self.reload_harnesses();
+        Ok(())
     }
 
     /// Checks a manifest an agent asked to save, as its keys, on this
@@ -1922,7 +2042,9 @@ impl Core {
         let home = self.home.as_deref().ok_or("no home folder")?;
         self.synced(crate::manifest_save::write(
             home, file, text, hash, previous,
-        ))
+        ))?;
+        let _ = self.reload_harnesses();
+        Ok(())
     }
 
     /// Takes back a manifest written as `hash`: removes it, or puts back
@@ -1934,7 +2056,9 @@ impl Core {
         previous: Option<&str>,
     ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        self.synced(crate::manifest_save::undo(home, file, hash, previous))
+        self.synced(crate::manifest_save::undo(home, file, hash, previous))?;
+        let _ = self.reload_harnesses();
+        Ok(())
     }
 
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
@@ -2005,6 +2129,8 @@ impl Core {
         rows: u16,
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
+        let _ = self.reload_harnesses();
+        let mut harnesses_in_use = self.harness_reload.lock().expect("harness reload lock");
         let registry = self.registry.snapshot();
         let login = if token.is_some() && self.home().is_some() {
             Some(self.session_login(
@@ -2130,6 +2256,7 @@ impl Core {
                 },
             );
         }
+        harnesses_in_use.insert(pty_id.clone(), agent.to_string());
         Ok(Spawned { pty_id, session_id })
     }
 
@@ -2817,6 +2944,8 @@ impl Core {
         mut run: Run,
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
+        let _ = self.reload_harnesses();
+        let _harnesses_in_use = self.harness_reload.lock().expect("harness reload lock");
         let registry = self.registry.snapshot();
         self.review_start_context(&mut run)?;
         if run.token.is_some() && self.home().is_some() {
@@ -4020,7 +4149,7 @@ impl Core {
         &'a dyn crate::records::Records,
         crate::records::RecordsCtx<'a>,
     )> {
-        self.records_in(&registry, agent, config_dir, || &env::environment().vars)
+        self.records_in(registry, agent, config_dir, || &env::environment().vars)
     }
 
     /// A harness's records as [`Core::records`] gives them, its account's
@@ -4040,7 +4169,7 @@ impl Core {
         let records = adapter.records()?;
         let vars = vars();
         let ctx = crate::records::RecordsCtx::new(
-            &registry,
+            registry,
             adapter.describe(),
             home,
             config_dir,
@@ -6050,6 +6179,195 @@ pub(crate) mod tests {
         core_at_with_registry(home, adapter::Registry::default())
     }
 
+    #[test]
+    fn filesystem_changes_publish_the_current_registry_without_a_window_request() {
+        let home = Scratch::new("registry-watch");
+        let heard = Arc::new(Recorder::default());
+        let core = Core::at_home_with_registry(
+            heard.clone(),
+            Some(home.to_path_buf()),
+            adapter::Registry::default(),
+        );
+        core.watch_manifests().unwrap();
+        approved_manifest(&home, "Watched Kestrel");
+        crate::events::testing::Waits::default().until(
+            || vec![json!({"loaded": core.registry().adapter_for("kestrel").is_some(),
+                "announced": heard.events.lock().unwrap().iter().any(|(name, _)| name == "harnesses_changed")})],
+            |state| state["loaded"] == true && state["announced"] == true,
+        );
+        let text =
+            std::fs::read_to_string(crate::home::dir(&home).join("harness-tools.json")).unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(schema["enum"], json!(core.registry().heard_ids()));
+        std::fs::write(
+            crate::manifest::folder(&home).join("kestrel.toml"),
+            "not = [",
+        )
+        .unwrap();
+        assert!(core.reload_harnesses().is_err());
+        assert_eq!(
+            core.registry()
+                .adapter_for("kestrel")
+                .unwrap()
+                .describe()
+                .product,
+            "Watched Kestrel"
+        );
+    }
+
+    fn approved_manifest(home: &Path, product: &str) {
+        let text = crate::manifest::tests::FULL.replace("Kestrel Code", product);
+        let folder = crate::manifest::folder(home);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("kestrel.toml"), &text).unwrap();
+        let hash = crate::manifest::hash(text.as_bytes());
+        std::fs::write(
+            crate::home::dir(home).join("harness-switches.json"),
+            serde_json::to_vec(&json!({"on": {"kestrel": hash}})).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn reload_adds_approved_harnesses_and_rejects_an_unreadable_candidate_atomically() {
+        let home = Scratch::new("registry-reload-atomic");
+        let core = core_at(&home);
+        let settings = crate::settings::Store::with_registry(
+            &home,
+            Arc::clone(&core.sink),
+            core.registry.clone(),
+        );
+        let before = core.registry();
+        approved_manifest(&home, "First Kestrel");
+        core.reload_harnesses().unwrap();
+        assert!(before.adapter_for("kestrel").is_none());
+        assert_eq!(
+            core.registry()
+                .adapter_for("kestrel")
+                .unwrap()
+                .describe()
+                .product,
+            "First Kestrel"
+        );
+        settings.set(&json!({"integrated": ["kestrel"]})).unwrap();
+        let listed_tools = crate::mcp::test_handle(
+            &home,
+            &home,
+            None,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        )
+        .unwrap();
+        let start = listed_tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "start")
+            .unwrap();
+        assert_eq!(
+            start["inputSchema"]["properties"]["harness"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("kestrel")),
+            cfg!(unix)
+        );
+        let current = core.registry();
+        std::fs::write(
+            crate::manifest::folder(&home).join("broken.toml"),
+            "not = [",
+        )
+        .unwrap();
+        approved_manifest(&home, "Second Kestrel");
+        let why = core.reload_harnesses().unwrap_err();
+        assert!(why.contains("broken.toml"), "{why}");
+        assert!(Arc::ptr_eq(&current, &core.registry()));
+        assert!(core
+            .manifest_harnesses()
+            .unwrap()
+            .iter()
+            .any(|row| row.file == "broken.toml" && row.error.is_some()));
+        assert_eq!(
+            core.registry()
+                .adapter_for("kestrel")
+                .unwrap()
+                .describe()
+                .product,
+            "First Kestrel"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reload_adds_during_a_run_and_defers_changes_to_the_harness_in_use() {
+        let home = Scratch::new("registry-reload-running");
+        let core = core_at(&home);
+        let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+        command.args(["-c", "read answer"]);
+        command.cwd(home.as_ref());
+        let id = crate::pty::spawn(
+            Arc::clone(&core.sink),
+            Arc::clone(&core.sessions),
+            command,
+            size(80, 24),
+            |_| Box::new(|_| true),
+            (),
+        )
+        .unwrap();
+        struct End<'a>(&'a crate::pty::Sessions, String);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                let _ = crate::pty::kill(self.0, &self.1);
+            }
+        }
+        let _end = End(&core.sessions, id.clone());
+        assert!(core.sessions.holds(&id));
+        core.harness_reload
+            .lock()
+            .unwrap()
+            .insert(id.clone(), "codex".into());
+        approved_manifest(&home, "First Kestrel");
+        core.reload_harnesses().unwrap();
+        assert!(core.registry().adapter_for("kestrel").is_some());
+        assert!(core.sessions.holds(&id));
+        core.harness_reload
+            .lock()
+            .unwrap()
+            .insert(id.clone(), "kestrel".into());
+        let running = core.registry();
+        approved_manifest(&home, "Second Kestrel");
+        core.reload_harnesses().unwrap();
+        assert!(std::ptr::eq(
+            running.adapter_for("kestrel").unwrap(),
+            core.registry().adapter_for("kestrel").unwrap()
+        ));
+        assert_eq!(
+            core.manifest_harnesses()
+                .unwrap()
+                .iter()
+                .find(|r| r.id.as_deref() == Some("kestrel"))
+                .unwrap()
+                .pending,
+            Some(true)
+        );
+        assert!(core.sessions.holds(&id));
+        core.harness_reload.lock().unwrap().remove(&id);
+        core.reload_harnesses().unwrap();
+        assert_eq!(
+            core.registry()
+                .adapter_for("kestrel")
+                .unwrap()
+                .describe()
+                .product,
+            "Second Kestrel"
+        );
+        assert_eq!(
+            running.adapter_for("kestrel").unwrap().describe().product,
+            "First Kestrel"
+        );
+        std::fs::remove_file(crate::manifest::folder(&home).join("kestrel.toml")).unwrap();
+        core.reload_harnesses().unwrap();
+        assert!(core.registry().adapter_for("kestrel").is_none());
+    }
+
     fn core_at_with_registry(home: &Path, registry: adapter::Registry) -> Core {
         let registry = adapter::SharedRegistry::new(registry);
         let integrated = Arc::new(crate::integrated::Sessions::default());
@@ -6071,6 +6389,8 @@ pub(crate) mod tests {
         }));
         Core {
             registry,
+            harness_reload: Arc::default(),
+            manifest_watcher: Mutex::default(),
             sessions: Arc::new(Sessions::default()),
             integrated,
             processes: crate::processes::Processes::default(),

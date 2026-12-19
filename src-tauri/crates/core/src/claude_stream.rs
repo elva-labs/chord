@@ -2822,13 +2822,14 @@ impl Stream {
     /// to the user whatever the mode or the allow rules say. Off, every
     /// other tool is left to the mode.
     fn hooked(&mut self, id: &str, input: &Value) -> Value {
+        let registry = self.registry.current();
         let tool = input["tool_name"].as_str().unwrap_or_default();
         let handing_over = (tool == "Bash")
             .then(|| input["tool_input"]["command"].as_str())
             .flatten()
             .zip(self.run.as_ref())
             .and_then(|(command, (home, token))| {
-                crate::run::command_held(&self.registry, home, token, command)
+                crate::run::command_held(&registry, home, token, command)
             });
         let decided = |decision: &str, reason: &str| {
             json!({
@@ -2876,16 +2877,15 @@ impl Stream {
     /// that run, named as the tool server takes it. Read from the run's
     /// store at each call.
     fn delegates(&self, tool: &str, input: &Value) -> bool {
+        let registry = self.registry.current();
         let Some((home, token)) = self.run.as_ref() else {
             return false;
         };
         match crate::show::lead_tool(tool) {
-            Some("start") => crate::run::leads(&self.registry, home, token),
+            Some("start") => crate::run::leads(&registry, home, token),
             Some(_) => input["tool_input"]["session"]
                 .as_str()
-                .is_some_and(|session| {
-                    crate::run::leads_member(&self.registry, home, token, session)
-                }),
+                .is_some_and(|session| crate::run::leads_member(&registry, home, token, session)),
             None => false,
         }
     }
@@ -2897,9 +2897,10 @@ impl Stream {
     /// back ends, so a lead that stops twice in a row, to ask the user or
     /// because it is stuck, is not kept going.
     fn stopping(&mut self, id: &str, input: &Value) -> Value {
+        let registry = self.registry.current();
         let stopping = match &self.run {
             Some((home, token)) if input["stop_hook_active"] != true => {
-                crate::run::stopping(&self.registry, home, token)
+                crate::run::stopping(&registry, home, token)
             }
             Some((home, token)) => crate::run::Stopping {
                 hold: None,
@@ -2931,6 +2932,7 @@ impl Stream {
     /// hand-over, whatever the turn did so far: it has the gate's verdict to
     /// ask for before it stops.
     fn wrapping_up(&mut self, id: &str, input: &Value) -> Value {
+        let registry = self.registry.current();
         let in_subagent = input["agent_id"]
             .as_str()
             .is_some_and(|agent| !agent.is_empty())
@@ -2946,7 +2948,7 @@ impl Stream {
             self.wrap_up_told = false;
         }
         let held = || match &self.run {
-            Some((home, token)) => crate::run::stop_held(&self.registry, home, token).is_some(),
+            Some((home, token)) => crate::run::stop_held(&registry, home, token).is_some(),
             None => false,
         };
         let tell = reached && !in_subagent && !self.wrap_up_told && !held();

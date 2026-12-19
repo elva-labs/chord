@@ -397,7 +397,9 @@ impl Tail {
     pub fn with_registry(path: PathBuf, registry: crate::adapter::Registry) -> Self {
         Self {
             line_most: LINE_MOST,
-            ..Self::reading(path, ROTATE_AT, move |line| read_line(&registry, line))
+            ..Self::reading(path, ROTATE_AT, move |line| {
+                read_line(&registry.current(), line)
+            })
         }
     }
 

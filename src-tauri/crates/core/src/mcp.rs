@@ -280,6 +280,8 @@ pub(crate) fn test_tools() -> Vec<Value> {
 }
 
 pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
+    let current = registry.current();
+    let registry = current.as_ref();
     let mut listed = vec![
         tool(),
         diff_tool(),
@@ -532,6 +534,26 @@ fn plugin_tools(home: &Path) -> Vec<PublishedTool> {
     plugins::published(home)
 }
 
+/// Publishes the current start schema for tool servers in other processes.
+/// The file holds descriptions only, never commands or approvals.
+pub(crate) fn publish_harnesses(
+    home: &Path,
+    registry: &crate::adapter::Registry,
+) -> Result<(), String> {
+    let folder = crate::home::dir(home);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let target = folder.join("harness-tools.json");
+    let temporary = folder.join(format!("harness-tools-{}.tmp", uuid::Uuid::new_v4()));
+    let text = serde_json::to_vec(&harness_schema(&registry.heard_harnesses()))
+        .map_err(|error| error.to_string())?;
+    std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::rename(&temporary, &target) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
 /// Every tool the agent may call: the app's own first, the conductor's
 /// next, those of the team's run the session is in, and the plugins'
 /// after.
@@ -545,9 +567,19 @@ fn all_tools(
     home: &Path,
     session: Option<&str>,
 ) -> Vec<Value> {
+    let current = registry.current();
+    let registry = current.as_ref();
     let settings = crate::settings::read_from(registry, home);
     let mut listed = tools(registry);
     listed.extend(conductor_tools(registry));
+    if let Some(schema) = std::fs::read(crate::home::dir(home).join("harness-tools.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    {
+        if let Some(start) = listed.iter_mut().find(|tool| tool["name"] == "start") {
+            start["inputSchema"]["properties"]["harness"] = schema;
+        }
+    }
     if settings.agents_on {
         listed.extend(run_tools_for(home, session));
     }
@@ -968,6 +1000,8 @@ pub(crate) fn test_settings_tools() -> Vec<Value> {
 }
 
 pub fn settings_tools(registry: &crate::adapter::Registry) -> Vec<Value> {
+    let current = registry.current();
+    let registry = current.as_ref();
     vec![
         settings_tool(),
         settings_change_tool(registry),
@@ -1142,6 +1176,8 @@ pub(crate) fn test_conductor_tools() -> Vec<Value> {
 }
 
 pub fn conductor_tools(registry: &crate::adapter::Registry) -> Vec<Value> {
+    let current = registry.current();
+    let registry = current.as_ref();
     vec![
         projects_tool(),
         sessions_tool(),
@@ -1208,6 +1244,8 @@ pub(crate) fn test_start_tool() -> Value {
 }
 
 pub fn start_tool(registry: &crate::adapter::Registry) -> Value {
+    let current = registry.current();
+    let registry = current.as_ref();
     json!({
         "name": "start",
         "description": "Starts a session in the user's Chord with a prompt, and answers with its id. Use it for work that can run on its own while you carry on here: a change in another project, a long job, one of several things the user asked for at once. Each new task is a new session. Where Chord knows your permission mode, the session begins in it, or in the nearest one its harness has, and the answer says which. With a session named, one you started before that is no longer running, it resumes that session where it ran, with its conversation, or when that is cold and large, as a fresh one from its notes and last exchanges, and the prompt is what it goes on with: the task it had, never another. When you follow a workflow, every start names the step it is for and is held to it: a step the workflow does not have is refused with the steps there are, a harness or a model the step does not allow is refused with the ones it allows, and with neither named the step's default model is used. Where neither the start nor the step names a model, a session on your harness may run one model below yours, and a review runs on the harness's default; the answer says which model it runs on. A work step runs no more sessions at once than it allows. A review names, with work, the session whose work it checks, and Chord counts the rounds of each review for each piece of work: once a piece has had as many as the review allows, stop and ask the user, and start another round only when they want one; it is put to them, and goes ahead only if they allow it. In a team's run you lead, starting the agent of a gate that waits for the user, or sending a finished session of it more work, is put to them in the same way as another round of that gate. Without a workflow, step and work are not needed. A start the user is asked about is answered within a moment all the same: if they have not answered by then, the answer says it waits on them and nothing has started, and wait tells you how it went once they do, with the session's id. Do not start the same work again meanwhile.",
@@ -1548,6 +1586,8 @@ fn call(
     waits: Waits,
     cancelled: &AtomicBool,
 ) -> Result<Value, String> {
+    let current = registry.current();
+    let registry = current.as_ref();
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
     if let Some(off) = switched_off(registry, home, name, &arguments) {

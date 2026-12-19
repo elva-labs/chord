@@ -1936,6 +1936,11 @@ pub struct Listed {
     /// error, as the core started. A switch that differs from it takes
     /// effect on the next start.
     pub running: bool,
+    /// Whether this file differs from an adapter retained for a running session.
+    /// Absent on daemons that require a restart for every change.
+    pub pending: Option<bool>,
+    /// A removed file whose adapter remains in use.
+    pub removed: bool,
     /// The hex SHA-256 of the bytes this listing read, which turning it on
     /// gives back. None where the file could not be read.
     pub hash: Option<String>,
@@ -1999,7 +2004,8 @@ pub fn list(
             *ids.entry(manifest.id.clone()).or_default() += 1;
         }
     }
-    all.into_iter()
+    let mut listed: Vec<Listed> = all
+        .into_iter()
         .map(|found| {
             let on = is_on(&switches, &found);
             let manifest = found.manifest.as_ref().ok();
@@ -2028,13 +2034,17 @@ pub fn list(
                 integrated: manifest.is_some_and(|manifest| manifest.conversation.is_some()),
                 heard: manifest.is_some_and(|manifest| manifest.caps().heard),
                 on,
-                changed: !on
-                    && manifest.is_some_and(|manifest| switches.on.contains_key(&manifest.id)),
-                running: manifest.is_some_and(|manifest| {
+                pending: Some(manifest.is_some_and(|manifest| {
                     registry
                         .adapter_for(&manifest.id)
-                        .is_some_and(|harness| harness.source() == Some(found.file.as_str()))
-                }),
+                        .is_some_and(|h| h.source() == Some(found.file.as_str()))
+                        && (!on || registry.manifest_hash(&manifest.id) != found.hash.as_deref())
+                })),
+                changed: !on
+                    && manifest.is_some_and(|manifest| switches.on.contains_key(&manifest.id)),
+                running: registry
+                    .adapters()
+                    .any(|harness| harness.source() == Some(found.file.as_str())),
                 found: located.iter().find_map(|located| match located {
                     Located::Is(path) => Some(path.to_string_lossy().to_string()),
                     _ => None,
@@ -2062,7 +2072,24 @@ pub fn list(
                 ..Listed::default()
             }
         })
-        .collect()
+        .collect();
+    for harness in registry.adapters() {
+        let Some(file) = harness.source() else {
+            continue;
+        };
+        if !listed.iter().any(|row| row.file == file) {
+            listed.push(Listed {
+                file: file.to_string(),
+                id: Some(harness.id().to_string()),
+                product: Some(harness.describe().product.to_string()),
+                running: true,
+                pending: Some(true),
+                removed: true,
+                ..Default::default()
+            });
+        }
+    }
+    listed
 }
 
 /// The arguments a terminal template of `manifest` adds to a start, as the
@@ -2097,6 +2124,57 @@ pub(crate) fn taken(
             code(&manifest.id)
         )
     })
+}
+
+/// Reads a complete reload candidate. Any unreadable or conflicting file
+/// rejects the candidate, including a file whose switch is off.
+pub(crate) fn checked_on(
+    home: &Path,
+    registry: &crate::adapter::Registry,
+) -> Result<Vec<(String, String, Manifest)>, String> {
+    let entries = match std::fs::read_dir(folder(home)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not read harnesses: {error}")),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("could not read harnesses: {error}"))?
+            .path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == EXTENSION)
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let all: Vec<_> = paths.iter().map(|path| read_one(path)).collect();
+    let switches = switches(home);
+    let mut ids = BTreeMap::<String, usize>::new();
+    for file in &all {
+        let manifest = file
+            .manifest
+            .as_ref()
+            .map_err(|why| format!("{}: {why}", file.file))?;
+        *ids.entry(manifest.id.clone()).or_default() += 1;
+    }
+    let mut enabled = Vec::new();
+    for file in &all {
+        let manifest = file.manifest.as_ref().expect("validated manifest");
+        if let Some(why) = taken(registry, manifest, ids[&manifest.id]) {
+            return Err(format!("{}: {why}", file.file));
+        }
+        if is_on(&switches, file) {
+            enabled.push((
+                file.file.clone(),
+                file.hash.clone().expect("read file"),
+                manifest.clone(),
+            ));
+        }
+    }
+    Ok(enabled)
 }
 
 /// The manifests that are on and read without an error, each with its

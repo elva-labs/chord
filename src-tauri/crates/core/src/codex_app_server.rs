@@ -2395,9 +2395,10 @@ impl AppServer {
     /// Whether the session is in a team's run that holds, as its lead or a
     /// member. Read from the run's store each time.
     fn in_run(&self) -> bool {
+        let registry = self.registry.current();
         self.run
             .as_ref()
-            .is_some_and(|(home, token)| crate::run::in_run(&self.registry, home, token))
+            .is_some_and(|(home, token)| crate::run::in_run(&registry, home, token))
     }
 
     /// Who answers what a mode's policy asks: the mode's reviewer, but the
@@ -3320,6 +3321,7 @@ impl AppServer {
     /// stop; one that was interrupted or failed, or that Codex began itself,
     /// leaves that as it was.
     fn hold(&mut self, outcome: Outcome, answers: bool, went_on: bool) -> Option<String> {
+        let registry = self.registry.current();
         if outcome != Outcome::Done || !(answers || went_on) {
             return None;
         }
@@ -3331,7 +3333,7 @@ impl AppServer {
                 stood: crate::run::stood(home, token),
             }
         } else {
-            crate::run::stopping(&self.registry, home, token)
+            crate::run::stopping(&registry, home, token)
         };
         let Some(hold) = stopping.hold else {
             if let Some(stood) = stopping.stood {
@@ -3920,6 +3922,7 @@ impl AppServer {
     /// since a push may go out by it with no command to judge. It is
     /// checked in every turn, not only those.
     fn review_started(&mut self, params: &Value, out: &mut Reading) {
+        let registry = self.registry.current();
         let action = &params["action"];
         let held = if self.reads_only {
             Some("This session reads only.".to_string())
@@ -3927,11 +3930,9 @@ impl AppServer {
             self.run
                 .as_ref()
                 .and_then(|(home, token)| match action["type"].as_str() {
-                    Some("networkAccess") => {
-                        crate::run::hand_over_held(&self.registry, home, token)
-                    }
+                    Some("networkAccess") => crate::run::hand_over_held(&registry, home, token),
                     _ => reviewed_command(&params["review"], action).and_then(|command| {
-                        crate::run::command_held(&self.registry, home, token, &command)
+                        crate::run::command_held(&registry, home, token, &command)
                     }),
                 })
         };
@@ -4387,6 +4388,7 @@ impl AppServer {
         line: &str,
         out: &mut Reading,
     ) {
+        let registry = self.registry.current();
         let key = request_key(&self.mark, id);
         let call = text(&params["itemId"]).filter(|_| child.is_none());
         let by = child.as_ref().and_then(|_| text(&params["threadId"]));
@@ -4398,7 +4400,7 @@ impl AppServer {
         if method == "item/commandExecution/requestApproval" {
             let held = text(&params["command"]).zip(self.run.as_ref()).and_then(
                 |(command, (home, token))| {
-                    crate::run::command_held(&self.registry, home, token, &command)
+                    crate::run::command_held(&registry, home, token, &command)
                 },
             );
             if let Some(held) = held {
@@ -4702,6 +4704,7 @@ impl AppServer {
     /// the user's own configuration gives an approval, or any while that
     /// configuration is not known, is left to ask as Codex does.
     fn delegates(&self, tool: &str, input: &Value) -> bool {
+        let registry = self.registry.current();
         let Some((home, token)) = self.run.as_ref() else {
             return false;
         };
@@ -4713,10 +4716,10 @@ impl AppServer {
             return false;
         }
         match tool {
-            "start" => crate::run::leads(&self.registry, home, token),
-            _ => input["session"].as_str().is_some_and(|session| {
-                crate::run::leads_member(&self.registry, home, token, session)
-            }),
+            "start" => crate::run::leads(&registry, home, token),
+            _ => input["session"]
+                .as_str()
+                .is_some_and(|session| crate::run::leads_member(&registry, home, token, session)),
         }
     }
 

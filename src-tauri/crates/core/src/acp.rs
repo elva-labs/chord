@@ -1589,6 +1589,7 @@ impl AcpDriver {
     /// that ended done is let stop; any other turn, a compaction, and one
     /// whose second prompt failed leave that as it was.
     fn hold(&mut self, out: &mut Reading) -> bool {
+        let registry = self.registry.current();
         let Some(turn) = self.turn.as_ref() else {
             return false;
         };
@@ -1600,7 +1601,7 @@ impl AcpDriver {
             return false;
         };
         let stopping = if turn.held.is_none() {
-            crate::run::stopping(&self.registry, home, token)
+            crate::run::stopping(&registry, home, token)
         } else if turn.stop.is_some() {
             crate::run::Stopping {
                 hold: None,
@@ -1635,6 +1636,7 @@ impl AcpDriver {
     /// work over while the agent is in a mode in which it runs commands
     /// without asking, so a push may go past the hold.
     fn tell_unheld(&mut self, out: &mut Reading) {
+        let registry = self.registry.current();
         let unasked = self
             .config
             .current(Setting::Mode)
@@ -1643,7 +1645,7 @@ impl AcpDriver {
             && self
                 .run
                 .as_ref()
-                .and_then(|(home, token)| crate::run::hand_over_held(&self.registry, home, token))
+                .and_then(|(home, token)| crate::run::hand_over_held(&registry, home, token))
                 .is_some();
         if held && !self.unheld_told {
             out.events.push(Event::Notice {
@@ -1658,6 +1660,7 @@ impl AcpDriver {
     }
 
     fn end_turn(&mut self, out: &mut Reading) {
+        let registry = self.registry.current();
         self.begin(out);
         self.close_block(out);
         if self.hold(out) {
@@ -1706,7 +1709,7 @@ impl AcpDriver {
         let names = self.profile.own_tools.and_then(|own| own.names_call);
         for (id, call) in &mut self.calls {
             if !call.started {
-                out.events.push(started(&self.registry, id, call, names));
+                out.events.push(started(&registry, id, call, names));
             }
         }
         self.left.extend(self.calls.drain());
@@ -2053,6 +2056,7 @@ impl AcpDriver {
     }
 
     fn tool(&mut self, update: &Value, out: &mut Reading) {
+        let registry = self.registry.current();
         let Some(id) = text(&update["toolCallId"]) else {
             return;
         };
@@ -2085,7 +2089,7 @@ impl AcpDriver {
         let waits = names.is_some() && call.name.is_some() && call.raw_input.is_none();
         let starts = !call.started && (!waits || error.is_some());
         if starts {
-            out.events.push(started(&self.registry, &id, call, names));
+            out.events.push(started(&registry, &id, call, names));
         }
         let has_input = call.raw_input.is_some() || call.locations.is_some();
         if call.started && (input_changed || starts && has_input) {
@@ -2093,7 +2097,7 @@ impl AcpDriver {
                 call: id.clone(),
                 parent: None,
                 delta: None,
-                input: Some(tool_input(&self.registry, call, update, names)),
+                input: Some(tool_input(&registry, call, update, names)),
                 truncated: false,
             });
         }
@@ -2104,7 +2108,7 @@ impl AcpDriver {
         self.finished.insert(id.clone());
         out.events.push(finished(&id, &call, error));
         if !error {
-            if let Some((name, input)) = renamed(&self.registry, names, &call) {
+            if let Some((name, input)) = renamed(&registry, names, &call) {
                 let mut result = call
                     .raw_output
                     .clone()
@@ -2196,6 +2200,7 @@ impl AcpDriver {
     }
 
     fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
+        let registry = self.registry.current();
         let label = self.profile.label;
         let call = &params["toolCall"];
         let call_id = text(&call["toolCallId"]);
@@ -2264,7 +2269,7 @@ impl AcpDriver {
             .as_ref()
             .zip(self.run.as_ref())
             .and_then(|(command, (home, token))| {
-                crate::run::command_held(&self.registry, home, token, command)
+                crate::run::command_held(&registry, home, token, command)
             });
         if let Some(held) = held {
             if let Some((home, token)) = &self.run {
