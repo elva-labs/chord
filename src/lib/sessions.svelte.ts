@@ -90,6 +90,7 @@ import {
   lineageOf,
   spoke,
   hiddenConversations,
+  leftBy,
   takeUp as takeUpAgain,
   takeListedTranscripts,
   wentOn,
@@ -1658,11 +1659,13 @@ function closed(project: string): HistoryEntry[] {
   );
   // A conversation another went on from is that one's, which lists it,
   // from the moment its row decides to go on.
+  const leaving = leftBy(forProject(project).map(row => row.key));
   const hidden = hiddenConversations(project, new Set([...known.map((entry) => entry.id), ...open]), open);
   return known.filter(
     (transcript) =>
       !open.has(transcript.id) &&
       !hidden.has(transcript.id) &&
+      !leaving.has(transcript.id) &&
       !mayBeWriting(project, transcript),
   );
 }

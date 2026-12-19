@@ -1754,18 +1754,6 @@ function pumpStream(
   return run;
 }
 
-/** Reads the authoritative snapshot after transcript recovery has settled. */
-export async function refreshSessionStore(project: string): Promise<void> {
-  const gen = generation;
-  try {
-    const found = await core().sessionStoreGet(project);
-    if (gen === generation && found.stored && !found.unreadable)
-      acceptCoreSnapshot(hostOf(project), found.data);
-  } catch {
-    // An unreachable or older core leaves the window's fallback in place.
-  }
-}
-
 /** Settles once the store of the core owning `project` is loaded, or could
     not be. What is pending in its stream is sent as well, and not waited for. */
 export function ensureSessionStore(project: string): Promise<void> {

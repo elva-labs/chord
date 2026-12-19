@@ -2304,9 +2304,11 @@ the line sent meanwhile did not reach it.
 
 Which conversation went on from which is kept by the core with the session
 record. A past conversation is hidden only when a readable successor on
-the same machine leads back to it. Missing successors, ambiguous back
-replacements and cycles stay visible. Saved open rows are retained because
-they can hold work, drafts or questions that a successor cannot represent.
+the same machine leads back to it. Missing successors and real cycles stay
+visible. Back replacements fold
+under the conversation that replaced them. Clean saved rows fold too; a run,
+cut turn, live handle or pty, draft, question, unread mark or later activity
+keeps its own row.
 When a row falls back from an unstored successor to its earlier conversation,
 the successor's link is dropped. Earlier messages have no conversation-count
 limit.

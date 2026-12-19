@@ -1,3 +1,4 @@
+import type { Session } from "$lib/sessions.svelte";
 import { fakeLoginCount, withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSwitches, switches } from "$lib/switches.svelte";
@@ -4305,6 +4306,10 @@ it("history listing updates the dated compatibility copy", async () => {
   historyAnswer = Array.from({length:700},(_,i)=>({id:`copy-${i}`,modified:i+1,size:100,title:`Work ${i}`})).reverse();
   for(const entry of historyAnswer) going.lineage[entry.id]=`parent-${entry.id}`;
   await loadHistories([A]);
+  const { goOnAtFigure, identified } = await import("$lib/goingOn.svelte");
+  const fresh=create(A);
+  goOnAtFigure(fresh,"parent-copy",{context:null,idle:null,goesOn:true,briefing:null});
+  identified(fresh.key,"fresh-copy");
   const copy=JSON.parse(localStorage.getItem("chord.wentOn")!);
   expect(copy["copy-699"]).toBeDefined();
   expect(copy["copy-0"]).toBeUndefined();
@@ -4321,4 +4326,80 @@ it("builds one visibility set for 4000 links and 5000 listed rows", async () => 
   const past=everyPast(A);
   console.info(`visibility 4000 links / 5000 rows: ${(performance.now()-began).toFixed(2)} ms`);
   expect(past).toHaveLength(1000);
+});
+
+it.each(["back", "undo", "whole", "window", "old-daemon"])("everyPast folds %s replacements live and after restart", async (kind) => {
+  const goingOn = await import("$lib/goingOn.svelte");
+  const { everyPast } = await import("$lib/sessions.svelte");
+  goingOn.resetGoingOn();
+  const ids = kind === "undo" ? ["ancestor", "old"] : ["old", "replacement"];
+  if (kind !== "window") goingOn.takeStoredContinuations(null,{mine:{[A]:ids},names:{},ownNames:[],placeholderNames:[],tokens:{},...(kind==="window"||kind==="old-daemon"?{}:{continuations:{}})});
+  let current = "replacement";
+  if(kind === "window" || kind === "old-daemon") {
+    going.lineage.replacement="old";
+    localStorage.setItem("chord.wentOn",JSON.stringify({replacement:"old"}));
+  } else if (kind === "whole") {
+    goingOn.goOnAtFigure({key:"whole-row",project:A} as Session,"old",{context:200000,idle:3600,goesOn:true,briefing:"Brief"});
+    goingOn.identified("whole-row","replacement");
+    goingOn.askWhole("whole-row");
+    current="old";
+  } else {
+    if(kind === "undo") going.lineage.old="ancestor";
+    goingOn.replacedBy("back-row","old","replacement");
+    if(kind === "undo") {goingOn.replacedBy("back-row","replacement","old");current="old";}
+  }
+  historyAnswer=ids.map(id=>({id,modified:100,size:100,title:id}));
+  await loadHistories([A]);
+  expect(everyPast(A).map(row=>row.id)).toEqual([current]);
+  goingOn.resetGoingOn();
+  await loadHistories([A]);
+  expect(everyPast(A).map(row=>row.id)).toEqual([current]);
+});
+
+
+it("everyPast holds the conversation a row is leaving before its new id arrives", async () => {
+  const goingOn = await import("$lib/goingOn.svelte");
+  const { everyPast } = await import("$lib/sessions.svelte");
+  goingOn.resetGoingOn();
+  historyAnswer = [{ id: "old", modified: 100, size: 100, title: "Old" }];
+  await loadHistories([A]);
+  const fresh = create(A);
+  goingOn.goOnAtFigure(fresh, "old", { context: null, idle: null, goesOn: true, briefing: null });
+  expect(everyPast(A).map(row => row.id)).toEqual([]);
+  reset();
+  goingOn.resetGoingOn();
+  await loadHistories([A]);
+  expect(everyPast(A).map(row => row.id)).toEqual(["old"]);
+});
+
+it("covers every listed conversation in generated two-machine from/back graphs", async () => {
+  const { resetGoingOn, takeStoredContinuations, wholeLineageOf } = await import("$lib/goingOn.svelte");
+  const { everyPast } = await import("$lib/sessions.svelte");
+  let seed = 890;
+  for (let trial = 0; trial < 120; trial++) {
+    resetGoingOn();
+    const graphs = [null, "chord://lab"].map((host) => {
+      const entries: Record<string, {from: string | null; back: string | null; took: null}> = {};
+      const visible = new Set<string>();
+      for (let i=0;i<24;i++) {
+        seed = (Math.imul(seed,1664525)+1013904223)>>>0;
+        if(seed%4) visible.add(String(i));
+        entries[String(i)] = { from: String(seed%28), back: seed%7===0 ? String((seed>>>8)%28) : null, took: null };
+      }
+      const data = {mine:{}, names:{}, ownNames:[], placeholderNames:[], tokens:{}, continuations:entries};
+      takeStoredContinuations(host, data);
+      return { host, data, project: host === null ? "/p" : host+"/p", visible };
+    });
+    const check = () => {
+      for (const {project,visible} of graphs) {
+        sessions.history[project] = [...visible].map(id => ({id, modified:100, size:100, title:id, agent:"claude-code", account:null}));
+        const roots = everyPast(project).map(row => row.id);
+        for (const id of visible) expect(roots.some(root => wholeLineageOf(root, project).includes(id))).toBe(true);
+      }
+    };
+    check();
+    resetGoingOn();
+    for (const {host,data} of graphs) takeStoredContinuations(host,data);
+    check();
+  }
 });

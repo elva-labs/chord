@@ -18,7 +18,7 @@ import {
 import { Conversation, type Earlier, type Message } from "$lib/conversation.svelte";
 import { byKey, create, reset as resetSessions } from "$lib/sessions.svelte";
 import { FILES_BACK_HEAD, spoken } from "$lib/instructions";
-import { lineageOf, resetGoingOn, superseded } from "$lib/goingOn.svelte";
+import { lineageOf, resetGoingOn } from "$lib/goingOn.svelte";
 import {
   allNamed,
   backCostOf,
@@ -445,12 +445,9 @@ describe("going back from the window", () => {
     expect(await goBack(key, first, "conversation", [])).toBeNull();
     const after = byKey(key)!.id!;
     expect(after).not.toBe(before);
-    expect(superseded(before)).toBe(true);
     expect(lineageOf(after)).toEqual([after]);
     expect(await undoGoBack(key)).toBeNull();
     expect(byKey(key)!.id).toBe(before);
-    expect(superseded(before)).toBe(false);
-    expect(superseded(after)).toBe(false);
   });
 
   it("puts back the files shown, and says so instead of offering undo", async () => {

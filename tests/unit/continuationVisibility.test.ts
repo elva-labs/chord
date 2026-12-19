@@ -20,3 +20,7 @@ it("every generated conversation remains visible or reachable from a visible con
 it("does not hide behind an unreadable intermediate conversation", () => {
  expect(hiddenAncestors(new Map([["new", "missing"], ["missing", "old"]]), new Set(["new", "old"]))).toEqual(new Set());
 });
+
+it("keeps every member of a cycle with converging branches visible", () => {
+ expect(hiddenAncestors(new Map<string,string[]>([["a",["b","c"]],["b",["d"]],["c",["d"]],["d",["a"]]]),new Set(["a","b","c","d"]))).toEqual(new Set());
+});

@@ -21,9 +21,9 @@ test("saved ancestors remain visible beyond the legacy limit", async ({ page }) 
   }, { project: PROJECT, file: SESSION_STORE_FILE });
   await page.goto("/");
   for (let pass = 0; pass < 2; pass++) {
-    await expect(page.getByTestId("session-row")).toHaveCount(3);
+    await expect(page.getByTestId("session-row")).toHaveCount(2);
     await expect(page.getByTestId("session-row").filter({ hasText: "Continued work" })).toBeVisible();
-    await expect(page.getByTestId("session-row").filter({ hasText: "Earlier work" })).toBeVisible();
+    await expect(page.getByTestId("session-row").filter({ hasText: "Earlier work" })).toHaveCount(0);
     await expect(page.getByTestId("session-row").filter({ hasText: "Independent work" })).toBeVisible();
     if (pass === 0) await page.reload();
   }

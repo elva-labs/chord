@@ -323,7 +323,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (made === undefined || typeof made === "boolean") &&
     (over === undefined || typeof over === "boolean") &&
     (active === undefined || typeof active === "number") &&
-    (pty === undefined || typeof pty === "string") &&
+    (pty === undefined || (typeof pty === "string" && isRemote(pty))) &&
     (ran === undefined || typeof ran === "boolean") &&
     (cut === undefined || typeof cut === "boolean") &&
     (goes === undefined || typeof goes === "boolean") &&
@@ -591,11 +591,24 @@ export function reopen(
   const known = new Set<string>();
   const here = (project: string) => isOpen(project) || known.has(project);
   const hiddenByProject = new Map<string, Set<string>>();
+  const stored = (key: string): Record<string, unknown> => { try { const value:unknown = JSON.parse(localStorage.getItem(key) ?? "{}"); return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string,unknown> : {}; } catch { return {}; } };
+  const marks = stored("chord.waiting"), drafts = stored("chord.askDrafts");
   for (const project of new Set(open.map((row) => row.project))) {
-    const saved = new Set(open.filter((row) => row.project === project && row.id !== null).map((row) => row.id!));
-    const visible = new Set([...(sessions.history[project] ?? []).map((row) => row.id), ...saved]);
-    // Saved rows may carry work that a newer transcript cannot represent.
-    hiddenByProject.set(project, hiddenConversations(project, visible, saved));
+    const saved = open.filter(row => row.project === project && row.id !== null);
+    const history = sessions.history[project] ?? [];
+    const visible = new Set([...history.map(row => row.id), ...saved.map(row => row.id!)]);
+    const protectedIds = new Set<string>();
+    for (const entry of saved) {
+      const extra = entry as Open & { unread?: boolean; draft?: unknown; question?: unknown };
+      if (entry.ran || entry.cut || entry.handle || entry.pty || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
+        protectedIds.add(entry.id!); continue;
+      }
+      if (entry.active !== undefined) {
+        const newer = new Set([...history.filter(row => row.modified * 1000 >= entry.active!).map(row => row.id), ...saved.filter(row => row.active !== undefined && row.active >= entry.active!).map(row => row.id!)]);
+        if (!hiddenConversations(project, visible, new Set(), newer).has(entry.id!)) protectedIds.add(entry.id!);
+      }
+    }
+    hiddenByProject.set(project, hiddenConversations(project, visible, protectedIds));
   }
   const bring = (entry: Open) => {
     if (!here(entry.project)) return;

@@ -55,10 +55,8 @@ const {
   replacedBy,
   resetGoingOn,
   spoke,
-  superseded,
   takeUp,
   takeStoredContinuations,
-  hasListedSuccessor,
   goOnAtFigure,
   goOnFromElsewhere,
   tokensText,
@@ -104,7 +102,6 @@ describe("core lineage", () => {
     await takeUp(row());
     identified("row-1", "new-id");
     expect(Object.keys(lineage())).toHaveLength(701);
-    expect(superseded("old-0")).toBe(true);
     expect(Object.keys(JSON.parse(localStorage.getItem("chord.wentOn")!))).toHaveLength(500);
   });
 
@@ -123,7 +120,6 @@ describe("core lineage", () => {
     expect(writes).toContainEqual({ op: "continuation", id: "new", from: null, back: null, took: null, also: { replacement: { from: "old", back: "new", took: "new" } } });
     replacedBy("row-1", "replacement", "new");
     expect(lineageOf("new")).toEqual(["old", "new"]);
-    expect(superseded("replacement")).toBe(false);
   });
 
   it("persists a live conversation going on at its compaction figure before its membership snapshot arrives", () => {
@@ -177,12 +173,8 @@ describe("core lineage", () => {
     takeStoredContinuations(null, { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
       continuations: { new: { from: "old", back: null, took: "old" } } });
     expect(lineageOf("new")).toEqual(["old", "new"]);
-    expect(hasListedSuccessor("old")).toBe(true);
-    expect(hasListedSuccessor("unrelated")).toBe(false);
     takeStoredContinuations(null, { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
       continuations: { new: { from: null, back: null, took: "old" }, old: { from: null, back: "new", took: "new" } } });
-    expect(hasListedSuccessor("old")).toBe(false);
-    expect(hasListedSuccessor("new")).toBe(true);
   });
 });
 
@@ -367,7 +359,6 @@ describe("taking a conversation up again", () => {
     expect(lineage()["new-id"]).toBe("old-id");
     identified("row-1", "fresh-id");
     expect(lineage()["fresh-id"]).toBe("new-id");
-    expect(superseded("old-id")).toBe(true);
   });
 
   it("walks a chain of several ids that hold nothing back to the stored one", async () => {
@@ -638,9 +629,6 @@ describe("a conversation replaced by going back to before its first message", ()
     expect(lineage()).toEqual({ "back-id": "old-id" });
     // The row's earlier messages are old-id's alone, not what was cut.
     expect(lineageOf("back-id")).toEqual(["old-id", "back-id"]);
-    expect(superseded("new-id")).toBe(true);
-    expect(superseded("old-id")).toBe(true);
-    expect(superseded("back-id")).toBe(false);
     expect(moved).toEqual([["new-id", "back-id"]]);
     expect(wentOnFrom("old-id")).toBe("back-id");
     expect(wentOnFrom("new-id")).toBe("back-id");
@@ -655,12 +643,10 @@ describe("a conversation replaced by going back to before its first message", ()
     replacedBy("row-1", "first-id", "back-id");
     identified("row-1", "back-id");
     expect(lineage()).toEqual({});
-    expect(superseded("first-id")).toBe(true);
     expect(lineageOf("back-id")).toEqual(["back-id"]);
     expect(moved).toEqual([["first-id", "back-id"]]);
     // Read again after a restart.
     resetGoingOn();
-    expect(superseded("first-id")).toBe(true);
   });
 
   it("replaces the conversation whether or not the row's run is still known", async () => {
@@ -670,7 +656,6 @@ describe("a conversation replaced by going back to before its first message", ()
     replacedBy("row-1", "new-id", "back-id");
     identified("row-1", "back-id");
     expect(lineage()).toEqual({ "back-id": "old-id" });
-    expect(superseded("new-id")).toBe(true);
   });
 
   it("gives the briefing back with what was cut, and takes it again on undo", async () => {
@@ -692,9 +677,6 @@ describe("a conversation replaced by going back to before its first message", ()
     identified("row-1", "new-id");
     expect(lineage()).toEqual({ "new-id": "old-id" });
     expect(JSON.parse(localStorage.getItem("chord.goneBack") ?? "{}")).toEqual({});
-    expect(superseded("old-id")).toBe(true);
-    expect(superseded("new-id")).toBe(false);
-    expect(superseded("back-id")).toBe(false);
     expect(lineageOf("new-id")).toEqual(["old-id", "new-id"]);
     expect(moved).toEqual([
       ["new-id", "back-id"],
@@ -751,8 +733,6 @@ describe("resuming whole", () => {
     moved.length = 0;
     askWhole("row-1");
     expect(lineage()).toEqual({});
-    expect(superseded("new-id")).toBe(true);
-    expect(superseded("old-id")).toBe(false);
     expect(wentOnFrom("old-id")).toBeNull();
     expect(wentOnFrom("new-id")).toBe("old-id");
     expect(moved).toEqual([["new-id", "old-id"]]);
@@ -796,25 +776,31 @@ it("keeps the newest dated 500 conversations in the compatibility copy", async (
   expect(copy["new-0"]).toBeUndefined();
 });
 
-it("covers every listed conversation in generated two-machine from/back graphs", async () => {
-  const { hiddenConversations } = await import("$lib/goingOn.svelte");
-  let seed = 890;
-  for (let trial = 0; trial < 120; trial++) {
-    resetGoingOn();
-    const graphs = [null, "chord://lab"].map((host) => {
-      const entries: Record<string, {from: string | null; back: string | null; took: null}> = {};
-      const visible = new Set<string>();
-      for (let i=0;i<24;i++) {
-        seed = (Math.imul(seed,1664525)+1013904223)>>>0;
-        if(seed%4) visible.add(String(i));
-        entries[String(i)] = { from: String(seed%28), back: seed%7===0 ? String((seed>>>8)%28) : null, took: null };
-      }
-      takeStoredContinuations(host, {mine:{}, names:{}, ownNames:[], placeholderNames:[], tokens:{}, continuations:entries});
-      return { project: host === null ? "/p" : host+"/p", visible };
-    });
-    for (const {project,visible} of graphs) {
-      const hidden = hiddenConversations(project, visible);
-      for(const id of visible) expect(!hidden.has(id) || [...visible].some(root => !hidden.has(root) && lineageOf(root, project).includes(id))).toBe(true);
-    }
-  }
+
+it("imports 500 legacy links as one change and leaves identical snapshots alone", () => {
+ resetGoingOn();
+ const links=Object.fromEntries(Array.from({length:500},(_,i)=>[`child-${i}`,`parent-${i}`]));
+ localStorage.setItem("chord.wentOn",JSON.stringify(links));
+ const writes:unknown[]=[];onContinuationWrite((_project,change)=>writes.push(change));
+ const data={mine:{"/p":Object.keys(links)},names:{},ownNames:[],placeholderNames:[],tokens:{},continuations:{}};
+ takeStoredContinuations(null,data);
+ expect(writes).toHaveLength(1);
+ expect(Object.keys((writes[0] as {also:object}).also)).toHaveLength(499);
+});
+
+it("does not invalidate visibility or rewrite mirrors for unchanged links", async () => {
+ const {render}=await import("@testing-library/svelte");
+ const {flushSync}=await import("svelte");
+ const {default:Probe}=await import("./VisibilityProbe.svelte");
+ const {takeListedTranscripts}=await import("$lib/goingOn.svelte");
+ const data={mine:{"/p":["parent","child"]},names:{},ownNames:[],placeholderNames:[],tokens:{},continuations:{child:{from:"parent",back:null,took:"parent"}}};
+ takeStoredContinuations(null,data);
+ const read=vi.fn();const view=render(Probe,{read});flushSync();
+ const count=read.mock.calls.length;
+ const write=vi.spyOn(Storage.prototype,"setItem");
+ try {
+  takeStoredContinuations(null,{...data,names:{child:"renamed"}});
+  takeListedTranscripts("/p",["parent","child"],{parent:1,child:2});flushSync();
+  expect(read).toHaveBeenCalledTimes(count);expect(write).not.toHaveBeenCalled();
+ } finally {write.mockRestore();view.unmount();}
 });

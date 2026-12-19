@@ -173,16 +173,17 @@ describe("keeping the record", () => {
     expect(record().active).toBe("two");
   });
 
-  it.each([{}, { ran: true }, { cut: true }, { handle: "live", kind: "integrated", token: "token" }, { pty: "live-pty" }, { unread: true }, { draft: "unfinished" }, { question: { text: "Choose" } }, { active: 300 }])("preserves saved rows even when a successor is listed: %j", (flags) => {
+  it.each([{}, { ran: true }, { cut: true }, { handle: "live", kind: "integrated", token: "token" }, { pty: "chord://lab/live-pty" }, { unread: true }, { draft: "unfinished" }, { question: { text: "Choose" } }, { active: 3000 }, { active: 500 }])("preserves saved rows even when a successor is listed: %j", (flags) => {
     localStorage.setItem(KEY, JSON.stringify({ open: [
       { project: A, id: "earlier", agent: "claude-code", startIn: null, model: null, ...flags },
       { project: A, id: "unrelated", agent: "claude-code", startIn: null, model: null },
     ], active: "earlier" }));
     takeStoredContinuations(null, { mine: { [A]: ["earlier", "unrelated"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
       continuations: { later: { from: "earlier", back: null, took: "earlier" } } });
+    sessions.history[A] = [{id:"later",modified:1,size:100,title:"Later",agent:"claude-code",account:null}];
     takeListedTranscripts(A, ["earlier", "later", "unrelated"]);
     stop = reopen();
-    expect(forProject(A).map((row) => row.resumedFrom ?? row.id)).toEqual(["earlier", "unrelated"]);
+    expect(forProject(A).map((row) => row.resumedFrom ?? row.id)).toEqual(Object.keys(flags).length && !("active" in flags && flags.active! < 1000) ? ["earlier", "unrelated"] : ["unrelated"]);
   });
 
   it("takes a session closed by hand off the record", () => {
