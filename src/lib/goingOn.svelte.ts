@@ -19,6 +19,7 @@
  */
 import { dirFor, known } from "$lib/accounts.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
+import { hiddenAncestors } from "$lib/continuationVisibility";
 import { hostOf } from "$lib/remotePath";
 import { core, type SessionContinuation, type SessionStoreData, type GoingOn } from "$lib/core";
 import { logUsage } from "$lib/usageLog";
@@ -86,6 +87,8 @@ export const going = $state({
   took: {} as Record<string, string>,
 });
 
+const supersededIds = $derived(new Set([...Object.values(going.lineage), ...Object.values(going.back)]));
+
 /** What a row's run held before a going back gave its briefing back, by
     row key, while the going back can be undone. */
 const beforeBack: Record<string, Pick<Went, "briefing" | "spoken" | "heard">> = {};
@@ -100,17 +103,23 @@ let held: Record<string, Went> | null = null;
 const heldAt: Record<string, number> = {};
 
 const externalStarts = new Map<string, { from: string; briefing?: string }>();
+const graphEpoch = $state({ value: 0 });
+const hostLinks = new Map<string | null, Record<string, SessionContinuation>>();
 const projects = new Map<string, string>();
 const listedByHost = new Map<string | null, Set<string>>();
 const listedByProject = new Map<string, Set<string>>();
 
 /** Takes the conversations the project currently lists on disk. */
-export function takeListedTranscripts(project: string, ids: string[]) {
+export function takeListedTranscripts(project: string, ids: string[], times: Record<string, number> = {}) {
+  for (const [id, at] of Object.entries(times)) modified.set(id, at);
   listedByProject.set(project, new Set(ids));
   for (const id of ids) projects.set(id, project);
+  saveLegacy();
 }
 const supported = new Set<string | null>();
 const persisted = new Map<string, SessionContinuation>();
+const importing = new Set<string>();
+const modified = new Map<string, number>();
 
 /** Whether the core still lists the conversation, independent of transcript lookup. */
 function listed(id: string): boolean {
@@ -120,26 +129,38 @@ function listed(id: string): boolean {
 /** Takes one machine's core-owned lineage and imports legacy entries only
     where the core has never recorded that conversation. */
 export function takeStoredContinuations(host: string | null, data: SessionStoreData) {
+  graphEpoch.value++;
   load();
   listedByHost.set(host, new Set(Object.values(data.mine).flat()));
   for (const [project, ids] of Object.entries(data.mine))
     for (const id of ids) projects.set(id, project);
   for (const [id, token] of Object.entries(data.tokens)) projects.set(id, token.project);
-  if (data.continuations === undefined) return;
+  if (data.continuations === undefined) {
+    for (const key of importing) if (key.startsWith(`${host ?? ""}\n`)) importing.delete(key);
+    supported.delete(host);
+    hostLinks.delete(host);
+    return;
+  }
   supported.add(host);
-  for (const [id, entry] of Object.entries(data.continuations)) {
+  const knownEntries = Object.fromEntries(Object.entries(data.continuations).filter(([, entry]) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && [entry.from, entry.back, entry.took].every((value) => value === null || typeof value === "string")));
+  hostLinks.set(host, knownEntries);
+  for (const [id, entry] of Object.entries(knownEntries)) {
     for (const [record, value] of [[going.lineage, entry.from], [going.back, entry.back], [going.took, entry.took]] as const) {
       if (value === null) delete record[id];
       else record[id] = value;
     }
     persisted.set(id, { ...entry });
+    importing.delete(`${host ?? ""}\n${id}`);
   }
   for (const id of new Set([...Object.keys(going.lineage), ...Object.keys(going.back), ...Object.keys(going.took)])) {
     const project = projects.get(id) ?? projects.get(going.lineage[id]);
-    if (project === undefined || hostOf(project) !== host || data.continuations[id] !== undefined || persisted.has(id)) continue;
+    if (project !== undefined && hostOf(project) === host && data.continuations[id] === undefined && importing.has(`${host ?? ""}\n${id}`)) knownEntries[id] = entryOf(id);
+    if (project === undefined || hostOf(project) !== host || data.continuations[id] !== undefined || importing.has(`${host ?? ""}\n${id}`)) continue;
+    importing.add(`${host ?? ""}\n${id}`);
     projects.set(id, project);
     const entry = entryOf(id);
     persisted.set(id, entry);
+    knownEntries[id] = entry;
     writeContinuation(project, { op: "continuation", id, ...entry, legacy: true });
   }
   saveLegacy();
@@ -250,13 +271,17 @@ function letGo(went: Went | undefined) {
 }
 
 function save() {
+  graphEpoch.value++;
   const changes = new Map<string, Record<string, SessionContinuation>>();
   for (const id of new Set([...persisted.keys(), ...Object.keys(going.lineage), ...Object.keys(going.back), ...Object.keys(going.took)])) {
     const project = projects.get(id);
     if (project === undefined || !supported.has(hostOf(project))) continue;
     const entry = entryOf(id);
-    if (JSON.stringify(persisted.get(id)) === JSON.stringify(entry)) continue;
+    const previous = persisted.get(id);
+    if (previous?.from === entry.from && previous.back === entry.back && previous.took === entry.took) continue;
     persisted.set(id, entry);
+    const graph = hostLinks.get(hostOf(project));
+    if (graph) graph[id] = entry;
     const entries = changes.get(project) ?? {};
     entries[id] = entry;
     changes.set(project, entries);
@@ -274,7 +299,7 @@ function saveLegacy() {
     [BACK_KEY, going.back],
     [TOOK_KEY, going.took],
   ] as const) {
-    const ids = Object.keys(kept);
+    const ids = Object.keys(kept).sort((a, b) => (modified.get(a) ?? 0) - (modified.get(b) ?? 0));
     const copy = Object.fromEntries(ids.slice(-LINEAGE_MOST).map((id) => [id, kept[id]]));
     try {
       localStorage.setItem(key, JSON.stringify(copy));
@@ -475,7 +500,7 @@ async function takeUpStored(
   always: boolean,
   never = false,
 ) {
-  const chain = lineageOf(missing);
+  const chain = lineageOf(missing, session.project);
   const dead = [missing];
   for (const id of chain.slice(0, -1).reverse()) {
     let earlier: GoingOn | null;
@@ -491,7 +516,7 @@ async function takeUpStored(
       }
       earlier = null;
     }
-    for (const gone of dead) delete going.lineage[gone];
+    for (const gone of dead) { projects.set(gone, session.project); delete going.lineage[gone]; }
     save();
     movedOn(missing, id, session.key);
     if (!never || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
@@ -631,6 +656,7 @@ export function identified(key: string, id: string) {
   const went = going.runs[key];
   if (went === undefined || id === went.from || id === went.id) return;
   went.id = id;
+  modified.set(id, Date.now() / 1000);
   externalStarts.delete(key);
   const project = projects.get(went.from);
   if (project !== undefined) projects.set(id, project);
@@ -642,11 +668,29 @@ export function identified(key: string, id: string) {
   hold(went);
 }
 
+/** The shared visibility rule for closed conversations and saved open rows. */
+export function hiddenConversations(project: string, visible: ReadonlySet<string>, protectedIds: ReadonlySet<string> = new Set()): Set<string> {
+  load();
+  void graphEpoch.value;
+  const host = hostOf(project);
+  const entries = hostLinks.get(host);
+  const links = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  if (entries) {
+    for (const [id, entry] of Object.entries(entries)) {
+      if (entry.back) { ambiguous.add(id); ambiguous.add(entry.back); }
+      if (entry.from) links.set(id, entry.from);
+    }
+  }
+  for (const [id, from] of links) if (ambiguous.has(id) || ambiguous.has(from)) links.delete(id);
+  return hiddenAncestors(links, visible, protectedIds);
+}
+
 /** Whether another conversation went on from this one, or took its
     place by going back. */
 export function superseded(id: string): boolean {
   load();
-  return Object.values(going.lineage).includes(id) || Object.values(going.back).includes(id);
+  return supersededIds.has(id);
 }
 
 /** Whether a later conversation that takes this one's place is still listed. */
@@ -787,13 +831,15 @@ export function takesOverFrom(key: string | null, id: string | null): string | n
 
 /** The conversations a row's messages are read from, oldest first, ending
     with `id`. */
-export function lineageOf(id: string): string[] {
+export function lineageOf(id: string, project?: string): string[] {
   load();
   const chain = [id];
-  let at = going.lineage[id];
-  while (at !== undefined && chain.length < CHAIN_MOST && !chain.includes(at)) {
+  const graph = project === undefined ? undefined : hostLinks.get(hostOf(project));
+  const before = (key: string) => graph === undefined ? going.lineage[key] : graph[key]?.from ?? undefined;
+  let at = before(id);
+  while (at !== undefined && !chain.includes(at)) {
     chain.unshift(at);
-    at = going.lineage[at];
+    at = before(at);
   }
   return chain;
 }
@@ -865,6 +911,10 @@ export function resetGoingOn() {
   for (const id of Object.keys(going.took)) delete going.took[id];
   for (const key of Object.keys(beforeBack)) delete beforeBack[key];
   externalStarts.clear();
+  importing.clear();
+  modified.clear();
+  graphEpoch.value++;
+  hostLinks.clear();
   projects.clear();
   listedByHost.clear();
   listedByProject.clear();

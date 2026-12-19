@@ -1,4 +1,4 @@
-import { hasListedSuccessor } from "$lib/goingOn.svelte";
+import { hiddenConversations } from "$lib/goingOn.svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
 import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
@@ -323,7 +323,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (made === undefined || typeof made === "boolean") &&
     (over === undefined || typeof over === "boolean") &&
     (active === undefined || typeof active === "number") &&
-    (pty === undefined || (typeof pty === "string" && isRemote(pty))) &&
+    (pty === undefined || typeof pty === "string") &&
     (ran === undefined || typeof ran === "boolean") &&
     (cut === undefined || typeof cut === "boolean") &&
     (goes === undefined || typeof goes === "boolean") &&
@@ -590,9 +590,16 @@ export function reopen(
   const folders = [conductor, chatsFolder].filter((folder) => folder !== null);
   const known = new Set<string>();
   const here = (project: string) => isOpen(project) || known.has(project);
+  const hiddenByProject = new Map<string, Set<string>>();
+  for (const project of new Set(open.map((row) => row.project))) {
+    const saved = new Set(open.filter((row) => row.project === project && row.id !== null).map((row) => row.id!));
+    const visible = new Set([...(sessions.history[project] ?? []).map((row) => row.id), ...saved]);
+    // Saved rows may carry work that a newer transcript cannot represent.
+    hiddenByProject.set(project, hiddenConversations(project, visible, saved));
+  }
   const bring = (entry: Open) => {
     if (!here(entry.project)) return;
-    if (entry.id !== null && hasListedSuccessor(entry.id)) return;
+    if (entry.id !== null && hiddenByProject.get(entry.project)?.has(entry.id)) return;
     if (entry.id !== null && sessions.all.some((session) => session.id === entry.id)) return;
     // A run the core may still be running is taken up under the token it
     // was started with; anything else starts afresh, under a token the

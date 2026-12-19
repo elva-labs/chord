@@ -114,7 +114,9 @@ describe("core lineage", () => {
     onContinuationWrite((_project, change) => writes.push(change));
     const snapshot = { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} };
     takeStoredContinuations(null, snapshot);
+    expect(lineageOf("new", "/p")).toEqual(["old", "new"]);
     takeStoredContinuations(null, snapshot);
+    expect(lineageOf("new", "/p")).toEqual(["old", "new"]);
     expect(writes).toEqual([{ op: "continuation", id: "new", from: "old", back: null, took: null, legacy: true }]);
     expect(localStorage.getItem("chord.wentOn")).not.toBeNull();
     replacedBy("row-1", "new", "replacement");
@@ -755,4 +757,64 @@ describe("resuming whole", () => {
     expect(wentOnFrom("new-id")).toBe("old-id");
     expect(moved).toEqual([["new-id", "old-id"]]);
   });
+});
+
+describe("safe machine-local visibility", () => {
+  it("does not hide behind missing transcripts, another machine, or a mixed back cycle", async () => {
+    const { hiddenConversations } = await import("$lib/goingOn.svelte");
+    const data = { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: { new: { from: "old", back: null, took: null } } };
+    takeStoredContinuations(null, data);
+    expect(hiddenConversations("/p", new Set(["old"]))).toEqual(new Set());
+    expect(hiddenConversations("chord://lab/p", new Set(["old", "new"]))).toEqual(new Set());
+    expect(hiddenConversations("/p", new Set(["old", "new"]))).toEqual(new Set(["old"]));
+    takeStoredContinuations(null, { ...data, continuations: { ...data.continuations, old: { from: null, back: "new", took: null } } });
+    expect(hiddenConversations("/p", new Set(["old", "new"]))).toEqual(new Set());
+  });
+});
+
+it("hands missed links to a daemon upgraded while the window remains open", async () => {
+  const writes: unknown[] = [];
+  onContinuationWrite((_project, change) => writes.push(change));
+  const data = { mine: { "/p": ["old-id"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {} };
+  takeStoredContinuations(null, { ...data, continuations: {} });
+  answer = COLD;
+  await takeUp(row()); identified("row-1", "new-id");
+  writes.length = 0;
+  takeStoredContinuations(null, data);
+  takeStoredContinuations(null, { ...data, continuations: {} });
+  expect(writes).toContainEqual({ op: "continuation", id: "new-id", from: "old-id", back: null, took: "old-id", legacy: true });
+});
+
+it("keeps the newest dated 500 conversations in the compatibility copy", async () => {
+  const { takeListedTranscripts } = await import("$lib/goingOn.svelte");
+  const ids = Array.from({length: 700}, (_, i) => `new-${i}`);
+  for (const id of [...ids].reverse()) going.lineage[id] = `old-${id}`;
+  takeListedTranscripts("/p", ids, Object.fromEntries(ids.map((id, i) => [id, i + 1])));
+  answer = COLD; await takeUp(row()); identified("row-1", "fresh");
+  const copy = JSON.parse(localStorage.getItem("chord.wentOn")!);
+  expect(copy["new-699"]).toBeDefined();
+  expect(copy["new-0"]).toBeUndefined();
+});
+
+it("covers every listed conversation in generated two-machine from/back graphs", async () => {
+  const { hiddenConversations } = await import("$lib/goingOn.svelte");
+  let seed = 890;
+  for (let trial = 0; trial < 120; trial++) {
+    resetGoingOn();
+    const graphs = [null, "chord://lab"].map((host) => {
+      const entries: Record<string, {from: string | null; back: string | null; took: null}> = {};
+      const visible = new Set<string>();
+      for (let i=0;i<24;i++) {
+        seed = (Math.imul(seed,1664525)+1013904223)>>>0;
+        if(seed%4) visible.add(String(i));
+        entries[String(i)] = { from: String(seed%28), back: seed%7===0 ? String((seed>>>8)%28) : null, took: null };
+      }
+      takeStoredContinuations(host, {mine:{}, names:{}, ownNames:[], placeholderNames:[], tokens:{}, continuations:entries});
+      return { project: host === null ? "/p" : host+"/p", visible };
+    });
+    for (const {project,visible} of graphs) {
+      const hidden = hiddenConversations(project, visible);
+      for(const id of visible) expect(!hidden.has(id) || [...visible].some(root => !hidden.has(root) && lineageOf(root, project).includes(id))).toBe(true);
+    }
+  }
 });

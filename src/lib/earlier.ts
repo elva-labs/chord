@@ -56,7 +56,7 @@ export function layEarlier(
   const id = session.resumedFrom ?? session.id;
   // The chain is read as the start finds it, before taking it up can
   // drop an id that held nothing from it.
-  const chain = id === null ? [] : lineageOf(id);
+  const chain = id === null ? [] : lineageOf(id, session.project);
   conversation.earlier = "loading";
   const laid = (async () => {
     let history: Earlier | null = null;

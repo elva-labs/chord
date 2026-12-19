@@ -86,11 +86,10 @@ import {
   briefingFor,
   takesOverFrom,
   identified as wentOnAs,
-  leftBy,
   lineage,
   lineageOf,
   spoke,
-  superseded as wentOnFromIt,
+  hiddenConversations,
   takeUp as takeUpAgain,
   takeListedTranscripts,
   wentOn,
@@ -769,7 +768,7 @@ export async function loadHistories(projects: string[]) {
             if (!newest.has(entry.id)) newest.set(entry.id, entry);
           }
           const next = [...newest.values()];
-          takeListedTranscripts(project, next.map((entry) => entry.id));
+          takeListedTranscripts(project, next.map((entry) => entry.id), Object.fromEntries(next.map((entry) => [entry.id, entry.modified])));
           // A reading that found nothing new leaves the list as it is, so
           // nothing that shows it is drawn again.
           if (!sameHistory(sessions.history[project], next))
@@ -1659,12 +1658,11 @@ function closed(project: string): HistoryEntry[] {
   );
   // A conversation another went on from is that one's, which lists it,
   // from the moment its row decides to go on.
-  const left = leftBy(sessions.all.map((session) => session.key));
+  const hidden = hiddenConversations(project, new Set([...known.map((entry) => entry.id), ...open]), open);
   return known.filter(
     (transcript) =>
       !open.has(transcript.id) &&
-      !left.has(transcript.id) &&
-      !wentOnFromIt(transcript.id) &&
+      !hidden.has(transcript.id) &&
       !mayBeWriting(project, transcript),
   );
 }

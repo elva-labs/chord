@@ -1326,7 +1326,7 @@ describe("a terminal row whose conversation holds nothing", () => {
     await launch(session.key, 80, 24, () => {});
     expect(spawned.at(-1)).toMatchObject({ session: "stored-1" });
     expect(byKey(session.key)!.resumedFrom).toBe("stored-1");
-    expect(lineageOf("dead-1")).toEqual(["stored-1", "dead-1"]);
+    expect(lineageOf("dead-1")).toEqual(["dead-1"]);
   });
 
   it("starts fresh, briefed from its notes, where nothing of its chain is stored", async () => {
@@ -4287,4 +4287,38 @@ describe("a new start forgets the previous start's error", () => {
     expect(row.status).toBe("starting");
     expect(row.error).toBeNull();
   });
+});
+
+it("closed uses readable history rather than core membership as its visibility anchor", async () => {
+  const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
+  const { everyPast } = await import("$lib/sessions.svelte");
+  takeStoredContinuations(null, {mine:{[A]:["old","new"]}, names:{},ownNames:[],placeholderNames:[],tokens:{},continuations:{new:{from:"old",back:null,took:null}}});
+  historyAnswer = [{ id:"old", modified:100, size:100, title:"Old" }];
+  await loadHistories([A]);
+  expect(everyPast(A).map(row=>row.id)).toEqual(["old"]);
+  historyAnswer = [...historyAnswer, { id:"new", modified:200, size:100, title:"New" }];
+  await loadHistories([A]);
+  expect(everyPast(A).map(row=>row.id)).toEqual(["new"]);
+});
+
+it("history listing updates the dated compatibility copy", async () => {
+  historyAnswer = Array.from({length:700},(_,i)=>({id:`copy-${i}`,modified:i+1,size:100,title:`Work ${i}`})).reverse();
+  for(const entry of historyAnswer) going.lineage[entry.id]=`parent-${entry.id}`;
+  await loadHistories([A]);
+  const copy=JSON.parse(localStorage.getItem("chord.wentOn")!);
+  expect(copy["copy-699"]).toBeDefined();
+  expect(copy["copy-0"]).toBeUndefined();
+});
+
+it("builds one visibility set for 4000 links and 5000 listed rows", async () => {
+  const { takeStoredContinuations } = await import("$lib/goingOn.svelte");
+  const { everyPast } = await import("$lib/sessions.svelte");
+  historyAnswer = Array.from({length:5000},(_,i)=>({id:`bench-${i}`,modified:i+1,size:100,title:`Work ${i}`}));
+  const continuations = Object.fromEntries(Array.from({length:4000},(_,i)=>[`bench-${i+1}`,{from:`bench-${i}`,back:null,took:null}]));
+  takeStoredContinuations(null,{mine:{}, names:{},ownNames:[],placeholderNames:[],tokens:{},continuations});
+  await loadHistories([A]);
+  const began=performance.now();
+  const past=everyPast(A);
+  console.info(`visibility 4000 links / 5000 rows: ${(performance.now()-began).toFixed(2)} ms`);
+  expect(past).toHaveLength(1000);
 });
