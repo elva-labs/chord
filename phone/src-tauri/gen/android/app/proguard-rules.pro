@@ -12,3 +12,10 @@
 -keepclassmembers class com.elvalabs.chord.MainActivity$ChordSystem {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# The barcode reader makes its registrars by name, through the constructor
+# without arguments. Its own rule keeps the classes only, and R8 in full
+# mode then drops the constructor, so the reader cannot start.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
