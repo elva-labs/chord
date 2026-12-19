@@ -60,6 +60,7 @@ pub enum Network {
     /// Online, and whether the network charges by the byte.
     Online {
         metered: bool,
+        identity: u64,
     },
 }
 
@@ -316,7 +317,10 @@ mod stand_in {
                     secured: true,
                     shielded: false,
                     settings_opened: 0,
-                    network: Network::Online { metered: false },
+                    network: Network::Online {
+                        metered: false,
+                        identity: 0,
+                    },
                     answers: Vec::new(),
                     reasons: Vec::new(),
                     keys: HashMap::new(),

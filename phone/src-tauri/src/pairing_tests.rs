@@ -361,7 +361,10 @@ impl Phone {
         self.pairing.start(
             Some(self.account(desk)),
             PHONE_NAME.into(),
-            Network::Online { metered: false },
+            Network::Online {
+                metered: false,
+                identity: 0,
+            },
         );
     }
 
@@ -1036,7 +1039,10 @@ fn finishing_waits_while_the_ticket_cannot_tell_and_goes_on_when_the_network_ret
 
     desk.server.state().unreachable.clear();
     phone.pairing.network(Network::Offline);
-    phone.pairing.network(Network::Online { metered: true });
+    phone.pairing.network(Network::Online {
+        metered: true,
+        identity: 0,
+    });
     phone.paired();
 }
 
@@ -1067,7 +1073,10 @@ fn the_network_returning_during_a_try_is_not_missed() {
     desk.add(&mut pairing);
     until("the finish is under way", || hold.holding());
     phone.pairing.network(Network::Offline);
-    phone.pairing.network(Network::Online { metered: false });
+    phone.pairing.network(Network::Online {
+        metered: false,
+        identity: 0,
+    });
     hold.release();
     phone.paired();
 }
@@ -1179,7 +1188,10 @@ fn an_app_ended_after_add_finishes_at_its_next_start() {
     });
     desk.server.state().unreachable.remove(&finish);
     phone.pairing.network(Network::Offline);
-    phone.pairing.network(Network::Online { metered: false });
+    phone.pairing.network(Network::Online {
+        metered: false,
+        identity: 0,
+    });
     phone.paired();
     assert_eq!(phone.follower.followed(), 1);
 }
@@ -1227,7 +1239,10 @@ fn a_kept_answer_whose_finish_cannot_reach_the_account_stays_on_finishing() {
         .unreachable
         .remove(&*finish.lock().unwrap());
     phone.pairing.network(Network::Offline);
-    phone.pairing.network(Network::Online { metered: false });
+    phone.pairing.network(Network::Online {
+        metered: false,
+        identity: 0,
+    });
     phone.paired();
     assert!(!left_finishing(&phone.told()), "{:?}", phone.told());
 }
@@ -1454,7 +1469,10 @@ fn a_phone_removed_before_its_finish_settled_starts_again() {
     desk.remove(&desk.phone_device().unwrap());
     desk.server.state().unreachable.clear();
     phone.pairing.network(Network::Offline);
-    phone.pairing.network(Network::Online { metered: false });
+    phone.pairing.network(Network::Online {
+        metered: false,
+        identity: 0,
+    });
     assert_eq!(phone.unpaired(), Some(Ended::Unfinished));
     assert!(phone.keeps_nothing());
     assert_eq!(phone.follower.followed(), 0);

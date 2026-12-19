@@ -102,8 +102,12 @@ impl std::error::Error for ConnectError {}
 /// What a connection hears.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Heard {
+    Checked,
     /// A frame, with the topic it came on.
-    Frame { topic: Topic, frame: HeardFrame },
+    Frame {
+        topic: Topic,
+        frame: HeardFrame,
+    },
     /// The connection ended; nothing is heard after.
     Ended(Ending),
 }
@@ -241,6 +245,13 @@ pub fn gone_frame(connection: u64) -> Vec<u8> {
 }
 
 impl Connection {
+    /// Checks the broker without replacing the connection.
+    pub fn check(&self) {
+        let _ = self
+            .client
+            .subscribe(device_filter(&self.account, &self.device), QoS::AtLeastOnce);
+    }
+
     /// Connects, subscribes, and returns once the broker has taken both
     /// subscriptions. The connection is then driven by a thread of its own
     /// until it ends.
@@ -309,6 +320,9 @@ impl Connection {
                             if granted >= filters.len() {
                                 let _ = ready.take().map(|tx| tx.send(Ok(())));
                             }
+                        }
+                        Ok(Event::Incoming(Packet::SubAck(_))) => {
+                            let _ = heard_tx.send(Heard::Checked);
                         }
                         Ok(Event::Incoming(Packet::Publish(publish))) => {
                             let Some(topic) = std::str::from_utf8(&publish.topic)

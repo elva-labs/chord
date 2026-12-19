@@ -14,17 +14,32 @@ pub(crate) struct Told {
     pub secured: bool,
     pub online: bool,
     pub metered: bool,
+    #[serde(default)]
+    pub identity: u64,
 }
 
 /// What the Kotlin plugin reports as it happens.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reported {
-    Foreground { foreground: bool },
-    Lock { locked: bool },
-    Secured { secured: bool },
-    Network { online: bool, metered: bool },
-    Settled { cover: i32 },
+    Foreground {
+        foreground: bool,
+    },
+    Lock {
+        locked: bool,
+    },
+    Secured {
+        secured: bool,
+    },
+    Network {
+        online: bool,
+        metered: bool,
+        #[serde(default)]
+        identity: u64,
+    },
+    Settled {
+        cover: i32,
+    },
 }
 
 /// A report in the platform's terms.
@@ -43,7 +58,11 @@ impl From<Reported> for Report {
             Reported::Foreground { foreground } => Change::Foreground(foreground),
             Reported::Lock { locked } => Change::Lock(lock(locked)),
             Reported::Secured { secured } => Change::Secured(secured),
-            Reported::Network { online, metered } => Change::Network(network(online, metered)),
+            Reported::Network {
+                online,
+                metered,
+                identity,
+            } => Change::Network(network(online, metered, identity)),
             Reported::Settled { cover } => return Report::Settled(cover),
         })
     }
@@ -57,9 +76,9 @@ pub(crate) fn lock(locked: bool) -> Lock {
     }
 }
 
-pub(crate) fn network(online: bool, metered: bool) -> Network {
+pub(crate) fn network(online: bool, metered: bool, identity: u64) -> Network {
     if online {
-        Network::Online { metered }
+        Network::Online { metered, identity }
     } else {
         Network::Offline
     }
@@ -100,7 +119,8 @@ mod tests {
         assert_eq!(
             parse(r#"{"kind":"network","online":true,"metered":true}"#),
             Some(Report::Change(Change::Network(Network::Online {
-                metered: true
+                metered: true,
+                identity: 0
             })))
         );
         assert_eq!(
@@ -111,6 +131,17 @@ mod tests {
     }
 
     #[test]
+    fn network_identity_survives_the_android_report() {
+        assert_eq!(
+            parse(r#"{"kind":"network","online":true,"metered":false,"identity":123}"#),
+            Some(Report::Change(Change::Network(Network::Online {
+                metered: false,
+                identity: 123
+            })))
+        );
+    }
+
+    #[test]
     fn what_the_phone_is_told_reads_whole() {
         let told: Told = serde_json::from_str(
             r#"{"locked":false,"secured":true,"online":false,"metered":false}"#,
@@ -118,7 +149,10 @@ mod tests {
         .unwrap();
         assert_eq!(lock(told.locked), Lock::Unlocked);
         assert!(told.secured);
-        assert_eq!(network(told.online, told.metered), Network::Offline);
+        assert_eq!(
+            network(told.online, told.metered, told.identity),
+            Network::Offline
+        );
     }
 
     #[test]

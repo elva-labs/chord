@@ -138,6 +138,35 @@ Neither Chord nor its scanner plugin offers a switch to turn this reporting
 off. Removing the datatransport libraries outright would leave ML Kit's
 references to them unresolved.
 
+## Connection recovery
+
+Returning to the foreground checks the broker and every open machine session,
+including after a stay shorter than the 30-second background close delay.
+A broker subscription acknowledgement and the existing session ping check
+liveness within three seconds. Connections that answer stay open. A missing
+broker answer starts connection renewal; a missing machine answer ends its
+session so following can open it again.
+
+Android reports the default network's identity as well as whether it is
+online and metered. Replacing that network closes the old socket and starts
+a new connection immediately. Foreground checks, network changes and broker
+recovery restart machine retry delays. Conversation retries restart at one
+second when visibility or connectivity returns. Connection setup and account
+renewal can take longer than the liveness deadline.
+
+Session endings write a reason to the app log using fixed categories and
+protocol close reasons, without device names, credentials, addresses or
+conversation text. Opening and peer-probe deadlines have their own reasons.
+
+A frame gap may last two seconds and hold at most 256 later frames. A
+controlled receiver test processes 1,000 ordered frames in bounded batches
+after a four-second consumer pause without ending the session. With one
+frame withheld, 257 later frames end it; an unresolved gap also ends it at
+two seconds. These cases distinguish a paused consumer from reordered or
+lost delivery. They do not measure scheduling or network loss on a phone.
+The same controlled test passes twenty repetitions under two CPU workers.
+The gap limits and receive-memory bounds remain unchanged.
+
 ## Catching up an open conversation
 
 A conversation stays on screen while the phone reads it again after a gap

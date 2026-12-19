@@ -227,8 +227,12 @@ impl Relay for AccountRelay {
         self.relay.look();
     }
 
+    fn check(&self) {
+        self.relay.check();
+    }
+
     fn reconnect(&self) {
-        self.relay.woke();
+        self.relay.network_changed();
     }
 
     fn stop(&self) {

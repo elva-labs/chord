@@ -288,8 +288,9 @@ impl Platform for Android {
     }
 
     fn network(&self) -> Network {
-        self.state()
-            .map_or(Network::Offline, |told| network(told.online, told.metered))
+        self.state().map_or(Network::Offline, |told| {
+            network(told.online, told.metered, told.identity)
+        })
     }
 
     /// The plugin reports on Android's main thread, which every call into

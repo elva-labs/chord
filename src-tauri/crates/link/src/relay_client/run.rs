@@ -121,6 +121,8 @@ pub enum Event<H: Hosts> {
     Look,
     /// The machine woke: the connection may have died while it slept.
     Woke,
+    Check,
+    Network,
     /// Say `here` under the next connection number without connecting
     /// again, as a connection made again after a drop says it.
     #[cfg(any(test, feature = "test-support"))]
@@ -206,6 +208,7 @@ struct Up {
     /// A renewal of this connection failed, so the next one cannot count
     /// on it having stayed open.
     renewal_failed: bool,
+    check_due: Option<Instant>,
     token: String,
     config: RelayConfig,
 }
@@ -240,6 +243,7 @@ enum Probe {
 }
 
 enum Ended {
+    Reconnect(&'static str),
     Stop,
     Dropped(Ending),
 }
@@ -306,6 +310,12 @@ impl<H: Hosts> Running<H> {
                 Ok(()) => {
                     backoff.reset();
                     match self.serve() {
+                        Ended::Reconnect(why) => {
+                            self.dropped(why);
+                            self.stand(Standing::Connecting);
+                            backoff.reset();
+                            Duration::ZERO
+                        }
                         Ended::Stop => {
                             self.quit();
                             self.quitted();
@@ -336,7 +346,7 @@ impl<H: Hosts> Running<H> {
                     }
                 },
             };
-            if self.idle(wait) {
+            if self.idle(wait, &mut backoff) {
                 self.quit();
                 self.quitted();
                 return;
@@ -495,6 +505,7 @@ impl<H: Hosts> Running<H> {
             number: self.number,
             renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
             renewal_failed: false,
+            check_due: None,
             token: token.access.to_string(),
             config,
         })
@@ -543,6 +554,11 @@ impl<H: Hosts> Running<H> {
                 // across the change. Only the end of the connection that is
                 // up ends the serving.
                 Ok(Event::Heard(seq, heard)) => match heard {
+                    Got::Checked => {
+                        if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
+                            up.check_due = None;
+                        }
+                    }
                     Got::Frame { topic, frame } => {
                         self.host_heard(&topic, &frame, now);
                         self.heard(&topic, &frame, now);
@@ -585,6 +601,30 @@ impl<H: Hosts> Running<H> {
                         self.say_here(number, false);
                     }
                 }
+                Ok(Event::Network) => {
+                    self.up = None;
+                    self.replaced.clear();
+                    return Ended::Reconnect("the network changed");
+                }
+                Ok(Event::Check) => {
+                    let due = now + Duration::from_secs(3);
+                    if let Some(up) = &mut self.up {
+                        if up.check_due.is_none() {
+                            up.connection.check();
+                            up.check_due = Some(due);
+                        }
+                    }
+                    let peers: Vec<_> = self.sessions.values().map(|held| held.peer).collect();
+                    for peer in peers {
+                        self.probe(peer, now);
+                    }
+                    for held in self.sessions.values_mut() {
+                        held.probed = Some(Probe::Due(match held.probed {
+                            Some(Probe::Due(before)) => before.min(due),
+                            _ => due,
+                        }));
+                    }
+                }
                 Ok(Event::Woke) => {
                     // A connection made now takes the client id over from
                     // one that may have died in the sleep, and the sessions
@@ -597,6 +637,15 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
                 Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self
+                        .up
+                        .as_ref()
+                        .is_some_and(|up| up.check_due.is_some_and(|due| now >= due))
+                    {
+                        self.up = None;
+                        self.replaced.clear();
+                        return Ended::Reconnect("broker liveness deadline");
+                    }
                     if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
                         self.renew(true);
                     }
@@ -635,6 +684,9 @@ impl<H: Hosts> Running<H> {
             };
         if let Some(up) = &self.up {
             deadline = deadline.min(up.renew_at);
+            if let Some(due) = up.check_due {
+                deadline = deadline.min(due);
+            }
         }
         if let Some(due) = self.discovery.as_ref().and_then(Discovery::deadline) {
             deadline = deadline.min(due);
@@ -665,7 +717,7 @@ impl<H: Hosts> Running<H> {
 
     /// Waits `period` without a connection, refusing the opens asked for
     /// meanwhile; whether a stop came. A look ends the wait at once.
-    fn idle(&mut self, period: Duration) -> bool {
+    fn idle(&mut self, period: Duration, backoff: &mut Backoff) -> bool {
         let until = Instant::now() + period;
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -678,7 +730,10 @@ impl<H: Hosts> Running<H> {
                     self.quitting = Some(done);
                     return true;
                 }
-                Ok(Event::Look | Event::Woke) => return false,
+                Ok(Event::Look | Event::Woke | Event::Check | Event::Network) => {
+                    backoff.reset();
+                    return false;
+                }
                 Ok(Event::Open(_, reply)) => {
                     let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
                 }
@@ -1086,6 +1141,7 @@ impl<H: Hosts> Running<H> {
             .collect();
         for id in late {
             if let Some(pending) = self.opening.remove(&id) {
+                eprintln!("chord-relay: session ended accept-deadline");
                 let _ = pending.reply.send(Err(
                     "the machine did not answer through the relay: it is asleep, offline, or its Chord is not running".into(),
                 ));
@@ -1123,6 +1179,12 @@ impl<H: Hosts> Running<H> {
         let Some(mut held) = self.sessions.remove(&session) else {
             return;
         };
+        if why.starts_with("the machine no longer holds") {
+            eprintln!("chord-relay: session ended probe-deadline");
+        } else {
+            let detail = held.session.end_detail(end, Instant::now());
+            eprintln!("chord-relay: session ended {detail} {end:?}");
+        }
         self.sent.forget_session(session);
         if let End::Close(reason) = end {
             let frame = held.session.close(reason);
@@ -1136,6 +1198,12 @@ impl<H: Hosts> Running<H> {
         self.discovery = None;
         lock(&self.shared).discovering = false;
         for (_, held) in self.sessions.drain() {
+            let reason = match why {
+                "broker liveness deadline" => "broker-liveness-deadline",
+                "the network changed" => "network-replaced",
+                _ => "broker-disconnected",
+            };
+            eprintln!("chord-relay: session ended {reason}");
             *lock(&held.why) = why.to_string();
         }
         for (_, pending) in self.opening.drain() {
@@ -1306,6 +1374,7 @@ impl<H: Hosts> Running<H> {
             .collect();
         for id in pending {
             if let Some(pending) = self.opening.remove(&id) {
+                eprintln!("chord-relay: session ended authorization-changed");
                 let why = if self.withheld {
                     WITHHELD.to_string()
                 } else {

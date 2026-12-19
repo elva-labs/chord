@@ -334,7 +334,10 @@ mod tests {
         gate.on_network(Arc::new(move |network| kept.lock().unwrap().push(network)));
         gate.start();
 
-        let cell = Network::Online { metered: true };
+        let cell = Network::Online {
+            metered: true,
+            identity: 0,
+        };
         platform.set_network(Network::Offline);
         platform.answer(Ok(Prompted::Passed));
         assert_eq!(gate.unlock(), Unlocked::Opened);
