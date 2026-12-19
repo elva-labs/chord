@@ -1,4 +1,5 @@
 import { accountPhone } from "./phone";
+import { following } from "./sessions.svelte";
 /**
  * The conversation the phone shows: one session of one machine, built
  * from its events with the desktop's own `Conversation`.
@@ -117,6 +118,7 @@ export class Talk {
       if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
       this.#retryTimer = null;
     } else if (!was && !this.#closed) {
+      this.#retryDelay = 1000;
       for (const work of this.#deferred) work();
       this.#deferred.clear();
       if (this.#retryPending) void this.#readAgain();
@@ -142,6 +144,8 @@ export class Talk {
 
   constructor(phone: Phone, machine: string, token: string) {
     this.#phone = accountPhone(phone);
+    const list = following.list;
+    if (list !== null) this.#connected = list.relay.state === "connected" && list.machines.some((row) => row.device === machine && row.follows === "held");
     this.machine = machine;
     this.token = token;
     this.#outbox = outboxOf(machine, token);
@@ -312,8 +316,8 @@ export class Talk {
         }
       } catch (error) {
         const open = this.phase === "open";
-        this.phase = open || quiet ? "open" : "failed";
-        this.why = open ? null : words(error);
+        this.phase = open || quiet ? "open" : !this.#active ? "reading" : "failed";
+        this.why = open || !this.#active ? null : words(error);
         const held = this.#held ?? [];
         this.#held = null;
         for (const event of held) this.#apply(this.conversation, event);

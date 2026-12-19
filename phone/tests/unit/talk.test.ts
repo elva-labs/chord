@@ -1238,3 +1238,65 @@ test.each([undefined, null, { kind: "plugin" as const, name: "Calendar" }])("tak
     expect(box.text).toBe(sender ? "draft already here" : "same words\ndraft already here");
   } finally { talk.close(); }
 });
+
+for (const state of ["hidden", "disconnected"] as const) {
+  test(`returning from ${state} resets a long retry delay`, async () => {
+    vi.useFakeTimers();
+    const fake = machine();
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const active = (yes: boolean) => {
+      if (state === "hidden") {
+        visibility.mockReturnValue(yes ? "visible" : "hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+      } else fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: yes ? "held" : "synced" } as never] });
+    };
+    try {
+      await talk.open();
+      fake.answerCall("integrated_history", () => { throw { message: "connection closed" }; });
+      await talk.retry();
+      await vi.advanceTimersByTimeAsync(63_000);
+      active(false);
+      active(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const calls = fake.calls.length;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fake.calls.length).toBeGreaterThan(calls);
+    } finally { talk.close(); visibility.mockRestore(); vi.useRealTimers(); }
+  });
+}
+
+test("a first read interrupted by disconnection waits calmly and opens on return", async () => {
+  vi.useFakeTimers();
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  vi.mocked(fake.phone.conversationFollow).mockImplementationOnce(async () => {
+    fake.setSessions({ inAccount: true, relay: { state: "connecting" }, sessions: [], machines: [] });
+    throw { message: "connection closed" };
+  });
+  try {
+    await talk.open();
+    expect(talk.phase).toBe("reading");
+    expect(talk.why).toBeNull();
+    fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: "held" } as never] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(talk.phase).toBe("open");
+    expect(words(talk)).toContain("Three files.");
+  } finally { talk.close(); vi.useRealTimers(); }
+});
+
+
+test("opening while the known machine is away waits for it without a failed call", async () => {
+  const { following } = await import("../../src/sessions.svelte");
+  const fake = machine();
+  following.list = { inAccount: true, relay: { state: "connecting" }, sessions: [], machines: [] };
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    expect(fake.phone.conversationFollow).not.toHaveBeenCalled();
+    expect(talk.phase).toBe("reading");
+    expect(talk.why).toBeNull();
+    fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: "held" } as never] });
+    await vi.waitFor(() => expect(talk.phase).toBe("open"));
+  } finally { talk.close(); following.list = null; }
+});

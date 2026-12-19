@@ -152,7 +152,17 @@ messages already shown and is checked three more times in the background.
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone
 says it is gone, keeps its conversation readable and removes the composer.
-A failed first read explains the error and offers Try again.
+Opening a conversation while its machine is disconnected waits for the
+connection and reads it automatically when it returns. A first read
+interrupted by disconnection also waits. Other first-read failures explain
+the error and offer Try again. Returning to an active conversation resets
+its retry delay to one second after the immediate attempt.
+
+A relay reply can carry at most 16 MiB before compression, including its
+record header. A larger reply reports the size limit while keeping the
+connection available. A transcript's file size can differ from the history
+reply's size. Histories beyond that limit cannot be read in full over the
+relay.
 
 ## Message authors
 

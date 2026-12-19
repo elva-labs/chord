@@ -585,7 +585,7 @@ struct Pair {
     t0: Instant,
 }
 
-fn session_keys() -> (SessionKeys, SessionKeys) {
+pub(super) fn session_keys() -> (SessionKeys, SessionKeys) {
     let (client, host) = (DeviceKeys::generate(), DeviceKeys::generate());
     let (pending, body) = open(
         &client,
@@ -964,4 +964,31 @@ fn every_part_of_a_record_split_across_frames_opens_though_only_the_last_deliver
     let frames = other.client.send(&line("elsewhere"), other.t0).unwrap();
     let (header, body) = FrameHeader::parse(&frames[0]).unwrap();
     assert!(!p.host.receive(&header, body, p.t0).opened);
+}
+
+#[test]
+fn a_large_history_answer_can_fail_without_losing_the_relay_session() {
+    use crate::relay_client::bridge::outgoing;
+    let mut p = pair();
+    let request = line(r#"{"id":1,"method":"integrated_history"}"#);
+    let frames = p.client.send(&request, p.t0).unwrap();
+    deliver(&mut p.host, &frames, p.t0).unwrap();
+    let huge = serde_json::json!({"id":1,"result":{"items":["x".repeat(18_000_000)],"cut":false}})
+        .to_string();
+    assert_eq!(
+        p.host.send(&line(&huge), p.t0),
+        Err(End::Close(CloseReason::TooLarge))
+    );
+    let answer = outgoing(&huge);
+    let frames = p.host.send(&answer, p.t0).unwrap();
+    assert_eq!(
+        deliver(&mut p.client, &frames, p.t0).unwrap(),
+        [incoming(&answer)]
+    );
+    let ping = line(r#"{"id":2,"method":"ping"}"#);
+    let frames = p.client.send(&ping, p.t0).unwrap();
+    assert_eq!(
+        deliver(&mut p.host, &frames, p.t0).unwrap(),
+        [incoming(&ping)]
+    );
 }

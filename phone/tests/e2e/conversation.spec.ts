@@ -736,3 +736,15 @@ test("waiting messages name their authors and only user and plugin messages offe
     await expect(message.getByTestId("take-back")).toHaveCount(index === 0 || index === 3 ? 1 : 0);
   }
 });
+
+
+test("opening a conversation while disconnected waits and reads it on return", async ({ page }) => {
+  const away = list();
+  away.relay = { state: "connecting" };
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, { sessions: away });
+  await expect(page.getByTestId("conversation-reading")).toBeVisible();
+  await expect(page.getByTestId("conversation-failed")).toBeHidden();
+  await setSessions(page, list());
+  await expect(page.getByText("Doing the host side now")).toBeVisible();
+  await expect(page.getByTestId("conversation-reading")).toBeHidden();
+});
