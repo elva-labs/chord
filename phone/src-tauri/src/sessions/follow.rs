@@ -379,7 +379,17 @@ impl Inner {
         for device in online {
             let (tries, kept) = match slots.remove(&device) {
                 None => (0, None),
-                Some(Slot::Open(machine)) if !machine.standing() => (0, Some(machine)),
+                Some(Slot::Open(machine)) if !machine.standing() => {
+                    slots.insert(
+                        device.clone(),
+                        Slot::Waiting {
+                            until: now + wait_after(0),
+                            tries: 1,
+                            kept: Some(machine),
+                        },
+                    );
+                    continue;
+                }
                 Some(Slot::Waiting { until, tries, kept }) if until <= now => (tries, kept),
                 Some(slot) => {
                     slots.insert(device, slot);

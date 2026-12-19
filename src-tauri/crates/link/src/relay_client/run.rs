@@ -121,7 +121,10 @@ pub enum Event<H: Hosts> {
     Look,
     /// The machine woke: the connection may have died while it slept.
     Woke,
+    /// The app came to the front: the connection and its sessions are asked
+    /// for a sign of life, and one that gives none is replaced.
     Check,
+    /// The machine is on another network.
     Network,
     /// Say `here` under the next connection number without connecting
     /// again, as a connection made again after a drop says it.
@@ -560,6 +563,11 @@ impl<H: Hosts> Running<H> {
                         }
                     }
                     Got::Frame { topic, frame } => {
+                        // The broker's answer to a check waits behind the
+                        // frames it sends, and each of them says as much.
+                        if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
+                            up.check_due = None;
+                        }
                         self.host_heard(&topic, &frame, now);
                         self.heard(&topic, &frame, now);
                     }
@@ -602,9 +610,15 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Ok(Event::Network) => {
-                    self.up = None;
-                    self.replaced.clear();
-                    return Ended::Reconnect("the network changed");
+                    // The sessions go on across a renewed connection. Where
+                    // none can be made, the old one's network is gone.
+                    let old = self.up.as_ref().map(|up| up.seq);
+                    self.renew(false);
+                    if self.up.as_ref().map(|up| up.seq) == old {
+                        self.up = None;
+                        self.replaced.clear();
+                        return Ended::Reconnect("the network changed");
+                    }
                 }
                 Ok(Event::Check) => {
                     let due = now + Duration::from_secs(3);
@@ -617,12 +631,6 @@ impl<H: Hosts> Running<H> {
                     let peers: Vec<_> = self.sessions.values().map(|held| held.peer).collect();
                     for peer in peers {
                         self.probe(peer, now);
-                    }
-                    for held in self.sessions.values_mut() {
-                        held.probed = Some(Probe::Due(match held.probed {
-                            Some(Probe::Due(before)) => before.min(due),
-                            _ => due,
-                        }));
                     }
                 }
                 Ok(Event::Woke) => {

@@ -106,7 +106,6 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   private val networks = object : ConnectivityManager.NetworkCallback() {
     override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = sendNetwork(network)
     override fun onLost(network: Network) = sendNetwork()
-    override fun onAvailable(network: Network) = sendNetwork(network)
   }
 
   private val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
@@ -204,7 +203,8 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
         .put("locked", keyguard.isDeviceLocked)
         .put("secured", keyguard.isDeviceSecure)
         .put("online", online)
-        .put("metered", metered).put("identity", identity)
+        .put("metered", metered)
+        .put("identity", identity)
     )
   }
 
