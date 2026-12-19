@@ -58,6 +58,10 @@ enum Event {
     Line(Id, String),
     Gone(Id),
     Stop,
+    #[cfg(test)]
+    ReadPeers(mpsc::Sender<()>, bool),
+    #[cfg(test)]
+    UnknownHere(mpsc::Sender<usize>),
     /// End as a daemon that is killed does: no session is closed, and the
     /// broker publishes the will.
     #[cfg(test)]
@@ -82,6 +86,20 @@ pub struct Handle {
 }
 
 impl Handle {
+    #[cfg(test)]
+    pub(crate) fn unknown_here(&self) -> usize {
+        let (send, receive) = mpsc::channel();
+        self.events.send(Event::UnknownHere(send)).unwrap();
+        receive.recv_timeout(Duration::from_secs(30)).unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_peers(&self, announce: bool) {
+        let (send, receive) = mpsc::channel();
+        self.events.send(Event::ReadPeers(send, announce)).unwrap();
+        receive.recv_timeout(Duration::from_secs(30)).unwrap();
+    }
+
     /// Closes every session, saying the host is quitting, disconnects with
     /// the will so the other devices learn at once, and waits for the
     /// runner to end.
@@ -479,6 +497,16 @@ impl Running {
                 #[cfg(test)]
                 Ok(Event::Renew) => self.renew(),
                 #[cfg(test)]
+                Ok(Event::UnknownHere(done)) => {
+                    let _ = done.send(self.host_mut().unknown_here);
+                }
+                #[cfg(test)]
+                Ok(Event::ReadPeers(done, announce)) => {
+                    self.host_mut().announce_new_peers = announce;
+                    self.reread(None);
+                    let _ = done.send(());
+                }
+                #[cfg(test)]
                 Ok(Event::Die) => {
                     if let Some(up) = self.up.take() {
                         up.connection.disconnect();
@@ -540,6 +568,14 @@ impl Running {
             Event::Die => return true,
             #[cfg(test)]
             Event::Renew => {}
+            #[cfg(test)]
+            Event::UnknownHere(done) => {
+                let _ = done.send(0);
+            }
+            #[cfg(test)]
+            Event::ReadPeers(done, _) => {
+                let _ = done.send(());
+            }
         }
         false
     }

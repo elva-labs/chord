@@ -176,6 +176,8 @@
     if (machine.current) return hosting.open ? "Lets your other machines open it" : "Doesn't let other machines open it";
     const listed = relay.machines.find((one) => one.device === machine.id);
     if (listed === undefined) return null;
+    if (listed.looking || listed.state === "looking") return "Looking for this machine…";
+    if (listed.state === "offline") return "Offline";
     return listed.state === "closed" ? "Doesn't let other machines open it" : "Can be opened from here";
   }
 

@@ -132,6 +132,7 @@ struct Shared {
     /// A quit fences every subsequent write of account files.
     quitting: bool,
     standing: Option<Standing>,
+    discovering: bool,
     heard: HashMap<Id, Heard>,
     /// The devices attached to this device while it hosts.
     attached: Vec<(Id, usize)>,
@@ -208,6 +209,20 @@ impl<H: Hosts> RelayClient<H> {
     /// What was heard of each device.
     pub fn heard(&self) -> HashMap<Id, Heard> {
         lock(&self.shared).heard.clone()
+    }
+
+    /// Lists machines, showing discovery while the bounded questions run.
+    pub fn rows(&self, listed: &[Listed]) -> Vec<Row> {
+        let shared = lock(&self.shared);
+        let mut result = rows(listed, &shared.heard, &self.machines);
+        if shared.discovering {
+            for row in &mut result {
+                if !shared.heard.keys().any(|id| id.to_string() == row.device) {
+                    row.state = "looking";
+                }
+            }
+        }
+        result
     }
 
     /// The devices heard here since the last call that were not online
@@ -481,14 +496,14 @@ pub fn host_removals_path(app: &Path) -> PathBuf {
 
 /// One of the account's machines as the picker lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "Value")]
 pub struct Row {
     pub device: String,
     /// The machine id it last said it is, where it has said.
     pub machine: Option<String>,
     pub name: Option<String>,
     pub platform: String,
-    /// `online`, `update` (its Chord is too old for this app), `app_update`
+    /// `looking` while discovering, `online`, `update` (its Chord is too old for this app), `app_update`
     /// (this app is too old for it), `asleep` (it said it was going to
     /// sleep), `offline`, or `closed` (it does not let itself be opened).
     pub state: &'static str,
@@ -498,6 +513,16 @@ pub struct Row {
     /// When the account last saw it, or when it said it was going to
     /// sleep where that is later, in seconds.
     pub last_seen: u64,
+}
+
+// Older clients treat an unknown state as refusal. Keep their offline state.
+impl From<Row> for Value {
+    fn from(row: Row) -> Self {
+        json!({"device": row.device, "machine": row.machine, "name": row.name,
+            "platform": row.platform, "state": if row.state == "looking" { "offline" } else { row.state },
+            "looking": row.state == "looking", "choosable": row.choosable,
+            "chordVersion": row.chord_version, "lastSeen": row.last_seen})
+    }
 }
 
 /// A machine of the account as the account lists it.
@@ -513,9 +538,8 @@ pub struct Listed {
 /// The picker's rows: every machine of the account but this one, those
 /// that can be opened now first, then the rest, each by name. A machine
 /// heard letting itself be opened that said it was going to sleep is
-/// asleep; one that is no longer connected otherwise, or one this app
-/// opened before, is offline; any other that never said it may be opened
-/// does not let itself be.
+/// asleep. An unheard machine is offline; only a machine that said it
+/// cannot be opened is closed.
 pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> Vec<Row> {
     let mut rows: Vec<Row> = listed
         .iter()
@@ -534,8 +558,8 @@ pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> 
                 }
                 Some(h) if h.openable && h.asleep.is_some() => "asleep",
                 Some(h) if h.openable => "offline",
-                _ if known.is_some() => "offline",
-                _ => "closed",
+                Some(_) => "closed",
+                None => "offline",
             };
             let chord_version = heard
                 .get(&machine.device)
