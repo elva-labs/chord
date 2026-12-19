@@ -41,6 +41,7 @@ pub const RELEASES: &[(&str, u32)] = &[
     ("1.0.0-beta.26", 1),
     ("1.0.0-beta.27", 1),
     ("1.0.0-beta.28", 1),
+    ("1.0.0-beta.29", 1),
 ];
 
 /// The last release from before protocol numbers, which knows no `hello`.
