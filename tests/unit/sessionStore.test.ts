@@ -1868,3 +1868,167 @@ describe("core-backed session store", () => {
     stop();
   });
 });
+
+describe("answer checkpoints", () => {
+  it.each([0, 1, 2, 3, 4, 5, 6, 7])("recovers after storage stops at write %i", async (cut) => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["kept"] }));
+    localStorage.setItem("chord.tokens", JSON.stringify({ kept: { token: "old-token", project: LOCAL } }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    const original = Storage.prototype.setItem;
+    let writes = 0;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (writes++ >= cut) throw new Error("page stopped");
+      original.call(this, key, value);
+    });
+    applyOnHost(null, "", { op: "adopt", project: LOCAL, id: "learned" });
+    applyOnHost(null, "", { op: "setName", id: "learned", name: "learned name", own: true, placeholder: false });
+    applyOnHost(null, "", { op: "setToken", id: "learned", token: "learned-token", project: LOCAL });
+    applyOnHost(null, "", { op: "quarantine", id: "learned" });
+    emitChanged(null, state.byHost.get(null)!);
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("pagehide"));
+    spy.mockRestore();
+    const checkpoint = JSON.parse(localStorage.getItem("chord.sessionStoreAcked")!);
+    if (checkpoint.names.learned !== undefined) {
+      expect(JSON.parse(localStorage.getItem("chord.mine")!)[LOCAL]).toContain("learned");
+      expect(JSON.parse(localStorage.getItem("chord.tokens")!).learned.token).toBe("learned-token");
+      expect(JSON.parse(localStorage.getItem("chord.ownNames")!)).toContain("learned");
+    }
+    stop();
+    reset();
+    // A newer change while the window is gone must never be undone by replay.
+    applyOnHost(null, "", { op: "setName", id: "learned", name: "newer name", own: true });
+    for (let start = 0; start < 3; start++) {
+      state.updates = [];
+      loadRemembered();
+      const unlisten = await followSessionStore();
+      await flushSessionStore();
+      expect(sessions.mine[LOCAL]).toEqual(expect.arrayContaining(["kept", "learned"]));
+      expect(sessions.names.learned).toBe("newer name");
+      expect(sessions.tokens.learned?.token).toBe("learned-token");
+      expect(state.updates.every(u => !["disown", "removeTokens"].includes(u.change.op))).toBe(true);
+      expect(state.updates.length).toBeLessThanOrEqual(start === 0 ? 4 : 0);
+      expect(state.updates.every(u => targetIds(u.change).every(id => id === "learned"))).toBe(true);
+      expect(state.byHost.get(null)?.names.learned).toBe("newer name");
+      unlisten();
+      reset();
+    }
+  });
+
+  it.each(["pagehide", "beforeunload", "hidden"])("flushes on %s", async event => {
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    vi.useFakeTimers();
+    applyOnHost(null, "", { op: "setName", id: "a", name: "last answer" });
+    emitChanged(null, state.byHost.get(null)!);
+    if (event === "hidden") {
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    } else window.dispatchEvent(new Event(event));
+    expect(JSON.parse(localStorage.getItem("chord.names")!).a).toBe("last answer");
+    expect(JSON.parse(localStorage.getItem("chord.sessionStoreAcked")!).names.a).toBe("last answer");
+    stop();
+  });
+
+  it("does not mix another window's newer CAS version with an older answer", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["a"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ a: "original" }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    applyOnHost(null, "", { op: "setName", id: "a", name: "delayed answer" });
+    const delayed = structuredClone(state.byHost.get(null)!);
+    applyOnHost(null, "", { op: "setName", id: "a", name: "other window" });
+    const other = state.byHost.get(null)!;
+    localStorage.setItem("chord.names", JSON.stringify(other.names));
+    localStorage.setItem("chord.sessionStoreAcked", JSON.stringify(other));
+    emitChanged(null, delayed);
+    await flushSessionStore();
+    const saved = JSON.parse(localStorage.getItem("chord.sessionStoreAcked")!);
+    expect(saved.names.a).toBe("delayed answer");
+    expect(saved.versions.a).toBe(delayed.versions.a);
+    stop(); reset(); state.updates = [];
+    loadRemembered();
+    const stopAgain = await followSessionStore();
+    await flushSessionStore();
+    expect(sessions.names.a).toBe("other window");
+    expect(state.updates).toEqual([]);
+    stopAgain();
+  });
+
+  it("bounds a long burst and flushes once at its end, without serializing unchanged mirrors", async () => {
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    vi.useFakeTimers();
+    const spy = vi.spyOn(Storage.prototype, "setItem");
+    const json = vi.spyOn(JSON, "stringify");
+    for (let i = 1; i <= 20; i++) {
+      const data = structuredClone(state.byHost.get(null)!);
+      data.revision = i;
+      state.byHost.get(null)!.revision = i;
+      emitChanged(null, data);
+    }
+    expect(spy).not.toHaveBeenCalled();
+    expect(json).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(spy).not.toHaveBeenCalled();
+    applyOnHost(null, "", { op: "setName", id: "a", name: "first" });
+    emitChanged(null, state.byHost.get(null)!);
+    await vi.advanceTimersByTimeAsync(200);
+    applyOnHost(null, "", { op: "setName", id: "a", name: "within interval" });
+    emitChanged(null, state.byHost.get(null)!);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(spy.mock.calls.filter(([key]) => key === "chord.sessionStoreAcked")).toHaveLength(1);
+    applyOnHost(null, "", { op: "setName", id: "a", name: "second" });
+    emitChanged(null, state.byHost.get(null)!);
+    await flushSessionStore();
+    expect(spy.mock.calls.filter(([key]) => key === "chord.sessionStoreAcked")).toHaveLength(2);
+    spy.mockRestore(); json.mockRestore(); stop();
+  });
+});
+
+it.runIf(Boolean(process.env.SESSION_STORE_BENCH))("synthetic answer benchmark", async () => {
+  const n = Number(process.env.SESSION_STORE_BENCH);
+  const data = empty();
+  data.mine[LOCAL] = [];
+  data.tokenVersions = {};
+  for (let i = 0; i < n; i++) {
+    const id = `session-${String(i).padStart(6, "0")}-aaaaaaaa-bbbb-cccc-dddddddddddd`;
+    data.mine[LOCAL].push(id);
+    data.names[id] = `Synthetic session title number ${i}`;
+    data.tokens[id] = { token: `synthetic-token-${i}`, project: LOCAL };
+    data.versions[id] = 1;
+    data.tokenVersions[id] = 1;
+  }
+  state.byHost.set(null, data);
+  localStorage.setItem("chord.sessionStoreHandedOver", '["local"]');
+  localStorage.setItem("chord.mine", JSON.stringify(data.mine));
+  localStorage.setItem("chord.names", JSON.stringify(data.names));
+  localStorage.setItem("chord.tokens", JSON.stringify(data.tokens));
+  localStorage.setItem("chord.sessionStoreAcked", JSON.stringify(data));
+  loadRemembered();
+  const stop = await followSessionStore();
+  await flushSessionStore();
+  let writes = 0, characters = 0;
+  const original = Storage.prototype.setItem;
+  const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    writes++; characters += value.length;
+    original.call(this, key, value);
+  });
+  const start = process.cpuUsage();
+  for (let i = 0; i < 1000; i++) {
+    data.revision++;
+    data.names[data.mine[LOCAL][i]] = `Answer ${i}`;
+    data.versions[data.mine[LOCAL][i]]++;
+    emitChanged(null, data);
+    await Promise.resolve();
+  }
+  await flushSessionStore();
+  const elapsed = process.cpuUsage(start);
+  process.stdout.write(JSON.stringify({ sessions: n, answers: 1000, writes, characters, cpuMs: (elapsed.user + elapsed.system) / 1000 }) + "\n");
+  spy.mockRestore(); stop();
+}, 1200000);
