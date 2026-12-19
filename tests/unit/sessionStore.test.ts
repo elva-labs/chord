@@ -180,7 +180,7 @@ function applyOnHost(
         (current.tokens[change.id] !== undefined &&
           current.tokens[change.id].token !== change.token) ||
         (change.guarded === true && !state.ignoresGuarded && staleToken)
-      : change.op === "quarantine" ? false
+      : change.op === "quarantine" || change.op === "continuation" ? false
       : change.op === "rebind"
         ? !(current.quarantined ?? []).includes(change.id) ||
           baseVersion !== tokenVersionOf(change.id)
@@ -218,7 +218,16 @@ function applyOnHost(
   const tokenVersions = next.tokenVersions!;
 
   let changed = false;
-  if (rawChange.op === "adopt") {
+  if (rawChange.op === "continuation") {
+    const entries = next.continuations ??= {};
+    for (const [id, entry] of Object.entries({ ...rawChange.also, [rawChange.id]: { from: rawChange.from, back: rawChange.back, took: rawChange.took } })) {
+      if (rawChange.legacy && entries[id] !== undefined) continue;
+      if (JSON.stringify(entries[id]) !== JSON.stringify(entry)) {
+        entries[id] = entry;
+        changed = true;
+      }
+    }
+  } else if (rawChange.op === "adopt") {
     let removedTomb = false;
     if (next.tombstones[rawChange.project]?.[rawChange.id] !== undefined) {
       delete next.tombstones[rawChange.project][rawChange.id];
@@ -454,7 +463,7 @@ import {
   mergeHandOver,
   sendSessionStoreChange,
 } from "$lib/sessionStore";
-import { resetGoingOn } from "$lib/goingOn.svelte";
+import { resetGoingOn, lineageOf } from "$lib/goingOn.svelte";
 import { nameKeptBy, resetSenders, senderOf, sentBy } from "$lib/senders.svelte";
 import {
   adopt,
@@ -517,6 +526,41 @@ afterEach(() => {
 });
 
 describe("core-backed session store", () => {
+  it("keeps continuation changes through the queue and restores them without a legacy window record", async () => {
+    state.byHost.set(null, { ...empty(), mine: { [LOCAL]: ["old", "new"] }, continuations: {} });
+    loadRemembered();
+    const stop = await followSessionStore();
+    await sendSessionStoreChange(LOCAL, { op: "continuation", id: "new", from: "old", back: null, took: "old" });
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.continuations?.new.from).toBe("old");
+    expect(lineageOf("new")).toEqual(["old", "new"]);
+    stop();
+    reset();
+    localStorage.removeItem("chord.wentOn");
+    loadRemembered();
+    const again = await followSessionStore();
+    expect(lineageOf("new")).toEqual(["old", "new"]);
+    again();
+  });
+
+  it("falls back when an older daemon preserves lineage fields but rejects their op", async () => {
+    loadRemembered();
+    const stop = await followSessionStore();
+    let attempts = 0;
+    state.beforeUpdate = (change) => {
+      if (change.op === "continuation") { attempts++; throw new Error("unknown variant `continuation`, expected `adopt`"); }
+    };
+    const change = { op: "continuation", id: "new", from: "old", back: null, took: null } as const;
+    await sendSessionStoreChange(LOCAL, change);
+    await sendSessionStoreChange(LOCAL, change);
+    await sendSessionStoreChange(LOCAL, { op: "adopt", project: LOCAL, id: "unrelated" });
+    await flushSessionStore();
+    expect(attempts).toBe(1);
+    expect(lastSessionStoreError()).toBeNull();
+    expect(state.byHost.get(null)?.mine[LOCAL]).toContain("unrelated");
+    stop();
+  });
+
   it("R4-M1: lost reply then newer writer then retry conflicts silently, and handover retry after archive never resurrects", async () => {
     // Part 1: Handover commits on core, reply lost, another writer archives s1, restart retries handover.
     localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s1"] }));

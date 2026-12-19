@@ -59,6 +59,7 @@ const {
   takeUp,
   takeStoredContinuations,
   hasListedSuccessor,
+  goOnAtFigure,
   tokensText,
   wentOn,
   wentOnFrom,
@@ -116,11 +117,30 @@ describe("core lineage", () => {
     expect(writes).toEqual([{ op: "continuation", id: "new", from: "old", back: null, took: null, legacy: true }]);
     expect(localStorage.getItem("chord.wentOn")).not.toBeNull();
     replacedBy("row-1", "new", "replacement");
-    expect(writes).toContainEqual({ op: "continuation", id: "new", from: null, back: null, took: null });
-    expect(writes).toContainEqual({ op: "continuation", id: "replacement", from: "old", back: "new", took: "new" });
+    expect(writes).toContainEqual({ op: "continuation", id: "new", from: null, back: null, took: null, also: { replacement: { from: "old", back: "new", took: "new" } } });
     replacedBy("row-1", "replacement", "new");
     expect(lineageOf("new")).toEqual(["old", "new"]);
     expect(superseded("replacement")).toBe(false);
+  });
+
+  it("persists a live conversation going on at its compaction figure before its membership snapshot arrives", () => {
+    const writes: unknown[] = [];
+    onContinuationWrite((project, change) => writes.push({ project, change }));
+    takeStoredContinuations(null, { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} });
+    goOnAtFigure(row({ resumedFrom: null }), "live-id", COLD);
+    identified("row-1", "fresh-id");
+    expect(writes).toEqual([{ project: "/p", change: { op: "continuation", id: "fresh-id", from: "live-id", back: null, took: "live-id" } }]);
+  });
+
+  it("routes a continuation on another machine to that machine's store", async () => {
+    const writes: { project: string; change: unknown }[] = [];
+    onContinuationWrite((project, change) => writes.push({ project, change }));
+    const project = "chord://lab/p";
+    takeStoredContinuations("chord://lab", { mine: { [project]: ["old-id"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} });
+    answer = COLD;
+    await takeUp(row({ project }));
+    identified("row-1", "fresh-id");
+    expect(writes).toEqual([{ project, change: { op: "continuation", id: "fresh-id", from: "old-id", back: null, took: "old-id" } }]);
   });
 
   it("keeps the window fallback for an older daemon without sending an unknown op", async () => {

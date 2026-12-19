@@ -1,4 +1,4 @@
-import { takeStoredContinuations } from "$lib/goingOn.svelte";
+import { takeStoredContinuations, takeListedTranscripts } from "$lib/goingOn.svelte";
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import type { HarnessId, SpawnOptions } from "$lib/core";
@@ -178,8 +178,9 @@ describe("keeping the record", () => {
       { project: A, id: "earlier", agent: "claude-code", startIn: null, model: null },
       { project: A, id: "unrelated", agent: "claude-code", startIn: null, model: null },
     ], active: "earlier" }));
-    takeStoredContinuations(null, { mine: { [A]: ["earlier", "later", "unrelated"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
+    takeStoredContinuations(null, { mine: { [A]: ["earlier", "unrelated"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
       continuations: { later: { from: "earlier", back: null, took: "earlier" } } });
+    takeListedTranscripts(A, ["earlier", "later", "unrelated"]);
     stop = reopen();
     expect(forProject(A).map((row) => row.resumedFrom ?? row.id)).toEqual(["unrelated"]);
   });

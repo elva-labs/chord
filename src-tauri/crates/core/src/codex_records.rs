@@ -32,6 +32,17 @@ impl Records for CodexRecords {
 
     /// Read through a Codex started under the account's home, or with no
     /// home named, so that Codex finds its own as it would anywhere.
+    fn first_message(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<String> {
+        let path = crate::codex::rollout_path(&ctx.dir, session)?;
+        crate::codex_rollout::first_said(&path)
+    }
+
     fn history(
         &self,
         ctx: &RecordsCtx,

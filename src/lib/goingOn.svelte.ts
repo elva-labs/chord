@@ -30,8 +30,8 @@ import type { Session } from "$lib/sessions.svelte";
     anything has been said to the fresh run beyond the briefing. `heard`
     marks a run that did something for a command, which stays spoken to
     whatever becomes of the briefing. `lost` marks a run whose `from` holds
-    nothing stored: there is nothing to resume whole, and the fresh run is
-    not kept as going on from it. `alone` marks one whose row went on from
+    nothing stored: there is nothing to resume whole. Its ancestry stays
+    where the core still lists an earlier conversation. `alone` marks one whose row went on from
     nothing before it, so nothing kept by `from` moves to the fresh run.
     `id` is the fresh run's own, once known. `given` is the briefing
     once it went, which a going back to before it gives back. `sending`
@@ -65,7 +65,7 @@ const HELD_MOST = 100;
 /** How long a briefing is kept from when it was last written, in
     milliseconds. One kept without a time is kept until it goes. */
 const HELD_FOR = 30 * 86_400_000;
-/** The most ids kept as going on from another. */
+/** The most ids kept in each legacy window copy. */
 const LINEAGE_MOST = 500;
 /** The most conversations one row's earlier messages are read from. */
 const CHAIN_MOST = 8;
@@ -101,12 +101,18 @@ const heldAt: Record<string, number> = {};
 
 const projects = new Map<string, string>();
 const listedByHost = new Map<string | null, Set<string>>();
+const listedByProject = new Map<string, Set<string>>();
+
+/** Takes the conversations the project currently lists on disk. */
+export function takeListedTranscripts(project: string, ids: string[]) {
+  listedByProject.set(project, new Set(ids));
+}
 const supported = new Set<string | null>();
 const persisted = new Map<string, SessionContinuation>();
 
 /** Whether the core still lists the conversation, independent of transcript lookup. */
 function listed(id: string): boolean {
-  return [...listedByHost.values()].some((ids) => ids.has(id));
+  return [...listedByHost.values(), ...listedByProject.values()].some((ids) => ids.has(id));
 }
 
 /** Takes one machine's core-owned lineage and imports legacy entries only
@@ -133,6 +139,7 @@ export function takeStoredContinuations(host: string | null, data: SessionStoreD
     persisted.set(id, entry);
     writeContinuation(project, { op: "continuation", id, ...entry, legacy: true });
   }
+  saveLegacy();
 }
 
 function entryOf(id: string): SessionContinuation {
@@ -240,14 +247,25 @@ function letGo(went: Went | undefined) {
 }
 
 function save() {
+  const changes = new Map<string, Record<string, SessionContinuation>>();
   for (const id of new Set([...persisted.keys(), ...Object.keys(going.lineage), ...Object.keys(going.back), ...Object.keys(going.took)])) {
     const project = projects.get(id);
     if (project === undefined || !supported.has(hostOf(project))) continue;
     const entry = entryOf(id);
     if (JSON.stringify(persisted.get(id)) === JSON.stringify(entry)) continue;
     persisted.set(id, entry);
-    writeContinuation(project, { op: "continuation", id, ...entry });
+    const entries = changes.get(project) ?? {};
+    entries[id] = entry;
+    changes.set(project, entries);
   }
+  for (const [project, entries] of changes) {
+    const [[id, entry], ...rest] = Object.entries(entries);
+    writeContinuation(project, { op: "continuation", id, ...entry, ...(rest.length ? { also: Object.fromEntries(rest) } : {}) });
+  }
+  saveLegacy();
+}
+
+function saveLegacy() {
   for (const [key, kept] of [
     [LINEAGE_KEY, going.lineage],
     [BACK_KEY, going.back],
@@ -420,6 +438,7 @@ export async function judgeAtFigure(session: Session, id: string): Promise<{ jud
 /** The row's run goes on from its notes now, from the conversation `from`
     whose context reached its figure, with what the core judged of it. */
 export function goOnAtFigure(session: Session, from: string, judged: GoingOn) {
+  projects.set(from, session.project);
   going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
 }
 
@@ -833,6 +852,7 @@ export function resetGoingOn() {
   for (const key of Object.keys(beforeBack)) delete beforeBack[key];
   projects.clear();
   listedByHost.clear();
+  listedByProject.clear();
   supported.clear();
   persisted.clear();
   whole.clear();

@@ -4244,7 +4244,7 @@ export interface SessionStoreChanged {
 
 /** One atomic change applied to a core's session store. */
 export type SessionStoreChange =
-  | ({ op: "continuation"; id: string; legacy?: boolean } & SessionContinuation)
+  | ({ op: "continuation"; id: string; legacy?: boolean; also?: Record<string, SessionContinuation> } & SessionContinuation)
   | { op: "adopt"; project: string; id: string }
   | { op: "disown"; project: string; id: string }
   | { op: "setName"; id: string; name: string; own?: boolean; placeholder?: boolean }

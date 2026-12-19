@@ -1009,6 +1009,7 @@ export async function installFakeCore(
         quarantined: [] as string[],
         tombstones: {} as Record<string, Record<string, number>>,
         goalChecks: {} as Record<string, Record<string, unknown>[]>,
+        continuations: {} as Record<string, { from: string | null; back: string | null; took: string | null }>,
       });
       const versionOf = (data: ReturnType<typeof emptySessions>, id: string) =>
         data.versions[id] ?? 0;
@@ -4902,7 +4903,7 @@ export async function installFakeCore(
                 (data.tokens[change.id as string] !== undefined &&
                   data.tokens[change.id as string].token !== change.token) ||
                 (change.guarded === true && staleToken)
-              : change.op === "quarantine" ? false
+              : change.op === "quarantine" || change.op === "continuation" ? false
               : change.op === "rebind"
                 ? !data.quarantined.includes(change.id as string) ||
                   baseVersion !== tokenVersionOf(data, change.id as string)
@@ -4926,7 +4927,16 @@ export async function installFakeCore(
           const toggle = (list: string[], id: string, on: boolean) =>
             on ? (list.includes(id) ? list : [...list, id]) : list.filter((x) => x !== id);
           let changed = false;
-          if (change.op === "adopt") {
+          if (change.op === "continuation") {
+            const entries = { ...(change.also as typeof data.continuations ?? {}), [change.id as string]: { from: change.from as string | null, back: change.back as string | null, took: change.took as string | null } };
+            for (const [id, entry] of Object.entries(entries)) {
+              if (change.legacy && data.continuations[id] !== undefined) continue;
+              if (JSON.stringify(data.continuations[id]) !== JSON.stringify(entry)) {
+                data.continuations[id] = entry;
+                changed = true;
+              }
+            }
+          } else if (change.op === "adopt") {
             const p = change.project as string;
             const id = change.id as string;
             let removedTomb = false;

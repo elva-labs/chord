@@ -92,6 +92,7 @@ import {
   spoke,
   superseded as wentOnFromIt,
   takeUp as takeUpAgain,
+  takeListedTranscripts,
   wentOn,
 } from "$lib/goingOn.svelte";
 import { GOING_ON_WAIT, spoken } from "$lib/instructions";
@@ -768,6 +769,7 @@ export async function loadHistories(projects: string[]) {
             if (!newest.has(entry.id)) newest.set(entry.id, entry);
           }
           const next = [...newest.values()];
+          takeListedTranscripts(project, next.map((entry) => entry.id));
           // A reading that found nothing new leaves the list as it is, so
           // nothing that shows it is drawn again.
           if (!sameHistory(sessions.history[project], next))

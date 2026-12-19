@@ -180,6 +180,57 @@ fn without_unanswered(text: &str) -> &str {
     text[taken..].trim_start_matches('\n')
 }
 
+/// Gives a fresh conversation an explicit, machine-readable origin.
+pub fn with_source(mut going: GoingOn, id: &str) -> GoingOn {
+    if let Some(text) = &mut going.briefing {
+        if let Some(rest) = text.strip_prefix(HEAD) {
+            *text = format!(
+                "{HEAD}\n\nEarlier conversation id: {}.{rest}",
+                serde_json::to_string(id).unwrap()
+            );
+        }
+    }
+    going
+}
+
+/// Reads only Chord's unquoted origin in the first message. Legacy paths
+/// prove an origin only when their filename names one listed UUID exactly.
+pub fn source(first: &str, candidates: &[String]) -> Option<String> {
+    let body = first.strip_prefix(HEAD)?;
+    let (body, after) = body.split_once(&format!("\n{END}"))?;
+    if !after.is_empty() && !after.starts_with('\n') {
+        return None;
+    }
+    if let Some(rest) = body.strip_prefix("\n\nEarlier conversation id: ") {
+        let line = rest.lines().next()?.strip_suffix('.')?;
+        let id: String = serde_json::from_str(line).ok()?;
+        return (!id.is_empty() && !id.chars().any(char::is_control)).then_some(id);
+    }
+    let path = body
+        .lines()
+        .find_map(|line| line.strip_prefix("The whole earlier conversation is at "))?
+        .split_once(". When the user refers to something neither the notes nor the above cover,")?
+        .0;
+    let file = path.rsplit(['/', '\\']).next()?;
+    let stem = file
+        .strip_suffix(".jsonl")
+        .or_else(|| file.strip_suffix(".json"))?;
+    let mut matched = candidates.iter().filter(|id| {
+        let uuid = id.len() == 36
+            && id.bytes().enumerate().all(|(i, b)| {
+                if [8, 13, 18, 23].contains(&i) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            });
+        uuid && (stem == id.as_str()
+            || (stem.starts_with("rollout-") && stem.ends_with(&format!("-{id}"))))
+    });
+    let found = matched.next()?.clone();
+    matched.next().is_none().then_some(found)
+}
+
 /// The briefing a fresh conversation goes on with. `notes` is the brief
 /// and list as the notes module gives them, each line of a record already
 /// quoted; the quoted messages are quoted here. The transcript is named

@@ -38,6 +38,8 @@ const HANDED_OVER_KEY = "chord.sessionStoreHandedOver";
 const SEED_KEY = "chord.sessionStoreSeed";
 const ACKED_KEY = "chord.sessionStoreAcked";
 
+const continuationUnsupported = new Set<string | null>();
+
 const RETRY_BASE_MS = 1000;
 const RETRY_MAX_MS = 15000;
 
@@ -191,8 +193,8 @@ function applyChangeInto(next: SessionStoreData, change: SessionStoreChange): Se
   switch (change.op) {
     case "continuation": {
       const entries = next.continuations ??= {};
-      if (!change.legacy || entries[change.id] === undefined)
-        entries[change.id] = { from: change.from, back: change.back, took: change.took };
+      for (const [id, entry] of Object.entries({ ...change.also, [change.id]: { from: change.from, back: change.back, took: change.took } }))
+        if (!change.legacy || entries[id] === undefined) entries[id] = entry;
       return next;
     }
     case "adopt": {
@@ -1421,7 +1423,7 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   const unacked = unackedPendingFor(host, incoming);
   const effective = unacked.length === 0 ? incoming : cloneData(incoming);
   for (const item of unacked) applyChangeInto(effective, item.change);
-  receiveContinuations(host, effective);
+  receiveContinuations(host, continuationUnsupported.has(host) ? { ...effective, continuations: undefined } : effective);
   adoptHost(host, effective, incoming, unacked);
   return true;
 }
@@ -1721,6 +1723,11 @@ function pumpStream(
             break;
           }
           const message = err instanceof Error ? err.message : String(err);
+          if (change.op === "continuation" && /unknown (?:variant|method)|method .*not found|unsupported.*continuation/i.test(message)) {
+            continuationUnsupported.add(host);
+            stream.pending = stream.pending.filter((item) => item.change.op !== "continuation");
+            continue;
+          }
           lastError = message;
           if (host === null || readyHosts.has(host)) {
             if (!head.surfacedError) {
@@ -1745,6 +1752,18 @@ function pumpStream(
     if (gen === generation && ![...streams.values()].some(s => s.activePump !== null)) flushAckedBaseline();
   });
   return run;
+}
+
+/** Reads the authoritative snapshot after transcript recovery has settled. */
+export async function refreshSessionStore(project: string): Promise<void> {
+  const gen = generation;
+  try {
+    const found = await core().sessionStoreGet(project);
+    if (gen === generation && found.stored && !found.unreadable)
+      acceptCoreSnapshot(hostOf(project), found.data);
+  } catch {
+    // An unreachable or older core leaves the window's fallback in place.
+  }
 }
 
 /** Settles once the store of the core owning `project` is loaded, or could
@@ -1783,6 +1802,7 @@ export function ensureSessionStoreIfNeeded(project: string): Promise<void> {
 /** Marks a remote host as disconnected so backoff timers stop and the next
     reconnect reloads its store before retrying any in-memory pending stream. */
 export function sessionStoreDisconnected(host: string) {
+  continuationUnsupported.delete(host);
   readyHosts.delete(host);
   coreRevision.delete(host);
   const stream = streams.get(host);
@@ -1834,6 +1854,7 @@ export function sendSessionStoreChange(
   change: SessionStoreChange,
 ): Promise<void> {
   const host = hostOf(project);
+  if (change.op === "continuation" && continuationUnsupported.has(host)) return Promise.resolve();
   if (host !== null && isFromSsh(host)) return Promise.resolve();
   const target = host === null ? "" : project;
   enqueueStreamOp(host, target, change, null, false);
@@ -1870,6 +1891,7 @@ export async function flushSessionStore(): Promise<void> {
 export function resetSessionStore() {
   generation += 1;
   for (const stream of streams.values()) clearRetryTimer(stream);
+  continuationUnsupported.clear();
   fallbackSnapshot = emptySessionStore();
   handedOver = new Set<string>();
   seedCache = {};

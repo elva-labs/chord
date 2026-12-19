@@ -30,6 +30,17 @@ impl Records for AntigravityRecords {
 
     /// Read from the conversation's readable record, which is kept by id
     /// wherever the conversation ran.
+    fn first_message(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<String> {
+        let path = crate::antigravity_index::transcript_path(&ctx.dir, session)?;
+        crate::antigravity_history::first_said(&path)
+    }
+
     fn history(
         &self,
         ctx: &RecordsCtx,

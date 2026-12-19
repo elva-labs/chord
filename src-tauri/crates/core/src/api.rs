@@ -4411,7 +4411,10 @@ impl Core {
             now: crate::notes::now() as u64 * 1000,
             always,
         };
-        Ok(records.going_on(&ctx, project, cwd, session, &take))
+        Ok(crate::going_on::with_source(
+            records.going_on(&ctx, project, cwd, session, &take),
+            session,
+        ))
     }
 
     /// How an integrated session that runs was started.
@@ -5384,7 +5387,11 @@ impl Core {
     ) -> Vec<transcripts::Transcript> {
         let registry = self.registry.snapshot();
         match self.records(&registry, agent, config_dir) {
-            Some((records, ctx)) => records.list(&ctx, project),
+            Some((records, ctx)) => {
+                let list = records.list(&ctx, project);
+                self.recover_continuations(records, &ctx, project, &list);
+                list
+            }
             None => Vec::new(),
         }
     }
@@ -5399,8 +5406,54 @@ impl Core {
     ) -> Vec<Vec<transcripts::Transcript>> {
         let registry = self.registry.snapshot();
         match self.records(&registry, agent, config_dir) {
-            Some((records, ctx)) => records.list_many(&ctx, projects),
+            Some((records, ctx)) => {
+                let lists = records.list_many(&ctx, projects);
+                for (project, list) in projects.iter().zip(&lists) {
+                    self.recover_continuations(records, &ctx, project, list);
+                }
+                lists
+            }
             None => vec![Vec::new(); projects.len()],
+        }
+    }
+
+    fn recover_continuations(
+        &self,
+        records: &dyn crate::records::Records,
+        ctx: &crate::records::RecordsCtx,
+        project: &Path,
+        list: &[transcripts::Transcript],
+    ) {
+        let Ok(store) = self.session_store() else {
+            return;
+        };
+        let Ok(stored) = store.get() else {
+            return;
+        };
+        if !stored.stored || stored.unreadable {
+            return;
+        }
+        let data = stored.data;
+        let candidates: Vec<String> = list.iter().map(|one| one.id.clone()).collect();
+        for one in list {
+            if data.continuations.contains_key(&one.id)
+                || data.continuation_checked.contains(&one.id)
+            {
+                continue;
+            }
+            let Some(first) =
+                records.first_message(ctx, project, one.cwd.as_deref().map(Path::new), &one.id)
+            else {
+                continue;
+            };
+            let from = crate::going_on::source(&first, &candidates).filter(|from| from != &one.id);
+            let _ = store.update(
+                &crate::session_store::Change::ScanContinuation {
+                    id: one.id.clone(),
+                    from,
+                },
+                None,
+            );
         }
     }
 
@@ -6563,6 +6616,85 @@ pub(crate) mod tests {
 
     fn core_at(home: &Path) -> Core {
         core_at_with_registry(home, adapter::Registry::default())
+    }
+
+    #[test]
+    fn continuation_recovery_reads_each_first_message_once_across_restarts() {
+        use crate::records::{Records, RecordsCtx};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Firsts(AtomicUsize);
+        impl Records for Firsts {
+            fn list_many(
+                &self,
+                _: &RecordsCtx,
+                _: &[PathBuf],
+            ) -> Vec<Vec<transcripts::Transcript>> {
+                vec![]
+            }
+            fn title(&self, _: &RecordsCtx, _: &str) -> Option<String> {
+                None
+            }
+            fn history(
+                &self,
+                _: &RecordsCtx,
+                _: &Path,
+                _: Option<&Path>,
+                _: &str,
+            ) -> Result<crate::integrated::History, String> {
+                unreachable!()
+            }
+            fn first_message(
+                &self,
+                _: &RecordsCtx,
+                _: &Path,
+                _: Option<&Path>,
+                session: &str,
+            ) -> Option<String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(if session == "new" {
+                    crate::going_on::with_source(
+                        crate::going_on::GoingOn {
+                            briefing: Some(crate::going_on::briefing(None, None, &[], None)),
+                            ..crate::going_on::whole()
+                        },
+                        "old",
+                    )
+                    .briefing
+                    .unwrap()
+                } else {
+                    "Main Build".into()
+                })
+            }
+        }
+        let home = Scratch::new("continuation-recovery");
+        let core = core_at(&home);
+        core.session_store_hand_over(crate::session_store::SessionData::default())
+            .unwrap();
+        let registry = adapter::Registry::default();
+        let config = home.join("made-up-account");
+        let (_, ctx) = core
+            .records(&registry, "claude-code", config.to_str())
+            .unwrap();
+        let records = Firsts(AtomicUsize::new(0));
+        let list: Vec<_> = ["new", "unrelated"]
+            .iter()
+            .map(|id| transcripts::Transcript {
+                id: (*id).into(),
+                modified: 1,
+                active: None,
+                size: 1,
+                title: Some("Main Build".into()),
+                cwd: None,
+            })
+            .collect();
+        core.recover_continuations(&records, &ctx, &home, &list);
+        let restarted = core_at(&home);
+        restarted.recover_continuations(&records, &ctx, &home, &list);
+        assert_eq!(records.0.load(Ordering::SeqCst), 2);
+        let data = restarted.session_store_get().unwrap().data;
+        assert_eq!(data.continuations["new"].from.as_deref(), Some("old"));
+        assert!(!data.continuations.contains_key("unrelated"));
+        assert!(data.continuation_checked.contains("unrelated"));
     }
 
     #[test]

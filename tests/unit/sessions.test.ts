@@ -1326,7 +1326,7 @@ describe("a terminal row whose conversation holds nothing", () => {
     await launch(session.key, 80, 24, () => {});
     expect(spawned.at(-1)).toMatchObject({ session: "stored-1" });
     expect(byKey(session.key)!.resumedFrom).toBe("stored-1");
-    expect(lineageOf("dead-1")).toEqual(["dead-1"]);
+    expect(lineageOf("dead-1")).toEqual(["stored-1", "dead-1"]);
   });
 
   it("starts fresh, briefed from its notes, where nothing of its chain is stored", async () => {
