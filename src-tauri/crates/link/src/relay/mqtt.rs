@@ -102,12 +102,10 @@ impl std::error::Error for ConnectError {}
 /// What a connection hears.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Heard {
+    /// The broker answered a check.
     Checked,
     /// A frame, with the topic it came on.
-    Frame {
-        topic: Topic,
-        frame: HeardFrame,
-    },
+    Frame { topic: Topic, frame: HeardFrame },
     /// The connection ended; nothing is heard after.
     Ended(Ending),
 }

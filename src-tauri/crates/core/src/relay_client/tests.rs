@@ -874,6 +874,36 @@ mod through_the_broker {
         (world, connection)
     }
 
+    #[test]
+    fn another_network_connects_again_at_once_and_the_session_goes_on() {
+        let (world, connection) = opened_world();
+        let desktop = world.desktop.id.to_string();
+        while world._broker.connected.try_recv().is_ok() {}
+
+        world.client.network_changed();
+
+        while world._broker.next_connected().client_id != desktop {}
+        connection.call("ping", Value::Null).unwrap();
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_check_leaves_a_live_connection_and_its_session_as_they_are() {
+        let (world, connection) = opened_world();
+        while world._broker.connected.try_recv().is_ok() {}
+
+        world.client.check();
+        // Past the three seconds the broker has to answer in.
+        std::thread::sleep(Duration::from_millis(3_500));
+
+        assert!(
+            world._broker.connected.try_recv().is_err(),
+            "nothing connects again"
+        );
+        connection.call("ping", Value::Null).unwrap();
+        assert!(connection.is_alive());
+    }
+
     /// `bytes` that do not compress, the same for a seed.
     fn incompressible(bytes: usize, seed: u64) -> Vec<u8> {
         let mut state = seed | 1;
