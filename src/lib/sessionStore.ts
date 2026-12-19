@@ -90,8 +90,9 @@ interface HostStream {
 export interface SessionStoreHooks {
   /** Reads the window's current combined session store state across all hosts. */
   current(): SessionStoreData;
-  /** Replaces the window's combined session store state and updates the mirror. */
-  apply(next: SessionStoreData): void;
+  /** Applies the combined state and updates the mirror. `before`, when given,
+      is the window snapshot taken synchronously for this reconciliation. */
+  apply(next: SessionStoreData, before?: SessionStoreData): void;
   /** Optional lookup for a conversation's host from open rows, history or lineage. */
   hostOfId?(id: string): string | null;
   /** Optional lookup for a conversation's project path from open rows, history or lineage. */
@@ -1368,8 +1369,9 @@ function adoptHost(
 ) {
   if (hooks === null) return;
   const prev = hostIds.get(host) ?? new Set<string>();
+  const before = hooks.current();
   const { next, nextHostIds } = mergeHostInto(
-    hooks.current(),
+    before,
     host,
     effective,
     prev,
@@ -1378,7 +1380,7 @@ function adoptHost(
   );
   recordHostAcked(host, acknowledged, unacked);
   hostIds.set(host, nextHostIds);
-  hooks.apply(next);
+  hooks.apply(next, before);
 }
 
 function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData): boolean {
@@ -1478,7 +1480,8 @@ function applyConflictOutcome(
   scheduleAckedBaselineWrite();
 
   if (hooks === null) return;
-  let nextView = hooks.current();
+  const before = hooks.current();
+  let nextView = before;
   for (const { entry, applyRow, applyToken } of accepted) {
     nextView = applyEntryInto(nextView, host, entry, applyRow, applyToken);
   }
@@ -1490,7 +1493,7 @@ function applyConflictOutcome(
       applyChangeInto(nextView, item.change);
     }
   }
-  hooks.apply(nextView);
+  hooks.apply(nextView, before);
 }
 
 function bufferEvent(host: string | null, incoming: SessionStoreData) {
