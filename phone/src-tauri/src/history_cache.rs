@@ -304,39 +304,42 @@ fn bound_history(history: &mut Value) -> bool {
         } else {
             "live"
         };
-        let Some(items) = history[source].as_array_mut() else {
-            return false;
-        };
-        let Some(end) = items
-            .iter()
-            .position(|item| item["event"]["type"] == "turnEnded")
-        else {
-            return false;
-        };
-        let fallback = items
-            .iter()
-            .enumerate()
-            .skip(end + 1)
-            .find(|(_, item)| {
-                matches!(
-                    item["event"]["type"].as_str(),
-                    Some("message" | "turnStarted" | "text")
-                )
-            })
-            .map_or(items.len(), |(at, _)| at);
-        let length = items.len();
-        let count = if source == "items" {
-            match history["part"]["edges"].as_array() {
-                Some(edges) => edges
+        let host_edge = if source == "items" {
+            history["part"]["edges"].as_array().map(|edges| {
+                edges
                     .iter()
                     .enumerate()
                     .skip(1)
                     .find(|(_, edge)| **edge == Value::Bool(true))
-                    .map_or(length, |(at, _)| at.min(length)),
-                None => fallback,
-            }
+                    .map(|(at, _)| at)
+            })
         } else {
-            fallback
+            None
+        };
+        let Some(items) = history[source].as_array() else {
+            return false;
+        };
+        let count = match host_edge {
+            Some(edge) => edge.unwrap_or(items.len()).min(items.len()),
+            None => {
+                let Some(end) = items
+                    .iter()
+                    .position(|item| item["event"]["type"] == "turnEnded")
+                else {
+                    return false;
+                };
+                items
+                    .iter()
+                    .enumerate()
+                    .skip(end + 1)
+                    .find(|(_, item)| {
+                        matches!(
+                            item["event"]["type"].as_str(),
+                            Some("message" | "turnStarted" | "text")
+                        )
+                    })
+                    .map_or(items.len(), |(at, _)| at)
+            }
         };
         history[source].as_array_mut().unwrap().drain(..count);
         if source == "items" {
@@ -600,5 +603,17 @@ mod tests {
             time.elapsed(),
             fs::metadata(home.path().join(FILE)).unwrap().len()
         );
+    }
+    #[test]
+    fn unfinished_turn_is_trimmed_at_host_page_edges() {
+        let mut history = json!({"items":[
+            {"event":{"type":"text","text":"a".repeat(600_000)}},
+            {"event":{"type":"toolStarted"}},
+            {"event":{"type":"text","text":"b".repeat(600_000)}},
+            {"event":{"type":"toolStarted"}}
+        ], "cut":false, "part":{"ids":["0","1","2","3"],"edges":[true,false,true,false]}});
+        assert!(bound_history(&mut history));
+        assert_eq!(history["part"]["ids"], json!(["2", "3"]));
+        assert_eq!(history["part"]["edges"], json!([true, false]));
     }
 }

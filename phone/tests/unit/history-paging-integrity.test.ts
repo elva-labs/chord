@@ -117,3 +117,31 @@ test("earlier_failure_is_visible", async () => {
   await talk.open(); await talk.earlier();
   expect(talk.conversation.earlierMoreWhy).not.toBeNull();
 });
+
+test("saves_at_turn_end_and_when_hidden", async () => {
+  vi.useFakeTimers();
+  const { fake, talk } = setup(); let saves = 0;
+  fake.phone.historyCache = async (_m, _t, history) => { if (history) saves++; return null; };
+  fake.answerCall("integrated_history", () => part(2));
+  try {
+    await talk.open();
+    await vi.advanceTimersByTimeAsync(2999); expect(saves).toBe(0);
+    await vi.advanceTimersByTimeAsync(1); expect(saves).toBe(1);
+    fake.tellItem({ event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: null, usage: null, id: "r" } });
+    expect(saves).toBe(2);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(saves).toBe(3);
+  } finally { talk.close(); vi.restoreAllMocks(); vi.useRealTimers(); }
+});
+
+test("earlier_failure_waits_before_retrying", async () => {
+  const { fake, talk } = setup(); let reads = 0;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    if ((request as { before?: string }).before) { reads++; throw new Error("away"); }
+    return part(2);
+  });
+  await talk.open(); await talk.earlier(); await talk.earlier(); expect(reads).toBe(1);
+  const now = Date.now(); vi.spyOn(Date, "now").mockReturnValue(now + 3001);
+  try { await talk.earlier(); expect(reads).toBe(2); } finally { vi.restoreAllMocks(); }
+});
