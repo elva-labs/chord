@@ -1,3 +1,4 @@
+import { readSessionValue, writeSessionValue, sameValue, mergeTokenDomains } from "$lib/sessionStorage";
 import { captureLogin, sessionDir, readLoginStore, retainedLoginSources, resolveChoices, loginForChoice, resetLogins } from "$lib/logins.svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { accountThere, asksThere } from "$lib/accountThere";
@@ -480,38 +481,22 @@ let mirrorFlushScheduled = false;
 
 function flushSessionStoreMirror() {
   mirrorFlushScheduled = false;
-  if (dirtyMirror.size === 0) return;
-  const keys = [...dirtyMirror];
-  dirtyMirror.clear();
-  for (const key of keys) {
+  if (dirtyMirror.size === 0) return true;
+  let stored = true;
+  const values = { mine: () => sessions.mine, names: () => sessions.names,
+    own: () => Object.keys(sessions.own), placeholders: () => Object.keys(sessions.placeholders),
+    tokens: () => sessions.tokens, quarantined: () => sessions.quarantined };
+  const storageKeys = { mine: MINE_KEY, names: NAMES_KEY, own: OWN_NAMES_KEY,
+    placeholders: PLACEHOLDERS_KEY, tokens: TOKENS_KEY, quarantined: QUARANTINED_KEY };
+  for (const key of [...dirtyMirror]) {
     try {
-      switch (key) {
-        case "mine":
-          localStorage.setItem(MINE_KEY, JSON.stringify(sessions.mine));
-          break;
-        case "names":
-          localStorage.setItem(NAMES_KEY, JSON.stringify(sessions.names));
-          break;
-        case "own":
-          localStorage.setItem(OWN_NAMES_KEY, JSON.stringify(Object.keys(sessions.own)));
-          break;
-        case "placeholders":
-          localStorage.setItem(
-            PLACEHOLDERS_KEY,
-            JSON.stringify(Object.keys(sessions.placeholders)),
-          );
-          break;
-        case "tokens":
-          localStorage.setItem(TOKENS_KEY, JSON.stringify(sessions.tokens));
-          break;
-        case "quarantined":
-          localStorage.setItem(QUARANTINED_KEY, JSON.stringify(sessions.quarantined));
-          break;
-      }
+      writeSessionValue(storageKeys[key], values[key](), key === "tokens" ? mergeTokenDomains : undefined);
+      dirtyMirror.delete(key);
     } catch {
-      // Non-fatal: the core holds the truth.
+      stored = false;
     }
   }
+  return stored;
 }
 
 function scheduleSessionStoreMirror(keys: MirrorKey[]) {
@@ -546,33 +531,32 @@ configureSessionStore({
   apply(next) {
     const changed: MirrorKey[] = [];
     const nextQuarantined = [...(next.quarantined ?? [])];
-    if (JSON.stringify(sessions.quarantined) !== JSON.stringify(nextQuarantined)) {
+    if (!sameValue(sessions.quarantined, nextQuarantined)) {
       sessions.quarantined = nextQuarantined;
       changed.push("quarantined");
     }
     const nextMine = Object.fromEntries(
       Object.entries(next.mine).map(([project, ids]) => [project, [...ids]]),
     );
-    if (JSON.stringify(sessions.mine) !== JSON.stringify(nextMine)) {
+    if (!sameValue(sessions.mine, nextMine)) {
       sessions.mine = nextMine;
       changed.push("mine");
     }
     const nextNames = { ...next.names };
-    if (JSON.stringify(sessions.names) !== JSON.stringify(nextNames)) {
+    if (!sameValue(sessions.names, nextNames)) {
       sessions.names = nextNames;
       changed.push("names");
     }
     const own: Record<string, true> = {};
     for (const id of next.ownNames) own[id] = true;
-    if (JSON.stringify(Object.keys(sessions.own)) !== JSON.stringify(Object.keys(own))) {
+    if (!sameValue(Object.keys(sessions.own), Object.keys(own))) {
       sessions.own = own;
       changed.push("own");
     }
     const placeholders: Record<string, true> = {};
     for (const id of next.placeholderNames) placeholders[id] = true;
     if (
-      JSON.stringify(Object.keys(sessions.placeholders)) !==
-      JSON.stringify(Object.keys(placeholders))
+      !sameValue(Object.keys(sessions.placeholders), Object.keys(placeholders))
     ) {
       sessions.placeholders = placeholders;
       changed.push("placeholders");
@@ -585,11 +569,11 @@ configureSessionStore({
           : { token: kept.token, project: kept.project, team: kept.team },
       ]),
     );
-    if (JSON.stringify(sessions.tokens) !== JSON.stringify(nextTokens)) {
+    if (!sameValue(sessions.tokens, nextTokens)) {
       sessions.tokens = nextTokens;
       changed.push("tokens");
     }
-    if (changed.length > 0) scheduleSessionStoreMirror(changed);
+    for (const key of changed) dirtyMirror.add(key);
     inheritNames(true);
   },
 });
@@ -947,7 +931,7 @@ export function loadRemembered() {
   loadPickedAgents();
   const presence = { any: false, mine: false, names: false, tokens: false };
   try {
-    const raw = localStorage.getItem(MINE_KEY);
+    const raw = readSessionValue(MINE_KEY);
     if (raw !== null) {
       presence.any = true;
       presence.mine = true;
@@ -968,7 +952,7 @@ export function loadRemembered() {
     // Nothing is ours, then.
   }
   try {
-    const raw = localStorage.getItem(NAMES_KEY);
+    const raw = readSessionValue(NAMES_KEY);
     if (raw !== null) {
       presence.any = true;
       presence.names = true;
@@ -985,7 +969,7 @@ export function loadRemembered() {
     // Nothing is named, then.
   }
   try {
-    const raw = localStorage.getItem(OWN_NAMES_KEY);
+    const raw = readSessionValue(OWN_NAMES_KEY);
     if (raw !== null) presence.any = true;
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored)) {
@@ -997,7 +981,7 @@ export function loadRemembered() {
     // No name is the user's own, then.
   }
   try {
-    const raw = localStorage.getItem(PLACEHOLDERS_KEY);
+    const raw = readSessionValue(PLACEHOLDERS_KEY);
     if (raw !== null) presence.any = true;
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored)) {
@@ -1009,7 +993,7 @@ export function loadRemembered() {
     // Every kept name is a name, then.
   }
   try {
-    const raw = localStorage.getItem(TOKENS_KEY);
+    const raw = readSessionValue(TOKENS_KEY);
     if (raw !== null) {
       presence.any = true;
       presence.tokens = true;
@@ -1029,7 +1013,7 @@ export function loadRemembered() {
     // No token is kept, then: a session resumed is given a new one.
   }
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(QUARANTINED_KEY) ?? "[]");
+    const stored: unknown = JSON.parse(readSessionValue(QUARANTINED_KEY) ?? "[]");
     if (Array.isArray(stored)) {
       sessions.quarantined = stored.filter((id): id is string => typeof id === "string");
     }
@@ -1462,12 +1446,8 @@ export function forgetLeftover(project: string) {
 }
 
 function saveTokens() {
-  dirtyMirror.delete("tokens");
-  try {
-    localStorage.setItem(TOKENS_KEY, JSON.stringify(sessions.tokens));
-  } catch {
-    // Non-fatal: the session resumed after a restart is given a new token.
-  }
+  dirtyMirror.add("tokens");
+  flushSessionStoreMirror();
 }
 
 /** Chooses a single conversation id among all kept entries sharing `token`,
@@ -4984,6 +4964,8 @@ export function reset() {
   sessions.pastSessions = "forever";
   counter = 0;
   ordinals = {};
+  dirtyMirror.clear();
+  mirrorFlushScheduled = false;
   resetSessionStore();
   resetExits();
 }
