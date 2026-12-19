@@ -137,3 +137,13 @@ are all non-exported. The job service also requires Android's
 Neither Chord nor its scanner plugin offers a switch to turn this reporting
 off. Removing the datatransport libraries outright would leave ML Kit's
 references to them unresolved.
+
+## Catching up an open conversation
+
+A conversation stays on screen while the phone reads it again after a gap
+or a lost connection. A failed history or snapshot read leaves the thread,
+unsent message and pending answer in place. The phone retries with growing
+pauses, up to a minute, and tries immediately when it catches up after
+reconnecting. A temporary omission from the sessions list keeps the open
+conversation visible. A failed first read explains the error and offers
+Try again.

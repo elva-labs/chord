@@ -1001,3 +1001,55 @@ for (const secret of [false, true]) test(`reply evidence releases text and settl
   expect(box.asked).toEqual([]);
   talk.close();
 });
+
+for (const method of ["integrated_history", "integrated_snapshot"] as const) {
+  test(`a failed ${method} after a gap preserves the open conversation`, async () => {
+    const fake = machine();
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    const shown = talk.conversation;
+    fake.answerCall(method, () => { throw { message: "Timed out" }; });
+    fake.tellItem({ event: { ...said("lost", "Lost"), id: "run" } }, true);
+    fake.forgetItems();
+    fake.tellItem({ event: { ...said("after", "After"), id: "run" } });
+    await settle();
+    expect(talk.conversation).toBe(shown);
+    expect(talk.phase).toBe("open");
+    expect(words(talk)).toContain("Three files.");
+    talk.close();
+  });
+}
+
+test("a first failed history read explains the failure and can be retried", async () => {
+  const fake = machine();
+  fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  expect(talk.phase).toBe("failed");
+  expect(talk.why).toBe("Timed out");
+  fake.answerCall("integrated_history", () => HISTORY);
+  await talk.retry();
+  expect(talk.phase).toBe("open");
+  expect(words(talk)).toContain("Three files.");
+  talk.close();
+});
+
+test("a failed refresh retries by itself", async () => {
+  vi.useFakeTimers();
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    const shown = talk.conversation;
+    fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
+    await talk.retry();
+    expect(talk.conversation).toBe(shown);
+    fake.answerCall("integrated_history", () => HISTORY);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(talk.catchingUp).toBe(false);
+    expect(words(talk)).toContain("Three files.");
+  } finally {
+    talk.close();
+    vi.useRealTimers();
+  }
+});

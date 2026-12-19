@@ -29,7 +29,10 @@
 
   let { machine, token }: { machine: string; token: string } = $props();
 
-  const session = $derived(following.list?.sessions.find((s) => s.machine === machine && s.token === token));
+  const listed = $derived(following.list?.sessions.find((s) => s.machine === machine && s.token === token));
+  let remembered = $state<typeof listed>(undefined);
+  $effect(() => { if (listed !== undefined) remembered = listed; });
+  const session = $derived(listed ?? remembered);
   const where = $derived(following.list?.machines.find((m) => m.device === machine));
   const place = $derived(machineName(where));
   /** The machine tells this session over its connection. */
@@ -145,6 +148,7 @@
           {waiting}
         />
       {/if}
+      {#if talk.catchingUp}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
       {#if !reachable}
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
       {/if}

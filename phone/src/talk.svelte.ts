@@ -97,6 +97,10 @@ export class Talk {
   /** The place of the snapshot laid last, where its core says. */
   #laid: number | undefined;
   #reading: Promise<void> | null = null;
+  catchingUp = $state(false);
+  #retryTimer: ReturnType<typeof setTimeout> | null = null;
+  #retryDelay = 1000;
+  #historyItems = 0;
   /** Told to read again while it is read. */
   #again = false;
   #catching = false;
@@ -141,7 +145,7 @@ export class Talk {
 
   /** Reads the conversation again after it could not be read. */
   retry(): Promise<void> {
-    this.phase = "reading";
+    if (this.phase !== "open") this.phase = "reading";
     this.why = null;
     return this.#readAgain();
   }
@@ -150,6 +154,7 @@ export class Talk {
   close() {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
     this.#outbox.shown = null;
     this.#stop();
     for (const timer of this.#timers) clearTimeout(timer);
@@ -216,7 +221,12 @@ export class Talk {
       app was locked, or past a gap, until none told is missing. Where it
       is gone, reads the conversation again. */
   async catchUp() {
-    if (this.#closed || !this.#following || this.#catching) return;
+    if (this.#closed || this.#catching) return;
+    if (this.catchingUp) {
+      await this.#readAgain();
+      return;
+    }
+    if (!this.#following) return;
     this.#catching = true;
     let gone = false;
     try {
@@ -236,7 +246,7 @@ export class Talk {
             this.#take(item);
       } while (!gone && this.#following && this.#newest > this.#last && this.#last > since);
     } catch {
-      // Asked again with the next item, or the next time the screen is back.
+      gone = true;
     } finally {
       this.#catching = false;
     }
@@ -246,6 +256,8 @@ export class Talk {
   /** Follows anew and reads the conversation whole, once at a time, and
       again where it is told to while it reads. */
   #readAgain(quiet = false): Promise<void> {
+    if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
+    this.#retryTimer = null;
     this.#again = true;
     if (this.#reading !== null) return this.#reading;
     this.#reading = (async () => {
@@ -255,10 +267,18 @@ export class Talk {
           await this.#readOnce();
         }
       } catch (error) {
-        this.phase = quiet ? "open" : "failed";
-        this.why = quiet ? null : words(error);
-        if (quiet) this.#following = true;
+        const open = this.phase === "open";
+        this.phase = open || quiet ? "open" : "failed";
+        this.why = open ? null : words(error);
+        const held = this.#held ?? [];
         this.#held = null;
+        for (const event of held) this.#apply(this.conversation, event);
+        this.catchingUp = true;
+        this.#retryTimer = setTimeout(() => {
+          this.#retryTimer = null;
+          if (!this.#closed) void this.#readAgain();
+        }, this.#retryDelay);
+        this.#retryDelay = Math.min(this.#retryDelay * 2, 60000);
       } finally {
         this.#reading = null;
       }
@@ -298,6 +318,9 @@ export class Talk {
       if (this.#closed || this.#again) return;
       if (later.why === null) earlier = later;
     }
+    if (earlier.why !== null && (this.phase === "open" || earlier.why !== NO_CONVERSATION))
+      throw { message: earlier.why };
+    if (this.phase === "open" && earlier.read === null) throw { message: "Waiting for conversation history." };
     const fresh = new Conversation();
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
@@ -308,6 +331,8 @@ export class Talk {
         { items: earlier.read.items.map((item) => withImagesOf(item, of)), cut: earlier.read.cut },
         snapshot === null ? null : runOf(snapshot),
       );
+    if (this.phase === "open" && (earlier.read?.items.length ?? 0) < this.#historyItems)
+      throw { message: "Waiting for the complete conversation." };
     this.#lay(fresh, snapshot);
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
@@ -330,6 +355,9 @@ export class Talk {
       if (answer) fresh.answering(request.request, answer.error === null, answer.error);
     }
     fresh.interrupting = this.#stopping !== null && this.#stopping === this.run && fresh.turn !== null;
+    this.#historyItems = earlier.read?.items.length ?? 0;
+    this.catchingUp = false;
+    this.#retryDelay = 1000;
     this.conversation = fresh;
     this.running = snapshot !== null;
     this.phase = "open";

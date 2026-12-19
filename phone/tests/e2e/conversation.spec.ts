@@ -662,3 +662,16 @@ test("an MCP app step keeps its text without desktop controls", async ({ page })
   await expect(page.getByRole("button", { name: "Open app" })).toHaveCount(0);
   await expect(page.getByTestId("app-frame")).toHaveCount(0);
 });
+
+
+test("an open thread and draft survive a temporary session list omission", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Keep this draft");
+  await setSessions(page, { ...list(), sessions: [] });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await expect(page.getByTestId("conversation-gone")).toHaveCount(0);
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep this draft");
+  await setSessions(page, list());
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep this draft");
+});
