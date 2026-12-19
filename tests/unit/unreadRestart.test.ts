@@ -126,6 +126,19 @@ describe("a row unread at the quit", () => {
     expect(back.unread).toBe(true);
   });
 
+  it("keeps a manual unread mark when the core reports the same turn read, until a later read", () => {
+    const one = live(A, "one");
+    one.activeAt = 100;
+    markRead(one.key);
+    markUnread(one.key);
+    restart();
+    const back = row("one");
+    checkRestoredWaiting(back, 100, false, false);
+    expect(back.unread).toBe(true);
+    checkRestoredWaiting(back, 101, false, false);
+    expect(back.unread).toBe(false);
+  });
+
   it.each([
     [200, false, false, false],
     [50, false, false, true],

@@ -5,7 +5,7 @@ import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
-import { cameBackOver, carryOver, startedFor, workOver } from "$lib/conductor.svelte";
+import { cameBackOver, carryOver, workOver } from "$lib/conductor.svelte";
 import { handleOf, keptHandle, reattach } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
@@ -272,7 +272,7 @@ function onRecord(session: Session): boolean {
     (session.id !== null || unprompted(session)) &&
     (session.status === "dormant" ||
       session.status === "starting" ||
-      session.status === "running" || startedFor(session.key) !== null)
+      session.status === "running")
   );
 }
 

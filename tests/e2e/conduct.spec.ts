@@ -632,7 +632,7 @@ test.describe("what a starter is told", () => {
     );
   });
 
-  test("puts reported ended and failed child rows away after a restart", async ({ page }) => {
+  test("leaves ended and failed child rows closed after a restart", async ({ page }) => {
     await started(page, "s-1", "Fix cache", "session-2");
     await started(page, "s-2", "Fix deps", "session-3");
     await rows(page).first().click();
@@ -643,12 +643,10 @@ test.describe("what a starter is told", () => {
     }
     await push(page, { id: "report", tool: "sessions", session: "session-1" });
     await answered(page, "report");
-    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("chord.open") ?? "{}").open?.filter((s: { over?: boolean }) => s.over).length)).toBe(2);
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("chord.open") ?? "{}").open?.filter((s: { over?: boolean }) => s.over).length)).toBe(0);
     await page.clock.install();
     await page.reload();
     const kids = page.getByTestId("started-session");
-    await expect(kids).toHaveCount(2);
-    await page.clock.runFor(5 * 60_000);
     await expect(kids).toHaveCount(0);
     await expect(rows(page).first()).toBeVisible();
   });

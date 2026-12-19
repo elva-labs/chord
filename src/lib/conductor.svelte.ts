@@ -416,6 +416,10 @@ function openToUser(session: Session): boolean {
     quit until it works again, and a line from its starter is work. */
 const overAtQuit = new SvelteSet<string>();
 
+/** Starts answered without a conversation id. Their starter has heard
+    the failure or timeout, unless a run subsequently comes up. */
+const startReported = new SvelteSet<string>();
+
 /** Marks a row brought back from before a restart as one whose work was
     over at the quit. */
 export function cameBackOver(key: string) {
@@ -432,11 +436,14 @@ export function cameBackOver(key: string) {
     restart puts away only what was on its way out. */
 export function workOver(session: Session): boolean {
   void heard.version;
-  if (session.id === null || startedFor(session.key) === null) return false;
+  if (startedFor(session.key) === null) return false;
   const mark = stops.get(session.key);
   const before = overAtQuit.has(session.key) && mark?.worked !== true;
   if (session.working || session.needs !== null) return false;
-  if (session.status === "dormant") {
+  if (session.id === null && startReported.has(session.key) && session.status !== "running") {
+    // The start answer itself reported this row, including a start still
+    // awaiting its machine after the call timed out.
+  } else if (session.status === "dormant") {
     if (!before && (mark?.rest !== "ended" || mark.told !== "ended")) return false;
   } else if (session.status === "running") {
     if (!before && (mark === undefined || !mark.worked || mark.rest !== "quiet" || mark.told !== "quiet")) return false;
@@ -486,6 +493,7 @@ function calledFor(id: string): boolean {
 function planPutAways() {
   void heard.version;
   for (const key of overAtQuit) if (byKey(key) === null) overAtQuit.delete(key);
+  for (const key of startReported) if (byKey(key) === null) startReported.delete(key);
   const due = new Set(sessions.all.filter(overWith).map((session) => session.key));
   for (const [key, timer] of puttingAway)
     if (!due.has(key)) {
@@ -507,7 +515,7 @@ function putAwayDue(key: string) {
   const session = byKey(key);
   if (session === null) return;
   if (!overWith(session)) return;
-  if (calledFor(session.id!)) {
+  if (session.id !== null && calledFor(session.id)) {
     countFromNow(key);
     return;
   }
@@ -528,7 +536,7 @@ function callEnded(request: ConductRequest) {
     for a start: they were on their way out. */
 function makeRoom(rows: Session[]) {
   for (const row of rows)
-    if (overWith(row) && !calledFor(row.id!)) {
+    if (overWith(row) && (row.id === null || !calledFor(row.id))) {
       const timer = puttingAway.get(row.key);
       if (timer !== undefined) clearTimeout(timer);
       puttingAway.delete(row.key);
@@ -2152,6 +2160,7 @@ const unheardMark = (mark: Mark | undefined) =>
 /** Brings the record of a started session's stops up to date with the row. */
 function observe(session: Session) {
   const key = session.key;
+  if (session.status === "running") startReported.delete(key);
   // A restored row reports no new stop until it runs again.
   if (startedFor(key) === null || session.status === "dormant") {
     if (stops.delete(key)) moved();
@@ -3263,6 +3272,8 @@ async function startFitted(
     // it made.
     if (row === null || FAILED.has(row.status)) {
       await undoStart(session.key, project, startIn);
+    } else if (row.status !== "running") {
+      startReported.add(session.key);
     }
     return refused(reason);
   }
@@ -5828,6 +5839,7 @@ export function resetConductor() {
   seen.clear();
   stops.clear();
   overAtQuit.clear();
+  startReported.clear();
   owed.clear();
   reserved.clear();
   waiting.clear();

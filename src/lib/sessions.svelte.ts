@@ -3198,7 +3198,7 @@ function backAsItWas(session: Session) {
   const kept = waitingBack.get(session.id);
   if (kept === undefined) return;
   waitingBack.delete(session.id);
-  restoredWaiting.set(session.key, { turn: kept.turn ?? kept.at, at: kept.at, version: kept.version ?? 0 });
+  restoredWaiting.set(session.key, { turn: kept.turn ?? kept.at, at: kept.at, version: kept.version ?? 0, manual: kept.mark !== undefined });
   session.unread = true;
   session.note = kept.note;
   session.notice = kept.notice;
@@ -3210,7 +3210,7 @@ function backAsItWas(session: Session) {
 }
 
 /** Marks restored from storage, until current core evidence settles them. */
-const restoredWaiting = new Map<string, { turn: number; at: number; version: number }>();
+const restoredWaiting = new Map<string, { turn: number; at: number; version: number; manual: boolean }>();
 const waitingVersions = new Map<string, number>();
 let waitingOn: (session: Session) => string | null = (session) => session.needs;
 
@@ -3244,6 +3244,9 @@ export function checkRestoredWaiting(session: Session, turn: number | null, unre
   if (saved === undefined || unread || asking || waitingOn(session) !== null) return;
   // A change since restoration belongs to this run, not the saved mark.
   if (session.changedAt !== saved.at || turn === null || turn < saved.turn) return;
+  // A manual mark was made after reading this turn. A read of the same
+  // turn predates that choice; a later turn's read supersedes it.
+  if (saved.manual && turn === saved.turn) return;
   restoredWaiting.delete(session.key);
   markRead(session.key);
 }
@@ -3251,7 +3254,7 @@ export function checkRestoredWaiting(session: Session, turn: number | null, unre
 /** Whether a row is one that comes back after a restart: one whose
     process runs, or one left from the last quit. */
 function comesBack(session: Session): boolean {
-  return session.id !== null && (session.status === "dormant" || session.status === "starting" || session.status === "running" || starterOf(session.key) !== null);
+  return session.id !== null && (session.status === "dormant" || session.status === "starting" || session.status === "running");
 }
 
 /** What is kept now: each row that comes back and waits on the user, and
