@@ -1287,14 +1287,15 @@ test("a first read interrupted by disconnection waits calmly and opens on return
 });
 
 
-test("opening while the known machine is away waits for it without a failed call", async () => {
+test("opening offline records local admission and waits before asking the machine", async () => {
   const { following } = await import("../../src/sessions.svelte");
   const fake = machine();
   following.list = { inAccount: true, relay: { state: "connecting" }, sessions: [], machines: [] };
   const talk = new Talk(fake.phone, MACHINE, TOKEN);
   try {
     await talk.open();
-    expect(fake.phone.conversationFollow).not.toHaveBeenCalled();
+    expect(fake.phone.conversationFollow).toHaveBeenCalledWith(MACHINE, TOKEN);
+    expect(fake.calls).toEqual([]);
     expect(talk.phase).toBe("reading");
     expect(talk.why).toBeNull();
     fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: "held" } as never] });

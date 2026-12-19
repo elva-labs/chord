@@ -256,6 +256,15 @@ export class Talk {
     document.addEventListener("visibilitychange", visibility);
     this.#stop = () => { stop(); gate(); sessions(); document.removeEventListener("visibilitychange", visibility); };
     if (this.#closed) { this.#stop(); return; }
+    // Following is local admission, also while the machine is away.
+    if (!this.#active) {
+      try {
+        const followed = await onceOpen(() => this.#closed ? Promise.resolve(this.#last) : this.#phone.conversationFollow(this.machine, this.token));
+        if (this.#closed) return;
+        this.#last = Math.max(this.#last, followed);
+        this.#following = true;
+      } catch { /* The active read retries admission when the machine returns. */ }
+    }
     await this.#readAgain();
   }
 
@@ -416,7 +425,7 @@ export class Talk {
     this.#held = [];
     this.#refollowing = true;
     try {
-      const followed = await onceOpen(() => this.#phone.conversationFollow(this.machine, this.token));
+      const followed = await onceOpen(() => this.#closed ? Promise.resolve(this.#last) : this.#phone.conversationFollow(this.machine, this.token));
       this.#last = Math.max(this.#last, followed);
     } finally { this.#refollowing = false; }
     if (this.#closed) return;

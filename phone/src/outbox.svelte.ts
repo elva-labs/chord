@@ -177,6 +177,7 @@ export class Outbox {
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
+  #settled = new Set<string>();
   notice = $state<string | null>(null);
   #draftImagesMissing = false;
 
@@ -246,6 +247,7 @@ export class Outbox {
 
   /** The agent took the message, or the user took it back. */
   settle(id: string) {
+    this.#settled.add(id);
     this.#unsent = this.#unsent.filter((message) => message.id !== id);
     this.#wake?.(id);
   }
@@ -609,21 +611,29 @@ export class Outbox {
 
   /** Restores words and checks uncertain deliveries before any retry. */
   restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
-    this.text = saved.text;
-    this.#draftImagesMissing = saved.missingImages || saved.images.length > 0;
-    this.images = [];
-    this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
-    this.#doubts = saved.doubts;
-    this.#unsent = saved.unsent.map((message) => {
+    const local = this.#unsent;
+    const known = new Set([...local, ...this.#doubts].map((message) => message.id));
+    const restored = saved.unsent.filter((message) => !known.has(message.id) && !this.#settled.has(message.id));
+    if (this.text === "" && this.images.length === 0) {
+      this.text = saved.text;
+      this.#draftImagesMissing = saved.missingImages || saved.images.length > 0;
+      this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
+    } else if (saved.text !== "" && saved.text !== this.text) {
+      this.text = `${saved.text}\n${this.text}`;
+    }
+    this.#doubts = [...saved.doubts.filter((message) => !known.has(message.id) && !this.#settled.has(message.id)), ...this.#doubts];
+    const messages = restored.map((message) => {
       if ((message.missingImages || message.images.length > 0) && message.state !== "held") return { ...message, images: [], missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
       }
       return message;
     });
+    this.#unsent = [...messages, ...local];
+    const restoredIds = new Set(messages.map((message) => message.id));
     const scoped = accountPhone(phone);
     for (const message of this.#unsent) {
-      if (message.state !== "waiting") continue;
+      if (!restoredIds.has(message.id) || message.state !== "waiting") continue;
       if (message.doubtful) this.#doubts.push(message);
       this.#last = this.#last.then(() => this.#deliver(scoped, message));
     }
@@ -632,6 +642,7 @@ export class Outbox {
   /** Forgets all of it. A message on its way is sent no more. */
   clear() {
     this.#cleared = true;
+    this.#settled.clear();
     this.#wake?.();
     this.#unsent = [];
     this.#doubts = [];
