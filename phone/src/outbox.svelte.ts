@@ -692,6 +692,10 @@ export function savedOutboxes() {
   return JSON.stringify({ version: 1, boxes: [...boxes.values()].map((box) => box.saved()) });
 }
 
+/** How many reads of the saved words may fail before messages go without
+    them. Reading goes on, and nothing is saved until it succeeds. */
+const READS_BEFORE_SENDING = 3;
+
 /** Loads sealed words before editing, then writes after a pause and on background. */
 export function followOutgoing(phone: Phone): () => void {
   const scoped = accountPhone(phone);
@@ -701,6 +705,7 @@ export function followOutgoing(phone: Phone): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writes = Promise.resolve();
   let tracked = false;
+  let failedReads = 0;
   let checkpoint: ReturnType<typeof setTimeout> | null = null;
 
   const flush = () => {
@@ -729,6 +734,8 @@ export function followOutgoing(phone: Phone): () => void {
     } catch {
       outgoing.ready = true;
       outgoing.error = "The saved words could not be read. Trying again…";
+      failedReads += 1;
+      if (failedReads >= READS_BEFORE_SENDING) finishLoading?.();
       if (!stopped) timer = setTimeout(() => void load(), 2000);
       return;
     }

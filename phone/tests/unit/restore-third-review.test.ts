@@ -117,3 +117,19 @@ test("closing and reopening the loader keeps sends behind the successful restore
   expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
   reopen();
 });
+
+test("saved words that cannot be read do not hold up what is sent, and nothing is saved over them", async () => {
+  const fake = fakePhone(); fake.setSessions(UP);
+  await fake.phone.conversationFollow("m", "s");
+  const writes: string[] = [];
+  fake.phone.outgoing = async (words?: string) => {
+    if (words !== undefined) { writes.push(words); return null; }
+    throw { message: "busy" };
+  };
+  fake.answerCall("integrated_snapshot", () => relaySnapshot(false)); fake.answerCall("integrated_send", () => null);
+  const stop = followOutgoing(fake.phone); await vi.advanceTimersByTimeAsync(0);
+  void outboxOf("m", "s").send(fake.phone, "new", "Goes all the same", [], 0);
+  await vi.advanceTimersByTimeAsync(10000); stop();
+  expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
+  expect(writes).toEqual([]);
+});
