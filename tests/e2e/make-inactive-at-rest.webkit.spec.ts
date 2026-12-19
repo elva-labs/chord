@@ -176,7 +176,12 @@ for (const appearance of ["light", "dark"] as const) {
   test(`the menu with the item enabled and disabled in ${appearance}`, async ({ page }) => {
     await open(page);
     await page.evaluate((appearance) => {
-      (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged({ appearance });
+      (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged({
+        // The settings come whole, and an idle session moves to a terminal
+        // when its agent is not named here.
+        integrated: ["claude-code"],
+        appearance,
+      });
     }, appearance);
     await expect(page.locator("html")).toHaveAttribute("data-theme", appearance);
     const menu = page.getByTestId("project-menu");
