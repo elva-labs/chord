@@ -585,13 +585,15 @@ fn watch_harness_tools(
 ) -> Result<notify::RecommendedWatcher, String> {
     use notify::Watcher;
     let folder = dunce::canonicalize(crate::home::dir(home)).map_err(|error| error.to_string())?;
-    let target = folder.join("harness-tools.json");
+    // A harness whose stops are not heard, or one that only changed, moves
+    // the registry and leaves the list of names as it is.
+    let targets = ["harness-tools.json", "harness-registry.json"].map(|file| folder.join(file));
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         if !matches!(
             event.kind,
             notify::EventKind::Access(_) | notify::EventKind::Other
-        ) && event.paths.iter().any(|path| path == &target)
+        ) && event.paths.iter().any(|path| targets.contains(path))
         {
             changed();
         }
@@ -3816,6 +3818,26 @@ mod tests {
             crate::home::dir(&home).join("harness-switches.json"),
             serde_json::to_vec(&json!({"on": {"kestrel": crate::manifest::hash(text.as_bytes())}}))
                 .unwrap(),
+        )
+        .unwrap();
+        registry = registry
+            .approved_file(&home, "kestrel.toml", false)
+            .unwrap();
+        publish_harnesses(&home, &registry).unwrap();
+        crate::events::testing::Waits::default().until(
+            || vec![json!({"changed": changed.load(Ordering::Acquire)})],
+            |state| state["changed"] == true,
+        );
+        // A change that leaves the names as they are is announced too.
+        changed.store(false, Ordering::Release);
+        let renamed = text.replace("Kestrel Code", "Kestrel Two");
+        std::fs::write(folder.join("kestrel.toml"), &renamed).unwrap();
+        std::fs::write(
+            crate::home::dir(&home).join("harness-switches.json"),
+            serde_json::to_vec(
+                &json!({"on": {"kestrel": crate::manifest::hash(renamed.as_bytes())}}),
+            )
+            .unwrap(),
         )
         .unwrap();
         registry = registry
