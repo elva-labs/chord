@@ -627,7 +627,7 @@ impl Reach for AppReach {
     fn switches(&self) -> Option<Value> {
         let home = chord_core::api::home_directory()?;
         Some(switches(
-            self.app.state::<Arc<chord_core::Core>>().registry(),
+            &self.app.state::<Arc<chord_core::Core>>().registry(),
             &home,
         ))
     }

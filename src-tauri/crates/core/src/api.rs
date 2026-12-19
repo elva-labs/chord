@@ -120,7 +120,7 @@ struct GoalUndo<'a> {
 }
 
 pub struct Core {
-    registry: adapter::Registry,
+    registry: adapter::SharedRegistry,
     pub sessions: Arc<Sessions>,
     /// The integrated sessions, beside the ptys.
     pub integrated: Arc<crate::integrated::Sessions>,
@@ -565,6 +565,7 @@ impl Core {
         home: Option<PathBuf>,
         registry: adapter::Registry,
     ) -> Self {
+        let registry = adapter::SharedRegistry::new(registry);
         let plugins = home
             .as_deref()
             .map(|home| crate::plugins::Plugins::new(home, Arc::clone(&sink)));
@@ -881,19 +882,21 @@ impl Core {
     }
 
     /// The startup registry used by this core and its services.
-    pub fn registry(&self) -> &adapter::Registry {
-        &self.registry
+    pub fn registry(&self) -> Arc<adapter::Registry> {
+        self.registry.snapshot()
     }
 
     /// Whether a registered harness is found on the captured PATH.
     pub fn agent_on_path(&self) -> bool {
-        crate::setup::agent_on_path(&self.registry)
+        let registry = self.registry.snapshot();
+        crate::setup::agent_on_path(&registry)
     }
 
     /// The harnesses this machine drives, described as its own settings
     /// have them stand: the list a window, local or remote, is given.
     pub fn harnesses(&self) -> Vec<adapter::Description> {
-        self.registry.harnesses_at(self.home())
+        let registry = self.registry.snapshot();
+        registry.harnesses_at(self.home())
     }
 
     fn settings(&self) -> Result<&Arc<crate::settings::Store>, String> {
@@ -949,7 +952,8 @@ impl Core {
         objective: &str,
         budget: Option<u64>,
     ) -> Result<crate::goals::Goal, String> {
-        let (adapter, target) = self.goal_target(conversation, harness, session)?;
+        let registry = self.registry.snapshot();
+        let (adapter, target) = self.goal_target(&registry, conversation, harness, session)?;
         let caps = adapter.caps();
         if budget.is_some() && !caps.goal_budget {
             return Err(format!(
@@ -1041,7 +1045,8 @@ impl Core {
         session: Option<&str>,
         generation: &str,
     ) -> Result<bool, String> {
-        let (adapter, target) = self.goal_target(conversation, harness, session)?;
+        let registry = self.registry.snapshot();
+        let (adapter, target) = self.goal_target(&registry, conversation, harness, session)?;
         let store = self.goal_store()?;
         self.goal_lanes.run(conversation, || {
             let Some(goal) = store.goal(conversation)? else {
@@ -1138,7 +1143,8 @@ impl Core {
         generation: &str,
         budget: Option<u64>,
     ) -> Result<crate::goals::Goal, String> {
-        let (adapter, _) = self.goal_target(conversation, harness, session)?;
+        let registry = self.registry.snapshot();
+        let (adapter, _) = self.goal_target(&registry, conversation, harness, session)?;
         if !adapter.caps().goal_budget {
             return Err(format!(
                 "{} keeps no budget for a goal",
@@ -1211,7 +1217,8 @@ impl Core {
         done: &crate::goals::Goal,
         error: &str,
     ) -> Result<String, String> {
-        let (adapter, target) = self.goal_target(conversation, harness, session)?;
+        let registry = self.registry.snapshot();
+        let (adapter, target) = self.goal_target(&registry, conversation, harness, session)?;
         let store = self.goal_store()?;
         let engine =
             crate::goals::engine_for(adapter, &done.engine).ok_or("no engine runs this goal")?;
@@ -1256,6 +1263,7 @@ impl Core {
     /// harness.
     fn goal_target<'a>(
         &'a self,
+        registry: &'a adapter::Registry,
         conversation: &'a str,
         harness: &'a str,
         session: Option<&'a str>,
@@ -1263,8 +1271,7 @@ impl Core {
         if conversation.is_empty() {
             return Err("a goal belongs to a conversation, and none was named".to_string());
         }
-        let adapter = self
-            .registry
+        let adapter = registry
             .adapter_for(harness)
             .ok_or_else(|| format!("no harness is called {harness}"))?;
         if adapter.caps().goals.is_none() {
@@ -1464,7 +1471,8 @@ impl Core {
         ask: crate::goals::Ask,
         change: impl Fn(&mut crate::goals::Goal, u64) -> Result<bool, String>,
     ) -> Result<crate::goals::Goal, String> {
-        let (adapter, target) = self.goal_target(conversation, harness, session)?;
+        let registry = self.registry.snapshot();
+        let (adapter, target) = self.goal_target(&registry, conversation, harness, session)?;
         let store = self.goal_store()?;
         let none = || "this session has no goal".to_string();
         self.goal_lanes.run(conversation, || {
@@ -1533,8 +1541,8 @@ impl Core {
         harness: &str,
         conversation: Option<String>,
     ) -> Arc<dyn Sink> {
-        let native = self
-            .registry
+        let registry = self.registry.snapshot();
+        let native = registry
             .adapter_for(harness)
             .is_some_and(|adapter| adapter.goals().is_some());
         let sink = if native {
@@ -1558,11 +1566,12 @@ impl Core {
         harness: &str,
         conversation: Option<String>,
     ) -> Arc<dyn Sink> {
+        let registry = self.registry.snapshot();
         match self.session_store.clone() {
             Some(store) => crate::goal_watch::tap(
                 sink,
                 self.goal_desk_on(store),
-                self.registry.clone(),
+                (*registry).clone(),
                 harness,
                 conversation,
             ),
@@ -1573,12 +1582,13 @@ impl Core {
     /// Whether a switch of the settings is on, as stored, or as by default
     /// where there are none.
     fn switched_on(&self, switch: impl Fn(&crate::settings::Settings) -> bool) -> bool {
+        let registry = self.registry.snapshot();
         switch(
             &self
                 .home
                 .as_deref()
                 .map_or_else(crate::settings::Settings::default, |home| {
-                    crate::settings::read_from(&self.registry, home)
+                    crate::settings::read_from(&registry, home)
                 }),
         )
     }
@@ -1595,11 +1605,12 @@ impl Core {
     /// with a team finds them: the file's own, or those its workflows give.
     /// See [`crate::settings::Settings::teams_in_use`].
     pub fn teams_in_use(&self) -> Result<Vec<crate::team::Team>, String> {
+        let registry = self.registry.snapshot();
         let stored = self.settings()?.load();
         if stored.unreadable {
             return Err("The settings cannot be read, so no team is known.".into());
         }
-        Ok(stored.settings.teams_in_use(&self.registry))
+        Ok(stored.settings.teams_in_use(&registry))
     }
 
     /// Every problem with a team being edited, the one that matters most
@@ -1612,6 +1623,7 @@ impl Core {
         editing: Option<&str>,
         folders: &[PathBuf],
     ) -> Result<Vec<crate::team::Problem>, String> {
+        let registry = self.registry.snapshot();
         let stored = self.settings()?.load();
         if stored.unreadable {
             return Err("The settings cannot be read, so no team is known.".into());
@@ -1619,7 +1631,7 @@ impl Core {
         let editing = editing.map(str::trim).filter(|name| !name.is_empty());
         let others: Vec<crate::team::Team> = stored
             .settings
-            .teams_in_use(&self.registry)
+            .teams_in_use(&registry)
             .into_iter()
             .filter(|team| editing.is_none_or(|name| !team.name.eq_ignore_ascii_case(name)))
             .collect();
@@ -1630,7 +1642,7 @@ impl Core {
                 .collect()
         };
         Ok(crate::team::check_draft(
-            &self.registry,
+            &registry,
             draft,
             &others,
             &stored.settings.agents,
@@ -1692,13 +1704,10 @@ impl Core {
     /// any hook is installed yet: installing one later just starts the lines
     /// coming.
     pub fn start(&self) -> Result<(), String> {
+        let registry = self.registry.snapshot();
         match &self.home {
             Some(home) => {
-                activity::watch(
-                    &self.registry,
-                    Arc::clone(&self.sink),
-                    hook::activity_path(home),
-                )?;
+                activity::watch(&registry, Arc::clone(&self.sink), hook::activity_path(home))?;
                 // A tool call in the log belongs to a plugin, not to the
                 // window: it goes to the process that owns the tool. A
                 // conductor's call is the window's, which owns the
@@ -1770,15 +1779,17 @@ impl Core {
     /// What this machine has of what the app needs, with the login shell
     /// read afresh when `fresh` is set. See the setup module.
     pub fn setup_checks(&self, fresh: bool) -> Result<crate::setup::Setup, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home folder")?;
-        Ok(crate::setup::check(&self.registry, home, fresh))
+        Ok(crate::setup::check(&registry, home, fresh))
     }
 
     /// The manifest files on this machine, as the settings list them. See
     /// the manifest module.
     pub fn manifest_harnesses(&self) -> Result<Vec<crate::manifest::Listed>, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home folder")?;
-        let listed = crate::manifest::list(home, &self.registry, &env::environment().vars);
+        let listed = crate::manifest::list(home, &registry, &env::environment().vars);
         self.synced(Ok(self.with_harness_sync(listed)))
     }
 
@@ -1792,13 +1803,13 @@ impl Core {
             crate::manifest::Listed,
         >,
     ) -> Vec<crate::manifest::Listed> {
+        let registry = self.registry.snapshot();
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
             not(target_env = "musl")
         ))]
         {
-            let offered: Vec<(String, String, String)> = self
-                .registry
+            let offered: Vec<(String, String, String)> = registry
                 .adapters()
                 .filter_map(|harness| {
                     let file = harness.source()?.to_string();
@@ -1894,8 +1905,9 @@ impl Core {
         replaces: Option<&str>,
         today: &str,
     ) -> Result<crate::manifest_save::Checked, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home folder")?;
-        crate::manifest_save::check(home, &self.registry, fields, replaces, today)
+        crate::manifest_save::check(home, &registry, fields, replaces, today)
     }
 
     /// Writes a manifest as it was checked: a new file, or a change over
@@ -1926,8 +1938,8 @@ impl Core {
     }
 
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
-        let adapter = self
-            .registry
+        let registry = self.registry.snapshot();
+        let adapter = registry
             .adapter_for(id)
             .ok_or_else(|| format!("no adapter for {id}"))?;
         let environment = env::environment();
@@ -1993,6 +2005,7 @@ impl Core {
         rows: u16,
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
+        let registry = self.registry.snapshot();
         let login = if token.is_some() && self.home().is_some() {
             Some(self.session_login(
                 agent,
@@ -2046,7 +2059,7 @@ impl Core {
         // A harness whose terminal or records say what its hooks do not
         // follows the session, and is handed the terminal's bytes too, as
         // they go to the window.
-        let watched = self.registry.adapter_for(agent).zip(self.home.clone());
+        let watched = registry.adapter_for(agent).zip(self.home.clone());
         let output = |pty_id: &str| -> Output {
             let mut window = output(pty_id);
             let sessions = Arc::clone(&self.sessions);
@@ -2149,8 +2162,8 @@ impl Core {
         settings: &crate::integrated::AgentValues,
         vars: &HashMap<String, String>,
     ) -> Result<Prepared, String> {
-        let adapter = self
-            .registry
+        let registry = self.registry.snapshot();
+        let adapter = registry
             .adapter_for(agent)
             .ok_or_else(|| format!("no adapter for {agent}"))?;
         // A Claude Code conversation held at the point it went back to would
@@ -2230,7 +2243,7 @@ impl Core {
         let found = self
             .home
             .as_deref()
-            .map(|home| hook::tool_server(&self.registry, home, project, agent, config_dir, vars));
+            .map(|home| hook::tool_server(&registry, home, project, agent, config_dir, vars));
         let server = match (instructions, &found) {
             (None, _) => None,
             (Some(_), Some(hook::ToolServer::Configured)) => None,
@@ -2268,7 +2281,7 @@ impl Core {
         let wakes = self
             .home
             .as_deref()
-            .is_some_and(|home| hook::hears_turns(&self.registry, home, project, agent));
+            .is_some_and(|home| hook::hears_turns(&registry, home, project, agent));
         let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
         let prompt = first_prompt(prompt, through_cmd, &mut files, self.home.as_deref())?;
         let ctx = LaunchCtx {
@@ -2533,6 +2546,7 @@ impl Core {
     /// of a run that holds the session a token names joined it, so a
     /// window that lost what the session works as never widens a member.
     fn starts_reading_only(&self, said: Option<bool>, token: Option<&str>) -> bool {
+        let registry = self.registry.snapshot();
         if self
             .home
             .as_deref()
@@ -2550,9 +2564,7 @@ impl Core {
         said.unwrap_or_else(|| {
             let token = token.map(str::trim).filter(|token| !token.is_empty());
             match (self.home.as_deref(), token) {
-                (Some(home), Some(token)) => {
-                    crate::run::member_reads_only(&self.registry, home, token)
-                }
+                (Some(home), Some(token)) => crate::run::member_reads_only(&registry, home, token),
                 _ => false,
             }
         })
@@ -2571,11 +2583,11 @@ impl Core {
         mut run: Run,
         from: &ForkFrom,
     ) -> Result<crate::integrated::Started, String> {
+        let registry = self.registry.snapshot();
         crate::integrated::rest(&self.integrated, &from.run)?;
         let parent = self.run(&from.run)?;
         let session = crate::integrated::conversation(&self.integrated, &from.run)?;
-        let adapter = self
-            .registry
+        let adapter = registry
             .adapter_for(&parent.agent)
             .ok_or_else(|| format!("no adapter for {}", parent.agent))?;
         let (caps, product) = (adapter.caps(), adapter.describe().product.to_string());
@@ -2585,7 +2597,8 @@ impl Core {
         if from.message.is_some() && !caps.forks_at_message {
             return Err(crate::records::cannot_fork_at(&product));
         }
-        let (at, entry) = match self.records(&parent.agent, parent.config_dir.as_deref()) {
+        let (at, entry) = match self.records(&registry, &parent.agent, parent.config_dir.as_deref())
+        {
             Some((records, ctx)) => {
                 let (project, cwd) = (&parent.project, parent.cwd.as_deref());
                 let at = records.fork_at(&ctx, project, cwd, &session, from.message.as_deref())?;
@@ -2675,11 +2688,11 @@ impl Core {
         session: &str,
         unsaid: UnsaidFork,
     ) -> Result<Result<crate::integrated::Started, String>, String> {
-        let adapter = self
-            .registry
+        let registry = self.registry.snapshot();
+        let adapter = registry
             .adapter_for(&run.agent)
             .ok_or_else(|| format!("no adapter for {}", run.agent))?;
-        let records = self.records(&run.agent, run.config_dir.as_deref());
+        let records = self.records(&registry, &run.agent, run.config_dir.as_deref());
         let none = |_| None;
         let take = crate::records::TakeUp {
             notes_on: false,
@@ -2804,6 +2817,7 @@ impl Core {
         mut run: Run,
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
+        let registry = self.registry.snapshot();
         self.review_start_context(&mut run)?;
         if run.token.is_some() && self.home().is_some() {
             let login = self.session_login(
@@ -2827,8 +2841,7 @@ impl Core {
         let config_dir = run.config_dir.as_deref();
         let instructions = run.instructions.as_deref();
         let (start_only, afresh) = (run.start_only, run.afresh);
-        let adapter = self
-            .registry
+        let adapter = registry
             .adapter_for(agent)
             .ok_or_else(|| format!("no adapter for {agent}"))?;
         let protocol = adapter
@@ -2906,7 +2919,7 @@ impl Core {
                 || self.home.as_deref().is_some_and(|home| {
                     matches!(
                         hook::tool_server(
-                            &self.registry,
+                            &registry,
                             home,
                             project,
                             agent,
@@ -2979,7 +2992,7 @@ impl Core {
             self.settle_kept_asks(&run, session);
         }
         let launch = crate::integrated::Launch {
-            registry: &self.registry,
+            registry: &registry,
             project,
             env: &environment.vars,
             session: session.as_deref(),
@@ -3107,6 +3120,7 @@ impl Core {
     /// with, its agents those the team has now, on every start, a resume or
     /// a fresh conversation alike.
     fn tell_lead(&self, run: &mut Run) -> Result<(), String> {
+        let registry = self.registry.snapshot();
         if run.instructions.is_some() || run.joining.is_some() {
             return Ok(());
         }
@@ -3132,7 +3146,7 @@ impl Core {
             .and_then(|title| self.lead_agent(title, &own_agents, run));
         let lead_reads_only = lead_agent.as_ref().is_some_and(|agent| agent.reads_only);
         let mut instructions =
-            crate::team::lead_instructions_for(&self.registry, &team, lead_reads_only);
+            crate::team::lead_instructions_for(&registry, &team, lead_reads_only);
         if let Some(agent) = &lead_agent {
             let description = agent.description.trim();
             if !description.is_empty() {
@@ -3157,8 +3171,7 @@ impl Core {
                     .unwrap_or(&[]);
                 if !lead_models.is_empty() {
                     if let Some(model) = lead_models.iter().find(|m| m.harness == run.agent) {
-                        run.model = (!self
-                            .registry
+                        run.model = (!registry
                             .adapter_for(&run.agent)
                             .is_some_and(|harness| harness.caps().default_model_only)
                             || model.model != crate::workflow::HARNESS_DEFAULT)
@@ -3167,8 +3180,7 @@ impl Core {
                 } else if let Some(agent_model) = lead_agent.as_ref().and_then(|a| a.model.as_ref())
                 {
                     if agent_model.harness == run.agent {
-                        run.model = (!self
-                            .registry
+                        run.model = (!registry
                             .adapter_for(&run.agent)
                             .is_some_and(|harness| harness.caps().default_model_only)
                             || agent_model.model != crate::workflow::HARNESS_DEFAULT)
@@ -3202,6 +3214,7 @@ impl Core {
     /// it leads none where it does: no run kept, the team no longer in use,
     /// or agents switched off. Settings that cannot be read refuse it.
     fn lead_again(&self, run: &mut Run) -> Result<Option<crate::integrated::LedNone>, String> {
+        let registry = self.registry.snapshot();
         use crate::integrated::LedNone;
         if !run.again {
             return Ok(None);
@@ -3232,7 +3245,7 @@ impl Core {
                 Ok(None)
             }
             crate::run::Rejoined::NotKept
-                if stored.settings.team_named(&self.registry, &name).is_none() =>
+                if stored.settings.team_named(&registry, &name).is_none() =>
             {
                 Ok(Some(LedNone::Gone))
             }
@@ -3249,7 +3262,8 @@ impl Core {
         own_agents: &[crate::agents::Agent],
         run: &Run,
     ) -> Option<crate::agents::Agent> {
-        if let Some(agent) = crate::agents::find(&self.registry, own_agents, title) {
+        let registry = self.registry.snapshot();
+        if let Some(agent) = crate::agents::find(&registry, own_agents, title) {
             return Some(agent);
         }
         let project = run.cwd.as_deref().unwrap_or(&run.project);
@@ -3260,7 +3274,7 @@ impl Core {
         let wanted = title.trim();
         let home = self.home.as_deref()?;
         let vars = &env::environment().vars;
-        self.registry.adapters().find_map(|adapter| {
+        let found = registry.adapters().find_map(|adapter| {
             let agents = adapter.agents()?;
             let dir = account::harness_dir(adapter.describe(), home, dirs.of(adapter.id()), vars);
             let agent = agents
@@ -3285,12 +3299,14 @@ impl Core {
                 reads_only: agent.reads_only,
                 later: serde_json::Map::new(),
             })
-        })
+        });
+        found
     }
 
     /// The team of the run a start's token leads, while that run goes on
     /// and agents are switched on.
     fn led_team(&self, run: &Run) -> Option<crate::team::Team> {
+        let registry = self.registry.snapshot();
         if !self.switched_on(|settings| settings.agents_on) {
             return None;
         }
@@ -3300,7 +3316,7 @@ impl Core {
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())?;
-        let _ = crate::run::refresh(&self.registry, home, token);
+        let _ = crate::run::refresh(&registry, home, token);
         let runs = crate::run::Runs::existing(home).ok()??;
         Some(runs.run(token).ok()??.team)
     }
@@ -3310,6 +3326,7 @@ impl Core {
     /// or the agent its lead works as only reads, while the run has not
     /// ended and agents are switched on.
     fn lead_held(&self, token: &str) -> Option<String> {
+        let registry = self.registry.snapshot();
         if !self.switched_on(|settings| settings.agents_on) {
             return None;
         }
@@ -3321,7 +3338,7 @@ impl Core {
         }
         let title = team.lead.as_ref()?.agent.as_deref()?;
         let own = self.settings().ok()?.load().settings.agents;
-        let agent = match crate::agents::find(&self.registry, &own, title) {
+        let agent = match crate::agents::find(&registry, &own, title) {
             Some(agent) => agent,
             // An installed agent is looked for where the lead runs.
             None => {
@@ -3343,6 +3360,7 @@ impl Core {
         &self,
         name: &str,
     ) -> Result<(crate::team::Team, Vec<crate::agents::Agent>), String> {
+        let registry = self.registry.snapshot();
         let stored = self.settings()?.load();
         if stored.unreadable {
             return Err(format!(
@@ -3351,7 +3369,7 @@ impl Core {
         }
         let team = stored
             .settings
-            .team_named(&self.registry, name)
+            .team_named(&registry, name)
             .ok_or_else(|| format!("There is no team named {name}."))?;
         Ok((team, stored.settings.agents))
     }
@@ -3373,6 +3391,7 @@ impl Core {
         folder: &Path,
         session: Option<&str>,
     ) -> Result<Option<Joined>, String> {
+        let registry = self.registry.snapshot();
         if run.team.is_none() && run.joining.is_none() {
             return Ok(None);
         }
@@ -3391,14 +3410,14 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            crate::run::begin(&self.registry, home, lead, &team, folder, run.from_here)?;
+            crate::run::begin(&registry, home, lead, &team, folder, run.from_here)?;
             self.run_changed(lead);
         }
         let Some(joining) = &run.joining else {
             return Ok(None);
         };
         let token = token.unwrap_or_default();
-        let _ = crate::run::refresh(&self.registry, home, joining.by.trim());
+        let _ = crate::run::refresh(&registry, home, joining.by.trim());
         let joined = crate::run::join_from(home, joining, token, folder, session, run.reads_only)?;
         if joined.is_some() {
             if let Ok(Some(lead)) = crate::run::lead_of(home, token) {
@@ -3429,13 +3448,14 @@ impl Core {
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> Result<bool, String> {
+        let registry = self.registry.snapshot();
         let Some(home) = self.home.as_deref() else {
             return Ok(false);
         };
         if !crate::chats::named(home, folder) || crate::chats::make(folder).is_err() {
             return Ok(false);
         }
-        let Some(foreign) = crate::chats::own(&self.registry, home, folder, env) else {
+        let Some(foreign) = crate::chats::own(&registry, home, folder, env) else {
             return Ok(false);
         };
         if foreign.is_empty() || self.take_pass(agent, config_dir, folder, &foreign) {
@@ -3527,8 +3547,8 @@ impl Core {
         cwd: Option<&Path>,
         config_dir: Option<&str>,
     ) -> Result<(), String> {
-        let adapter = self
-            .registry
+        let registry = self.registry.snapshot();
+        let adapter = registry
             .adapter_for(agent)
             .ok_or_else(|| format!("no adapter for {agent}"))?;
         let protocol = adapter
@@ -3544,7 +3564,7 @@ impl Core {
         // next start there is let go, while the folder holds no more than
         // the user was shown.
         if crate::chats::named(home, folder) {
-            if let Some(foreign) = crate::chats::own(&self.registry, home, folder, vars) {
+            if let Some(foreign) = crate::chats::own(&registry, home, folder, vars) {
                 let mut passes = self
                     .passes
                     .lock()
@@ -3573,8 +3593,8 @@ impl Core {
         agent: &str,
         config_dir: Option<&str>,
     ) -> Result<crate::sign_in::Outcome, String> {
-        let adapter = self
-            .registry
+        let registry = self.registry.snapshot();
+        let adapter = registry
             .adapter_for(agent)
             .ok_or_else(|| format!("no adapter for {agent}"))?;
         let home = self.home.as_deref().ok_or("no home directory")?;
@@ -3805,8 +3825,8 @@ impl Core {
         project: &Path,
         config_dir: Option<&str>,
     ) -> Result<crate::models::ModelCatalog, String> {
-        let models = self
-            .registry
+        let registry = self.registry.snapshot();
+        let models = registry
             .adapter_for(agent)
             .and_then(|harness| harness.models())
             .ok_or_else(|| format!("no models are read for {agent}"))?;
@@ -3825,10 +3845,11 @@ impl Core {
         agent: &str,
         config_dir: Option<&str>,
     ) -> Vec<crate::profiles::Profile> {
+        let registry = self.registry.snapshot();
         let Some(home) = self.home.as_deref() else {
             return vec![];
         };
-        let Some(harness) = self.registry.adapter_for(agent) else {
+        let Some(harness) = registry.adapter_for(agent) else {
             return vec![];
         };
         let Some(profiles) = harness.profiles() else {
@@ -3854,7 +3875,8 @@ impl Core {
         agent: &str,
         accounts: &std::collections::BTreeMap<String, account::Dirs>,
     ) -> Vec<String> {
-        let harness = self.registry.adapter_for(agent);
+        let registry = self.registry.snapshot();
+        let harness = registry.adapter_for(agent);
         accounts
             .iter()
             .filter(|(_, dirs)| {
@@ -3879,11 +3901,12 @@ impl Core {
         project: &Path,
         account: &account::Dirs,
     ) -> Vec<crate::agents::InstalledAgent> {
+        let registry = self.registry.snapshot();
         let Some(home) = self.home.as_deref() else {
             return Vec::new();
         };
         let vars = &env::environment().vars;
-        self.registry
+        registry
             .adapters()
             .filter_map(|adapter| {
                 let agents = adapter.agents()?;
@@ -3935,7 +3958,8 @@ impl Core {
         session: &str,
         config_dir: Option<&str>,
     ) -> Result<Option<crate::integrated::History>, String> {
-        let Some((records, ctx)) = self.records(agent, config_dir) else {
+        let registry = self.registry.snapshot();
+        let Some((records, ctx)) = self.records(&registry, agent, config_dir) else {
             return Ok(None);
         };
         records.history(&ctx, project, cwd, session).map(Some)
@@ -3952,7 +3976,8 @@ impl Core {
         session: &str,
         config_dir: Option<&str>,
     ) -> Result<Option<crate::integrated::History>, String> {
-        let Some((records, mut ctx)) = self.records(agent, config_dir) else {
+        let registry = self.registry.snapshot();
+        let Some((records, mut ctx)) = self.records(&registry, agent, config_dir) else {
             return Ok(None);
         };
         ctx.images_apart = true;
@@ -3975,7 +4000,8 @@ impl Core {
         config_dir: Option<&str>,
         refs: &[String],
     ) -> Result<Vec<Option<crate::integrated::Image>>, String> {
-        let Some((records, ctx)) = self.records(agent, config_dir) else {
+        let registry = self.registry.snapshot();
+        let Some((records, ctx)) = self.records(&registry, agent, config_dir) else {
             return Err(format!("the history of {agent} is not read here"));
         };
         records.images(&ctx, project, cwd, session, refs)
@@ -3985,18 +4011,23 @@ impl Core {
     /// whose configuration directory is given, or the harness's own. None
     /// without a home, for an id no adapter has, and for a harness whose
     /// records are not read here.
-    fn records(
-        &self,
+    fn records<'a>(
+        &'a self,
+        registry: &'a adapter::Registry,
         agent: &str,
         config_dir: Option<&str>,
-    ) -> Option<(&dyn crate::records::Records, crate::records::RecordsCtx<'_>)> {
-        self.records_in(agent, config_dir, || &env::environment().vars)
+    ) -> Option<(
+        &'a dyn crate::records::Records,
+        crate::records::RecordsCtx<'a>,
+    )> {
+        self.records_in(&registry, agent, config_dir, || &env::environment().vars)
     }
 
     /// A harness's records as [`Core::records`] gives them, its account's
     /// directory found in `vars` where none is named.
     fn records_in<'a>(
         &'a self,
+        registry: &'a adapter::Registry,
         agent: &str,
         config_dir: Option<&str>,
         vars: impl FnOnce() -> &'a HashMap<String, String>,
@@ -4005,11 +4036,11 @@ impl Core {
         crate::records::RecordsCtx<'a>,
     )> {
         let home = self.home.as_deref()?;
-        let adapter = self.registry.adapter_for(agent)?;
+        let adapter = registry.adapter_for(agent)?;
         let records = adapter.records()?;
         let vars = vars();
         let ctx = crate::records::RecordsCtx::new(
-            &self.registry,
+            &registry,
             adapter.describe(),
             home,
             config_dir,
@@ -4039,6 +4070,7 @@ impl Core {
         token: &str,
         always: bool,
     ) -> Result<crate::going_on::GoingOn, String> {
+        let registry = self.registry.snapshot();
         let Some(home) = self.home.as_ref() else {
             return Ok(crate::going_on::whole());
         };
@@ -4050,7 +4082,7 @@ impl Core {
                 .then(|| crate::notes::briefing_since(home, token, since))
                 .flatten()
         };
-        let Some((records, ctx)) = self.records(agent, config_dir) else {
+        let Some((records, ctx)) = self.records(&registry, agent, config_dir) else {
             return Ok(crate::going_on::whole());
         };
         let take = crate::records::TakeUp {
@@ -4075,7 +4107,8 @@ impl Core {
     /// The entry a run's conversation is held at, where it went back and
     /// has not gone on since.
     fn held_at(&self, run: &Run, session: &str) -> Option<String> {
-        let (records, ctx) = self.records(&run.agent, run.config_dir.as_deref())?;
+        let registry = self.registry.snapshot();
+        let (records, ctx) = self.records(&registry, &run.agent, run.config_dir.as_deref())?;
         records.held(&ctx, &run.project, run.cwd.as_deref(), session)
     }
 
@@ -4085,9 +4118,11 @@ impl Core {
     /// before it, as the harness's records say. None for a harness whose
     /// records are not read here.
     pub fn integrated_rewind_points(&self, id: &str) -> Result<crate::integrated::Points, String> {
+        let registry = self.registry.snapshot();
         let run = self.run(id)?;
         let session = crate::integrated::conversation(&self.integrated, id)?;
-        let Some((records, ctx)) = self.records(&run.agent, run.config_dir.as_deref()) else {
+        let Some((records, ctx)) = self.records(&registry, &run.agent, run.config_dir.as_deref())
+        else {
             return Ok(crate::integrated::Points::default());
         };
         records.points(&ctx, &run.project, run.cwd.as_deref(), &session)
@@ -4122,6 +4157,7 @@ impl Core {
         conversation: bool,
         files: Option<&[String]>,
     ) -> Result<crate::integrated::WentBack, String> {
+        let registry = self.registry.snapshot();
         use crate::integrated::Back;
         crate::integrated::rest(&self.integrated, id)?;
         if !conversation && files.is_none() {
@@ -4129,7 +4165,8 @@ impl Core {
         }
         let run = self.run(id)?;
         let session = crate::integrated::conversation(&self.integrated, id)?;
-        let Some((records, ctx)) = self.records(&run.agent, run.config_dir.as_deref()) else {
+        let Some((records, ctx)) = self.records(&registry, &run.agent, run.config_dir.as_deref())
+        else {
             return Err(crate::records::cannot_go_back(&run.agent));
         };
         // The entry the conversation is held at already, from going back
@@ -4221,6 +4258,7 @@ impl Core {
         again: &crate::integrated::Again,
         held: Option<&str>,
     ) -> Result<Option<String>, String> {
+        let registry = self.registry.snapshot();
         let Some(session) = &again.session else {
             return Ok(None);
         };
@@ -4229,7 +4267,7 @@ impl Core {
             return Ok(None);
         };
         let leaf = self
-            .records(&run.agent, run.config_dir.as_deref())
+            .records(&registry, &run.agent, run.config_dir.as_deref())
             .and_then(|(records, ctx)| {
                 records.leaf(&ctx, &run.project, run.cwd.as_deref(), session)
             })
@@ -4274,7 +4312,8 @@ impl Core {
         config_dir: Option<&str>,
         vars: &HashMap<String, String>,
     ) -> bool {
-        self.records_in(agent, config_dir, || vars)
+        let registry = self.registry.snapshot();
+        self.records_in(&registry, agent, config_dir, || vars)
             .and_then(|(records, ctx)| records.held(&ctx, project, cwd, session))
             .is_some()
     }
@@ -4374,9 +4413,9 @@ impl Core {
         turn_ends: Option<crate::limits::Turns>,
         vars: &HashMap<String, String>,
     ) -> Option<LimitsAccount> {
+        let registry = self.registry.snapshot();
         let dir = self.limits_dir(agent, config_dir, vars)?;
-        let signs_in = self
-            .registry
+        let signs_in = registry
             .adapter_for(agent)
             .and_then(|adapter| adapter.limits())
             .is_some_and(|reader| reader.signs_in());
@@ -4404,6 +4443,7 @@ impl Core {
         account: &LimitsAccount,
         vars: &HashMap<String, String>,
     ) -> Result<crate::integrated::Event, crate::limits::Unread> {
+        let registry = self.registry.snapshot();
         // An account whose directory is not there has never been signed
         // in to, and the agent would make the directory to say so.
         if !account.dir.is_dir() {
@@ -4415,7 +4455,7 @@ impl Core {
             crate::limits::Unread::failed("Chord's folder for the limits could not be made")
         })?;
         crate::limits::read(
-            &self.registry,
+            &registry,
             agent,
             vars,
             account.given.as_deref(),
@@ -4433,9 +4473,9 @@ impl Core {
         config_dir: Option<&str>,
         vars: &HashMap<String, String>,
     ) -> Option<PathBuf> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_deref()?;
-        let adapter = self
-            .registry
+        let adapter = registry
             .adapter_for(agent)
             .filter(|adapter| adapter.limits().is_some())?;
         Some(account::harness_dir(
@@ -4869,6 +4909,7 @@ impl Core {
         &self,
         store: &crate::session_store::SessionData,
     ) -> std::collections::BTreeMap<String, crate::sessions_held::StoredConversation> {
+        let registry = self.registry.snapshot();
         let mut found = std::collections::BTreeMap::new();
         if store.mine.is_empty() {
             return found;
@@ -4878,13 +4919,13 @@ impl Core {
             .settings_get()
             .map(|stored| stored.settings.accounts.list)
             .unwrap_or_default();
-        for agent in self.registry.agent_ids() {
+        for agent in registry.agent_ids() {
             let named = accounts.iter().filter_map(|(name, account)| {
                 let dir = account.directories.of(agent)?;
                 Some((Some(name.clone()), Some(dir.to_string())))
             });
             for (account, dir) in std::iter::once((None, None)).chain(named) {
-                let Some((records, ctx)) = self.records(agent, dir.as_deref()) else {
+                let Some((records, ctx)) = self.records(&registry, agent, dir.as_deref()) else {
                     continue;
                 };
                 let listed = records.list_many(&ctx, &projects);
@@ -4963,9 +5004,10 @@ impl Core {
         project: &Path,
         accounts: &[account::Dirs],
     ) -> Result<hook::HookStatus, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_ref().ok_or("no home directory")?;
         Ok(hook::status(
-            &self.registry,
+            &registry,
             home,
             project,
             accounts,
@@ -4980,9 +5022,10 @@ impl Core {
         projects: &[PathBuf],
         accounts: &[account::Dirs],
     ) -> Result<Vec<hook::HookStatus>, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_ref().ok_or("no home directory")?;
         Ok(hook::status_many(
-            &self.registry,
+            &registry,
             home,
             projects,
             accounts,
@@ -4995,14 +5038,9 @@ impl Core {
         project: &Path,
         accounts: &[account::Dirs],
     ) -> Result<hook::HookStatus, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_ref().ok_or("no home directory")?;
-        hook::install(
-            &self.registry,
-            home,
-            project,
-            accounts,
-            &env::environment().vars,
-        )
+        hook::install(&registry, home, project, accounts, &env::environment().vars)
     }
 
     pub fn hook_uninstall(
@@ -5010,14 +5048,9 @@ impl Core {
         project: &Path,
         accounts: &[account::Dirs],
     ) -> Result<hook::HookStatus, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_ref().ok_or("no home directory")?;
-        hook::uninstall(
-            &self.registry,
-            home,
-            project,
-            accounts,
-            &env::environment().vars,
-        )
+        hook::uninstall(&registry, home, project, accounts, &env::environment().vars)
     }
 
     /// Sessions an agent has already had in this project, newest first,
@@ -5029,7 +5062,8 @@ impl Core {
         agent: &str,
         config_dir: Option<&str>,
     ) -> Vec<transcripts::Transcript> {
-        match self.records(agent, config_dir) {
+        let registry = self.registry.snapshot();
+        match self.records(&registry, agent, config_dir) {
             Some((records, ctx)) => records.list(&ctx, project),
             None => Vec::new(),
         }
@@ -5043,7 +5077,8 @@ impl Core {
         agent: &str,
         config_dir: Option<&str>,
     ) -> Vec<Vec<transcripts::Transcript>> {
-        match self.records(agent, config_dir) {
+        let registry = self.registry.snapshot();
+        match self.records(&registry, agent, config_dir) {
             Some((records, ctx)) => records.list_many(&ctx, projects),
             None => vec![Vec::new(); projects.len()],
         }
@@ -5053,7 +5088,8 @@ impl Core {
     /// index of their own rather than in the terminal title, and for Claude
     /// Code the name the user gave the session, which its transcript keeps.
     pub fn session_title(&self, agent: &str, id: &str, config_dir: Option<&str>) -> Option<String> {
-        let (records, ctx) = self.records(agent, config_dir)?;
+        let registry = self.registry.snapshot();
+        let (records, ctx) = self.records(&registry, agent, config_dir)?;
         records.title(&ctx, id)
     }
 
@@ -5200,8 +5236,9 @@ impl Core {
     /// The run the session with this token is in, as its lead or a member,
     /// as the window reads it, or none.
     pub fn run_state(&self, token: &str) -> Result<Option<crate::run::View>, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home directory")?;
-        let _ = crate::run::refresh(&self.registry, home, token);
+        let _ = crate::run::refresh(&registry, home, token);
         Ok(crate::run::state_of(home, token)?.map(|state| {
             self.review_recover(&state.run.lead);
             let lead_reads_only = self.lead_held(&state.run.lead).is_some();
@@ -5271,6 +5308,7 @@ impl Core {
         entry: serde_json::Map<String, serde_json::Value>,
         transcript: Option<UsageTranscript<'_>>,
     ) -> Result<(), String> {
+        let registry = self.registry.snapshot();
         let home = self
             .home
             .as_deref()
@@ -5278,7 +5316,7 @@ impl Core {
         let mut entry = entry;
         if let Some(of) = transcript {
             let read = self
-                .records(of.agent, of.config_dir)
+                .records(&registry, of.agent, of.config_dir)
                 .and_then(|(records, ctx)| records.last_turn(&ctx, of.project, of.cwd, of.session));
             if let Some(serde_json::Value::Object(read)) = read {
                 entry.extend(read);
@@ -5459,11 +5497,12 @@ impl Core {
     /// when asked for, since an agent needs a folder to start in, and an
     /// error says it cannot be used.
     pub fn chats_dir(&self) -> Result<crate::chats::Chats, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home directory")?;
         let dir = crate::chats::path(home);
         crate::chats::make(&dir)?;
         Ok(crate::chats::Chats {
-            foreign: crate::chats::foreign(&self.registry, home, &dir, &env::environment().vars),
+            foreign: crate::chats::foreign(&registry, home, &dir, &env::environment().vars),
             dir: dir.to_string_lossy().to_string(),
         })
     }
@@ -5477,6 +5516,7 @@ impl Core {
         name: &str,
         accounts: &[account::Dirs],
     ) -> Result<String, String> {
+        let registry = self.registry.snapshot();
         let path = git::worktree_add(project, name)?;
         // The agents ask about a directory they have not run in; a worktree
         // is the project under another path, and has the project's answer,
@@ -5486,7 +5526,7 @@ impl Core {
         // them is logged rather than refused.
         if let Some(home) = &self.home {
             hook::trust_like(
-                &self.registry,
+                &registry,
                 home,
                 project,
                 Path::new(&path),
@@ -5494,7 +5534,7 @@ impl Core {
                 &env::environment().vars,
             )?;
             if let Err(error) = hook::share(
-                &self.registry,
+                &registry,
                 home,
                 project,
                 Path::new(&path),
@@ -5513,6 +5553,7 @@ impl Core {
     /// when that is the project itself or not one of its worktrees. The
     /// session runs either way, so a failure is logged rather than refused.
     fn hooks_for(&self, agent: &str, project: &Path, cwd: Option<&Path>, config_dir: Option<&str>) {
+        let registry = self.registry.snapshot();
         let (Some(home), Some(cwd)) = (&self.home, cwd) else {
             return;
         };
@@ -5526,7 +5567,7 @@ impl Core {
             .unwrap_or_default();
         let accounts = [account];
         if let Err(error) = hook::share(
-            &self.registry,
+            &registry,
             home,
             project,
             cwd,
@@ -5557,6 +5598,7 @@ impl Core {
         name: &str,
         accounts: &[account::Dirs],
     ) -> Result<(), String> {
+        let registry = self.registry.snapshot();
         let tree = project.join(git::WORKTREES).join(name);
         let tree = dunce::canonicalize(&tree).unwrap_or(tree);
         git::worktree_remove(project, name)?;
@@ -5564,13 +5606,7 @@ impl Core {
         // that cannot be read keeps the entry rather than turn the removal
         // into an error.
         if let Some(home) = &self.home {
-            let _ = hook::forget(
-                &self.registry,
-                home,
-                &tree,
-                accounts,
-                &env::environment().vars,
-            );
+            let _ = hook::forget(&registry, home, &tree, accounts, &env::environment().vars);
         }
         Ok(())
     }
@@ -6015,6 +6051,7 @@ pub(crate) mod tests {
     }
 
     fn core_at_with_registry(home: &Path, registry: adapter::Registry) -> Core {
+        let registry = adapter::SharedRegistry::new(registry);
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
@@ -7524,8 +7561,11 @@ pub(crate) mod tests {
         .unwrap();
         let core = core_at(&home);
         let config = claude.to_string_lossy().to_string();
+        let registry = core.registry();
         let fork_at = |message: Option<&str>| {
-            let (records, ctx) = core.records("claude-code", Some(&config)).unwrap();
+            let (records, ctx) = core
+                .records(&registry, "claude-code", Some(&config))
+                .unwrap();
             records.fork_at(&ctx, folder, None, session, message)
         };
         assert_eq!(fork_at(Some("m-5")), Ok(Some("a-5".to_string())));
@@ -7539,7 +7579,9 @@ pub(crate) mod tests {
             "not in the conversation as it is held"
         );
         // A conversation with no record yet has nothing to fork.
-        let (records, ctx) = core.records("claude-code", Some(&config)).unwrap();
+        let (records, ctx) = core
+            .records(&registry, "claude-code", Some(&config))
+            .unwrap();
         assert_eq!(
             records.fork_at(
                 &ctx,
@@ -12115,7 +12157,8 @@ pub(crate) mod tests {
                     .as_ref()
                     .and_then(|account| given(account, &harness.id));
                 let id = harness.id.as_ref();
-                if let Some((_, ctx)) = core.records(id, given) {
+                let registry = core.registry();
+                if let Some((_, ctx)) = core.records(&registry, id, given) {
                     out.push_str(&format!(
                         "{id} records {} given {}\n",
                         shown(&ctx.dir),
@@ -12335,7 +12378,8 @@ pub(crate) mod tests {
 
         let core = core_at_with_registry(&home, registry.clone());
         let vars = HashMap::new();
-        let (_, ctx) = core.records("third", given).unwrap();
+        let registry = core.registry();
+        let (_, ctx) = core.records(&registry, "third", given).unwrap();
         assert_eq!((ctx.dir, ctx.given), (work.clone(), Some(work.clone())));
         assert_eq!(core.limits_dir("third", given, &vars), Some(work.clone()));
         let agents = core.installed_agents(&project, &account);
@@ -13548,7 +13592,7 @@ pub(crate) mod tests {
     fn watched(core: &Core, conversation: &str) -> impl FnMut(Value) {
         crate::goal_watch::heard_now(
             core.goal_desk().unwrap(),
-            core.registry.clone(),
+            (*core.registry.snapshot()).clone(),
             "goaled",
             conversation,
         )

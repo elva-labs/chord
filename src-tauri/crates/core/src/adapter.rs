@@ -2191,6 +2191,12 @@ pub struct SharedRegistry {
     current: std::sync::Arc<std::sync::RwLock<std::sync::Arc<Registry>>>,
 }
 
+impl From<Registry> for SharedRegistry {
+    fn from(registry: Registry) -> Self {
+        Self::new(registry)
+    }
+}
+
 impl SharedRegistry {
     pub fn new(registry: Registry) -> Self {
         Self {

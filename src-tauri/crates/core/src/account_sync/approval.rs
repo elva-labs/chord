@@ -460,7 +460,7 @@ impl Engine {
                     return Err("the settings file is missing".into());
                 }
                 let here = items::Here {
-                    registry: self.local.registry().clone(),
+                    registry: (*self.local.registry()).clone(),
                     settings: current.clone(),
                     stored,
                     style: style.clone(),
@@ -581,7 +581,7 @@ impl Engine {
                         return Err("the settings file is missing".into());
                     }
                     let here = items::Here {
-                        registry: self.local.registry().clone(),
+                        registry: (*self.local.registry()).clone(),
                         settings: current.clone(),
                         stored,
                         style: style.clone(),

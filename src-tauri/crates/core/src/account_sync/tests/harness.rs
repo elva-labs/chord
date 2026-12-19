@@ -71,7 +71,7 @@ fn turn_on(machine: &Machine, id: &str) {
 
 fn listed(machine: &Machine, id: &str) -> manifest::Listed {
     let vars = std::collections::HashMap::new();
-    manifest::list(&machine.home, machine.settings.registry(), &vars)
+    manifest::list(&machine.home, &machine.settings.registry(), &vars)
         .into_iter()
         .find(|listed| listed.id.as_deref() == Some(id))
         .expect("listed")

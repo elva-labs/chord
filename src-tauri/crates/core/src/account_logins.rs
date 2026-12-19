@@ -37,7 +37,7 @@ impl Core {
     ) -> Result<crate::account_here::Approved, String> {
         if kind == "harness-accounts" {
             let home = self.home().ok_or("no home directory")?;
-            let accounts = crate::settings::read_from(self.registry(), home)
+            let accounts = crate::settings::read_from(&self.registry(), home)
                 .accounts
                 .list
                 .into_iter()
@@ -55,7 +55,7 @@ impl Core {
         account: Option<&str>,
     ) -> Result<Login, String> {
         resolve_at(
-            self.registry(),
+            &self.registry(),
             self.home().ok_or("no home directory")?,
             harness,
             directory,
@@ -123,7 +123,7 @@ impl Core {
     ) -> Result<(), String> {
         capture_at(
             self.home().ok_or("no home directory")?,
-            self.registry(),
+            &self.registry(),
             self.session_store()?,
             accounts,
         )
@@ -384,7 +384,7 @@ mod tests {
             .extra
             .contains_key("sessionLogins"));
         assert_eq!(
-            crate::settings::read_from(core.registry(), &home)
+            crate::settings::read_from(&core.registry(), &home)
                 .accounts
                 .list["Work"]
                 .directories
@@ -405,7 +405,7 @@ mod tests {
         let error = core.settings_set(&serde_json::json!({"accounts":{"list":{"Work":{"directories":{"codex":"~/second"}}}}})).unwrap_err();
         assert!(error.contains("cannot be read"), "{error}");
         assert_eq!(
-            crate::settings::read_from(core.registry(), &home)
+            crate::settings::read_from(&core.registry(), &home)
                 .accounts
                 .list["Work"]
                 .directories
