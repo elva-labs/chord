@@ -5,6 +5,7 @@
  */
 import { core, type ManifestHarness } from "$lib/core";
 import { sentence } from "$lib/manifestRows";
+import { refreshHarnesses } from "$lib/harness.svelte";
 import { checkSetup } from "$lib/setup.svelte";
 
 export const manifests = $state({
@@ -25,13 +26,22 @@ function reason(error: unknown): string {
   return sentence(error instanceof Error ? error.message : String(error));
 }
 
+let readGeneration = 0;
+
 /** Reads the folder again. */
 export async function readManifests(): Promise<void> {
+  const generation = ++readGeneration;
   try {
-    manifests.list = await core().manifestHarnesses();
+    const listed = await core().manifestHarnesses();
+    if (generation !== readGeneration) return;
+    manifests.list = listed;
+    if (manifests.list.some((row) => row.pending != null)) {
+      await refreshHarnesses();
+      await checkSetup();
+    }
     manifests.error = null;
   } catch (error) {
-    manifests.error = reason(error);
+    if (generation === readGeneration) manifests.error = reason(error);
   }
 }
 

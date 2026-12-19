@@ -78,7 +78,7 @@ under a home, which only the modes may differ in.
 
 ### The registry
 
-The core owns a registry, built once at startup, which holds the harnesses
+The core owns a shared registry of immutable snapshots, which holds the harnesses
 in the order they are offered: Claude Code, Codex, then Antigravity CLI,
 then each manifest harness turned on on that machine, in the order of its
 file's name. It refuses a second harness with the id of one it holds, so a
@@ -88,8 +88,7 @@ may name, the harnesses whose turns Chord hears, the ones that can run as a
 session in Chord, and the adapter for an id. Nothing outside a harness's
 own code picks one by its name. The app and a remote machine's core run the
 same version, so the list a window gets is that machine's, its manifests
-included. A manifest that is turned on or changed takes effect when the
-core next starts.
+included. An approved manifest becomes available at once. A change to a harness in use keeps its old entry until its sessions end; a change to an idle harness applies at once. A reload validates every file before publishing a new snapshot, so a file that does not read leaves the current list intact.
 
 ### Detection
 

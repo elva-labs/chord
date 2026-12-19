@@ -313,7 +313,7 @@
     <p class="s-after" data-testid="manifest-note">
       A harness runs its program with your rights, so each one is off until you turn it on.{synced
         ? " Your harness files sync through your Chord account and arrive off on each of your machines: each machine has its own switch."
-        : ""} One that is off is not offered anywhere in Chord. A change takes effect when Chord starts again.
+        : ""} One that is off is not offered anywhere in Chord. A change takes effect at once unless a session is using that harness; then it waits for the next start.
     </p>
   {/if}
 {/if}

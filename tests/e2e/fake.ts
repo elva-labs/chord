@@ -1482,10 +1482,17 @@ export async function installFakeCore(
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
         ...window.__NOOP_CORE__,
-        harnesses: async () => integrated().harnesses().map(harness => accountHomes && harness.id === "antigravity" ? { ...harness, dirVar: "HOME" } : harness),
+        harnesses: async () => {
+          const base = integrated().harnesses().map(harness => accountHomes && harness.id === "antigravity" ? { ...harness, dirVar: "HOME" } : harness);
+          const rows = (window as unknown as { __manifests?: { id?: string; product?: string; binary?: string; running?: boolean; pending?: boolean; integrated?: boolean; heard?: boolean }[] }).__manifests ?? [];
+          return [...base, ...rows.filter(row => row.pending != null && row.running && row.id).map(row => ({
+            ...base[0], id: row.id!, product: row.product ?? row.id!, name: row.product ?? row.id!, binary: row.binary ?? row.id!,
+            caps: { ...base[0].caps, integrated: row.integrated ?? false, heard: row.heard ?? false },
+          }))];
+        },
         detect: async (agent: string) => ({
           id: agent,
-          path: agents.includes(agent) ? `/usr/local/bin/${agent}` : null,
+          path: agents.includes(agent) || ((window as unknown as { __manifests?: { id?: string; running?: boolean; pending?: boolean }[] }).__manifests ?? []).some(row => row.id === agent && row.running && row.pending != null) ? `/usr/local/bin/${agent}` : null,
           caps: { resumable: true, titles: true, acp: false, integrated: integrable.includes(agent) },
           fromLoginShell: true,
         }),
@@ -1548,6 +1555,8 @@ export async function installFakeCore(
               file: string;
               on: boolean;
               changed: boolean;
+              running?: boolean;
+              pending?: boolean;
               hash?: string | null;
               error?: string | null;
               found?: string | null;
@@ -1565,6 +1574,7 @@ export async function installFakeCore(
               `\`${row.binary}\` is not on this machine's PATH, so there is nothing to turn on; install it, then check again`,
             );
           row.on = on;
+          if (row.pending === false) row.running = on;
           row.changed = false;
         },
         manifestHarnessRemove: async (file: string, hash: string) => {

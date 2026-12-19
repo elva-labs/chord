@@ -56,6 +56,7 @@ import {
   harnessProfile,
   idComesWithPrompt,
   installed,
+  installedAt,
   isStoredHarness,
   profileNoun,
 } from "$lib/harness.svelte";
@@ -891,9 +892,9 @@ function stopHistoryClock() {
     there, else the first one installed, else the first described. */
 export function defaultAgent(project: string): HarnessId {
   const preferred = sessions.preferred[project];
-  if (preferred !== undefined && installed().includes(preferred))
+  if (preferred !== undefined && installedAt(project).includes(preferred))
     return preferred;
-  return installed()[0] ?? HARNESSES[0] ?? "";
+  return installedAt(project)[0] ?? HARNESSES[0] ?? "";
 }
 
 /** How New session in the project runs: the way the setting of the agent

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeCore, paletteChoice } from "./fake";
+import { installFakeCore, paletteChoice, startNew } from "./fake";
 import { holdingManifests, type ManifestState } from "./manifestStates";
 
 /**
@@ -105,7 +105,7 @@ test("files that are off show their commands, what they can do and an off switch
   await expect(kilo).toContainText(
     "Runs in a terminal only. Chord does not hear its turns end, so workflows cannot use it.",
   );
-  await expect(page.getByTestId("manifest-note")).toContainText("A change takes effect when Chord starts again.");
+  await expect(page.getByTestId("manifest-note")).toContainText("A change takes effect at once unless a session is using that harness; then it waits for the next start.");
   await expect(page.getByTestId("manifest-note")).not.toContainText("sync");
 
   // The note stands under the card, and the switch ends its row's meta.
@@ -385,7 +385,7 @@ test("a file that arrived through the account says where from, shows its command
   expect(Math.abs(origin!.y - status!.y)).toBeLessThan(4);
   await expect(row(page, "kilo.toml").getByTestId("manifest-origin")).toHaveCount(0);
   await expect(page.getByTestId("manifest-note")).toHaveText(
-    "A harness runs its program with your rights, so each one is off until you turn it on. Your harness files sync through your Chord account and arrive off on each of your machines: each machine has its own switch. One that is off is not offered anywhere in Chord. A change takes effect when Chord starts again.",
+    "A harness runs its program with your rights, so each one is off until you turn it on. Your harness files sync through your Chord account and arrive off on each of your machines: each machine has its own switch. One that is off is not offered anywhere in Chord. A change takes effect at once unless a session is using that harness; then it waits for the next start.",
   );
 
   await grok.getByRole("switch", { name: "Grok Build" }).click();
@@ -458,4 +458,42 @@ test("at 800 wide the machine's name gives way before the harness's name", async
     .evaluate((el) => ({ full: el.scrollWidth, shown: el.clientWidth }));
   expect(origin.shown).toBeLessThan(origin.full);
   await expect(grok.getByTestId("manifest-origin")).toHaveAttribute("title", "Removed on MacBook Pro");
+});
+
+test("turning on an idle added harness applies at once and retains a harness already in use", async ({ page }) => {
+  await openSetup(page, "off");
+  await page.getByTestId("settings-close").click();
+  await page.getByTestId("new-session").click();
+  await startNew(page);
+  const running = page.getByTestId("session-row").first();
+  await expect(running.locator(".dot.live")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Shift+P");
+  await page.keyboard.type("Check setup");
+  await paletteChoice(page, "Check setup").click();
+  await expect(page.getByTestId("setup-manifests")).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as unknown as { __manifests: { pending?: boolean; on: boolean; running: boolean }[] };
+    for (const manifest of w.__manifests) manifest.pending = false;
+  });
+  await page.getByRole("button", { name: "Check again", exact: true }).click();
+  const grok = row(page, "grok.toml");
+  await grok.getByRole("switch").click();
+  await expect(grok).not.toContainText("On when Chord starts again");
+  await expect(grok.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+  const box = await grok.boundingBox();
+  expect(box?.width).toBeGreaterThan(200);
+  await page.evaluate(() => {
+    const w = window as unknown as { __manifests: { pending?: boolean; on: boolean; running: boolean }[] };
+    w.__manifests[0].pending = true;
+  });
+  await page.getByRole("button", { name: "Check again", exact: true }).click();
+  await expect(grok).toContainText("A running session uses the version you turned on before");
+  await expect(grok).toContainText("On when Chord starts again");
+  await expect(grok.getByRole("switch")).toBeVisible();
+  await page.getByTestId("settings-close").click();
+  await expect(running.locator(".dot.live")).toBeVisible();
+  await page.getByTestId("new-session").click();
+  await page.locator("[data-testid='palette-row'][data-kind='change']").click();
+  await expect(paletteChoice(page, "Grok Build")).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __killed?: string[] }).__killed ?? [])).toEqual([]);
 });

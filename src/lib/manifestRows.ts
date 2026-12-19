@@ -182,8 +182,13 @@ export function removeAsk(
   on: boolean,
   running: boolean,
   others: number | null = null,
+  reloads = false,
 ): RemoveAsk {
-  const still = running ? " Chord keeps running it here until it starts again." : "";
+  const still = running
+    ? reloads
+      ? " With no session using it, the removal applies at once. A running session keeps the version it started with."
+      : " Chord keeps running it here until it starts again."
+    : "";
   if (others) {
     const confirm = "Remove everywhere";
     if (name === null) {
@@ -231,13 +236,13 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
         ? "Chord keeps running the version you turned on until it starts again. After that it is not loaded until the file reads."
         : null,
       hash: harness.hash ?? null,
-      remove: harness.hash ? removeAsk(null, harness.file, false, harness.running, harness.others ?? null) : null,
+      remove: harness.hash ? removeAsk(null, harness.file, false, harness.running, harness.others ?? null, harness.pending != null) : null,
     };
   }
   const name = harness.product ?? harness.id;
   const binary = harness.binary ?? harness.id;
-  if (harness.removedBy != null) {
-    const where = machine(harness.removedBy);
+  if (harness.removed || harness.removedBy != null) {
+    const where = harness.removedBy == null ? "this machine" : machine(harness.removedBy);
     return {
       kind: "harness",
       file: harness.file,
@@ -274,7 +279,7 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     on: harness.on,
     switchable: true,
     origin: from ? `From ${from}` : null,
-    remove: harness.hash ? removeAsk(name, harness.file, harness.on, harness.running, harness.others ?? null) : null,
+    remove: harness.hash ? removeAsk(name, harness.file, harness.on, harness.running, harness.others ?? null, harness.pending != null) : null,
   };
   if (!harness.on && !harness.found && !harness.other) {
     return {
@@ -288,6 +293,15 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
         after: ` on this machine's PATH, so there is nothing to turn on here. Install ${name}, then Check again.`,
       },
       switchable: false,
+    };
+  }
+  if (harness.pending && harness.on) {
+    return {
+      ...row,
+      icon: "none",
+      version: null,
+      status: { text: "On when Chord starts again", tone: "plain" },
+      say: { before: "A running session uses the version you turned on before. The change waits for the next start." },
     };
   }
   if (harness.changed && !harness.on && harness.running) {
@@ -314,6 +328,11 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     };
   }
   if (harness.on !== harness.running) {
+    if (harness.pending === false) return {
+      ...row, icon: "need", version: null,
+      status: { text: "Waiting for files to read", tone: "warn" },
+      say: { before: "A harness file could not be loaded. Fix its error and check again." },
+    };
     return {
       ...row,
       icon: "none",
