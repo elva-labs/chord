@@ -44,7 +44,10 @@ test("a drop in an earlier read retains both the thread and the cursor", async (
   });
   await talk.open(); const shown = talk.conversation;
   await talk.earlier(); expect(talk.conversation).toBe(shown); expect(talk.hasEarlier).toBe(true);
-  dropped = false; await talk.earlier(); expect(questions(talk)).toEqual(["Question 0", "Question 1"]);
+  dropped = false;
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3001);
+  await talk.earlier();
+  vi.restoreAllMocks(); expect(questions(talk)).toEqual(["Question 0", "Question 1"]);
 });
 
 test("a rewind or compaction that forgot the cursor replaces the thread", async () => {
@@ -54,7 +57,7 @@ test("a rewind or compaction that forgot the cursor replaces the thread", async 
   expect(questions(talk)).toEqual(["Question 0"]); expect(talk.hasEarlier).toBe(false);
 });
 
-test("an unread part never makes a held outgoing message look unsent", async () => {
+test("an unread part requests delivery evidence without proving absence", async () => {
   const { fake, talk } = setup(); const outbox = outboxOf("m", "s");
   const { relaySnapshot } = await import("../conversations");
   fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
@@ -62,8 +65,8 @@ test("an unread part never makes a held outgoing message look unsent", async () 
   await fake.phone.conversationFollow("m", "s");
   await outbox.send(fake.phone, "old", "Older than this part", [], 0);
   fake.answerCall("integrated_history", () => part(2)); await talk.open();
-  expect(outbox.unsent[0]).toMatchObject({ state: "held", error: null });
-  expect(talk.conversation.messages.old.state).toBe("sent");
+  expect(outbox.unsent[0]).toMatchObject({ state: "dropped", doubtful: true });
+  expect(outbox.unsent[0].error).toContain("not known");
 });
 
 test("whole replies from an older desktop retain the whole-read behaviour", async () => {

@@ -180,8 +180,10 @@ it read. An item the desktop no longer knows replaces the thread with the
 tail, so rewinds and compaction do not leave obsolete turns on screen.
 The phone commits a read together with its snapshot and the events around
 it. A failed read leaves the thread, its cursor, outgoing message and
-pending answer in place. Absence from a partial history cannot establish
-that a message was not taken.
+pending answer in place. Absence proves a held message was not taken only when the phone read its
+cursor before sending and has joined every item since it without a missing
+cursor or shortened content. Otherwise delivery needs more evidence;
+shortened reads preserve receipts already held.
 
 The phone retries with growing pauses, up to a minute, and tries immediately
 when it catches up after reconnecting. Retries pause while the app is locked
@@ -218,11 +220,11 @@ it for different words. Without a part, the desktop returns the whole
 history as before. A desktop that predates parts ignores the part request
 and returns the whole history.
 
-Parts contain complete turns and target at most 60 KiB compressed with
+Parts prefer complete turns and target at most 60 KiB compressed with
 Zstandard level 3, with a second bound of 512 KiB before compression.
-This leaves room for framing within one second at 512 kbit/s. A single
-turn beyond either bound has its verbose fields shortened and says so;
-a turn with too many structural events returns an error. Images come as
+This leaves room for framing within one second at 512 kbit/s. An oversized turn spans item pages with continuous cursors. Tool details
+are shortened oldest first before splitting; spoken words are shortened
+only when one item cannot fit. A page reports shortening explicitly. Images come as
 references. The readers' own retained-history limit still applies.
 
 A relay reply can carry at most 16 MiB before compression, including its
@@ -338,3 +340,14 @@ model and effort. It can also request compaction of that run. It cannot
 supply another run's identity, compaction instructions, reading-only changes,
 or harness-specific settings through those requests. Existing restrictions
 on starting sessions, terminal access and reading files remain in effect.
+
+File-backed transcript reads are reused for five seconds when the file's
+path, size, modification time and creation time agree. At most eight reads
+and 64 MiB of serialized history are retained. The parsing work runs without
+the cache lock. Changes to a file invalidate its retained read.
+
+Cache binding admits outgoing words before requesting a key. The history
+worker reads the existing outgoing key, retries transient failures and
+never creates a key after account removal. No keychain read is needed while
+holding the app or pairing state lock. Streamed text is saved at most once
+every three seconds, at a turn's end and when the page is hidden or closed.

@@ -47,12 +47,36 @@ struct Entry {
 }
 
 impl Cache {
+    #[cfg(test)]
     pub fn new(
         generation: u64,
         account: Id,
         folder: PathBuf,
         keys: EpochKeys,
         io: Arc<Mutex<()>>,
+    ) -> Arc<Self> {
+        let mut keys = Some(keys);
+        Self::start(generation, account, folder, io, move || keys.take())
+    }
+
+    pub fn from_words(
+        generation: u64,
+        account: Id,
+        folder: PathBuf,
+        words: crate::outgoing::Words,
+        io: Arc<Mutex<()>>,
+    ) -> Arc<Self> {
+        Self::start(generation, account, folder, io, move || {
+            words.key(true).ok().flatten()
+        })
+    }
+
+    fn start(
+        generation: u64,
+        account: Id,
+        folder: PathBuf,
+        io: Arc<Mutex<()>>,
+        mut load: impl FnMut() -> Option<EpochKeys> + Send + 'static,
     ) -> Arc<Self> {
         let alive = Arc::new(AtomicBool::new(true));
         let running = alive.clone();
@@ -67,14 +91,18 @@ impl Cache {
                 version: 1,
                 schema: 1,
             };
+            let mut keys = load();
             let guard = io.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut entries: Vec<Entry> = fs::metadata(folder.join(FILE))
-                .ok()
-                .filter(|m| m.len() <= (TOTAL + 4096) as u64)
-                .and_then(|_| fs::read(folder.join(FILE)).ok())
-                .and_then(|bytes| open_record(&keys, &place, &bytes).ok())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
+            let read_entries = |keys: &EpochKeys| -> Vec<Entry> {
+                fs::metadata(folder.join(FILE))
+                    .ok()
+                    .filter(|m| m.len() <= (TOTAL + 4096) as u64)
+                    .and_then(|_| fs::read(folder.join(FILE)).ok())
+                    .and_then(|bytes| open_record(keys, &place, &bytes).ok())
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default()
+            };
+            let mut entries = keys.as_ref().map(&read_entries).unwrap_or_default();
             drop(guard);
             let mut clock = entries.iter().map(|e| e.opened).max().unwrap_or(0);
             let mut opened = std::collections::HashMap::new();
@@ -84,6 +112,18 @@ impl Cache {
                 if !running.load(Ordering::SeqCst) {
                     break;
                 }
+                if keys.is_none() {
+                    keys = load();
+                    if let Some(keys) = keys.as_ref() {
+                        entries = read_entries(keys);
+                    }
+                }
+                let Some(keys) = keys.as_ref() else {
+                    if let Work::Read(_, _, reply) = work {
+                        let _ = reply.send(None);
+                    }
+                    continue;
+                };
                 let updates = std::mem::take(
                     &mut *queued
                         .lock()
@@ -150,7 +190,7 @@ impl Cache {
                     entries.remove(0);
                 }
                 if let Ok(plain) = serde_json::to_vec(&entries) {
-                    if let Ok(bytes) = seal_record(&keys, &place, &plain) {
+                    if let Ok(bytes) = seal_record(keys, &place, &plain) {
                         if running.load(Ordering::SeqCst) {
                             let _ = replace(&folder, &bytes);
                         }
@@ -273,11 +313,37 @@ fn bound_history(history: &mut Value) -> bool {
         else {
             return false;
         };
-        let count = end + 1;
-        items.drain(..count);
+        let fallback = items
+            .iter()
+            .enumerate()
+            .skip(end + 1)
+            .find(|(_, item)| {
+                matches!(
+                    item["event"]["type"].as_str(),
+                    Some("message" | "turnStarted" | "text")
+                )
+            })
+            .map_or(items.len(), |(at, _)| at);
+        let length = items.len();
+        let count = if source == "items" {
+            match history["part"]["edges"].as_array() {
+                Some(edges) => edges
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, edge)| **edge == Value::Bool(true))
+                    .map_or(length, |(at, _)| at.min(length)),
+                None => fallback,
+            }
+        } else {
+            fallback
+        };
+        history[source].as_array_mut().unwrap().drain(..count);
         if source == "items" {
-            if let Some(ids) = history["part"]["ids"].as_array_mut() {
-                ids.drain(..count.min(ids.len()));
+            for key in ["ids", "edges"] {
+                if let Some(values) = history["part"][key].as_array_mut() {
+                    values.drain(..count.min(values.len()));
+                }
             }
         }
         history["cut"] = Value::Bool(true);
@@ -491,5 +557,48 @@ mod tests {
         cache.save("m".into(), "s".into(), history("stale"));
         assert!(cache.read("m".into(), "s".into()).is_none());
         assert!(!home.path().join(FILE).exists());
+    }
+    /// What is left starts where the host's part would: the cursor of its
+    /// first item is what earlier messages are asked for by.
+    #[test]
+    fn the_cut_leaves_nothing_of_the_turn_it_takes() {
+        let turn = |n: u32| {
+            vec![
+                json!({"at":n,"event":{"type":"message","message":format!("m{n}"),"state":"sent","text":"x".repeat(600_000)}}),
+                json!({"at":n,"event":{"type":"turnStarted","messages":[format!("m{n}")]}}),
+                json!({"at":n,"event":{"type":"turnEnded"}}),
+                json!({"at":n,"event":{"type":"compacted"}}),
+            ]
+        };
+        let items: Vec<Value> = [turn(0), turn(1)].concat();
+        let ids: Vec<String> = (0..items.len()).map(|n| n.to_string()).collect();
+        let mut value =
+            json!({"items":items,"cut":false,"part":{"ids":ids,"before":false,"after":false}});
+        assert!(bound_history(&mut value));
+        assert_eq!(
+            value["items"][0]["event"]["type"], "message",
+            "first id {}",
+            value["part"]["ids"][0]
+        );
+    }
+
+    #[test]
+    fn cost_of_a_save_of_one_conversation_beside_a_full_cache() {
+        let home = Scratch::new("review909b-save-cost");
+        let cache = cache(&home, 1);
+        for n in 0..8 {
+            cache.save("m".into(), n.to_string(), history(&"x".repeat(1_000_000)));
+            flush(&cache);
+        }
+        let time = std::time::Instant::now();
+        for n in 0..20 {
+            cache.save("m".into(), "0".into(), history(&n.to_string()));
+            flush(&cache);
+        }
+        eprintln!(
+            "20 saves: {:?}, {} bytes written each",
+            time.elapsed(),
+            fs::metadata(home.path().join(FILE)).unwrap().len()
+        );
     }
 }

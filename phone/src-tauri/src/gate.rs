@@ -136,19 +136,16 @@ impl Gate {
             .keychain()
             .map_err(|e| Failure::new(e.to_string()))?;
         let words = crate::outgoing::Words::new(generation, account, folder.clone(), chain);
-        let keys = words
-            .key(true)
-            .map_err(Failure::new)?
-            .ok_or_else(|| Failure::new("No saved words key."))?;
+        inner.outgoing = Some(words.clone());
         let mut history = self
             .history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *history = Some(crate::history_cache::Cache::new(
+        *history = Some(crate::history_cache::Cache::from_words(
             generation,
             account,
             folder,
-            keys,
+            words.clone(),
             self.history_io.clone(),
         ));
         inner.outgoing = Some(words);
@@ -515,6 +512,10 @@ mod tests {
         let first = started(StandIn::default());
         first.platform.answer(Ok(Prompted::Passed));
         first.gate.unlock();
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
         let cache = first.gate.history(1).unwrap();
         cache.save(
             "m".into(),
@@ -854,5 +855,69 @@ mod tests {
             serde_json::to_value(Unlocked::NotLocked).unwrap(),
             serde_json::json!("not-locked")
         );
+    }
+    /// One refused read of the key as the account is bound must not leave the
+    /// phone without its outgoing words until the app is started again.
+    #[test]
+    fn a_keychain_that_fails_once_at_binding_is_tried_again() {
+        use chord_link::account_store::KeychainError;
+        let first = opened();
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+        let chain = first.platform.kept();
+        chain.refuse_item(
+            crate::outgoing::KEY,
+            Some(KeychainError::Failed("busy".into())),
+        );
+        let bound = first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([1; 16]));
+        eprintln!("bind: {:?}", bound.is_ok());
+        chain.refuse_item(crate::outgoing::KEY, None);
+        assert!(first.gate.outbox(2).is_ok());
+        first
+            .gate
+            .keep_outbox(2, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+    }
+
+    /// The app view remains available while the worker waits on the keychain.
+    #[test]
+    fn the_app_lock_is_free_while_the_key_is_read() {
+        let first = opened();
+        let _ = first
+            .gate
+            .history(1)
+            .unwrap()
+            .read("unopened".into(), "session".into());
+        let chain = first.platform.kept();
+        let (asked, heard) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        chain.on_read(move |_| {
+            let _ = asked.send(());
+            let _ = wait
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(120));
+        });
+        let gate = first.gate.clone();
+        let binding = std::thread::spawn(move || {
+            let _ = gate.bind_outgoing(2, chord_link::account_crypto::wire::Id::from([1; 16]));
+        });
+        heard
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+        let gate = first.gate.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(gate.view());
+        });
+        let free = rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+        let _ = go.send(());
+        binding.join().unwrap();
+        assert!(free, "the app lock was held while the keychain was read");
     }
 }
