@@ -145,14 +145,32 @@ or a lost connection. A failed history or snapshot read leaves the thread,
 unsent message and pending answer in place. The phone retries with growing
 pauses, up to a minute, and tries immediately when it catches up after
 reconnecting. Retries pause while the app is locked or hidden or the machine
-is disconnected. A successful history replaces the old one even when it
-is shorter or cut. A missing transcript with a live snapshot keeps the
-messages already shown and is checked three more times in the background.
+is disconnected. A nonempty history replaces the old one once its snapshot has also been
+read, even when the history is shorter or cut. An empty or missing history
+keeps messages already shown, including across a new run or instance, and
+is checked three more times in the background. A snapshot alone updates
+live state without replacing the thread.
+
+The displayed conversation is kept in memory when the page is remounted,
+as through a lock or while its machine is offline. Restarting its follow
+also keeps the thread until the replacement read succeeds. Leaving the
+account or removing the screen lock still clears it. Destroying the
+WebView destroys this memory; a new WebView reads from the desktop again.
 
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone
 says it is gone, keeps its conversation readable and removes the composer.
-A failed first read explains the error and offers Try again.
+Opening a conversation while its machine is disconnected waits for the
+connection and reads it automatically when it returns. A first read
+interrupted by disconnection also waits. Other first-read failures explain
+the error and offer Try again. Returning to an active conversation resets
+its retry delay to one second after the immediate attempt.
+
+A relay reply can carry at most 16 MiB before compression, including its
+record header. A larger reply reports the size limit while keeping the
+connection available. A transcript's file size can differ from the history
+reply's size. Histories beyond that limit cannot be read in full over the
+relay.
 
 ## Message authors
 
@@ -162,3 +180,21 @@ including those from older machines and histories whose harness does not
 preserve message ids. A waiting message from the user or a
 plugin offers Take back. A plugin's words are removed without being put in
 the composer. Another session's and Chord's messages cannot be taken back.
+
+## Sessions started by sessions
+
+Sessions started by another session fold beneath it. The starter's row has
+its own fold button with counts of running sessions, sessions that need you,
+and done sessions, in that order. Each fold starts closed and keeps its
+expanded state while the app runs. Children can have folds of their own.
+An expanded fold connects its starter's dot to each child's dot with a
+rounded rail that ends at the last child. Closed folds show no rail.
+
+With Needs you first, a child that needs attention appears once at the top,
+with its starter's name when known. Its starter's count still includes it.
+By project keeps a highlighted request beneath a folded starter; tapping
+that request opens the child. Search finds children inside closed folds.
+A machine filter leaves matching children visible even when their starter
+is on another machine. A child whose starter is absent stands on its own,
+with the starter's name when known. Cyclic starter relationships leave all
+sessions reachable.

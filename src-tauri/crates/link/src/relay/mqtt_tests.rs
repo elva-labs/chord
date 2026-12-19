@@ -226,3 +226,61 @@ fn a_new_connection_takes_the_client_id_over() {
     assert_eq!(heard(&old), Heard::Ended(Ending::TakenOver));
     new.disconnect();
 }
+
+#[test]
+fn a_large_history_failure_leaves_the_session_usable_through_the_broker() {
+    use super::records::{Incoming, Outgoing};
+    use super::session::Session;
+    use crate::relay_client::bridge::outgoing;
+    let broker = Broker::start(false);
+    let (account, one, two) = (id(0xa0), id(1), id(2));
+    broker.allow(account, one, "one");
+    broker.allow(account, two, "two");
+    let phone =
+        Connection::connect(&options(&broker, Carrier::PlainTcp, account, one, "one")).unwrap();
+    let desktop =
+        Connection::connect(&options(&broker, Carrier::PlainTcp, account, two, "two")).unwrap();
+    let now = std::time::Instant::now();
+    let (client_keys, host_keys) = super::tests::session_keys();
+    let (mut client, mut host) = (Session::new(client_keys, now), Session::new(host_keys, now));
+    let cross = |sender: &Connection,
+                 to,
+                 receiver: &Connection,
+                 session: &mut Session,
+                 frames: Vec<Vec<u8>>| {
+        let mut lines = Vec::new();
+        for frame in frames {
+            sender.publish(Some(to), frame).unwrap();
+            let Heard::Frame { frame, .. } = heard(receiver) else {
+                panic!("a frame")
+            };
+            let (header, body) = FrameHeader::parse(&frame).unwrap();
+            let got = session.receive(&header, body, now);
+            assert_eq!(got.end, None);
+            lines.extend(got.incoming);
+        }
+        lines
+    };
+    let request = Outgoing::Message(r#"{"id":1,"method":"integrated_history"}"#.into());
+    cross(
+        &phone,
+        two,
+        &desktop,
+        &mut host,
+        client.send(&request, now).unwrap(),
+    );
+    let huge = serde_json::json!({"id":1,"result":{"items":["x".repeat(18_000_000)],"cut":false}})
+        .to_string();
+    let answer = outgoing(&huge);
+    let frames = host.send(&answer, now).unwrap();
+    let lines = cross(&desktop, one, &phone, &mut client, frames);
+    assert!(matches!(&lines[..], [Incoming::Line(line)] if line.contains("16 MiB")));
+    let ping = Outgoing::Message(r#"{"id":2,"method":"ping"}"#.into());
+    let frames = client.send(&ping, now).unwrap();
+    assert_eq!(
+        cross(&phone, two, &desktop, &mut host, frames),
+        [Incoming::Line(r#"{"id":2,"method":"ping"}"#.into())]
+    );
+    phone.disconnect();
+    desktop.disconnect();
+}
