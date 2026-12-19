@@ -858,6 +858,74 @@ describe("core-backed session store", () => {
     expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r1", "r2", "r3", "r4"]);
   });
 
+  /** A store with many tokens, of which the window let go of some that the
+      core was never told about before the quit. */
+  function manyGone(tokens: number, gone: number, names = 0) {
+    const all = Object.fromEntries(
+      Array.from({ length: tokens }, (_, i) => [`s${i}`, { token: `tok-${i}`, project: LOCAL }]),
+    );
+    const named = Object.fromEntries(Array.from({ length: names }, (_, i) => [`s${i}`, `Session ${i}`]));
+    const versions = Object.fromEntries(Object.keys(all).map((id) => [id, 1]));
+    const stored = { ...empty(), revision: 1, names: named, tokens: all, tokenVersions: versions };
+    state.byHost.set(null, stored);
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local"]));
+    localStorage.setItem("chord.sessionStoreAcked", JSON.stringify(stored));
+    localStorage.setItem("chord.names", JSON.stringify(named));
+    localStorage.setItem(
+      "chord.tokens",
+      JSON.stringify(Object.fromEntries(Object.entries(all).slice(gone))),
+    );
+  }
+
+  it("a start does not wait for what is pending to be sent", async () => {
+    manyGone(3, 2);
+    state.holdUpdate = true;
+    loadRemembered();
+    const stop = await followSessionStore();
+    expect(state.byHost.get(null)?.tokens["s0"]).toBeDefined();
+    expect(sessions.tokens["s0"]).toBeUndefined();
+    await vi.waitFor(() => expect(state.releaseUpdate).not.toBeNull());
+    state.releaseUpdate!();
+    await flushSessionStore();
+    expect(Object.keys(state.byHost.get(null)!.tokens)).toEqual(["s2"]);
+    stop();
+  });
+
+  it("sends the removals of many tokens together, with few writes", async () => {
+    manyGone(2000, 1000, 3000);
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    expect(state.updates.length).toBe(1);
+    expect(Object.keys(state.byHost.get(null)!.tokens)).toHaveLength(1000);
+    expect(
+      writes.mock.calls.filter(([key]) => key === "chord.sessionStoreAcked").length,
+    ).toBeLessThanOrEqual(4);
+    writes.mockRestore();
+    stop();
+  });
+
+  it("a removal out of date holds back none of those sent with it", async () => {
+    manyGone(4, 3);
+    state.beforeUpdate = () => {
+      state.beforeUpdate = null;
+      const held = state.byHost.get(null)!;
+      state.byHost.set(null, {
+        ...held,
+        tokens: { ...held.tokens, s1: { token: "newer", project: LOCAL } },
+        tokenVersions: { ...held.tokenVersions, s1: 2 },
+      });
+    };
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    expect(state.byHost.get(null)!.tokens).toMatchObject({ s1: { token: "newer" } });
+    expect(Object.keys(state.byHost.get(null)!.tokens).sort()).toEqual(["s1", "s3"]);
+    expect(sessions.tokens["s1"]?.token).toBe("newer");
+    stop();
+  });
+
   it("R3-M4: two routes to one sessions.json merge distinct legacy slices and apply updates independently", async () => {
     state.hostAlias.set("chord://user-lab", "chord://lab");
 
