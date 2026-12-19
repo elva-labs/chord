@@ -79,6 +79,11 @@ it is not running and sends them to it when it is. Folders named to
 `open -a "Chord"` arrive the same way. `chord --version` prints the
 version of the app it belongs to, and `chord help` how it is used.
 
+One copy of the app runs at a time. Starting the program inside the app
+bundle directly, or with `open -n`, while Chord is open prints that it is
+already open and exits with an error. Two copies would resume the same
+sessions, and what the open window keeps would no longer be saved.
+
 On Linux and Windows the app takes folders as arguments. Started again while
 it runs, it hands its folders to the running app, which comes to the front,
 and exits. Debug builds do not: they have the installed app's identifier,
