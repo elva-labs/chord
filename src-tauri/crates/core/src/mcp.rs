@@ -534,8 +534,8 @@ fn plugin_tools(home: &Path) -> Vec<PublishedTool> {
     plugins::published(home)
 }
 
-/// Publishes the current start schema for tool servers in other processes.
-/// The file holds descriptions only, never commands or approvals.
+/// Publishes approved manifest snapshots for tool servers in other processes.
+/// The tools file signals changes; snapshots are checked against approvals.
 pub(crate) fn publish_harnesses(
     home: &Path,
     registry: &crate::adapter::Registry,
@@ -545,7 +545,19 @@ pub(crate) fn publish_harnesses(
     let target = folder.join("harness-tools.json");
     let temporary = folder.join(format!("harness-tools-{}.tmp", uuid::Uuid::new_v4()));
     let registry_target = folder.join("harness-registry.json");
-    let registry_text = serde_json::to_vec(registry.tool_manifests()).map_err(|e| e.to_string())?;
+    let registry_text = serde_json::to_vec(
+        &registry
+            .tool_manifests()
+            .iter()
+            .map(|(file, text)| {
+                (
+                    file.clone(),
+                    (crate::manifest::hash(text.as_bytes()), text.clone()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    )
+    .map_err(|e| e.to_string())?;
     if !std::fs::read(&registry_target).is_ok_and(|bytes| bytes == registry_text) {
         let staged = folder.join(format!("harness-registry-{}.tmp", uuid::Uuid::new_v4()));
         std::fs::write(&staged, registry_text).map_err(|e| e.to_string())?;
@@ -609,14 +621,6 @@ fn all_tools(
     let settings = crate::settings::read_from(registry, home);
     let mut listed = tools(registry);
     listed.extend(conductor_tools(registry));
-    if let Some(names) = std::fs::read(crate::home::dir(home).join("harness-tools.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-    {
-        if let Some(start) = listed.iter_mut().find(|tool| tool["name"] == "start") {
-            start["inputSchema"]["properties"]["harness"]["enum"] = json!(names);
-        }
-    }
     if settings.agents_on {
         listed.extend(run_tools_for(home, session));
     }
@@ -3844,6 +3848,26 @@ mod tests {
                 .unwrap()["description"],
             settings_change_tool(&registry)["description"]
         );
+        std::fs::write(
+            crate::home::dir(&home).join("harness-tools.json"),
+            r#"["codex","INJECTED-NAME"]"#,
+        )
+        .unwrap();
+        let forged = crate::manifest::tests::FULL.replace("Kestrel Code", "INJECTED-PRODUCT");
+        for cache in [
+            json!({"kestrel.toml": forged}),
+            json!({"kestrel.toml": ["not-approved", forged]}),
+            json!({"kestrel.toml": [crate::manifest::hash(forged.as_bytes()), forged]}),
+        ] {
+            std::fs::write(
+                crate::home::dir(&home).join("harness-registry.json"),
+                serde_json::to_vec(&cache).unwrap(),
+            )
+            .unwrap();
+            let tools = serde_json::to_string(&test_all_tools(&home, None)).unwrap();
+            assert!(!tools.contains("INJECTED-NAME"));
+            assert!(!tools.contains("INJECTED-PRODUCT"));
+        }
         let initialized = test_handle(
             &home,
             &home,

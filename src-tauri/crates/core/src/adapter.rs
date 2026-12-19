@@ -2296,6 +2296,28 @@ impl Registry {
         registry
     }
 
+    pub(crate) fn restore_file(&self, approved: &Self, file: &str) -> Self {
+        let mut next = self.clone();
+        next.owner = None;
+        next.harnesses.retain(|h| h.source() != Some(file));
+        for h in approved
+            .harnesses
+            .iter()
+            .filter(|h| h.source() == Some(file))
+        {
+            next.harnesses.push(h.clone());
+            if let Some(hash) = approved.manifest_hashes.get(h.id()) {
+                next.manifest_hashes
+                    .insert(h.id().to_string(), hash.clone());
+            }
+        }
+        if let Some(text) = approved.tool_manifests.get(file) {
+            next.tool_manifests.insert(file.to_string(), text.clone());
+        }
+        next.harnesses.sort_by(|a, b| a.source().cmp(&b.source()));
+        next
+    }
+
     pub(crate) fn tool_manifests(&self) -> &std::collections::BTreeMap<String, String> {
         &self.tool_manifests
     }
@@ -2324,15 +2346,22 @@ impl Registry {
             }
         }
         let Ok(files) =
-            serde_json::from_slice::<std::collections::BTreeMap<String, String>>(&bytes)
+            serde_json::from_slice::<std::collections::BTreeMap<String, (String, String)>>(&bytes)
         else {
             return self.current();
         };
         let mut registry = Self::default();
-        for (file, text) in files {
+        let switches = crate::manifest::switches(home);
+        for (file, (hash, text)) in files {
             let Some(stem) = file.strip_suffix(".toml") else {
                 continue;
             };
+            if crate::manifest::hash(text.as_bytes()) != hash
+                || !(switches.on.get(stem) == Some(&hash)
+                    || self.manifest_hash(stem) == Some(hash.as_str()))
+            {
+                continue;
+            }
             let Ok(manifest) = crate::manifest::parse(&text, stem) else {
                 continue;
             };

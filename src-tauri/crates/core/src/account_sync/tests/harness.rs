@@ -445,7 +445,7 @@ fn a_folder_that_cannot_be_listed_removes_nothing() {
 
 /// What Core::start does (watch_manifests) happens before account().launch().
 #[test]
-fn rev865_folder_made_again_at_start_removes_everywhere() {
+fn a_missing_folder_at_start_preserves_synced_harnesses() {
     let world = World::new();
     let (a, b) = two(&world);
     send(&a, "wren", WREN, T0 + 100);

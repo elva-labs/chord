@@ -55,7 +55,8 @@ import {
 } from "$lib/accounts.svelte";
 import {
   harnessDescriptor,
-  refreshHarnesses,
+  loadRemoteHarnesses,
+  offeredAt,
   HARNESSES,
   capsOf,
   harnessLabel,
@@ -2995,7 +2996,13 @@ async function startSession(request: Placed): Promise<Answered> {
   const prompt = text(request, "prompt");
   const name = text(request, "name");
   if (project === null) return refused("Starting a session needs a project.");
-  if (hostOf(project) !== null) void refreshHarnesses(project);
+  if (hostOf(project) !== null) {
+    try { await loadRemoteHarnesses(project); }
+    catch (error) { return refused(String(error instanceof Error ? error.message : error)); }
+  }
+  const namedHarness = harnessText(request);
+  if (namedHarness !== null && !(hostOf(project) === null ? isHarness(namedHarness) : offeredAt(project).includes(namedHarness)))
+    return refused(`No harness named ${namedHarness} is available on this machine.`);
   if (prompt === null)
     return refused("Starting a session needs a prompt to give it.");
   if (holdsAgentNote(prompt)) return refused(AGENT_NOTE_HELD);
@@ -5294,7 +5301,7 @@ function harnessText(request: ConductRequest): string | null {
     project's own. */
 function agentOf(request: ConductRequest, project: string): HarnessId {
   const wanted = harnessText(request);
-  if (isHarness(wanted)) return wanted;
+  if (wanted !== null) return wanted;
   return roleNamed(request, project)?.model?.harness ?? heardDefault(project);
 }
 
@@ -5304,10 +5311,10 @@ function agentOf(request: ConductRequest, project: string): HarnessId {
     waits on the session, so a harness it could not wait on is never picked
     for it. */
 function heardDefault(project: string): HarnessId {
-  const heard = installed().filter((id) => capsOf(id).heard);
+  const heard = offeredAt(project).filter((id) => capsOf(id).heard);
   const preferred = sessions.preferred[project];
   if (preferred !== undefined && heard.includes(preferred)) return preferred;
-  return heard[0] ?? heardHarnesses()[0] ?? HARNESSES[0] ?? "";
+  return heard[0] ?? (hostOf(project) === null ? heardHarnesses()[0] ?? HARNESSES[0] ?? "" : "");
 }
 
 /** The title a start names with agent, the agent to work as; null where

@@ -298,6 +298,7 @@ export interface ManifestChecked {
 /** A harness file in `~/.chord/harnesses`, as the Setup tab lists it. */
 export interface ManifestHarness {
   /** The file's name in the folder. */
+  loaded?: Partial<ManifestHarness> & { product: string; binary: string } | null;
   file: string;
   /** The harness's id, product and program, where the file reads. */
   id?: string | null;

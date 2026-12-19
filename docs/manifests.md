@@ -105,7 +105,9 @@ version and sign-in checks as at startup. Settings, New session and the
 start tool use the updated list. Running sessions keep their adapters.
 An approved change, switch off or removal applies at once when no session
 uses the harness. Otherwise it applies automatically when its sessions end,
-and the card says so.
+and the card says so. Taking back a save restores its previous version at
+once only when that exact version was already approved in the running
+Chord. Otherwise the restored file waits until Chord starts again.
 
 Changing a manifest or its switches file outside Chord waits until Chord
 starts again. A file arriving through account sync is off and has no
@@ -116,7 +118,9 @@ Sync changes and removals also leave the running registry alone.
 
 A switch holds the file's bytes. Editing an approved file makes its stored
 approval invalid. The loaded version remains available until Chord starts
-again or the owner approves a change through Chord.
+again or the owner approves a change through Chord. When the file differs
+from the loaded version, the card labels the running commands separately
+from the outside file's commands.
 
 A file that does not read shows its filename and error. It leaves that
 file's loaded entry alone. It never blocks an approved change to another
@@ -202,13 +206,16 @@ from a machine holding the account's key runs what it says once on.
 
 ### On another machine
 
-A remote machine's core offers the manifests turned on in that machine's
-own Chord folder, reconciled as its harnesses are requested. The account syncs only the folder of
+A remote machine's core offers the manifests approved on that machine.
+Changes approved through Chord's daemon apply at once, or when their
+sessions end. The account syncs only the folder of
 the machine Chord runs on, not a remote's. The Setup tab lists and switches only
 this machine's files, so a remote's manifest is turned on by editing that
 machine's `harness-switches.json` by hand: its `on` table maps the
 harness's id to the lowercase hex SHA-256 of the file's bytes, as
-`shasum -a 256` prints it. The next request for its harnesses applies the change. An older daemon that does not support reloading keeps the change pending until it restarts.
+`shasum -a 256` prints it. A switch edited by hand waits until that
+machine's Chord starts again. An older daemon that does not support live
+changes also keeps approved changes pending until it restarts.
 
 ```json
 {

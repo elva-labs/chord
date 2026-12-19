@@ -119,6 +119,10 @@ struct GoalUndo<'a> {
     done: Option<&'a crate::goals::Goal>,
 }
 
+fn harness_poll_interval(pending: bool) -> Option<std::time::Duration> {
+    pending.then(|| std::time::Duration::from_millis(100))
+}
+
 struct HarnessMonitor {
     stop: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -149,6 +153,7 @@ impl Drop for HarnessReservation {
 pub struct Core {
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
+    saved_harnesses: Mutex<HashMap<String, (String, Arc<adapter::Registry>)>>,
     /// Serializes publication with starts and tracks terminal harnesses.
     harness_reload: Arc<Mutex<HashMap<String, String>>>,
     manifest_watcher: Mutex<Option<HarnessMonitor>>,
@@ -685,6 +690,7 @@ impl Core {
         Self {
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             registry,
+            saved_harnesses: Mutex::default(),
             harness_reload: Arc::default(),
             manifest_watcher: Mutex::default(),
             sessions: Arc::new(Sessions::default()),
@@ -1014,7 +1020,10 @@ impl Core {
             .manifest_watcher
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if kept.is_some() {
+        if let Some(monitor) = kept.as_ref() {
+            if let Some(wake) = &monitor.stop {
+                let _ = wake.send(());
+            }
             return Ok(());
         }
         let (registry, desired, terminals, sessions, runs, integrated, sink) = (
@@ -1027,24 +1036,30 @@ impl Core {
             Arc::clone(&self.sink),
         );
         let (stop, ending) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            while matches!(
-                ending.recv_timeout(std::time::Duration::from_millis(100)),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-            ) {
-                let before = registry.snapshot().signature();
-                let _ = Self::reload_registry(
-                    &registry,
-                    &desired,
-                    &home,
-                    &terminals,
-                    &sessions,
-                    &runs,
-                    &integrated,
-                );
-                if registry.snapshot().signature() != before {
-                    crate::events::emit(&sink, "harnesses_changed", &serde_json::json!({}));
-                }
+        let thread = std::thread::spawn(move || loop {
+            let pending = registry.snapshot().signature() != desired.snapshot().signature();
+            let wake = match harness_poll_interval(pending) {
+                Some(interval) => ending.recv_timeout(interval),
+                None => ending
+                    .recv()
+                    .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+            };
+            if matches!(wake, Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) {
+                break;
+            }
+
+            let before = registry.snapshot().signature();
+            let _ = Self::reload_registry(
+                &registry,
+                &desired,
+                &home,
+                &terminals,
+                &sessions,
+                &runs,
+                &integrated,
+            );
+            if registry.snapshot().signature() != before {
+                crate::events::emit(&sink, "harnesses_changed", &serde_json::json!({}));
             }
         });
         *kept = Some(HarnessMonitor {
@@ -1872,10 +1887,9 @@ impl Core {
         }
         let _ = self.reload_harnesses();
         if let Some(home) = self.home() {
-            crate::mcp::publish_harnesses(home, &self.registry.snapshot())?;
-        }
-        if let Some(home) = self.home() {
-            crate::mcp::publish_harnesses(home, &self.registry.snapshot())?;
+            if let Err(error) = crate::mcp::publish_harnesses(home, &self.registry.snapshot()) {
+                eprintln!("could not publish harness metadata: {error}");
+            }
         }
         let registry = self.registry.snapshot();
         match &self.home {
@@ -1973,6 +1987,32 @@ impl Core {
                     .find(|h| h.source() == Some(row.file.as_str()))
                     .map(|h| h.id())
             });
+            if !id.is_some_and(|id| registry.manifest_hash(id) == row.hash.as_deref()) {
+                if let Some(text) = registry.tool_manifests().get(&row.file) {
+                    if let Ok(manifest) =
+                        crate::manifest::parse(text, row.file.trim_end_matches(".toml"))
+                    {
+                        row.loaded = Some(crate::manifest::Loaded {
+                            product: manifest.product.clone(),
+                            binary: manifest.binary.clone(),
+                            terminal: manifest.terminal_command(),
+                            conversation: manifest.conversation_command(),
+                            resume: manifest.resume_command(),
+                            version: manifest.version_command(),
+                            sign_in: manifest.sign_in_command(),
+                            sign_in_browser: manifest.sign_in_browser_command(),
+                            status: manifest.status_command(),
+                            model: crate::manifest::template(Some(&manifest), |t| &t.model),
+                            effort: crate::manifest::template(Some(&manifest), |t| &t.effort),
+                            mode: crate::manifest::template(Some(&manifest), |t| &t.mode),
+                            prompt: crate::manifest::template(Some(&manifest), |t| &t.prompt),
+                            hooks_file: manifest.hooks.as_ref().map(|h| h.file.clone()),
+                            env: manifest.env_line(),
+                            interpreter: manifest.interpreter(),
+                        });
+                    }
+                }
+            }
             row.pending = Some(id.is_some_and(|id| {
                 registry.adapter_for(id).is_some()
                     && (desired.adapter_for(id).is_none()
@@ -2112,9 +2152,14 @@ impl Core {
         previous: Option<&str>,
     ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
+        let approved = self.desired_harnesses.snapshot();
         self.synced(crate::manifest_save::write(
             home, file, text, hash, previous,
         ))?;
+        self.saved_harnesses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file.to_string(), (hash.to_string(), approved));
         self.reload_harness_file(file, true)
     }
 
@@ -2128,7 +2173,35 @@ impl Core {
     ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
         self.synced(crate::manifest_save::undo(home, file, hash, previous))?;
-        self.reload_harness_file(file, false)
+        let saved = self
+            .saved_harnesses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(file);
+        if let Some((_, approved)) = saved.filter(|(written, _)| written == hash) {
+            if previous.is_some_and(|text| {
+                approved
+                    .tool_manifests()
+                    .get(file)
+                    .is_some_and(|old| old == text)
+            }) {
+                let _gate = self
+                    .harness_reload
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let next = self
+                    .desired_harnesses
+                    .snapshot()
+                    .restore_file(&approved, file);
+                self.desired_harnesses.publish(next);
+                drop(_gate);
+                self.watch_manifests()?;
+                self.reload_harnesses()?;
+                crate::events::emit(&self.sink, "harnesses_changed", &serde_json::json!({}));
+                return Ok(());
+            }
+        }
+        self.reload_harness_file(file, true)
     }
 
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
@@ -6402,6 +6475,76 @@ pub(crate) mod tests {
             .any(|row| row.file == "broken.toml" && row.error.is_some()));
     }
 
+    #[test]
+    fn metadata_publication_failures_do_not_stop_core_services() {
+        for file in ["harness-registry.json", "harness-tools.json"] {
+            let home = Scratch::new("metadata-publication-failure");
+            std::fs::create_dir_all(crate::home::dir(&home).join(file)).unwrap();
+            let core = core_at(&home);
+            core.start().unwrap();
+            assert!(hook::activity_path(&home).exists());
+        }
+    }
+
+    #[test]
+    fn undo_does_not_import_an_outside_approval() {
+        for approved in [false, true] {
+            let home = Scratch::new("undo-approval-provenance");
+            let core = core_at(&home);
+            approved_manifest(&home, "Before");
+            if approved {
+                core.reload_harness_file("kestrel.toml", false).unwrap();
+            } else {
+                std::fs::write(crate::home::dir(&home).join("harness-switches.json"), "{}")
+                    .unwrap();
+            }
+            let path = crate::manifest::folder(&home).join("kestrel.toml");
+            let old = std::fs::read_to_string(&path).unwrap();
+            let new = old.replace("Before", "Saved");
+            core.manifest_write(
+                "kestrel.toml",
+                &new,
+                &crate::manifest::hash(new.as_bytes()),
+                Some(&crate::manifest::hash(old.as_bytes())),
+            )
+            .unwrap();
+            std::fs::write(
+                crate::home::dir(&home).join("harness-switches.json"),
+                serde_json::to_vec(
+                    &json!({"on":{"kestrel":crate::manifest::hash(old.as_bytes())}}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            core.manifest_undo(
+                "kestrel.toml",
+                &crate::manifest::hash(new.as_bytes()),
+                Some(&old),
+            )
+            .unwrap();
+            assert_eq!(core.registry().adapter_for("kestrel").is_some(), approved);
+        }
+    }
+
+    #[test]
+    fn an_idle_monitor_has_no_periodic_deadline() {
+        assert_eq!(harness_poll_interval(false), None);
+        assert!(harness_poll_interval(true).is_some());
+    }
+
+    #[test]
+    fn outside_approved_text_is_reported_separately_from_loaded_commands() {
+        let home = Scratch::new("outside-harness-card");
+        let core = core_at(&home);
+        approved_manifest(&home, "Running");
+        core.reload_harness_file("kestrel.toml", false).unwrap();
+        approved_manifest(&home, "Outside");
+        let row = core.manifest_harnesses().unwrap().remove(0);
+        assert_eq!(row.product.as_deref(), Some("Outside"));
+        assert_eq!(row.loaded.unwrap().product, "Running");
+        assert_eq!(row.pending, Some(false));
+    }
+
     fn approved_manifest(home: &Path, product: &str) {
         let text = crate::manifest::tests::FULL.replace("Kestrel Code", product);
         let folder = crate::manifest::folder(home);
@@ -6580,6 +6723,7 @@ pub(crate) mod tests {
         Core {
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             registry,
+            saved_harnesses: Mutex::default(),
             harness_reload: Arc::default(),
             manifest_watcher: Mutex::default(),
             sessions: Arc::new(Sessions::default()),

@@ -52,6 +52,24 @@ export function replaceHarnesses(list: HarnessDescriptor[]) {
   for (const id of Object.keys(harnesses.paths)) if (!known.has(id)) delete harnesses.paths[id];
 }
 
+/** Reads only the remote registry, with a bounded wait and no setup probes. */
+export async function loadRemoteHarnesses(path: string): Promise<void> {
+  const host = hostOf(path);
+  if (host === null) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const list = await Promise.race([core().harnesses(path), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The remote machine did not answer with its harnesses. Try again.")), 5000);
+    })]);
+    remoteCatalogs.set(host, { list, installed: list.map(h => h.id) });
+  } finally { clearTimeout(timer); }
+}
+
+export function offeredAt(path: string): HarnessId[] {
+  const host = hostOf(path);
+  return host === null ? installed() : remoteCatalogs.get(host)?.installed ?? [];
+}
+
 /** Refreshes the list and detection after a manifest or its switch changes. */
 export async function refreshHarnesses(path?: string): Promise<void> {
   const hasCore = typeof window !== "undefined" && Boolean(window.__CHORD_CORE__ || window.__TAURI_INTERNALS__);

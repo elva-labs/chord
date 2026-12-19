@@ -2423,7 +2423,7 @@ export function create(
   // that is when it starts, once the window has the workflows.
   const resolving = workflow === undefined && resumedFrom !== null;
   const missing =
-    following !== null && resumedFrom === null && !installed().includes(runs)
+    following !== null && resumedFrom === null && !installedAt(project).includes(runs)
       ? `The workflow "${following.name}" runs its orchestrator on ${harnessLabel(runs)}, which is not installed here. Pick a harness to start one alone, or choose another workflow for this project in the settings.`
       : null;
   if (missing === null) prefer(project, runs);

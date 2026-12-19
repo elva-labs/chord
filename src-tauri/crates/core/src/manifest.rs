@@ -13,8 +13,8 @@
 //! from the file: it holds the file's id and a hash of its bytes. A file
 //! that changes, or one that comes to this machine some other way under an
 //! id the user once turned on, is off until the user turns it on again.
-//! The harnesses a core offers are built once as it starts, so a file or a
-//! switch that changes takes effect on the next start.
+//! Owner-approved changes update the running registry when no session uses
+//! the entry. External file and switch changes wait until the next start.
 //!
 //! A file is read strictly: a key not known here, a value of the wrong
 //! kind, a placeholder a template does not take or a shape not known is an
@@ -1913,6 +1913,7 @@ pub(crate) fn save_switches(home: &Path, switches: &Switches) -> Result<(), Stri
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listed {
+    pub loaded: Option<Loaded>,
     /// The file's name in the manifests' folder.
     pub file: String,
     /// The harness's id, product and program, where the file reads.
@@ -1986,6 +1987,27 @@ pub struct Listed {
     /// How many other machines of the account a removal reaches, where the
     /// manifests sync.
     pub others: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Loaded {
+    pub product: String,
+    pub binary: String,
+    pub terminal: String,
+    pub conversation: Option<String>,
+    pub resume: Option<String>,
+    pub version: String,
+    pub sign_in: String,
+    pub sign_in_browser: Option<String>,
+    pub status: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+    pub prompt: Option<String>,
+    pub hooks_file: Option<String>,
+    pub env: Option<String>,
+    pub interpreter: Option<String>,
 }
 
 /// Every manifest file on the machine whose home is `home`, as the settings

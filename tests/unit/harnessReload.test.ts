@@ -1,8 +1,10 @@
 import { afterEach, expect, it } from "vitest";
 import type { Core, ManifestHarness } from "$lib/core";
-import { HARNESSES, applyDetect, harnessDescriptor, installed, installedAt, loadHarnesses, refreshHarnesses, replaceHarnesses } from "$lib/harness.svelte";
+import { HARNESSES, applyDetect, harnessDescriptor, installed, installedAt, loadRemoteHarnesses, loadHarnesses, refreshHarnesses, replaceHarnesses } from "$lib/harness.svelte";
 import { manifestRow } from "$lib/manifestRows";
 import { manifests, readManifests, removeManifest, turnManifest } from "$lib/manifests.svelte";
+import { create, reset as resetSessions } from "$lib/sessions.svelte";
+import { defaultWorkflow } from "$lib/workflows.svelte";
 import { fakeIntegrated } from "../fakeIntegrated";
 import { madeUp } from "../madeUpHarness";
 
@@ -107,4 +109,33 @@ it("keeps a newer catalog when an earlier read finishes later", async () => {
   first(baseline);
   await older;
   expect(HARNESSES).toContain("newest");
+});
+
+
+it("distinguishes the loaded commands from an outside approved file", () => {
+  const row = manifestRow({ file: "added.toml", id: "added", product: "Outside", binary: "outside", terminal: "outside new", on: true, running: true, pending: false, changed: false, integrated: false, heard: false,
+    loaded: { product: "Running", binary: "running", terminal: "running old" } }, null);
+  expect(row.kind).toBe("harness");
+  if (row.kind !== "harness") return;
+  expect(row.status?.text).toBe("Change when Chord starts again");
+  expect(row.commands).toEqual(expect.arrayContaining([
+    expect.objectContaining({ label: "Running: In a terminal", text: "running old" }),
+    expect.objectContaining({ label: "Outside file: In a terminal", text: "outside new" }),
+  ]));
+});
+
+
+it("uses the remote list for a workflow orchestrator's availability", async () => {
+  const project = "chord://orchestrator-list/work";
+  const remote = madeUp("remote-orchestrator", { heard: true, integrated: true });
+  window.__CHORD_CORE__ = { harnesses: async () => [remote] } as unknown as Core;
+  await loadRemoteHarnesses(project);
+  const workflow = defaultWorkflow();
+  workflow.orchestrator.agent = remote.id;
+  const available = create(project, null, remote.id, null, null, null, null, workflow);
+  expect(available.error).toBeNull();
+  workflow.orchestrator.agent = "claude-code";
+  const missing = create(project, null, "claude-code", null, null, null, null, workflow);
+  expect(missing.error).toContain("not installed here");
+  resetSessions();
 });

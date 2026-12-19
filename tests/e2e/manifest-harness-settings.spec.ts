@@ -497,3 +497,26 @@ test("turning on an idle added harness applies at once and retains a harness alr
   await expect(paletteChoice(page, "Grok Build")).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { __killed?: string[] }).__killed ?? [])).toEqual([]);
 });
+
+
+test("an outside approved file shows its commands separately from the running version", async ({ page }) => {
+  await openSetup(page, "on");
+  await page.evaluate(() => {
+    const w = window as unknown as { __manifests: import("../../src/lib/core").ManifestHarness[] };
+    const harness = w.__manifests[0];
+    harness.loaded = { product: harness.product!, binary: harness.binary!, terminal: harness.terminal };
+    harness.terminal = "outside --session {session}";
+    harness.pending = false;
+  });
+  await page.getByRole("button", { name: "Check again", exact: true }).click();
+  const grok = row(page, "grok.toml");
+  await expect(grok.getByTestId("manifest-status")).toHaveText("Change when Chord starts again");
+  await expect(grok).toContainText("Running: In a terminal");
+  await expect(grok).toContainText("Outside file: In a terminal");
+  await expect(grok.getByTestId("manifest-command")).toContainText(["grok -s {session}", "outside --session {session}"]);
+  const running = grok.locator(".k", { hasText: "Running: In a terminal" });
+  const outside = grok.locator(".k", { hasText: "Outside file: In a terminal" });
+  const above = await running.boundingBox();
+  const below = await outside.boundingBox();
+  expect(below!.y).toBeGreaterThan(above!.y);
+});

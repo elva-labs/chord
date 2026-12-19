@@ -41,6 +41,8 @@ import { apart } from "$lib/relay.svelte";
     sets in the environment, as `KEY=value` entries. */
 export interface ManifestCommand {
   label:
+    | `Running: ${string}`
+    | `Outside file: ${string}`
     | "In Chord"
     | "In a terminal"
     | "Resume"
@@ -281,6 +283,21 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     origin: from ? `From ${from}` : null,
     remove: harness.hash ? removeAsk(name, harness.file, harness.on, harness.running, harness.others ?? null, harness.pending != null) : null,
   };
+  if (harness.loaded && !harness.pending) {
+    const loaded = { ...harness, ...harness.loaded };
+    return {
+      ...row, name: harness.loaded.product, binary: harness.loaded.binary,
+      code: codeLine(harness.loaded.binary, harness.loaded.interpreter ?? null),
+      can: ability(loaded),
+      commands: [
+        ...approved(loaded).map(line => ({ ...line, label: `Running: ${line.label}` as const })),
+        ...approved(harness).map(line => ({ ...line, label: `Outside file: ${line.label}` as const })),
+      ],
+      icon: "none", version: null,
+      status: { text: "Change when Chord starts again", tone: "plain" },
+      say: { before: "The outside file differs from the approved version running here. It waits until Chord starts again unless you approve it here." },
+    };
+  }
   if (!harness.on && !harness.found && !harness.other) {
     return {
       ...row,
