@@ -7,7 +7,7 @@ import { byKey, close, create, ended as endedTerminal, failed, forProject, ident
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows } from "$lib/workflows.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import { resetSessionKinds, setKind } from "$lib/sessionKind.svelte";
-import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
+import { applyDetect, harnessDescriptor, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import { outsideCaller, resetSenders, senderOf, sentBy, sessionName } from "$lib/senders.svelte";
@@ -85,6 +85,7 @@ beforeEach(async () => {
   workspace.open.push({ path: A, name: "one", repository: A, isGit: true });
   fake = fakeIntegrated();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
+    harnesses: async () => [harnessDescriptor("claude-code")!, harnessDescriptor("codex")!],
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
     integratedSend: async (id: string, message: string, text: string) => fake.send(id, message, text),
     integratedStop: async (id: string) => fake.stop(id),
