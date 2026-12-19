@@ -730,7 +730,7 @@ impl SessionData {
                             .flatten()
                             .any(|other| other.is_empty() || other == &id)
                     {
-                        return false;
+                        continue;
                     }
                     if *legacy && next.contains_key(&id) {
                         continue;
@@ -2014,6 +2014,26 @@ mod tests {
                 .as_deref(),
             Some("old")
         );
+    }
+
+    #[test]
+    fn review_invalid_batch_entry_does_not_discard_valid_entries() {
+        let mut data = SessionData::default();
+        data.apply(&Change::Continuation {
+            id: "a-bad".into(),
+            from: Some("a-bad".into()),
+            back: None,
+            took: None,
+            legacy: false,
+            also: BTreeMap::from([(
+                "good".into(),
+                Continuation {
+                    from: Some("parent".into()),
+                    ..Continuation::default()
+                },
+            )]),
+        });
+        assert_eq!(data.continuations["good"].from.as_deref(), Some("parent"));
     }
 
     #[test]
