@@ -788,7 +788,14 @@ fn cancel_on_the_phone_before_add_keeps_nothing() {
         .unwrap();
     desk.request(&mut pairing);
     phone.digits();
-    assert_eq!(phone.pairing.cancel(), Ok(View::Unpaired { ended: None }));
+    // A poll under way as the person cancels may keep an answer, so the
+    // phone is told Cancelling until that poll is back.
+    let cancelled = phone.pairing.cancel().unwrap();
+    assert!(
+        matches!(cancelled, View::Cancelling | View::Unpaired { ended: None }),
+        "{cancelled:?}"
+    );
+    assert_eq!(phone.unpaired(), None);
     assert!(phone.pairing.cancel().is_err(), "nothing waits any more");
 
     desk.add(&mut pairing);
