@@ -3525,9 +3525,9 @@ export async function sendNow(key: string): Promise<boolean> {
     const sent = await core().integratedSendNow(link.handle);
     // The turn stopped for them ends as interrupted, its end to come; one
     // that has ended, or the next that has begun, is left as it is.
-    if (sent.sendNow === "stopped" && turn !== null && link.conversation.current === turn)
+    if (sent?.sendNow === "stopped" && turn !== null && link.conversation.current === turn)
       awaitStop(link, conversation, turn);
-    if (sent.sendNow === "nothingWaiting") link.sentNow = [];
+    if (sent?.sendNow === "nothingWaiting") link.sentNow = [];
     return true;
   } catch (error) {
     link.sentNow = [];

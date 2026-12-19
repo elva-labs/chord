@@ -38,6 +38,7 @@ import {
   resumeWhole,
   run,
   send,
+  linkOf,
   sendNow,
   sendNowBlocked,
   signIn,
@@ -2056,6 +2057,17 @@ describe("an integrated session behind its row", () => {
     fake.releaseSteers();
     expect(conversationOf(session.key).messages[waiting].state).toBe("taken");
     expect(onTheirWay(session.key)).toBe(false);
+  });
+
+  it("takes a message as sent now when the machine does not say how it went", async () => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    send(session.key, "and this");
+    await settled();
+    fake.sendNow = () => null as never;
+    expect(await sendNow(session.key)).toBe(true);
+    expect(linkOf(session.key)!.nowError).toBeNull();
   });
 
   it("puts a message taken back in the composer when the agent lets go of it, though the answer is lost", async () => {

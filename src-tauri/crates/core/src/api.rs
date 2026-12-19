@@ -3971,10 +3971,10 @@ impl Core {
     }
 
     /// Sends the messages that wait for a turn now, in the order sent, or
-    /// fails saying why they cannot go now.
-    pub fn integrated_send_now(&self, id: &str) -> Result<(), String> {
+    /// fails saying why they cannot go now. The answer's `sendNow` says how
+    /// they went: `stopped`, `delivering` or `nothingWaiting`.
+    pub fn integrated_send_now(&self, id: &str) -> Result<serde_json::Value, String> {
         crate::integrated::control(&self.integrated, id, &crate::integrated::Control::SendNow)
-            .map(|_| ())
     }
 
     /// Runs a command the user typed in the session, `text`, under the id

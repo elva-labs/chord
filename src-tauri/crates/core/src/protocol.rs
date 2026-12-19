@@ -1253,8 +1253,7 @@ fn run(
         }
         "integrated_send_now" => {
             let p: IdParams = parse(params)?;
-            core.integrated_send_now(&p.id)?;
-            Ok(Value::Null)
+            core.integrated_send_now(&p.id)
         }
         "integrated_withdraw" => {
             let p: IntegratedWithdrawParams = parse(params)?;
