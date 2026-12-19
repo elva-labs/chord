@@ -56,6 +56,7 @@ export const KIND_NAMES: Record<string, string> = {
   theme: "theme",
   style: "style sheet",
   harness: "harness",
+  "harness-accounts": "harness accounts",
 };
 
 /** The single kinds a joining choice covers, as a sentence names them. */
@@ -112,6 +113,7 @@ export function happened(item: AccountWaiting): Happened {
 
 /** The thing's name, as the row's first line says it. */
 export function rowName(item: AccountWaiting): string {
+  if (item.kind === "harness-accounts") return "Harness accounts";
   if (item.kind === "hooks") return "Hooks in every project";
   if (item.kind === "plugins")
     return item.changed.length === 1 ? pluginName(item.changed[0]) : `${item.changed.length} plugins`;

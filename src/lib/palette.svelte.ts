@@ -1,3 +1,4 @@
+import { loginLabel, folderForAccount, resolveChoices } from "$lib/logins.svelte";
 import { tick } from "svelte";
 import { asksThere } from "$lib/accountThere";
 import { ACTIONS, chordFor, describe, type ActionKey } from "$lib/keys.svelte";
@@ -1004,13 +1005,14 @@ function accountChoices(project: string): PaletteItem[] {
   const group = "Under which account";
   const own = accountToStart(project);
   const why = lastPicked(project) !== undefined ? "last picked" : isChatsFolder(project) ? "default" : "this project's";
+  const folderOf = (account: string | null) => folderForAccount(hostOf(project), defaultAgent(project), account);
   return [null, ...names()].map((account): PaletteItem => ({
     kind: "choice",
     id: `account:${account ?? ""}`,
     label: accountLabel(account),
     group,
     step: { kind: "account", account },
-    detail: "",
+    detail: account !== own && folderOf(account) === folderOf(own) ? "same login" : "",
     end: account === own ? why : "",
   }));
 }
@@ -1139,11 +1141,14 @@ function readyLine(path: string, steps: Step[]): string {
   const account = steps.find((step) => step.kind === "account");
   const profile = steps.find((step) => step.kind === "profile" && step.profile !== null);
   const as = steps.find((step) => step.kind === "as" && (step.agent !== null || step.team !== null));
+  const agent = harnessOfSteps(steps, path);
+  const chosen = accountOfSteps(steps, path);
   return [
+    ...(hasAccounts() ? [`${chosen ?? "Default"} account`] : []),
     how === undefined ? harnessLabel(defaultAgent(path)) : chipOf(how),
     ...(profile === undefined ? [] : [chipOf(profile)]),
     ...(as === undefined ? [] : [chipOf(as, path)]),
-    ...(account === undefined ? [] : [chipOf(account)]),
+    ...(hasAccounts() ? [`${loginLabel({ project: path, agent, account: chosen })} login`] : account === undefined ? [] : [chipOf(account)]),
   ].join(" · ");
 }
 
@@ -1419,6 +1424,10 @@ function onceProfilesHeard(steps: Step[], again: () => Outcome): Outcome | null 
 function answer(steps: Step[]): Outcome {
   const project = projectOfSteps(steps);
   if (project !== null && startable(project)) {
+    if (hasAccounts()) {
+      const choices = steps.length === 1 ? defaultsFor(project) : steps;
+      void resolveChoices(project, harnessOfSteps(choices, project));
+    }
     const account = accountOfSteps(steps, project);
     for (const id of installed().filter((id) => capsOf(id).hasProfiles)) void readProfiles(project, account, id);
   }

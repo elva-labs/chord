@@ -1,3 +1,4 @@
+import { fakeLoginCount, withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 import type { HarnessId, SpawnOptions, Transcript, Workflow } from "$lib/core";
@@ -174,7 +175,7 @@ let spawnsFailing = 0;
 const takenUp: Record<string, unknown> = {};
 vi.mock("$lib/core", () => ({
   isHeld: () => false,
-  core: () => ({
+  core: () => withLoginCore({
     // Continuing another machine's session: nothing waits, nothing is elsewhere.
     accountContinueChecks: async () => {
       throw new Error("That session is not on another machine");
@@ -463,11 +464,11 @@ describe("the exit policy", () => {
 
   // The transcript is complete once the process is gone, so the history it
   // belongs in has moved.
-  it("re-reads the project history when a session ends", () => {
+  it("re-reads the project history when a session ends", async () => {
     live(A, "pty-1");
     expect(historyReads).toBe(0);
     ended({ id: "pty-1", code: 0, clean: true });
-    expect(historyReads).toBe(1);
+    await vi.waitFor(() => expect(historyReads).toBe(1));
   });
 
   it("records a failure to start", () => {
@@ -573,10 +574,10 @@ describe("closing", () => {
     expect(killed).toEqual(["pty-1", "pty-2"]);
   });
 
-  it("re-reads the project history when a row with a transcript goes", () => {
+  it("re-reads the project history when a row with a transcript goes", async () => {
     const session = live(A, "pty-1");
     close(session.key);
-    expect(historyReads).toBe(1);
+    await vi.waitFor(() => expect(historyReads).toBe(1));
   });
 
   it("does not bother for a row that never started", () => {
@@ -799,6 +800,14 @@ describe("history", () => {
     close(session.key);
     expect(historyFor(A).map((t) => t.id)).toEqual(["theirs"]);
     expect(outsideFor(A)).toEqual([]);
+  });
+
+  it("lists a thousand conversations without saving login snapshots", async () => {
+    historyAnswer = Array.from({ length: 1000 }, (_, at) => ({ id: `past-${at}`, title: "Past", modified: 1000, size: 1, cwd: null }));
+    await loadHistories([A]);
+    expect(sessions.history[A]).toHaveLength(1000);
+    expect(sessions.history[A][0].login).toBeDefined();
+    expect(fakeLoginCount()).toBe(0);
   });
 
   it("reads every project's history from a directory in one request", async () => {

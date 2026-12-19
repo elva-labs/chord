@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
@@ -9,7 +10,7 @@ const open = new Set<string>();
 const running: unknown[] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     remoteRunning: async (host: string) => {
       calls.push(`running ${host}`);
       return running;

@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   askDelete,
@@ -26,7 +27,7 @@ const disk = new Map<string, string>();
 const calls: unknown[][] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async setWindowTitle() {},
     async gitStatus() {
       return [];

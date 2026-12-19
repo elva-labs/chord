@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import type { Settings } from "$lib/core";
@@ -5,7 +6,7 @@ import type { Settings } from "$lib/core";
 const sets: Partial<Settings>[] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     settingsSet: async (change: Partial<Settings>) => {
       sets.push(change);
       return change as Settings;

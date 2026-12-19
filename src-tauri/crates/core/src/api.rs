@@ -1993,6 +1993,22 @@ impl Core {
         rows: u16,
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
+        let login = if token.is_some() && self.home().is_some() {
+            Some(self.session_login(
+                agent,
+                session.as_deref(),
+                token,
+                config_dir,
+                None,
+                session.is_some(),
+            )?)
+        } else {
+            None
+        };
+        let config_dir = match &login {
+            Some(login) => login.directory.as_deref(),
+            None => config_dir,
+        };
         let Prepared {
             command,
             files,
@@ -2789,6 +2805,17 @@ impl Core {
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
         self.review_start_context(&mut run)?;
+        if run.token.is_some() && self.home().is_some() {
+            let login = self.session_login(
+                &run.agent,
+                run.session.as_deref(),
+                run.token.as_deref(),
+                run.config_dir.as_deref(),
+                None,
+                run.session.is_some(),
+            )?;
+            run.config_dir = login.directory;
+        }
         self.tell_lead(&mut run)?;
         let agent = run.agent.as_str();
         let project = run.project.as_path();
@@ -6016,7 +6043,10 @@ pub(crate) mod tests {
             plugins: None,
             settings: None,
             secrets: None,
-            session_store: None,
+            session_store: Some(Arc::new(crate::session_store::SessionStore::new(
+                home,
+                Arc::new(Recorder::default()),
+            ))),
             goal_lanes,
             goal_loop,
             #[cfg(all(test, unix))]

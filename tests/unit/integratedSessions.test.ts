@@ -4081,6 +4081,7 @@ describe("a new conversation put under a workflow", () => {
         }),
       );
     return {
+      waiting: () => waiting.length,
       next: async () => {
         await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
         waiting.shift()!();
@@ -4183,6 +4184,7 @@ describe("a new conversation put under a workflow", () => {
     const gate = holdStarts();
     const row = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
     const launching = launch(row.key);
+    await vi.waitFor(() => expect(gate.waiting()).toBe(1));
     follow(row.key, "Build and review");
     follow(row.key, null);
     follow(row.key, "Build and review");

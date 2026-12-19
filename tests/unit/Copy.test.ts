@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import Copy from "$lib/components/conversation/Copy.svelte";
@@ -7,7 +8,7 @@ const copied: string[] = [];
 let refuse: Error | null = null;
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async copyText(text: string) {
       if (refuse !== null) throw refuse;
       copied.push(text);

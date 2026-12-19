@@ -1,8 +1,9 @@
+import { withLoginCore } from "../fakeLogins";
 import { describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 
-vi.mock("$lib/core", () => ({ core: () => ({}) }));
+vi.mock("$lib/core", () => ({ core: () => withLoginCore({}) }));
 
 import Markdown from "$lib/components/conversation/Markdown.svelte";
 

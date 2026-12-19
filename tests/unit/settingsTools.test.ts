@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings, SettingsRequest } from "$lib/core";
 
@@ -22,7 +23,7 @@ let manifestThere: { text: string; on: boolean } | null = null;
 const NO_OTHERS = { model: null, effort: null, mode: null, prompt: null, version: null, signIn: null, signInBrowser: null, status: null, hooksFile: null, env: null };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     settingsAnswer: async (
       id: string,
       cwd: string,

@@ -606,6 +606,8 @@ const tauriCore: Core = {
   async onSettingsMissing(handler) {
     return listen("settings_missing", () => handler());
   },
+  sessionLogin: (project, request) => invoke("session_login", { project, request }),
+  sessionLoginsCapture: (project, accounts) => invoke("session_logins_capture", { project, accounts }),
   sessionStoreGet: (project) =>
     invoke<StoredSessionStore>("session_store_get", { project }),
   sessionStoreHandOver: (project, held) =>
@@ -1330,6 +1332,8 @@ const detachedCore: Core = {
   async onSettingsChanged() {
     return () => {};
   },
+  async sessionLogin() { throw new Error("no core"); },
+  async sessionLoginsCapture() { throw new Error("no core"); },
   async sessionStoreGet() {
     throw new Error("no core");
   },

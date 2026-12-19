@@ -1,3 +1,4 @@
+import { captureLogin, sessionDir, readLoginStore, retainedLoginSources, resolveChoices, loginForChoice, resetLogins } from "$lib/logins.svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { accountThere, asksThere } from "$lib/accountThere";
 import { heldHere } from "$lib/movedAway.svelte";
@@ -184,6 +185,7 @@ export interface Session {
   /** The start named the account, so a machine whose folder for it is
       not there refuses the start rather than running it under another. */
   accountNamed: boolean;
+  login?: import("$lib/core").SessionLogin;
   /** The Codex profile the session runs under, by a name listed for its
       account, whose settings lie over the account's own. Null for none,
       and for any other harness. */
@@ -393,6 +395,7 @@ export interface KeptToken {
 export type HistoryEntry = Transcript & {
   agent: HarnessId;
   account: string | null;
+  login?: import("$lib/core").SessionLogin;
 };
 
 export const sessions = $state({
@@ -703,12 +706,25 @@ const sourceOf = (entry: { agent: string; account: string | null }) =>
     last reading had from it stays listed. */
 export async function loadHistories(projects: string[]) {
   if (projects.length === 0) return;
-  const sources = historySources();
-  const signature = JSON.stringify(sources);
+  const initialSources = historySources();
+  const signature = JSON.stringify(initialSources);
   const ticket = ++readingCount;
   for (const project of projects) readings.set(project, ticket);
   await Promise.all(
     [...groupByHost(projects).values()].map(async (group) => {
+      await readLoginStore(group[0]);
+      await Promise.all(HARNESSES.map(agent => resolveChoices(group[0], agent)));
+      const distinct = new Map<string, typeof initialSources[number]>();
+      for (const source of initialSources) {
+        const folder = loginForChoice(group[0], source.agent, source.account)?.folder ?? source.dir ?? "";
+        const key = `${source.agent}:${folder}`;
+        if (!distinct.has(key)) distinct.set(key, source);
+      }
+      const sources: (typeof initialSources[number] & { login?: import("$lib/core").SessionLogin })[] = [...distinct.values()];
+      for (const login of retainedLoginSources(group[0])) {
+        if (!distinct.has(`${login.harness}:${login.folder}`))
+          sources.push({ agent: login.harness, account: login.account !== null && names().includes(login.account) ? login.account : null, dir: login.directory ?? undefined, login });
+      }
       const before = group.map((project) => sessions.history[project] ?? []);
       /** Each source's answer by project, or null where it could not be
           read, in source order; undefined while it is awaited. */
@@ -752,6 +768,7 @@ export async function loadHistories(projects: string[]) {
                 ...transcript,
                 agent,
                 account,
+                login: sources[index].login ?? loginForChoice(group[0], agent, account),
               })),
             );
             if (!storeAsked && group.length > 0 && hostOf(group[0]) !== null) {
@@ -2319,7 +2336,7 @@ export function followCwd(): () => void {
     // records the name the user gave it; any other keeps its own name.
     if (id !== null) {
       core()
-        .sessionTitle(agent, id, dirFor(account, agent))
+        .sessionTitle(agent, id, sessionDir(session))
         .then((title) => {
           if (title === null) return;
           if (capsOf(agent).titleFromTerminal) renamed(key, title);
@@ -2423,6 +2440,7 @@ export function create(
       runsAs,
     ),
   );
+  if (resumedFrom !== null) live.login = sessions.history[project]?.find(entry => entry.id === resumedFrom && entry.agent === runs)?.login;
   if (missing !== null) live.error = missing;
   live.ownWay = runsAs !== kindFor(runs);
   if (resolving) pending.add(live.key);
@@ -2536,6 +2554,8 @@ export async function toldAtStart(key: string): Promise<Told | null> {
       if (session === null) return null;
     }
   }
+  try { await captureLogin(session, session.resumedFrom !== null); }
+  catch (error) { failed(key, String(error)); return null; }
   if (check === "pick") pickAccount(session.project, session.account);
   return toldFor(session);
 }
@@ -3358,7 +3378,7 @@ export async function launch(
         mode: mode ?? undefined,
         ...(effort === null ? {} : { effort }),
         ...(agentSettings === undefined ? {} : { agentSettings }),
-        configDir: dirFor(session.account, session.agent),
+        configDir: sessionDir(session),
         profile: session.profile ?? undefined,
         ...told,
         ...originOf(session),
@@ -4915,6 +4935,7 @@ export function nextNeedingYou(): Session | null {
 
 /** Test seam: the counter is module state and rows outlive a component. */
 export function reset() {
+  resetLogins();
   ambiguous.clear();
   takingUp.clear();
   pendingActivity.clear();

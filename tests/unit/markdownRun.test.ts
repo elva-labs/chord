@@ -1,8 +1,9 @@
+import { withLoginCore } from "../fakeLogins";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 
 const openUrl = vi.fn(() => Promise.resolve());
-vi.mock("$lib/core", () => ({ core: () => ({ openUrl }) }));
+vi.mock("$lib/core", () => ({ core: () => withLoginCore({ openUrl }) }));
 
 import Markdown from "$lib/components/conversation/Markdown.svelte";
 

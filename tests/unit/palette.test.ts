@@ -1,3 +1,4 @@
+import { fakeLoginRequestCount, withLoginCore } from "../fakeLogins";
 import { tick } from "svelte";
 import { describeMadeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,7 +72,7 @@ const listed = vi.hoisted(() => ({ profiles: [] as unknown[], asked: [] as { age
 const picks = vi.hoisted(() => ({ made: [] as unknown[], refuse: null as string | null }));
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     kill: async () => {},
     setBadge: async () => {},
     setWindowTitle: async () => {},
@@ -1009,6 +1010,16 @@ describe("how a new session runs, with agents and teams off", () => {
     switches.agents = false;
   });
 
+  it("resolves login choices when the step opens and never while drawing it", () => {
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
+    beginNew(A);
+    const asked = fakeLoginRequestCount();
+    expect(asked).toBeGreaterThan(0);
+    stepItems("");
+    stepItems("");
+    expect(fakeLoginRequestCount()).toBe(asked);
+  });
+
   it("offers the defaults alone, with nothing to change, and starts on Enter with one agent and no workflow", () => {
     adoptWorkflows(undefined);
     expect(stepsLeft([{ kind: "project", path: A }])).toEqual([]);
@@ -1218,7 +1229,7 @@ describe("a new session", () => {
     expect(palette.steps).toEqual([{ kind: "project", path: B }]);
     // The project's account is the default, and Change offers the others.
     const [line] = stepItems("");
-    expect(line.kind === "ready" && line.detail).toBe("Claude Code · Work");
+    expect(line.kind === "ready" && line.detail).toBe("Work account · Claude Code · Work login");
     choose("Change");
     expect(nextStep(palette.steps)).toBe("account");
     expect(stepItems("").map((item) => item.label)).toEqual(["Default", "Work"]);
@@ -1286,19 +1297,19 @@ describe("a new session", () => {
     // The next one starts there under Work, marked as the one picked last.
     beginNew(A);
     const [line] = stepItems("");
-    expect(line.kind === "ready" && line.detail).toBe("Claude Code · Work");
+    expect(line.kind === "ready" && line.detail).toBe("Work account · Claude Code · Work login");
     choose("Change");
     expect(startingId()).toBe("account:Work");
     expect(stepItems("").map((item) => (item.kind === "choice" ? item.end : null))).toEqual(["", "last picked"]);
     // The pick is the project's own, not every project's.
     beginNew(B);
     const [other] = stepItems("");
-    expect(other.kind === "ready" && other.detail).toBe("Claude Code · Default");
+    expect(other.kind === "ready" && other.detail).toBe("Default account · Claude Code · Default login");
     // A project's own word wins over the pick.
     accounts.overrides = { [A]: null };
     beginNew(A);
     const [own] = stepItems("");
-    expect(own.kind === "ready" && own.detail).toBe("Claude Code · Default");
+    expect(own.kind === "ready" && own.detail).toBe("Default account · Claude Code · Default login");
   });
 
   it("names an account picked for another machine, and keeps it as the pick only once the start goes on", async () => {
@@ -1525,7 +1536,7 @@ describe("a Codex session's profile", () => {
     expect(listed.asked).toEqual([]);
     choose("one");
     await tick();
-    expect(listed.asked).toEqual([{ agent: "codex", project: A, configDir: undefined }]);
+    await vi.waitFor(() => expect(listed.asked).toEqual([{ agent: "codex", project: A, configDir: undefined }]));
     expect(defaultsFor(A)).toContainEqual({ kind: "agent", agent: "claude-code" });
   });
 
@@ -1676,7 +1687,7 @@ describe("a Codex session's profile", () => {
     pickProfile(A, "fast");
     beginNew(A);
     await heard();
-    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Codex · fast · Default" });
+    expect(stepItems("")[0]).toMatchObject({ kind: "ready", detail: "Default account · Codex · fast · Default login" });
     listed.profiles = [local];
     setQuery("wor");
     expect(choose("Work")).toEqual({ type: "stay" });
@@ -1808,7 +1819,7 @@ describe("the agent a new session works as", () => {
     accounts.overrides = { [A]: "Work" };
     beginNew(A);
     expect(stepItems("")).toMatchObject([
-      { kind: "ready", detail: "Claude Code · Reviewer · Work" },
+      { kind: "ready", detail: "Work account · Claude Code · Reviewer · Work login" },
       { kind: "change" },
       { kind: "as", detail: "Reviewer", end: "last picked" },
     ]);

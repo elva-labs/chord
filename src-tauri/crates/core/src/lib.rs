@@ -8,6 +8,7 @@
 #![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 pub mod account;
+pub mod account_logins;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use chord_link::account_api;
 pub use chord_link::account_crypto;

@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserOwner, BrowserRequest, BrowserTab } from "$lib/core";
 
@@ -33,7 +34,7 @@ let screenshotError: string | null = null;
 let evalResult = "null";
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     browserFocus: async () => ({
       tabs: browser.tabs,
       owner: browser.owner,

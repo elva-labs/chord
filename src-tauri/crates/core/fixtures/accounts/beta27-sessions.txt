@@ -1,0 +1,73 @@
+# Beta.27 compatibility round trip, generated 2026-12-18.
+# Full production settings/session_store definitions from local tag v1.0.0-beta.27
+# (021d0ace39a06351b370e94256091bb16298598f), with their test modules excluded,
+# were compiled as test-only modules beside this build's readers and writers.
+# written: current SessionStore::keep_login for named and Default logins;
+# beta27: released SessionStore::update(Change::Adopt). Scratch home -> /scratch/home.
+# Both documents below are the captured on-disk JSON. The frozen modules are removed.
+
+{
+  "beta27": {
+    "goalChecks": {},
+    "mine": {
+      "/scratch/project": [
+        "conversation"
+      ]
+    },
+    "names": {},
+    "ownNames": [],
+    "placeholderNames": [],
+    "revision": 3,
+    "sessionLogins": {
+      "codex:conversation": {
+        "account": "Work",
+        "defaultFolder": "/scratch/home/default",
+        "directory": "/scratch/home/login",
+        "existed": false,
+        "folder": "/scratch/home/login",
+        "harness": "codex"
+      },
+      "codex:default": {
+        "account": "Work",
+        "defaultFolder": "/scratch/home/default",
+        "directory": null,
+        "existed": false,
+        "folder": "/scratch/home/default",
+        "harness": "codex"
+      }
+    },
+    "tokens": {},
+    "version": 1,
+    "versions": {
+      "conversation": 1
+    }
+  },
+  "written": {
+    "goalChecks": {},
+    "mine": {},
+    "names": {},
+    "ownNames": [],
+    "placeholderNames": [],
+    "revision": 2,
+    "sessionLogins": {
+      "codex:conversation": {
+        "account": "Work",
+        "defaultFolder": "/scratch/home/default",
+        "directory": "/scratch/home/login",
+        "existed": false,
+        "folder": "/scratch/home/login",
+        "harness": "codex"
+      },
+      "codex:default": {
+        "account": "Work",
+        "defaultFolder": "/scratch/home/default",
+        "directory": null,
+        "existed": false,
+        "folder": "/scratch/home/default",
+        "harness": "codex"
+      }
+    },
+    "tokens": {},
+    "version": 1
+  }
+}

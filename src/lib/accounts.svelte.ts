@@ -33,6 +33,8 @@ export const accounts = $state({
   picked: {} as Record<string, string | null>,
 });
 
+let originals: Settings["accounts"]["list"] = {};
+
 const PICKED_KEY = "chord.pickedAccounts";
 
 /** What the agents' own directories are called where a name is shown, and
@@ -53,7 +55,10 @@ const MOST_ACCOUNTS = 16;
 /** The accounts' part of the settings. */
 export function accountsSettings(): Settings["accounts"] {
   const list: Settings["accounts"]["list"] = {};
-  for (const [name, dirs] of Object.entries(accounts.list)) list[name] = { directories: { ...dirs } };
+  for (const [name, dirs] of Object.entries(accounts.list)) {
+    const original = { ...originals[name] }; delete original.own;
+    list[name] = { ...original, ...storedDirs(dirs) };
+  }
   return {
     list,
     everywhere: accounts.everywhere,
@@ -69,14 +74,16 @@ function dirsIn(value: unknown): AccountDirs | null {
   if (typeof value !== "object" || value === null) return null;
   const given: unknown = (value as Record<string, unknown>).directories;
   if (typeof given !== "object" || given === null) return null;
-  return Object.fromEntries(
-    Object.entries(given).filter(([, dir]) => typeof dir === "string"),
-  ) as AccountDirs;
+  const dirs = Object.fromEntries(Object.entries(given).filter(([, dir]) => typeof dir === "string" && dir.trim() !== "")) as AccountDirs;
+  const own = (value as { own?: unknown }).own;
+  if (Array.isArray(own)) for (const harness of own) if (typeof harness === "string" && !Object.hasOwn(dirs, harness)) Object.defineProperty(dirs, harness, { value: "", enumerable: true, configurable: true, writable: true });
+  return dirs;
 }
 
 /** Takes the core's word for the accounts, which is the machine's. A name
     the list does not hold is dropped from the choices. */
 export function adoptAccounts(settings: Settings["accounts"] | undefined) {
+  originals = { ...settings?.list };
   const list: Record<string, AccountDirs> = {};
   for (const [name, account] of Object.entries(settings?.list ?? {})) {
     const dirs = dirsIn(account);
@@ -241,22 +248,23 @@ export function slug(name: string): string {
 export function suggest(name: string): AccountDirs {
   const tail = slug(name);
   const dirs: AccountDirs = {};
-  for (const harness of accountHarnesses()) dirs[harness] = `${ownDir(harness)}-${tail}`;
+  for (const harness of accountHarnesses()) dirs[harness] = harnessDescriptor(harness)?.dirVar === "HOME"
+    ? `~/.${harness}-home-${tail}` : `${ownDir(harness)}-${tail}`;
   return dirs;
 }
 
 /** Why a name will not do, or null when it will. */
-export function nameProblem(name: string): string | null {
+export function nameProblem(name: string, except?: string): string | null {
   const trimmed = name.trim();
   if (trimmed === "") return "An account needs a name.";
   if (trimmed.length > LONGEST_NAME)
     return `A name is ${LONGEST_NAME} characters at most.`;
   if (namesOwn(trimmed)) return `${OWN_LABEL} is the harnesses' own login, so no account can be called that.`;
   const taken = Object.keys(accounts.list).some(
-    (known) => known.toLowerCase() === trimmed.toLowerCase(),
+    (known) => known !== except && known.toLowerCase() === trimmed.toLowerCase(),
   );
   if (taken) return `There is an account called ${trimmed} already.`;
-  if (Object.keys(accounts.list).length >= MOST_ACCOUNTS)
+  if (except === undefined && Object.keys(accounts.list).length >= MOST_ACCOUNTS)
     return `The settings hold ${MOST_ACCOUNTS} accounts at most.`;
   return null;
 }
@@ -267,11 +275,10 @@ export function addAccount(name: string, dirs: AccountDirs): string | null {
   if (problem !== null) return problem;
   const tidied: AccountDirs = {};
   for (const [harness, dir] of Object.entries(dirs)) {
-    const text = dir?.trim() ?? "";
-    if (text !== "") tidied[harness as HarnessId] = text;
+    if (dir !== undefined) tidied[harness as HarnessId] = dir.trim();
   }
-  if (Object.keys(tidied).length === 0)
-    return "An account needs a directory for at least one harness.";
+  if (!Object.values(tidied).some(dir => dir?.trim()))
+    return "Choose at least one login that is not Default’s.";
   accounts.list[name.trim()] = tidied;
   save();
   return null;
@@ -282,6 +289,10 @@ export function addAccount(name: string, dirs: AccountDirs): string | null {
 export function removeAccount(name: string) {
   if (!(name in accounts.list)) return;
   delete accounts.list[name];
+  delete originals[name];
+  for (const [project, choice] of Object.entries(accounts.picked))
+    if (choice === name) delete accounts.picked[project];
+  try { localStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked)); } catch { /* The core keeps the accounts. */ }
   if (accounts.everywhere === name) accounts.everywhere = null;
   for (const [project, choice] of Object.entries(accounts.overrides))
     if (choice === name) delete accounts.overrides[project];
@@ -309,6 +320,7 @@ function save() {
 
 /** Test seam. */
 export function reset() {
+  originals = {};
   accounts.list = {};
   accounts.everywhere = null;
   accounts.overrides = {};
@@ -322,4 +334,32 @@ export function missingHarness(account: string | null, agent: HarnessId): string
       Object.hasOwn(accounts.list[account] ?? {}, agent)) return null;
   const available = names().filter((name) => dirFor(name, agent) !== undefined);
   return `The account ${account} has no ${harnessLabel(agent)} directory. Choose ${[...available, OWN_LABEL].join(", or ")} for ${harnessLabel(agent)}.`;
+}
+
+/** Saves one complete account change after the core has kept it. */
+export async function editAccount(previous: string, name: string, dirs: AccountDirs): Promise<string | null> {
+  const problem = nameProblem(name, previous);
+  if (problem !== null) return problem;
+  if (!Object.values(dirs).some(dir => dir?.trim())) return "Choose at least one login that is not Default’s.";
+  if (!(previous in accounts.list)) return "That account no longer exists.";
+  const next = accountsSettings();
+  const renamed = name.trim();
+  const original = { ...next.list[previous] }; delete original.own;
+  delete next.list[previous];
+  next.list[renamed] = { ...original, ...storedDirs(dirs) };
+  if (next.everywhere === previous) next.everywhere = renamed;
+  for (const project of Object.keys(next.overrides)) if (next.overrides[project] === previous) next.overrides[project] = renamed;
+  const error = await persist({ accounts: next }) ?? null;
+  if (error !== null) return error;
+  adoptAccounts(next);
+  for (const project of Object.keys(accounts.picked)) if (accounts.picked[project] === previous) accounts.picked[project] = renamed;
+  try { localStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked)); } catch { /* Picks stay for this window. */ }
+  return null;
+}
+
+/** The stored form has no empty paths; own distinguishes Default from no choice. */
+export function storedDirs(dirs: AccountDirs): Settings["accounts"]["list"][string] {
+  const entries = Object.entries(dirs).filter((entry): entry is [HarnessId, string] => typeof entry[1] === "string");
+  const own = entries.filter(([, dir]) => dir.trim() === "").map(([harness]) => harness).sort();
+  return { directories: Object.fromEntries(entries.filter(([, dir]) => dir.trim() !== "").map(([harness, dir]) => [harness, dir.trim()])), ...(own.length ? { own } : {}) };
 }

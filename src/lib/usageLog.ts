@@ -6,7 +6,7 @@
  * after each can be read off. It is there to tune the thresholds the app
  * saves tokens by. Nothing waits on a write, and one that fails is let go.
  */
-import { dirFor } from "$lib/accounts.svelte";
+import { savedLogin, sessionDir } from "$lib/logins.svelte";
 import { core } from "$lib/core";
 import { capsOf } from "$lib/harness.svelte";
 import { limitsOf } from "$lib/limits.svelte";
@@ -18,7 +18,7 @@ export type UsageKind = "turn" | "resume" | "wake" | "start";
 /** The account's five-hour figure as last reported, with when it last
     moved, in seconds since the epoch. */
 function fiveHour(session: Session): { percent: number; takenAt: number } | null {
-  const report = limitsOf(hostOf(session.project), session.agent, session.account);
+  const report = limitsOf(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined);
   const window = report?.windows.find((one) => one.kind === "session") ?? null;
   return report === null || window === null ? null : { percent: window.percent, takenAt: report.takenAt };
 }
@@ -36,7 +36,7 @@ export function logUsage(session: Session, kind: UsageKind, extra: Record<string
     fiveHour: fiveHour(session),
     ...extra,
   };
-  const configDir = dirFor(session.account, session.agent);
+  const configDir = sessionDir(session);
   const read =
     kind === "turn" && session.kind === "terminal" && capsOf(session.agent).turnUsage && session.id !== null
       ? {

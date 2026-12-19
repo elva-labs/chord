@@ -73,7 +73,7 @@ An optional account, signed in with GitHub, that keeps your look, agents and pre
 
 ## Harness accounts
 
-A harness account is a separate login: a directory of its own for each harness, such as `~/.claude-work` for Claude Code and `~/.codex-work` for Codex. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. On macOS an Antigravity CLI account is a home of its own, signed in with `HOME` set to it; its sessions run under that home, while the commands the agent runs in zsh keep your own home, git identity and `gh` login. Elsewhere Antigravity CLI runs on the login of your own home, whatever the account. See [harness accounts](reference/settings.md#harness-accounts).
+An account chooses a login for each harness. Work and Personal can use separate Claude Code logins and share Codex’s Default login, or the other way round. Sharing copies the directory choice; later edits leave the other account unchanged. Add starts on Default for every harness, and a saved account uses at least one nondefault login. Edit changes new sessions; running and past sessions keep their login. Removing an account deletes no logins or conversations. Directory choices from another machine need approval before they apply. See [harness accounts](reference/settings.md#harness-accounts).
 
 ## Plugins
 

@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fireEvent,
@@ -20,7 +21,7 @@ vi.mock("$lib/platform", () => ({ isMac: () => true, isWindows: () => false }));
 const fake = { hooks: {} as Record<string, boolean> };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     hookStatus: async (project: string) => ({
       installed: fake.hooks[project] === true,
       settings: "",

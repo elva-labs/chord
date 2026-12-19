@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { describeMadeUp } from "../madeUpHarness";
 import type { GoalChanged, GoalCleared, SessionGoal, SessionGoalCheck } from "$lib/core";
@@ -9,7 +10,7 @@ let cleared: ((event: GoalCleared) => void) | null = null;
 const asked: { method: string; args: unknown[] }[] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async onGoalChanged(handler: (event: GoalChanged) => void) {
       changed = handler;
       return () => {};

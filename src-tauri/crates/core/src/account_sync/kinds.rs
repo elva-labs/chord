@@ -13,7 +13,7 @@
 //! kept in the mirror alone and read from there; see [`super::sessions`].
 //!
 //! Everything else stays on the machine: the last choices of model and
-//! mode, the harness accounts, everything kept for a project by its folder
+//! mode, everything kept for a project by its folder
 //! (hook and workflow choices among them), the default workflow, plugin
 //! sources and their paths, the shipped agents, and the entries the
 //! settings file holds that do not read, and which harness manifests are
@@ -44,6 +44,8 @@ pub enum Shape {
     Fields(&'static [&'static str]),
     /// One record of whether hooks are on for every project.
     Hooks,
+    /// Harness account bundles, with snapshot directory choices.
+    Accounts,
     /// One record of which plugins are on, by plugin id.
     Plugins,
     /// A record per saved theme.
@@ -165,6 +167,13 @@ pub const PREFS: Kind = Kind {
     approval: false,
 };
 
+pub const ACCOUNTS: Kind = Kind {
+    kind: "harness-accounts",
+    part: Part::AgentsAndPreferences,
+    shape: Shape::Accounts,
+    approval: true,
+};
+
 pub const PLUGINS: Kind = Kind {
     kind: "plugins",
     part: Part::AgentsAndPreferences,
@@ -255,9 +264,9 @@ pub const WORK: Kind = Kind {
 /// Every kind this build syncs. Themes come before the look, so a palette
 /// that names a theme finds it, agents before teams and workflows, and
 /// projects before the sessions, notes and work that name them.
-pub const KINDS: [Kind; 15] = [
-    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW, HARNESS, PROJECT,
-    SESSION, NOTE, WORK,
+pub const KINDS: [Kind; 16] = [
+    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, ACCOUNTS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW,
+    HARNESS, PROJECT, SESSION, NOTE, WORK,
 ];
 
 /// The kind called `kind`, when this build knows it.

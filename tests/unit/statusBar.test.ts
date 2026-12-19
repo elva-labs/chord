@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/svelte";
 import StatusBar from "$lib/components/StatusBar.svelte";
@@ -13,7 +14,7 @@ let isRepository = true;
 let listedProfiles: unknown[] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     projectInfo: async (path: string) => {
       asked.push(path);
       if (!isRepository) throw new Error("not a repository");
@@ -41,7 +42,7 @@ function open() {
 }
 
 describe("the status bar's session words", () => {
-  it("names the account only once there is more than one", async () => {
+  it("shows no login label without saved accounts", async () => {
     open();
     render(StatusBar);
     expect(screen.queryByTestId("account-readout")).toBeNull();
@@ -51,7 +52,7 @@ describe("the status bar's session words", () => {
     accounts.list.Work = { "claude-code": "~/.claude-work" };
     open();
     render(StatusBar);
-    expect(screen.getByTestId("account-readout")).toHaveTextContent("account: Default");
+    expect(screen.getByTestId("account-readout")).toHaveTextContent("login: Default");
   });
 
   it("names the Codex profile the session runs under, and none for a session under none", async () => {

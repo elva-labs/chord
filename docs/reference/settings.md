@@ -963,35 +963,17 @@ A phone can be removed as a machine can. Removing a machine lists the phones it 
 
 ## Harness accounts
 
-A harness account is a login kept apart from the others. Claude Code keeps its
-login, its settings and its past sessions in a configuration directory,
-`~/.claude` unless `CLAUDE_CONFIG_DIR` names another; Codex keeps its own
-in a home, `~/.codex` unless `CODEX_HOME` names another, as an absolute
-path in the environment the harness is started with. An account names a
-directory of each, so a work login and a personal one can both be on the
-machine and a session run under either. The harnesses' own directories are
-the account every setup has, called Default where a name is shown, and a
-setup with no other account named is what it always was. Default is
-theirs alone: no account can be called that, in any case, whether in the
-tab or written into the settings file, so a session that starts another
-can name the harnesses' own login by it (see
-[orchestrator](../orchestrator.md#the-tools)).
+An account chooses a login for each harness. A login holds the harness’s credentials, configuration and conversation history. Accounts can share one harness’s login while using different logins for another. Sharing copies the directory value at the time it is chosen. Editing or removing either account leaves the other account’s directory unchanged.
 
-The tab lists the accounts, Default first, each with where it keeps each
-harness. With none of your own yet, the card says so. Add account, the
-card's last row, opens a form in its place: a name, and under it a
-directory for each harness that the name suggests, `~/.claude-work` and
-`~/.codex-work` for an account called Work, and on macOS `~/.gemini-work`
-for Antigravity CLI, shown as they will be. A pencil
-beside each opens it for editing, and a directory opened that way keeps
-what is typed into it while the others go on following the name. A directory left blank
-means the harness's own, so an account can be for one harness alone. Nothing
-exists until Add. Remove takes an account away; the projects that named
-it follow the rest again.
+Default uses the harness’s own directory, including an absolute directory set in its launch environment. Every setup has Default, and no saved account can take that name. A saved account uses at least one login that is not Default’s.
 
-An explicit account choice for a new session requires an entry for its harness.
-A missing entry is refused with the available accounts and Default; a blank
-directory deliberately uses the harness's own login.
+Harness accounts lists Default first and shows the login each harness uses. Edit opens a saved account in the same form as Add account. Each supported harness starts on Use Default’s login when adding an account. The selector offers each distinct login once, names the accounts using it, and offers Separate login. Only Separate login suggests a directory; editing that directory keeps the text while the name changes. Save stays disabled until at least one nondefault login is chosen, with the reason shown in the form. Cancel and Escape ask before discarding changed fields.
+
+Saving a new directory affects new sessions. Running and past sessions keep their launch-directory choice and original account name for context. Default keeps no directory override; a named directory keeps its spelling. Resume uses that choice after an edit, rename or removal. Canonical folders identify equal logins without changing the directory passed to the harness. A folder recorded as existing and later missing stops resume with a useful error. A conversation without a saved login takes its account’s current choice on its first read; a missing directory on that first read keeps its previous resume behavior. Before an account changes, Chord captures the logins of older known conversations in one write. Conversations with no remaining transcript are left out because there is nothing to resume. An unreadable session store refuses the change.
+
+Remove asks first. Projects naming the account follow the choice for every project; removing that global choice makes it Default. Remembered picks are cleared. Other accounts retain their directory values. No folder, credentials or conversation is deleted.
+
+An explicit account choice requires either a directory for the harness or an intentional Default choice. A harness in neither place has no login chosen; an explicit start is refused and names the available accounts and Default. Sharing configuration and history does not sign in or copy files.
 
 Naming an account does not log anything in. The directory is empty until
 the harness has been run with it once: in a terminal, with
@@ -1071,31 +1053,21 @@ as the project's pick only once the start goes on. A machine running an
 older Chord cannot be asked, and the session starts under the account it
 was given.
 
-In the settings file an account keeps its directories under `directories`,
-by the id of the harness. Chord also writes Claude Code's and Codex's
-directories under `claude` and `codex` beside it, as copies for earlier
-versions of Chord, which read those two keys and nothing else. A copy holds
-`null` where `directories` has no entry for its harness:
+In the settings file an account keeps nondefault paths under `directories`, by harness id. Intentional Default choices are listed in the additive `own` field on that account. A harness in neither place has no choice. Empty directory strings are never written. Claude Code’s and Codex’s nondefault paths also have `claude` and `codex` mirrors for older readers; a Default choice has no mirror. An unchosen harness keeps the older null mirror.
 
 ```json
 "Work": {
-  "claude": "~/.claude-work",
-  "codex": null,
-  "directories": { "claude-code": "~/.claude-work" }
+  "directories": { "claude-code": "~/.claude-work" },
+  "own": ["codex"],
+  "claude": "~/.claude-work"
 }
 ```
 
-To change or clear a directory by hand, edit `directories`: change the
-entry, or remove it or set it to `null`. Where an account has `directories`,
-`claude` and `codex` are not read, so editing them there changes nothing,
-and they are written again to match `directories` the next time Chord saves
-the file. They are read only from an account that has no `directories`,
-which is how earlier versions leave every account when they save the file.
-An earlier version that saves the file keeps only `claude` and `codex`, so a
-directory for any other harness is lost then. An account whose
-`directories` is not a table, `null` included, does not read, and is not
-used and kept as written like any entry that does not read. A directory
-under an id Chord does not know is kept as written.
+Equal nondefault directory values share a login. A directory can be changed by hand, or removed and its harness listed in `own` to choose Default. Removing it from both leaves the harness unchosen. Unknown harness entries and account fields survive a save and rename.
+
+Beta.27 reads these accounts and their global choice. It preserves `own` when it rewrites settings, and a start inheriting an account with no directory for a harness uses that harness’s own login. It still labels and counts limits by account and cannot edit accounts. The saved session login is an additive session-store field preserved by its reader and writer. Captured beta.27 round trips cover both named directories and Default’s absent override.
+
+Harness-account directory choices sync as one approval-gated change. The receiving machine applies them only after approval. Paths are interpreted on that machine; `~` names its home. Credentials, configuration and conversations are not copied with those choices. Project overrides and the global account choice stay on the machine. An older or unreachable remote machine uses the account directory without saved-login support, and does not hold up another machine’s history or account edits. An unreadable session store allows a start under the supplied directory but prevents account edits on that machine.
 
 ## Plugins
 

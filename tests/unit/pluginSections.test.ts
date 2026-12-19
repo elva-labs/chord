@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PluginAction,
@@ -26,7 +27,7 @@ import { flash } from "$lib/flash.svelte";
 const taken: PluginActionRequest[] = [];
 let refuse: string | null = null;
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async pluginAction(request: PluginActionRequest) {
       taken.push(request);
       if (refuse !== null) throw refuse;
