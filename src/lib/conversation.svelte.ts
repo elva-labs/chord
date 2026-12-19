@@ -424,6 +424,8 @@ export class Conversation {
   earlierCut = $state(false);
   earlierMore = $state<(() => Promise<void>) | null>(null);
   earlierMoreLoading = $state(false);
+  /** Why the messages asked for last could not be read. */
+  earlierMoreWhy = $state<string | null>(null);
   /** Where this run of a conversation it resumed began: after the entry
       with this key, or at the top while nothing before it is drawn, at
       this time. */

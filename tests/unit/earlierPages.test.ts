@@ -36,3 +36,21 @@ it("offers older pages only after the initial page has been laid", async () => {
   release();await laid;expect(conversation.earlierMore).not.toBeNull();
  } finally {release();w.__CHORD_CORE__=previous;resetGoingOn();}
 });
+
+it("keeps a page that could not be read at all, and says why", async () => {
+ resetGoingOn();adoptWorkflows(undefined);
+ for(let i=1;i<12;i++)going.lineage[`c${i}`]=`c${i-1}`;
+ let away=false;
+ const w=window as unknown as {__CHORD_CORE__?:unknown};const previous=w.__CHORD_CORE__;
+ w.__CHORD_CORE__={integratedHistory:async()=>{if(away)throw new Error("the machine is away");return {items:[],cut:false};}};
+ try {
+  const conversation=new Conversation();
+  await layEarlier({id:"c11",resumedFrom:"c11",project:"/p",agent:"claude-code",account:null,startIn:null} as Session,conversation,null);
+  away=true;await conversation.earlierMore!();
+  expect(conversation.earlierMoreWhy).toBe("the machine is away");
+  expect(conversation.earlierMore).not.toBeNull();
+  away=false;await conversation.earlierMore!();
+  expect(conversation.earlierMoreWhy).toBeNull();
+  expect(conversation.earlierMore).toBeNull();
+ } finally {w.__CHORD_CORE__=previous;resetGoingOn();}
+});

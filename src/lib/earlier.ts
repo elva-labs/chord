@@ -60,6 +60,7 @@ export function layEarlier(
   const chain = whole.slice(-8);
   let remaining = whole.slice(0, -8);
   conversation.earlierMore = null;
+  conversation.earlierMoreWhy = null;
   conversation.earlier = "loading";
   const laid = (async () => {
     let history: Earlier | null = null;
@@ -88,9 +89,18 @@ export function layEarlier(
       const more = async () => {
         if (conversation.earlierMoreLoading) return;
         conversation.earlierMoreLoading = true;
+        conversation.earlierMoreWhy = null;
         try {
           const batch = remaining.slice(-8);
-          const histories = await Promise.all(batch.map(one => read(one).catch(() => null)));
+          const failed: unknown[] = [];
+          const histories = await Promise.all(batch.map((one) => read(one).catch((error: unknown) => (failed.push(error), null))));
+          // One that cannot be read is passed over, but where none can, as
+          // with its machine away, the page stays to be asked for again.
+          if (failed.length === batch.length) {
+            const [first] = failed;
+            conversation.earlierMoreWhy = first instanceof Error ? first.message : String(first);
+            return;
+          }
           remaining = remaining.slice(0, -batch.length);
           conversation.lay({ items: histories.flatMap(one => one?.items ?? []), cut: histories[0]?.cut ?? false }, null);
           conversation.earlierMore = remaining.length ? more : null;
