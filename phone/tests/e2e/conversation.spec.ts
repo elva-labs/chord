@@ -830,3 +830,33 @@ for (const takeBack of [true, false]) {
     else expect((await heard(page)).calls.filter((call) => call.method === "integrated_send")).toHaveLength(0);
   });
 }
+
+for (const queued of [false, true]) {
+  test(`sealed ${queued ? "waiting messages" : "drafts"} restore in a fresh page`, async ({ page, context }) => {
+    const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
+    const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
+    await openConversation(page, conversation, { sessions: away });
+    await page.getByTestId("composer-field").fill("Words that survive closing");
+    if (queued) {
+      await page.getByTestId("send").click();
+      await expect(page.getByTestId("message-waiting")).toBeVisible();
+    }
+    await page.clock.runFor(300);
+    await expect.poll(async () => (await heard(page)).outgoing).toContain("Words that survive closing");
+    const sealed = (await heard(page)).outgoing!;
+    await page.close();
+    const reopened = await context.newPage();
+    await reopened.clock.install({ time: NOW });
+    await installFakePhone(reopened, { sessions: away, outgoing: sealed, conversations: { [RELAY]: conversation } });
+    await reopened.goto("/");
+    await reopened.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+    if (!queued) await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
+    else {
+      await expect(reopened.getByTestId("message-waiting")).toBeVisible();
+      await setSessions(reopened, list());
+      await reopened.clock.runFor(2000);
+      await expect.poll(async () => (await heard(reopened)).calls.filter((call) => call.method === "integrated_send").length).toBe(1);
+    }
+    await reopened.close();
+  });
+}

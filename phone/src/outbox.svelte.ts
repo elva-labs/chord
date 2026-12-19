@@ -1,3 +1,4 @@
+import { untrack } from "svelte";
 import { outOfReach, unsure, accountPhone } from "./phone";
 /**
  * What the user wrote to a session and its agent has not taken yet, per
@@ -26,7 +27,8 @@ import { outOfReach, unsure, accountPhone } from "./phone";
  * request: what is picked, and the words written. Where the request is
  * settled without it, the words go into the composer.
  *
- * It is kept in memory only. An ordinary lock of the phone leaves it as it
+ * Drafts and untaken messages are sealed in the platform keychain. Request
+ * answers remain in memory. An ordinary lock of the phone leaves it as it
  * is, and a message the app refused while locked goes out once it opens.
  * It is cleared when the phone's screen lock is removed and when the phone
  * leaves the account.
@@ -143,6 +145,8 @@ export class Outbox {
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
+  notice = $state<string | null>(null);
+  #draftImagesMissing = false;
 
   constructor(machine: string, token: string) {
     this.machine = machine;
@@ -287,6 +291,8 @@ export class Outbox {
       again first where it runs no process. Resolves once it is sent or
       marked as not sent. */
   send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number): Promise<void> {
+    this.#draftImagesMissing = false;
+    this.notice = null;
     let message: Unsent = { id, text, images, state: "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
     message = this.#unsent[this.#unsent.length - 1];
@@ -318,6 +324,9 @@ export class Outbox {
       if (!waits()) return;
       const params = { message: id, text, images };
       message.doubtful = true;
+      try { await persistNow?.(); }
+      catch { message.state = "waiting"; this.shown?.waiting?.(id); await this.#whenBack(phone); continue; }
+      if (!waits()) return;
       try {
         await this.#call(phone, "integrated_send", params);
       } catch (error) {
@@ -477,6 +486,51 @@ export class Outbox {
     }
   }
 
+  /** Tracks edits without encoding large attachments on each keystroke. */
+  edited() {
+    void this.text;
+    void this.images.length;
+    for (const message of this.#unsent) {
+      void message.state; void message.error; void message.doubtful; void message.asked;
+    }
+  }
+
+  /** The durable words exclude all answers to requests. */
+  saved(images: (images: IntegratedImage[]) => IntegratedImage[]) {
+    const keep = (message: Unsent) => {
+      const kept = images(message.images);
+      if (kept.length !== message.images.length) this.notice = "Some images are too large to keep after Chord closes. The text is kept; attach those images again after reopening.";
+      return { ...message, images: kept, missingImages: kept.length !== message.images.length };
+    };
+    const kept = images(this.images);
+    if (this.images.length > 0) this.#draftImagesMissing = false;
+    if (kept.length !== this.images.length) this.notice = "Some images are too large to keep after Chord closes. The text is kept; attach those images again after reopening.";
+    return { machine: this.machine, token: this.token, text: this.text, images: kept,
+      missingImages: this.#draftImagesMissing || kept.length !== this.images.length, unsent: this.#unsent.map(keep), doubts: this.#doubts.map(keep) };
+  }
+
+  /** Restores words and checks uncertain deliveries before any retry. */
+  restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
+    this.text = saved.text;
+    this.#draftImagesMissing = saved.missingImages;
+    this.images = saved.images;
+    this.notice = saved.missingImages ? "Some images were too large to keep. Attach them again." : null;
+    this.#doubts = saved.doubts;
+    this.#unsent = saved.unsent.map((message) => {
+      if (message.missingImages) return { ...message, state: "dropped" as const, error: "Some images were too large to keep. Attach them again.", doubtful: true };
+      if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
+        return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held" };
+      }
+      return message;
+    });
+    const scoped = accountPhone(phone);
+    for (const message of this.#unsent) {
+      if (message.state !== "waiting") continue;
+      if (message.doubtful) this.#doubts.push(message);
+      this.#last = this.#last.then(() => this.#deliver(scoped, message));
+    }
+  }
+
   /** Forgets all of it. A message on its way is sent no more. */
   clear() {
     this.#cleared = true;
@@ -491,6 +545,7 @@ export class Outbox {
 }
 
 const boxes = new Map<string, Outbox>();
+let revision = $state(0);
 
 /** What was written to the session `token` of `machine`. */
 export function outboxOf(machine: string, token: string): Outbox {
@@ -499,6 +554,7 @@ export function outboxOf(machine: string, token: string): Outbox {
   if (box === undefined) {
     box = new Outbox(machine, token);
     boxes.set(key, box);
+    revision = untrack(() => revision + 1);
   }
   return box;
 }
@@ -507,4 +563,73 @@ export function outboxOf(machine: string, token: string): Outbox {
 export function clearOutboxes() {
   for (const box of boxes.values()) box.clear();
   boxes.clear();
+  loaded = false;
+  outgoing.ready = false;
+  outgoing.error = null;
+  revision = untrack(() => revision + 1);
+}
+
+/** At most four MiB of encoded images are kept across every draft and message. */
+export const IMAGE_BUDGET = 4 * 1024 * 1024;
+export const outgoing = $state({ ready: false, error: null as string | null });
+let loaded = false;
+let persistNow: (() => Promise<void>) | null = null;
+
+export function savedOutboxes() {
+  void revision;
+  let left = IMAGE_BUDGET;
+  const images = (images: IntegratedImage[]) => images.filter((image) => {
+    const size = new TextEncoder().encode(JSON.stringify(image)).byteLength;
+    if (size > left) return false;
+    left -= size;
+    return true;
+  });
+  return JSON.stringify({ version: 1, boxes: [...boxes.values()].map((box) => box.saved(images)) });
+}
+
+/** Loads sealed words before editing, then writes after a pause and on background. */
+export function followOutgoing(phone: Phone): () => void {
+  const scoped = accountPhone(phone);
+  let stopped = false;
+  let dispose = () => {};
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let writes = Promise.resolve();
+  let tracked = false;
+  const flush = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    const words = untrack(savedOutboxes);
+    const write = writes.then(async () => { await scoped.outgoing?.(words); if (!stopped) outgoing.error = null; });
+    writes = write.catch(() => { if (!stopped) outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again."; });
+    return write;
+  };
+  const hidden = () => { if (document.visibilityState === "hidden") void flush().catch(() => {}); };
+  void (async () => {
+    try {
+      if (!loaded && scoped.outgoing) {
+        const words = await scoped.outgoing();
+        if (stopped) return;
+        if (words !== null) {
+          const saved = JSON.parse(words) as { version: number; boxes: ReturnType<Outbox["saved"]>[] };
+          if (saved.version !== 1 || !Array.isArray(saved.boxes)) throw new Error("Unknown saved words");
+          for (const box of saved.boxes) outboxOf(box.machine, box.token).restore(scoped, box);
+        }
+      }
+      if (stopped) return;
+      loaded = true;
+      persistNow = flush;
+      outgoing.ready = true;
+      dispose = $effect.root(() => {
+        $effect(() => {
+          void revision;
+          for (const box of boxes.values()) box.edited();
+          tracked = true;
+          if (timer !== null) clearTimeout(timer);
+          timer = setTimeout(() => void flush().catch(() => {}), 300);
+        });
+      });
+      document.addEventListener("visibilitychange", hidden);
+    } catch { outgoing.error = "What was written could not be read from this phone. Close Chord and try again."; }
+  })();
+  return () => { if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); };
 }

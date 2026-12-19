@@ -248,6 +248,47 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
     .await
 }
 
+/// Reads sealed outgoing words while unlocked, or saves edits across locking.
+#[tauri::command]
+async fn outgoing(
+    pairing: State<'_, Pairing>,
+    account: u64,
+    phone: State<'_, Phone>,
+    words: Option<String>,
+    sessions: State<'_, sessions::Sessions>,
+) -> Result<Option<String>, Failure> {
+    let words = words.map(Zeroizing::new);
+    if let Some(words) = words.as_ref() {
+        return edge("outgoing", || {
+            pairing.in_account(account, || {
+                phone.gate.keep_outbox(words)?;
+                Ok(None)
+            })
+        });
+    }
+    guarded(&phone, "outgoing", || {
+        pairing.in_account(account, || {
+            let words = phone.gate.outbox()?;
+            if let Some(saved) = words
+                .as_ref()
+                .and_then(|words| serde_json::from_str::<serde_json::Value>(words).ok())
+            {
+                if let Some(boxes) = saved["boxes"].as_array() {
+                    for entry in boxes {
+                        if let (Some(machine), Some(token)) =
+                            (entry["machine"].as_str(), entry["token"].as_str())
+                        {
+                            sessions.watch().remember(machine, token);
+                        }
+                    }
+                }
+            }
+            Ok(words)
+        })
+    })
+    .await
+}
+
 /// Follows the conversation of `token` on `machine`. Answers the number of
 /// the last item told, after which the conversation's items come in
 /// [`sessions::watch::CONVERSATION_CHANGED`].
@@ -889,6 +930,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        outgoing,
         conversation_follow,
         conversation_unfollow,
         conversation_since,
@@ -916,6 +958,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        outgoing,
         conversation_follow,
         conversation_unfollow,
         conversation_since,

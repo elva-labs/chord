@@ -105,9 +105,10 @@ not receive biometric data or the phone's PIN.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Conversation contents and unsent messages are held in memory while the app
-is running. The app clears its conversation and outgoing messages when it
-no longer follows the account or the phone has no screen lock.
+Conversation contents and request answers are held in memory while the app
+is running. Drafts and untaken messages are stored in the app’s sealed
+Android Keystore-backed keychain, alongside its account secrets. The app
+clears its conversation and outgoing messages when it no longer follows the account or the phone has no screen lock.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -239,6 +240,26 @@ marked as not sent; a lost connection or unanswered call keeps waiting.
 Every attempt uses the same message id. After an unanswered attempt the
 phone checks the run's receipts, then history, before sending again, also
 when the run ended or the desktop restarted. A receipt or a matching
-history entry prevents another send. Missing or truncated history asks the
+history entry prevents another send. A text match from a harness that
+renumbers messages counts only when the phone knew the earlier number of
+matches. Missing or truncated history, or an unknown earlier count, asks the
 person to put the message back and send it explicitly. An already-sent
 reply triggers a fresh read to find whether the agent took the message.
+
+Drafts and untaken messages survive process death. Writes follow a
+300-millisecond typing pause, flush when the page goes into the background,
+and finish before attempting delivery. Account generation checks prevent a
+late write from entering another account. Removing the screen lock erases
+these words, including when removal is discovered at startup; leaving the
+account clears them with its keychain namespace. Ordinary locking keeps
+them sealed and refuses reads until unlock.
+
+The saved envelope contains session destinations, draft text and images,
+untaken message text, images, ids, delivery state and receipt evidence.
+Conversation history and request answers are excluded, including secret
+answers. Images have a shared four-MiB budget measured by their encoded
+strings. Text is retained regardless of image size. Images over the budget
+are omitted from storage and the composer explains this. A restored
+message missing images requires taking it back and attaching them again;
+it is never automatically sent with attachments missing. Restored in-flight
+and held messages check receipts and history before any new send.

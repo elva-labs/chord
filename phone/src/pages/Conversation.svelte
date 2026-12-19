@@ -22,7 +22,7 @@
   import type { RequestAnswers } from "$lib/requestAsk";
   import SessionMenu from "../components/SessionMenu.svelte";
   import Composer from "../components/Composer.svelte";
-  import { outboxOf } from "../outbox.svelte";
+  import { outboxOf, outgoing } from "../outbox.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
@@ -201,6 +201,7 @@
           onConfigure={(change) => void talk?.configure(change)}
         />
       {/if}
+      {#if outbox.notice || outgoing.error}<p class="note" role="status">{outbox.notice ?? outgoing.error}</p>{/if}
       {#if talk.answerNotice}<p class="note" role="status">{talk.answerNotice}</p>{/if}
       {#if talk.stopError}<p class="note error" role="alert">{talk.stopError}</p>{/if}
       {#if talk.configureError !== null}

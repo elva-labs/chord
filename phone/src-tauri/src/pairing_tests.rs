@@ -1301,9 +1301,14 @@ fn a_phone_removed_from_its_account_wipes_everything_and_says_so() {
     let (desk, phone) = paired();
     let records = phone.home.path().join("records.json");
     std::fs::write(&records, b"{}").unwrap();
+    phone
+        .chain
+        .set("phone-outbox-v1", b"sealed outgoing words")
+        .unwrap();
     let stops = phone.follower.stopped.load(Ordering::SeqCst);
     phone.follower.removed();
     assert_eq!(phone.unpaired(), Some(Ended::Removed));
+    assert!(phone.chain.get("phone-outbox-v1").unwrap().is_none());
     assert!(phone.keeps_nothing());
     assert!(!records.exists());
     assert_eq!(phone.follower.stopped.load(Ordering::SeqCst), stops + 1);
@@ -1992,7 +1997,12 @@ fn sign_out_removes_the_phone_and_wipes_through_pairing() {
     let (desk, phone) = paired();
     let device = *phone.store.load().unwrap().unwrap().device().unwrap();
     let generation = phone.pairing.seen().account.unwrap();
+    phone
+        .chain
+        .set("phone-outbox-v1", b"sealed outgoing words")
+        .unwrap();
     phone.pairing.sign_out(generation).unwrap();
+    assert!(phone.chain.get("phone-outbox-v1").unwrap().is_none());
     assert_eq!(phone.unpaired(), Some(Ended::SignedOut));
     assert!(phone.keeps_nothing());
     assert!(!desk.server.state().devices.contains_key(&device));

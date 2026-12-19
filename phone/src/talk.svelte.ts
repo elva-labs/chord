@@ -164,6 +164,7 @@ export class Talk {
         if (!this.#closed) void this.#readAgain();
       },
     };
+    this.#showUnsent(this.conversation);
   }
 
   get closed(): boolean {

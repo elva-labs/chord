@@ -138,7 +138,8 @@ export const CONVERSATION_CHANGED = "chord-conversation";
 /** What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
     session it follows takes every method, one it followed before only a
-    message and the start a message needs, and any other is refused. */
+    message, the start it needs and reads that check its delivery. Any
+    other is refused. */
 export type ConversationMethod =
   | "integrated_snapshot"
   | "integrated_history"
@@ -267,6 +268,8 @@ export interface AccountSettings {
 }
 
 export interface Phone {
+  /** Sealed outgoing words, scoped to the current account. */
+  outgoing?(words?: string): Promise<string | null>;
   forAccount?(): Phone;
   signOut(): Promise<void>;
   settings(): Promise<AccountSettings>;
@@ -385,6 +388,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    outgoing: (words) => ask<string | null>("outgoing", { words: words ?? null }),
     forAccount: () => scopedPhone(account),
     onAppearance: (heard) => listen<number>("chord-appearance", (event) => {
       if (event.payload === account && account === accountGeneration) heard();
@@ -402,6 +406,7 @@ function scopedPhone(account: number | null): Phone {
 }
 
 const tauriPhone: Phone = {
+  outgoing: (words) => scopedPhone(accountGeneration).outgoing!(words),
   forAccount: () => scopedPhone(accountGeneration),
   onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
   appearance: () => scopedPhone(accountGeneration).appearance(),

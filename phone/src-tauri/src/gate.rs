@@ -112,6 +112,43 @@ impl Gate {
         })
     }
 
+    /// Reads the outgoing words from the platform's sealed keychain while open.
+    pub fn outbox(&self) -> Result<Option<String>, Failure> {
+        let inner = self.inner();
+        if inner.state != State::Open {
+            return Err(Failure::new("Chord is locked."));
+        }
+        let chain = self
+            .platform
+            .keychain()
+            .map_err(|e| Failure::new(e.to_string()))?;
+        chain
+            .get("phone-outbox-v1")
+            .map_err(|e| Failure::new(e.to_string()))?
+            .map(|bytes| {
+                String::from_utf8(bytes.to_vec())
+                    .map_err(|_| Failure::new("The saved words could not be read."))
+            })
+            .transpose()
+    }
+
+    /// Saves edits across ordinary locking, serialized against screen lock removal.
+    pub fn keep_outbox(&self, words: &str) -> Result<(), Failure> {
+        if !self.platform.secured() {
+            self.heard(Change::Secured(false));
+            return Err(Failure::new("Chord is locked."));
+        }
+        let inner = self.inner();
+        if !matches!(inner.state, State::Open | State::Locked) {
+            return Err(Failure::new("Chord is locked."));
+        }
+        self.platform
+            .keychain()
+            .map_err(|e| Failure::new(e.to_string()))?
+            .set("phone-outbox-v1", words.as_bytes())
+            .map_err(|e| Failure::new(e.to_string()))
+    }
+
     /// Calls `moved` with each network the platform reports, whether the
     /// app is open or not. Set before [`Gate::start`]; a second is ignored.
     pub fn on_foreground(&self, foreground: Arc<dyn Fn(bool) + Send + Sync>) {
@@ -160,7 +197,16 @@ impl Gate {
                 eprintln!("chord-phone: {why}");
                 State::Unavailable
             }
-            Ok(()) if !self.platform.secured() => State::NoScreenLock,
+            Ok(()) if !self.platform.secured() => {
+                match self.platform.keychain().and_then(|chain| {
+                    chain
+                        .delete("phone-outbox-v1")
+                        .map_err(|e| crate::platform::PlatformError::Refused(e.to_string()))
+                }) {
+                    Ok(()) => State::NoScreenLock,
+                    Err(_) => State::Unavailable,
+                }
+            }
             Ok(()) => State::Locked,
         };
         let view = {
@@ -209,15 +255,13 @@ impl Gate {
     /// main thread.
     pub fn unlock(&self) -> Unlocked {
         let locks = {
-            let mut inner = self.inner();
+            let inner = self.inner();
             if inner.state != State::Locked {
                 return Unlocked::NotLocked;
             }
             if !self.platform.secured() {
-                inner.locks += 1;
-                let view = self.set(&mut inner, State::NoScreenLock, false);
                 drop(inner);
-                (self.told)(view);
+                self.heard(Change::Secured(false));
                 return Unlocked::Unavailable;
             }
             if self.prompting.swap(true, Ordering::SeqCst) {
@@ -279,7 +323,24 @@ impl Gate {
                     if !matches!(state, State::Locked | State::Open) {
                         return;
                     }
-                    self.set(&mut inner, State::NoScreenLock, false)
+                    let erased = self
+                        .platform
+                        .keychain()
+                        .and_then(|chain| {
+                            chain
+                                .delete("phone-outbox-v1")
+                                .map_err(|e| crate::platform::PlatformError::Refused(e.to_string()))
+                        })
+                        .is_ok();
+                    self.set(
+                        &mut inner,
+                        if erased {
+                            State::NoScreenLock
+                        } else {
+                            State::Unavailable
+                        },
+                        false,
+                    )
                 }
                 Change::Secured(true) => {
                     if state != State::NoScreenLock {
@@ -324,6 +385,49 @@ impl Gate {
 mod tests {
     use super::*;
     use crate::platform::{PlatformError, StandIn};
+
+    #[test]
+    fn startup_erases_outgoing_words_when_the_screen_lock_was_removed_while_closed() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        first.gate.keep_outbox("saved words").unwrap();
+        first.platform.set_secured_unheard(false);
+        let second = Gate::new(first.platform.clone(), Arc::new(|_| {}));
+        second.start();
+        assert_eq!(second.view().state, State::NoScreenLock);
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get("phone-outbox-v1")
+            .unwrap()
+            .is_none());
+        assert!(second.keep_outbox("late write").is_err());
+    }
+
+    #[test]
+    fn outgoing_words_survive_a_gate_restart_and_are_erased_with_the_screen_lock() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        first.gate.keep_outbox("private words").unwrap();
+        let second = Gate::new(first.platform.clone(), Arc::new(|_| {}));
+        second.start();
+        assert!(second.outbox().is_err());
+        first.platform.answer(Ok(Prompted::Passed));
+        second.unlock();
+        assert_eq!(second.outbox().unwrap().as_deref(), Some("private words"));
+        first.platform.set_secured(false);
+        assert!(second.keep_outbox("late write").is_err());
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get("phone-outbox-v1")
+            .unwrap()
+            .is_none());
+    }
 
     #[test]
     fn the_network_is_passed_on_whether_the_app_is_open_or_not() {

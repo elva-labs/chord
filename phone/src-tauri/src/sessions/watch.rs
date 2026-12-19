@@ -16,7 +16,8 @@
 //!
 //! Every call the page makes names its session. The followed one takes
 //! every method. One the page followed before takes a message and the
-//! start a message needs, so a message still goes to the session it was
+//! start a message needs, with snapshot and history reads to check delivery.
+//! A message still goes to the session it was
 //! written to once the page has left it. Any other is refused.
 //!
 //! While the phone starts a session again, the events of runs it does not
@@ -140,6 +141,11 @@ impl Watch {
     /// Hands each item to `emit` from now on.
     pub fn emit_with(&self, emit: EmitItem) {
         *self.emit.lock().unwrap_or_else(PoisonError::into_inner) = Some(emit);
+    }
+
+    /// Admits delivery checks for a session restored from sealed outgoing words.
+    pub fn remember(&self, machine: &str, token: &str) {
+        self.state().opened.insert(key(machine, token));
     }
 
     /// Follows `token` of `machine`, whose row names `run`. Answers the

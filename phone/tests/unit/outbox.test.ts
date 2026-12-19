@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { Outbox } from "../../src/outbox.svelte";
+import { flushSync } from "svelte";
+import { Outbox, clearOutboxes, outboxOf, followOutgoing, savedOutboxes, IMAGE_BUDGET } from "../../src/outbox.svelte";
 import { AWAY, NOT_RUNNING } from "../../src/phone";
 import { fakePhone } from "./fakePhone";
 
@@ -52,4 +53,82 @@ test("away messages wait without polling and deliver in order when following ret
   await vi.advanceTimersByTimeAsync(2000);
   await Promise.all([first, second]);
   expect(fake.calls.map((call) => call.params.message)).toEqual(["one", "one", "two"]);
+});
+
+test("durable words keep text, bound images and exclude every request answer", async () => {
+  const { box, fake } = setup();
+  box.text = "Keep all of this text";
+  box.images = [{ data: "x".repeat(3 * 1024 * 1024), mediaType: "image/png" } as never];
+  box.keepAsk("secret", { own: ["never keep this"], secret: [true], deny: "nor this answer" });
+  const saved = box.saved(() => []);
+  expect(saved.text).toBe("Keep all of this text");
+  expect(saved.images).toEqual([]);
+  expect(saved.missingImages).toBe(true);
+  expect(JSON.stringify(saved)).not.toContain("answer");
+  const restored = new Outbox("m", "s");
+  boxes.push(restored);
+  restored.restore(fake.phone, saved);
+  expect(restored.text).toBe(saved.text);
+  expect(restored.notice).toContain("Attach them again");
+});
+
+test("drafts restore from the sealed bridge after a debounce and a fresh realm", async () => {
+  vi.useFakeTimers();
+  clearOutboxes();
+  const fake = fakePhone();
+  let sealed: string | null = null;
+  fake.phone.outgoing = vi.fn(async (words?: string) => {
+    if (words !== undefined) { sealed = words; return null; }
+    return sealed;
+  });
+  const stop = followOutgoing(fake.phone);
+  await vi.advanceTimersByTimeAsync(0);
+  outboxOf("m", "s").text = "Words before Android ended the app";
+  flushSync();
+  await vi.advanceTimersByTimeAsync(299);
+  expect(sealed).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sealed).toContain("Words before Android");
+  stop();
+  await vi.advanceTimersByTimeAsync(0);
+  clearOutboxes();
+  const again = followOutgoing(fake.phone);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(outboxOf("m", "s").text).toBe("Words before Android ended the app");
+  again();
+  await vi.advanceTimersByTimeAsync(0);
+  clearOutboxes();
+});
+
+test("the shared image budget keeps every draft's text", () => {
+  clearOutboxes();
+  const first = outboxOf("a", "one");
+  const second = outboxOf("b", "two");
+  first.text = "First words";
+  second.text = "Second words";
+  const image = { data: "x".repeat(Math.floor(IMAGE_BUDGET * 0.75)), mediaType: "image/png" } as never;
+  first.images = [image];
+  second.images = [image];
+  const saved = JSON.parse(savedOutboxes());
+  expect(saved.boxes.map((box: { text: string }) => box.text)).toEqual(["First words", "Second words"]);
+  expect(saved.boxes.map((box: { images: unknown[] }) => box.images.length)).toEqual([1, 0]);
+  expect(saved.boxes[1].missingImages).toBe(true);
+  clearOutboxes();
+});
+
+test("a held message restored after its run ended is found in history without another send", async () => {
+  const { fake, box } = setup();
+  await fake.phone.conversationFollow("m", "s");
+  fake.answerCall("integrated_send", () => null);
+  await box.send(fake.phone, "stable-id", "Already taken", [], 0);
+  const saved = box.saved((images) => images);
+  box.clear();
+  fake.answerCall("integrated_snapshot", () => { throw { message: NOT_RUNNING }; });
+  fake.answerCall("integrated_history", () => ({ cut: false, items: [{ at: 1, event: { type: "turnStarted", messages: ["stable-id"] } }] }));
+  const restored = new Outbox("m", "s");
+  boxes.push(restored);
+  restored.restore(fake.phone, saved);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(restored.unsent[0].state).toBe("held");
+  expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
 });
