@@ -27,20 +27,13 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use block2::RcBlock;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
-    NSRunningApplication,
+    NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication,
 };
-use objc2_foundation::{
-    MainThreadMarker, NSBundle, NSDistributedNotificationCenter, NSNotification, NSOperationQueue,
-    NSString,
-};
-use serde::{Deserialize, Serialize};
+use objc2_foundation::{NSBundle, NSString};
 use tauri::{AppHandle, RunEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -53,16 +46,12 @@ const ENDING: Duration = Duration::from_secs(35);
 /// with no session running never looks it.
 const OPEN: Duration = Duration::from_secs(10);
 const BETWEEN: Duration = Duration::from_millis(100);
-/// How long the running copy is given to come to the front.
-const TO_FRONT: Duration = Duration::from_secs(3);
 
 /// The copy that keeps this one from starting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Other {
     /// None where it was gone before it could be named.
     pid: Option<i32>,
-    /// It answers when asked to come to the front, unless it hangs.
-    knows_lock: bool,
     /// It has left the Dock, as the app does when it ends with sessions
     /// running.
     ending: bool,
@@ -127,21 +116,17 @@ fn other(identifier: &NSString, copies: Option<&Copies>) -> Option<Other> {
                 })
             })
             .collect();
-    let (pid, knows_lock) = match gives_way(Launch::of(own_pid())?, &listed) {
-        Some(pid) => (Some(pid), false),
+    let pid = match gives_way(Launch::of(own_pid())?, &listed) {
+        Some(pid) => Some(pid),
         None => match copies?.take() {
             Taken::Ours => return None,
-            Taken::Theirs(pid) => (pid, true),
+            Taken::Theirs(pid) => pid,
         },
     };
     let ending = pid
         .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
         .is_some_and(|app| app.activationPolicy() == NSApplicationActivationPolicy::Accessory);
-    Some(Other {
-        pid,
-        knows_lock,
-        ending,
-    })
+    Some(Other { pid, ending })
 }
 
 /// A running app with this one's identifier.
@@ -273,9 +258,8 @@ fn whole(byte: libc::off_t) -> libc::flock {
 
 /// Says that this copy does not start, and ends it. Run from a program, it
 /// says so on the standard error alone. Opened by the system, which nobody
-/// reads that of, it has the running copy come to the front and open the
-/// folders it was given, and shows a dialog where that does not come or did
-/// not get them.
+/// reads that of, it brings the running copy to the front, and shows a
+/// dialog where that one is ending or folders were given.
 pub fn refuse(other: Other, mut context: tauri::Context) {
     let cwd = std::env::current_dir().unwrap_or_default();
     let named = crate::launch::folders(std::env::args(), &cwd);
@@ -309,157 +293,31 @@ const HANDED: Duration = Duration::from_millis(500);
 
 fn show(app: &AppHandle, other: Other, folders: &Mutex<Vec<PathBuf>>) {
     std::thread::sleep(HANDED);
-    let mut folders = std::mem::take(&mut *folders.lock().unwrap());
-    let came = !other.ending && comes_forward(app, other, &folders);
-    if came && other.knows_lock {
-        // It has them.
-        folders.clear();
-    }
-    let Some((title, message)) = dialog(other, came, &folders) else {
-        return app.exit(1);
-    };
+    let folders = std::mem::take(&mut *folders.lock().unwrap());
     let handle = app.clone();
+    // After the dialog, which the running copy's window would cover.
+    let leave = move || {
+        to_front(other);
+        handle.exit(1);
+    };
+    let Some((title, message)) = dialog(other, &folders) else {
+        return leave();
+    };
     app.dialog()
         .message(message)
         .title(title)
         .kind(MessageDialogKind::Warning)
-        .show(move |_| handle.exit(1));
+        .show(move |_| leave());
 }
 
-/// What a copy that does not start asks of the running one, sent to every
-/// program of the user's as a notification and heard by that one alone. It
-/// asks for nothing that `open` does not let any program do.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-struct Ask {
-    /// The process that asks, which the answer names.
-    from: i32,
-    to: i32,
-    folders: Vec<PathBuf>,
-}
-
-fn ask_name(app: &AppHandle) -> String {
-    format!("{}.come-forward", app.config().identifier)
-}
-
-fn answer_name(app: &AppHandle) -> String {
-    format!("{}.came-forward", app.config().identifier)
-}
-
-/// Sends `text` to the programs that listen for `name`.
-fn post(name: &str, text: &str) {
-    let center = NSDistributedNotificationCenter::defaultCenter();
-    // SAFETY: without the dictionary there is nothing of a wrong type.
-    unsafe {
-        center.postNotificationName_object_userInfo_deliverImmediately(
-            &NSString::from_str(name),
-            Some(&NSString::from_str(text)),
-            None,
-            true,
-        );
-    }
-}
-
-/// Calls `heard` on the main thread with each text sent to `name`, for as
-/// long as the process lives.
-fn listen(name: &str, heard: impl Fn(String) + 'static) {
-    let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
-        // SAFETY: the notification is the center's, alive during the call.
-        let object = unsafe { notification.as_ref() }.object();
-        if let Some(text) = object.and_then(|object| object.downcast::<NSString>().ok()) {
-            heard(text.to_string());
-        }
-    });
-    let center = NSDistributedNotificationCenter::defaultCenter();
-    // SAFETY: the block is called on the main queue alone, and what it holds
-    // is dropped nowhere else, as it is never taken off.
-    let observer = unsafe {
-        center.addObserverForName_object_queue_usingBlock(
-            Some(&NSString::from_str(name)),
-            None,
-            Some(&NSOperationQueue::mainQueue()),
-            &block,
-        )
-    };
-    std::mem::forget(observer);
-}
-
-/// Has the running copy come to the front, open the folders and answer
-/// when another is started. One that is ending answers nothing.
-pub fn answer_others(app: &AppHandle) {
-    let handle = app.clone();
-    listen(&ask_name(app), move |text| {
-        let Ok(ask) = serde_json::from_str::<Ask>(&text) else {
-            return;
-        };
-        if ask.to != own_pid() || crate::ending::under_way(&handle) {
-            return;
-        }
-        let folders = ask.folders.into_iter().filter(|f| f.is_dir()).collect();
-        crate::launch::request(&handle, folders);
-        crate::launch::to_front(&handle);
-        post(&answer_name(&handle), &ask.from.to_string());
-    });
-}
-
-/// Brings the running copy to the front, with `folders` to open where it
-/// knows the lock. Returns whether it came: one that hangs does not answer.
-/// An earlier version has no answer to give, so there the system is asked
-/// whether it is in front, which it also says of one that hangs.
-fn comes_forward(app: &AppHandle, other: Other, folders: &[PathBuf]) -> bool {
-    let Some(pid) = other.pid else {
-        return false;
-    };
-    let (answered, answer) = mpsc::channel();
-    let ask = Ask {
-        from: own_pid(),
-        to: pid,
-        folders: folders.to_vec(),
-    };
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        listen(&answer_name(&handle), move |text| {
-            if text == own_pid().to_string() {
-                let _ = answered.send(());
-            }
-        });
-        let_forward(pid);
-        if let Ok(ask) = serde_json::to_string(&ask) {
-            post(&ask_name(&handle), &ask);
-        }
-    });
-    if other.knows_lock {
-        return answer.recv_timeout(TO_FRONT).is_ok();
-    }
-    let until = Instant::now() + TO_FRONT;
-    while Instant::now() < until {
-        std::thread::sleep(BETWEEN);
-        if NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-            .is_some_and(|app| app.isActive())
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Hands the front to the app with the process id `pid`. The system lets no
-/// app take it from this one, which was just opened, unless it is given.
-fn let_forward(pid: i32) {
-    let (Some(main), Some(other)) = (
-        MainThreadMarker::new(),
-        NSRunningApplication::runningApplicationWithProcessIdentifier(pid),
-    ) else {
-        return;
-    };
-    other.unhide();
-    if objc2::available!(macos = 14.0) {
-        NSApplication::sharedApplication(main).yieldActivationToApplication(&other);
-        other.activateFromApplication_options(
-            &NSRunningApplication::currentApplication(),
-            NSApplicationActivationOptions::ActivateAllWindows,
-        );
-    } else {
-        other.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+/// Brings the running copy to the front, unless it is ending.
+fn to_front(other: Other) {
+    let running = other
+        .pid
+        .filter(|_| !other.ending)
+        .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
+    if let Some(app) = running {
+        app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
     }
 }
 
@@ -480,38 +338,32 @@ fn told(other: Other, folders: &[PathBuf]) -> String {
     told
 }
 
-/// The title and the message of the dialog. None where the running copy
-/// came to the front and nothing was lost.
-fn dialog(other: Other, came: bool, folders: &[PathBuf]) -> Option<(&'static str, String)> {
-    if came && folders.is_empty() {
-        return None;
-    }
-    let (title, message) = if came {
-        ("Chord is already open", "")
-    } else if other.ending {
-        (
-            "Chord is still quitting",
-            "Wait a moment, then open Chord again. If it still does not open, quit Chord in Activity Monitor first.",
-        )
+/// The title and the message of the dialog. None where the running copy is
+/// not ending and nothing was lost. Until the dialog is closed the system
+/// takes this copy for the running one and sends it what is opened next, so
+/// closing it is the first thing the message asks for.
+fn dialog(other: Other, folders: &[PathBuf]) -> Option<(&'static str, String)> {
+    let named = names(folders);
+    let (kind, it, was) = if folders.len() == 1 {
+        ("folder", "it", "was")
     } else {
-        (
-            "Chord is already open",
-            "Chord did not come to the front and may have stopped answering. If its window does not answer, quit Chord in Activity Monitor, then open it again.",
-        )
+        ("folders", "them", "were")
     };
-    let mut parts = vec![message.to_string()];
-    if let Some(named) = names(folders) {
-        let (kind, them) = if folders.len() == 1 {
-            ("folder", "it")
-        } else {
-            ("folders", "them")
-        };
-        parts.push(format!(
-            "Chord did not open the {kind} {named}. Open {them} from Chord's window."
-        ));
+    if !other.ending {
+        let message = format!(
+            "Close this message, then open the {kind} {} from Chord's window. Chord did not open {it}.",
+            named?
+        );
+        return Some(("Chord is already open", message));
     }
-    parts.retain(|part| !part.is_empty());
-    Some((title, parts.join("\n\n")))
+    let mut message = String::from(
+        "Close this message and wait a moment, then open Chord again. If it still does not open, quit Chord in Activity Monitor first.",
+    );
+    if let Some(named) = named {
+        message +=
+            &format!("\n\nThe {kind} {named} {was} not opened. Open {it} from Chord's window.");
+    }
+    Some(("Chord is still quitting", message))
 }
 
 /// The folders by their names, as a sentence lists them.
@@ -546,7 +398,6 @@ mod tests {
     fn copy(ending: bool) -> Option<Other> {
         Some(Other {
             pid: Some(7),
-            knows_lock: true,
             ending,
         })
     }
@@ -725,47 +576,42 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_shown_once_the_running_copy_is_in_front() {
-        assert_eq!(dialog(copy(false).unwrap(), true, &[]), None);
+    fn an_open_copy_that_missed_no_folder_needs_no_dialog() {
+        assert_eq!(dialog(copy(false).unwrap(), &[]), None);
     }
 
     #[test]
-    fn a_copy_that_does_not_come_is_said_to_be_open_or_quitting() {
-        assert_eq!(
-            dialog(copy(false).unwrap(), false, &[]),
-            Some((
-                "Chord is already open",
-                "Chord did not come to the front and may have stopped answering. If its window does not answer, quit Chord in Activity Monitor, then open it again.".into()
-            ))
-        );
-        assert_eq!(
-            dialog(copy(true).unwrap(), false, &[]),
-            Some((
-                "Chord is still quitting",
-                "Wait a moment, then open Chord again. If it still does not open, quit Chord in Activity Monitor first.".into()
-            ))
-        );
-    }
-
-    #[test]
-    fn folders_that_were_not_opened_are_named() {
+    fn the_dialog_names_the_folders_that_were_not_opened() {
         let folders = ["/a/one", "/a/two", "/a/three"].map(PathBuf::from);
-        let said = |folders: &[PathBuf]| dialog(copy(false).unwrap(), true, folders).unwrap().1;
+        let said = |ending, folders: &[PathBuf]| dialog(copy(ending).unwrap(), folders).unwrap();
         assert_eq!(
-            said(&folders[..1]),
-            "Chord did not open the folder “one”. Open it from Chord's window."
+            said(false, &folders[..1]),
+            (
+                "Chord is already open",
+                "Close this message, then open the folder “one” from Chord's window. Chord did not open it.".into()
+            )
         );
         assert_eq!(
-            said(&folders),
-            "Chord did not open the folders “one”, “two” and “three”. Open them from Chord's window."
+            said(false, &folders).1,
+            "Close this message, then open the folders “one”, “two” and “three” from Chord's window. Chord did not open them."
         );
-        for other in [copy(false), copy(true)] {
-            let (_, message) = dialog(other.unwrap(), false, &folders[..1]).unwrap();
-            assert!(
-                message.ends_with(&format!("\n\n{}", said(&folders[..1]))),
-                "{message}"
-            );
-            assert!(told(other.unwrap(), &folders).ends_with("\n/a/one\n/a/two\n/a/three"));
+        let (title, quitting) = said(true, &[]);
+        assert_eq!(title, "Chord is still quitting");
+        assert_eq!(
+            said(true, &folders[..1]).1,
+            format!("{quitting}\n\nThe folder “one” was not opened. Open it from Chord's window.")
+        );
+        for ending in [false, true] {
+            assert!(told(copy(ending).unwrap(), &folders).ends_with("\n/a/one\n/a/two\n/a/three"));
+        }
+    }
+
+    #[test]
+    fn the_dialog_first_asks_to_be_closed() {
+        let folder = [PathBuf::from("/a/one")];
+        for (ending, folders) in [(false, &folder[..]), (true, &[]), (true, &folder)] {
+            let (_, message) = dialog(copy(ending).unwrap(), folders).unwrap();
+            assert!(message.starts_with("Close this message"), "{message}");
         }
     }
 }

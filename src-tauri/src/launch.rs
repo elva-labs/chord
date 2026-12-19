@@ -3,8 +3,7 @@
 //! They come three ways: named on the command line the app starts with;
 //! handed over on Linux and Windows by a second launch, which then exits;
 //! and on macOS sent by the system, which is what `open -a` and the `chord`
-//! command do, to a running app and a starting one alike, or handed over
-//! there by a second copy that does not start. Each lands on one
+//! command do, to a running app and a starting one alike. Each lands on one
 //! list and the window is told. The window takes the list when told, and
 //! once when it has loaded, since the first ones arrive before it has.
 
@@ -134,25 +133,21 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
     let _ = (app, event);
 }
 
-/// Brings the app's window to the front: the welcome in place of the main
-/// window while it is open.
-pub fn to_front(app: &AppHandle) {
-    let welcome = app.get_window(crate::welcome::WELCOME);
-    if let Some(window) = welcome.or_else(|| crate::welcome::main_window(app)) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-}
-
 /// Makes a second launch on Linux and Windows hand its folders to the
-/// running app, which comes to the front, and exit.
+/// running app, which comes to the front, and exit. The welcome comes
+/// forward in place of the main window while it is open.
 #[cfg(any(target_os = "linux", windows))]
 pub fn single_instance() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_single_instance::init(|app, args, cwd| {
         request(app, folders(args, Path::new(&cwd)));
-        if !crate::ending::under_way(app) {
-            to_front(app);
+        if crate::ending::under_way(app) {
+            return;
+        }
+        let welcome = app.get_window(crate::welcome::WELCOME);
+        if let Some(window) = welcome.or_else(|| crate::welcome::main_window(app)) {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
         }
     })
 }

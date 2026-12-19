@@ -5061,8 +5061,6 @@ pub fn run() {
             probe::maybe_run_probe(app.handle());
             let cwd = std::env::current_dir().unwrap_or_default();
             launch::request(app.handle(), launch::folders(std::env::args(), &cwd));
-            #[cfg(target_os = "macos")]
-            only_copy::answer_others(app.handle());
             welcome::at_launch(app.handle());
             Ok(())
         })

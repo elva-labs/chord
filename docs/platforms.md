@@ -86,9 +86,11 @@ inside the app bundle run directly, and for an app that was updated while it
 was open. That copy waits for the one before it to end: ten seconds, or
 thirty-five from when the one before it left the Dock to stop its sessions.
 If the other is still there the new copy ends. Opened by the system, it
-has the running one come to the front and open the folders it was given, and
-shows a dialog when that one does not answer. Run directly, it prints
-that Chord is already open and exits with an error.
+brings the running one to the front, and shows a dialog when that one is
+still quitting or when it was given folders, which it names and does not
+open. Close the dialog before opening Chord again: until then the system
+sends what you open to the copy that shows it. Run directly, the new copy
+prints that Chord is already open and exits with an error.
 
 The program inside the bundle answers `--help` and `--version` without
 starting the app, as the app's program does on Linux. On Windows it exits
