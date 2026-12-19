@@ -1140,8 +1140,12 @@ fn an_app_ended_before_add_starts_over() {
     desk.request(&mut pairing);
     phone.digits();
     phone.pairing.cancel().unwrap();
+    // A cancellation the ended app left unfinished is finished by a thread
+    // of the next start.
     let phone = phone.restarted(&desk);
-    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    phone.until("the cancelled pairing is gone", |view| {
+        *view == View::Unpaired { ended: None }
+    });
     assert!(phone.keeps_nothing());
 }
 

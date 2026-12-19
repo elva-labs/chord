@@ -686,6 +686,10 @@ jobs:
           cargo clippy -p chord-phone --lib --locked --target aarch64-linux-android -- -D warnings
       - run: npm ci
       - run: npm run phone:tauri -- android build --apk --target aarch64 --ci
+      - name: The barcode reader survives shrinking
+        run: |
+          ANDROID_BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1) \
+            node scripts/check-android-registrars.mjs phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
       - uses: actions/upload-artifact@v7
         if: needs.gate.outputs.warm != 'true'
         with:
