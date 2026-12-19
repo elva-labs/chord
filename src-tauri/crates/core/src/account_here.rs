@@ -131,7 +131,7 @@ impl HereLocal {
 }
 
 impl Local for HereLocal {
-    fn registry(&self) -> &crate::adapter::Registry {
+    fn registry(&self) -> std::sync::Arc<crate::adapter::Registry> {
         self.settings.registry()
     }
     fn read(&self) -> settings::Stored {

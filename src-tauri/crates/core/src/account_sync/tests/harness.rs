@@ -71,7 +71,7 @@ fn turn_on(machine: &Machine, id: &str) {
 
 fn listed(machine: &Machine, id: &str) -> manifest::Listed {
     let vars = std::collections::HashMap::new();
-    manifest::list(&machine.home, machine.settings.registry(), &vars)
+    manifest::list(&machine.home, &machine.settings.registry(), &vars)
         .into_iter()
         .find(|listed| listed.id.as_deref() == Some(id))
         .expect("listed")
@@ -441,4 +441,29 @@ fn a_folder_that_cannot_be_listed_removes_nothing() {
             "not deleted"
         );
     }
+}
+
+/// What Core::start does (watch_manifests) happens before account().launch().
+#[test]
+fn a_missing_folder_at_start_preserves_synced_harnesses() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    send(&a, "wren", WREN, T0 + 100);
+    b.engine.pull(T0 + 300).unwrap();
+    let wren = a.id_of("harness", "wren");
+    std::fs::remove_dir_all(folder(&a)).unwrap();
+    let core = crate::Core::at_home_with_registry(
+        std::sync::Arc::new(crate::events::testing::Recorder::default()),
+        Some(a.home.to_path_buf()),
+        crate::adapter::Registry::default(),
+    );
+    assert!(!folder(&a).exists());
+    let _ = core.start();
+    a.engine.note_local(T0 + 1_000).unwrap();
+    a.engine.flush(T0 + 1_000, true).unwrap();
+    b.engine.pull(T0 + 2_000).unwrap();
+    assert!(
+        !world.named("harness", &wren).unwrap().deleted,
+        "losing the folder removed it everywhere"
+    );
 }

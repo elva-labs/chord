@@ -167,17 +167,40 @@ where
 /// What the app found on the machine: the agents, git, and how to install
 /// each that is missing. `fresh` reads the login shell again first.
 #[tauri::command]
-async fn setup_checks(core: State<'_, Arc<Core>>, fresh: Option<bool>) -> Result<Value, String> {
+async fn setup_checks(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    fresh: Option<bool>,
+    path: Option<String>,
+) -> Result<Value, String> {
     let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
     let fresh = fresh.unwrap_or(false);
-    blocking(move || core.setup_checks(fresh).and_then(value)).await
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => core.setup_checks(fresh).and_then(value),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call("setup_checks", json!({"fresh": fresh})),
+    })
+    .await
 }
 
 /// The manifest files on this machine, as the Setup tab lists them.
 #[tauri::command]
-async fn manifest_harnesses(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+async fn manifest_harnesses(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    path: Option<String>,
+) -> Result<Value, String> {
     let core = Arc::clone(&core);
-    blocking(move || core.manifest_harnesses().and_then(value)).await
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => core.manifest_harnesses().and_then(value),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call("manifest_harnesses", Value::Null),
+    })
+    .await
 }
 
 /// Turns the manifest in `file` on or off for the next start. Turning it
@@ -185,12 +208,25 @@ async fn manifest_harnesses(core: State<'_, Arc<Core>>) -> Result<Value, String>
 #[tauri::command]
 async fn manifest_harness_set(
     core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    path: Option<String>,
     file: String,
     on: bool,
     hash: Option<String>,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
-    blocking(move || core.manifest_harness_set(&file, on, hash.as_deref())).await
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => core.manifest_harness_set(&file, on, hash.as_deref()),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call(
+                "manifest_harness_set",
+                json!({"file": file, "on": on, "hash": hash}),
+            )
+            .map(|_| ()),
+    })
+    .await
 }
 
 /// Removes the manifest in `file` from this machine, where it still has
@@ -198,11 +234,24 @@ async fn manifest_harness_set(
 #[tauri::command]
 async fn manifest_harness_remove(
     core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    path: Option<String>,
     file: String,
     hash: String,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
-    blocking(move || core.manifest_harness_remove(&file, &hash)).await
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => core.manifest_harness_remove(&file, &hash),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call(
+                "manifest_harness_remove",
+                json!({"file": file, "hash": hash}),
+            )
+            .map(|_| ()),
+    })
+    .await
 }
 
 /// Checks a manifest an agent asked to save: the file it would be written

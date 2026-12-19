@@ -13,8 +13,8 @@
 //! from the file: it holds the file's id and a hash of its bytes. A file
 //! that changes, or one that comes to this machine some other way under an
 //! id the user once turned on, is off until the user turns it on again.
-//! The harnesses a core offers are built once as it starts, so a file or a
-//! switch that changes takes effect on the next start.
+//! Owner-approved changes update the running registry when no session uses
+//! the entry. External file and switch changes wait until the next start.
 //!
 //! A file is read strictly: a key not known here, a value of the wrong
 //! kind, a placeholder a template does not take or a shape not known is an
@@ -1913,6 +1913,7 @@ pub(crate) fn save_switches(home: &Path, switches: &Switches) -> Result<(), Stri
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listed {
+    pub loaded: Option<Loaded>,
     /// The file's name in the manifests' folder.
     pub file: String,
     /// The harness's id, product and program, where the file reads.
@@ -1936,6 +1937,11 @@ pub struct Listed {
     /// error, as the core started. A switch that differs from it takes
     /// effect on the next start.
     pub running: bool,
+    /// Whether this file differs from an adapter retained for a running session.
+    /// Absent on daemons that require a restart for every change.
+    pub pending: Option<bool>,
+    /// A removed file whose adapter remains in use.
+    pub removed: bool,
     /// The hex SHA-256 of the bytes this listing read, which turning it on
     /// gives back. None where the file could not be read.
     pub hash: Option<String>,
@@ -1983,6 +1989,27 @@ pub struct Listed {
     pub others: Option<usize>,
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Loaded {
+    pub product: String,
+    pub binary: String,
+    pub terminal: String,
+    pub conversation: Option<String>,
+    pub resume: Option<String>,
+    pub version: String,
+    pub sign_in: String,
+    pub sign_in_browser: Option<String>,
+    pub status: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+    pub prompt: Option<String>,
+    pub hooks_file: Option<String>,
+    pub env: Option<String>,
+    pub interpreter: Option<String>,
+}
+
 /// Every manifest file on the machine whose home is `home`, as the settings
 /// list it, against `registry`, the harnesses this core offers, and the
 /// captured environment `vars`.
@@ -1999,7 +2026,8 @@ pub fn list(
             *ids.entry(manifest.id.clone()).or_default() += 1;
         }
     }
-    all.into_iter()
+    let mut listed: Vec<Listed> = all
+        .into_iter()
         .map(|found| {
             let on = is_on(&switches, &found);
             let manifest = found.manifest.as_ref().ok();
@@ -2028,13 +2056,17 @@ pub fn list(
                 integrated: manifest.is_some_and(|manifest| manifest.conversation.is_some()),
                 heard: manifest.is_some_and(|manifest| manifest.caps().heard),
                 on,
-                changed: !on
-                    && manifest.is_some_and(|manifest| switches.on.contains_key(&manifest.id)),
-                running: manifest.is_some_and(|manifest| {
+                pending: Some(manifest.is_some_and(|manifest| {
                     registry
                         .adapter_for(&manifest.id)
-                        .is_some_and(|harness| harness.source() == Some(found.file.as_str()))
-                }),
+                        .is_some_and(|h| h.source() == Some(found.file.as_str()))
+                        && (!on || registry.manifest_hash(&manifest.id) != found.hash.as_deref())
+                })),
+                changed: !on
+                    && manifest.is_some_and(|manifest| switches.on.contains_key(&manifest.id)),
+                running: registry
+                    .adapters()
+                    .any(|harness| harness.source() == Some(found.file.as_str())),
                 found: located.iter().find_map(|located| match located {
                     Located::Is(path) => Some(path.to_string_lossy().to_string()),
                     _ => None,
@@ -2062,7 +2094,24 @@ pub fn list(
                 ..Listed::default()
             }
         })
-        .collect()
+        .collect();
+    for harness in registry.adapters() {
+        let Some(file) = harness.source() else {
+            continue;
+        };
+        if !listed.iter().any(|row| row.file == file) {
+            listed.push(Listed {
+                file: file.to_string(),
+                id: Some(harness.id().to_string()),
+                product: Some(harness.describe().product.to_string()),
+                running: true,
+                pending: Some(true),
+                removed: true,
+                ..Default::default()
+            });
+        }
+    }
+    listed
 }
 
 /// The arguments a terminal template of `manifest` adds to a start, as the

@@ -28,7 +28,7 @@ import {
   lastPicked,
   pickAccount,
 } from "$lib/accounts.svelte";
-import { HARNESSES, capsOf, harnessLabel, installed, isReady, profileBase, profileFile, profileNoun } from "$lib/harness.svelte";
+import { installedAt, refreshHarnesses, HARNESSES, capsOf, harnessLabel, installed, isReady, profileBase, profileFile, profileNoun } from "$lib/harness.svelte";
 import {
   pickedBefore,
   pickProfile,
@@ -809,7 +809,7 @@ export function nextStep(steps: Step[]): StepKind | null {
   if (!has("project")) return "project";
   if (hasAccounts() && !has("account")) return "account";
   const project = projectOfSteps(steps);
-  const how = installed().length > 1 || (project !== null && workflowOf(project) !== null);
+  const how = installedAt(project).length > 1 || (project !== null && workflowOf(project) !== null);
   if (how && !has("agent") && !has("workflow")) return "agent";
   if (
     project !== null &&
@@ -962,7 +962,7 @@ function runSections(
     },
     {
       title: ALONE,
-      items: installed().map((agent): PaletteItem => ({
+      items: installedAt(project).map((agent): PaletteItem => ({
         kind: "choice",
         id: `agent:${agent}`,
         label: harnessLabel(agent),
@@ -1473,6 +1473,7 @@ export function beginNew(path: string | null): Outcome {
 /** The palette on a new session's step, from a button or a key outside it:
     the project's defaults when it is known, else which project. */
 export function openNew(path: string | null) {
+  void refreshHarnesses(path ?? undefined);
   beginNew(path);
 }
 

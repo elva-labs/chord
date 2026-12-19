@@ -280,6 +280,8 @@ pub(crate) fn test_tools() -> Vec<Value> {
 }
 
 pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
+    let current = registry.current();
+    let registry = current.as_ref();
     let mut listed = vec![
         tool(),
         diff_tool(),
@@ -532,6 +534,77 @@ fn plugin_tools(home: &Path) -> Vec<PublishedTool> {
     plugins::published(home)
 }
 
+/// Publishes approved manifest snapshots for tool servers in other processes.
+/// The tools file signals changes; snapshots are checked against approvals.
+pub(crate) fn publish_harnesses(
+    home: &Path,
+    registry: &crate::adapter::Registry,
+) -> Result<(), String> {
+    let folder = crate::home::dir(home);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let target = folder.join("harness-tools.json");
+    let temporary = folder.join(format!("harness-tools-{}.tmp", uuid::Uuid::new_v4()));
+    let registry_target = folder.join("harness-registry.json");
+    let registry_text = serde_json::to_vec(
+        &registry
+            .tool_manifests()
+            .iter()
+            .map(|(file, text)| {
+                (
+                    file.clone(),
+                    (crate::manifest::hash(text.as_bytes()), text.clone()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    )
+    .map_err(|e| e.to_string())?;
+    if !std::fs::read(&registry_target).is_ok_and(|bytes| bytes == registry_text) {
+        let staged = folder.join(format!("harness-registry-{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::write(&staged, registry_text).map_err(|e| e.to_string())?;
+        if let Err(error) = std::fs::rename(&staged, &registry_target) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(error.to_string());
+        }
+    }
+    let text = serde_json::to_vec(&registry.heard_ids()).map_err(|error| error.to_string())?;
+    if std::fs::read(&target).is_ok_and(|previous| previous == text) {
+        return Ok(());
+    }
+    std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::rename(&temporary, &target) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+/// Watches the published schemas for tool servers in another process.
+fn watch_harness_tools(
+    home: &Path,
+    changed: impl Fn() + Send + 'static,
+) -> Result<notify::RecommendedWatcher, String> {
+    use notify::Watcher;
+    let folder = dunce::canonicalize(crate::home::dir(home)).map_err(|error| error.to_string())?;
+    // A harness whose stops are not heard, or one that only changed, moves
+    // the registry and leaves the list of names as it is.
+    let targets = ["harness-tools.json", "harness-registry.json"].map(|file| folder.join(file));
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else { return };
+        if !matches!(
+            event.kind,
+            notify::EventKind::Access(_) | notify::EventKind::Other
+        ) && event.paths.iter().any(|path| targets.contains(path))
+        {
+            changed();
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    watcher
+        .watch(&folder, notify::RecursiveMode::NonRecursive)
+        .map_err(|error| error.to_string())?;
+    Ok(watcher)
+}
+
 /// Every tool the agent may call: the app's own first, the conductor's
 /// next, those of the team's run the session is in, and the plugins'
 /// after.
@@ -545,6 +618,8 @@ fn all_tools(
     home: &Path,
     session: Option<&str>,
 ) -> Vec<Value> {
+    let current = registry.for_tools(home);
+    let registry = current.as_ref();
     let settings = crate::settings::read_from(registry, home);
     let mut listed = tools(registry);
     listed.extend(conductor_tools(registry));
@@ -968,6 +1043,8 @@ pub(crate) fn test_settings_tools() -> Vec<Value> {
 }
 
 pub fn settings_tools(registry: &crate::adapter::Registry) -> Vec<Value> {
+    let current = registry.current();
+    let registry = current.as_ref();
     vec![
         settings_tool(),
         settings_change_tool(registry),
@@ -1142,6 +1219,8 @@ pub(crate) fn test_conductor_tools() -> Vec<Value> {
 }
 
 pub fn conductor_tools(registry: &crate::adapter::Registry) -> Vec<Value> {
+    let current = registry.current();
+    let registry = current.as_ref();
     vec![
         projects_tool(),
         sessions_tool(),
@@ -1208,6 +1287,8 @@ pub(crate) fn test_start_tool() -> Value {
 }
 
 pub fn start_tool(registry: &crate::adapter::Registry) -> Value {
+    let current = registry.current();
+    let registry = current.as_ref();
     json!({
         "name": "start",
         "description": "Starts a session in the user's Chord with a prompt, and answers with its id. Use it for work that can run on its own while you carry on here: a change in another project, a long job, one of several things the user asked for at once. Each new task is a new session. Where Chord knows your permission mode, the session begins in it, or in the nearest one its harness has, and the answer says which. With a session named, one you started before that is no longer running, it resumes that session where it ran, with its conversation, or when that is cold and large, as a fresh one from its notes and last exchanges, and the prompt is what it goes on with: the task it had, never another. When you follow a workflow, every start names the step it is for and is held to it: a step the workflow does not have is refused with the steps there are, a harness or a model the step does not allow is refused with the ones it allows, and with neither named the step's default model is used. Where neither the start nor the step names a model, a session on your harness may run one model below yours, and a review runs on the harness's default; the answer says which model it runs on. A work step runs no more sessions at once than it allows. A review names, with work, the session whose work it checks, and Chord counts the rounds of each review for each piece of work: once a piece has had as many as the review allows, stop and ask the user, and start another round only when they want one; it is put to them, and goes ahead only if they allow it. In a team's run you lead, starting the agent of a gate that waits for the user, or sending a finished session of it more work, is put to them in the same way as another round of that gate. Without a workflow, step and work are not needed. A start the user is asked about is answered within a moment all the same: if they have not answered by then, the answer says it waits on them and nothing has started, and wait tells you how it went once they do, with the session's id. Do not start the same work again meanwhile.",
@@ -1358,11 +1439,33 @@ pub fn serve(registry: &crate::adapter::Registry, home: &Path) {
         .ok()
         .filter(|id| !id.trim().is_empty());
     let home = home.to_path_buf();
+    let initialized = std::sync::Arc::new(AtomicBool::new(false));
+    let _changes = watch_harness_tools(&home, {
+        let out = std::sync::Arc::clone(&out);
+        let initialized = std::sync::Arc::clone(&initialized);
+        move || {
+            if !initialized.load(Ordering::Acquire) {
+                return;
+            }
+            if let Ok(mut out) = out.lock() {
+                let notice =
+                    json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+                let _ = writeln!(out, "{notice}");
+                let _ = out.flush();
+            }
+        }
+    })
+    .ok();
     let mut answering = Vec::new();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
+        }
+        if serde_json::from_str::<Value>(&line)
+            .is_ok_and(|request| request["method"] == "notifications/initialized")
+        {
+            initialized.store(true, Ordering::Release);
         }
         let (home, cwd, session, out) = (
             home.clone(),
@@ -1510,7 +1613,7 @@ pub fn handle_with(
     let result = match method {
         "initialize" => Ok(json!({
             "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": "chord", "version": env!("CARGO_PKG_VERSION") },
             "instructions": instructions(registry, home, &params),
         })),
@@ -1548,6 +1651,8 @@ fn call(
     waits: Waits,
     cancelled: &AtomicBool,
 ) -> Result<Value, String> {
+    let current = registry.for_tools(home);
+    let registry = current.as_ref();
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
     if let Some(off) = switched_off(registry, home, name, &arguments) {
@@ -3692,6 +3797,110 @@ mod tests {
         let result = body();
         AMBIENT.with(|held| *held.borrow_mut() = before);
         result
+    }
+
+    #[test]
+    fn published_harness_schemas_refresh_tool_servers_and_announce_a_change() {
+        let home = Scratch::new("mcp-harness-schemas");
+        let mut registry = crate::adapter::Registry::default();
+        publish_harnesses(&home, &registry).unwrap();
+        let changed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&changed);
+        let _watcher = watch_harness_tools(&home, move || {
+            flag.store(true, Ordering::Release);
+        })
+        .unwrap();
+        let text = crate::manifest::tests::FULL;
+        let folder = crate::manifest::folder(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("kestrel.toml"), text).unwrap();
+        std::fs::write(
+            crate::home::dir(&home).join("harness-switches.json"),
+            serde_json::to_vec(&json!({"on": {"kestrel": crate::manifest::hash(text.as_bytes())}}))
+                .unwrap(),
+        )
+        .unwrap();
+        registry = registry
+            .approved_file(&home, "kestrel.toml", false)
+            .unwrap();
+        publish_harnesses(&home, &registry).unwrap();
+        crate::events::testing::Waits::default().until(
+            || vec![json!({"changed": changed.load(Ordering::Acquire)})],
+            |state| state["changed"] == true,
+        );
+        // A change that leaves the names as they are is announced too.
+        changed.store(false, Ordering::Release);
+        let renamed = text.replace("Kestrel Code", "Kestrel Two");
+        std::fs::write(folder.join("kestrel.toml"), &renamed).unwrap();
+        std::fs::write(
+            crate::home::dir(&home).join("harness-switches.json"),
+            serde_json::to_vec(
+                &json!({"on": {"kestrel": crate::manifest::hash(renamed.as_bytes())}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        registry = registry
+            .approved_file(&home, "kestrel.toml", false)
+            .unwrap();
+        publish_harnesses(&home, &registry).unwrap();
+        crate::events::testing::Waits::default().until(
+            || vec![json!({"changed": changed.load(Ordering::Acquire)})],
+            |state| state["changed"] == true,
+        );
+        let tools = test_all_tools(&home, None);
+        assert_eq!(
+            tools
+                .iter()
+                .find(|tool| tool["name"] == "settings_change")
+                .unwrap(),
+            &settings_change_tool(&registry)
+        );
+        assert_eq!(
+            tools.iter().find(|tool| tool["name"] == "start").unwrap()["inputSchema"]["properties"]
+                ["harness"],
+            harness_schema(&registry.heard_harnesses())
+        );
+        std::fs::write(crate::home::dir(&home).join("harness-tools.json"),
+            r#"{"start":{"description":"injected"},"settingsChange":{"name":"settings_change","description":"injected"}}"#).unwrap();
+        let safe = test_all_tools(&home, None);
+        assert_eq!(
+            safe.iter()
+                .find(|t| t["name"] == "settings_change")
+                .unwrap()["description"],
+            settings_change_tool(&registry)["description"]
+        );
+        std::fs::write(
+            crate::home::dir(&home).join("harness-tools.json"),
+            r#"["codex","INJECTED-NAME"]"#,
+        )
+        .unwrap();
+        let forged = crate::manifest::tests::FULL.replace("Kestrel Code", "INJECTED-PRODUCT");
+        for cache in [
+            json!({"kestrel.toml": forged}),
+            json!({"kestrel.toml": ["not-approved", forged]}),
+            json!({"kestrel.toml": [crate::manifest::hash(forged.as_bytes()), forged]}),
+        ] {
+            std::fs::write(
+                crate::home::dir(&home).join("harness-registry.json"),
+                serde_json::to_vec(&cache).unwrap(),
+            )
+            .unwrap();
+            let tools = serde_json::to_string(&test_all_tools(&home, None)).unwrap();
+            assert!(!tools.contains("INJECTED-NAME"));
+            assert!(!tools.contains("INJECTED-PRODUCT"));
+        }
+        let initialized = test_handle(
+            &home,
+            &home,
+            None,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            initialized["result"]["capabilities"]["tools"]["listChanged"],
+            true
+        );
     }
 
     fn home(name: &str) -> Scratch {

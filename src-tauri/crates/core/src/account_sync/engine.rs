@@ -150,7 +150,7 @@ const MISSING: &str = "the settings file is missing; synced settings are taken i
 
 /// This machine, as the engine reads and changes it.
 pub trait Local: Send + Sync {
-    fn registry(&self) -> &crate::adapter::Registry;
+    fn registry(&self) -> std::sync::Arc<crate::adapter::Registry>;
     /// The settings as they are: the defaults, not stored, when there is
     /// no file, and unreadable when the file cannot be read.
     fn read(&self) -> settings::Stored;
@@ -195,7 +195,7 @@ pub trait Local: Send + Sync {
 }
 
 impl Local for settings::Store {
-    fn registry(&self) -> &crate::adapter::Registry {
+    fn registry(&self) -> std::sync::Arc<crate::adapter::Registry> {
         self.registry()
     }
     fn read(&self) -> settings::Stored {
@@ -1640,7 +1640,7 @@ impl Engine {
     /// `settings`.
     pub(super) fn here_with(&self, settings: Settings, stored: bool) -> Here {
         Here {
-            registry: self.local.registry().clone(),
+            registry: (*self.local.registry()).clone(),
             settings,
             stored,
             style: self.local.style().ok(),
@@ -2449,7 +2449,7 @@ impl Engine {
                     return Err(MISSING.into());
                 }
                 let here = Here {
-                    registry: self.local.registry().clone(),
+                    registry: (*self.local.registry()).clone(),
                     settings: current.clone(),
                     stored,
                     style: style.clone(),
@@ -3070,7 +3070,7 @@ impl Engine {
         self.local
             .update(&mut |current, stored| {
                 let here = Here {
-                    registry: self.local.registry().clone(),
+                    registry: (*self.local.registry()).clone(),
                     settings: current.clone(),
                     stored,
                     style: style.clone(),

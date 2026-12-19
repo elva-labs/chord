@@ -2356,7 +2356,7 @@ pub type Listener = Arc<dyn Fn() + Send + Sync>;
 /// The settings file of one machine, the stylesheet beside it, and the
 /// windows' news of both.
 pub struct Store {
-    registry: crate::adapter::Registry,
+    registry: crate::adapter::SharedRegistry,
     home: PathBuf,
     path: PathBuf,
     sink: Arc<dyn Sink>,
@@ -2388,9 +2388,9 @@ pub struct Store {
 }
 
 impl Store {
-    fn defaults(&self) -> Settings {
+    fn defaults(&self, registry: &crate::adapter::Registry) -> Settings {
         Settings {
-            workflows: Workflows::for_registry(&self.registry),
+            workflows: Workflows::for_registry(registry),
             ..Settings::default()
         }
     }
@@ -2403,10 +2403,10 @@ impl Store {
     pub fn with_registry(
         home: &Path,
         sink: Arc<dyn Sink>,
-        registry: crate::adapter::Registry,
+        registry: impl Into<crate::adapter::SharedRegistry>,
     ) -> Self {
         Self {
-            registry,
+            registry: registry.into(),
             home: home.to_path_buf(),
             path: settings_path(home),
             sink,
@@ -2421,8 +2421,8 @@ impl Store {
         }
     }
 
-    pub fn registry(&self) -> &crate::adapter::Registry {
-        &self.registry
+    pub fn registry(&self) -> Arc<crate::adapter::Registry> {
+        self.registry.snapshot()
     }
 
     /// Calls `listener` each time new settings or a new stylesheet are
@@ -2492,12 +2492,12 @@ impl Store {
     }
 
     /// One look at the file, and the text it held when there was one.
-    fn look_at(&self) -> (Found, Option<String>) {
+    fn look_at(&self, registry: &crate::adapter::Registry) -> (Found, Option<String>) {
         match std::fs::read_to_string(&self.path) {
             Ok(text) => {
                 self.found_there();
-                let found = parse(&self.registry, &text)
-                    .map_or(Found::Unreadable, |s| Found::Whole(Box::new(s)));
+                let found =
+                    parse(registry, &text).map_or(Found::Unreadable, |s| Found::Whole(Box::new(s)));
                 if let (Found::Whole(_), Ok(mut whole)) = (&found, self.whole.lock()) {
                     *whole = Some(text.clone());
                 }
@@ -2518,8 +2518,8 @@ impl Store {
         }
     }
 
-    fn look(&self) -> Found {
-        self.look_at().0
+    fn look(&self, registry: &crate::adapter::Registry) -> Found {
+        self.look_at(registry).0
     }
 
     /// Notes that the file is there.
@@ -2542,14 +2542,18 @@ impl Store {
     /// Looks until the file is whole, or missing when it never was there, up
     /// to `MOST_LOOKS` times, and calls `between` before each look after the
     /// first.
-    fn look_settled(&self, between: &mut dyn FnMut()) -> (Found, Option<String>) {
-        let mut found = self.look_at();
+    fn look_settled(
+        &self,
+        registry: &crate::adapter::Registry,
+        between: &mut dyn FnMut(),
+    ) -> (Found, Option<String>) {
+        let mut found = self.look_at(registry);
         for _ in 1..MOST_LOOKS {
             if !self.passing(&found.0) {
                 break;
             }
             between();
-            found = self.look_at();
+            found = self.look_at(registry);
         }
         found
     }
@@ -2574,8 +2578,9 @@ impl Store {
     /// happen under the write lock, so a look of the watcher's cannot fall
     /// between them.
     pub fn load(&self) -> Stored {
+        let registry = self.registry.snapshot();
         let _writing = self.writing.lock();
-        match self.look() {
+        match self.look(&registry) {
             Found::Whole(settings) => Stored {
                 stored: true,
                 unreadable: false,
@@ -2584,14 +2589,14 @@ impl Store {
             Found::Missing => Stored {
                 stored: false,
                 unreadable: false,
-                settings: self.defaults(),
+                settings: self.defaults(&registry),
             },
             Found::Unreadable | Found::Denied(_) => {
                 self.forget_announced();
                 Stored {
                     stored: true,
                     unreadable: true,
-                    settings: self.defaults(),
+                    settings: self.defaults(&registry),
                 }
             }
         }
@@ -2666,9 +2671,10 @@ impl Store {
         between: &mut dyn FnMut(),
         before_move: &mut dyn FnMut(),
     ) -> Result<Settings, String> {
+        let registry = self.registry.snapshot();
         let _writing = self.writing.lock().map_err(|_| "the settings are stuck")?;
         for _ in 0..MOST_LOOKS {
-            let (found, seen) = self.look_settled(between);
+            let (found, seen) = self.look_settled(&registry, between);
             let stored = matches!(found, Found::Whole(_));
             let current = match found {
                 Found::Whole(settings) => *settings,
@@ -2678,19 +2684,19 @@ impl Store {
                     self.note_missing();
                     return Err(GONE.into());
                 }
-                Found::Missing => self.defaults(),
+                Found::Missing => self.defaults(&registry),
                 unreadable => {
                     self.forget_announced();
                     return Err(self.unreadable_reason(&unreadable));
                 }
             };
             let change = change(&current, stored)?;
-            let next = apply(&self.registry, &current, &change)?;
+            let next = apply(&registry, &current, &change)?;
             if change.get("accounts").is_some() {
                 for (name, account) in &next.accounts.list {
                     if !crate::account_logins::has_nondefault(
                         &self.home,
-                        &self.registry,
+                        &registry,
                         &account.directories,
                     ) {
                         return Err(format!(
@@ -2713,17 +2719,12 @@ impl Store {
                     .collect();
                 let sessions =
                     crate::session_store::SessionStore::new(&self.home, Arc::clone(&self.sink));
-                crate::account_logins::capture_at(
-                    &self.home,
-                    &self.registry,
-                    &sessions,
-                    &accounts,
-                )?;
+                crate::account_logins::capture_at(&self.home, &registry, &sessions, &accounts)?;
             }
             if unchanged_unwritten && seen.is_some() && next == current {
                 return Ok(next);
             }
-            if self.put_in_place(&next, &seen, before_move)? {
+            if self.put_in_place(&registry, &next, &seen, before_move)? {
                 return Ok(next);
             }
         }
@@ -2738,6 +2739,7 @@ impl Store {
     /// read, or that changes while this looks at it, is left alone and
     /// offered to on the next look.
     pub fn offer_shipped(&self) {
+        let registry = self.registry.snapshot();
         let noted = offered_path(&self.home);
         let offered: Vec<String> = std::fs::read_to_string(&noted)
             .ok()
@@ -2753,12 +2755,15 @@ impl Store {
         let Ok(_writing) = self.writing.lock() else {
             return;
         };
-        let (found, seen) = self.look_settled(&mut || std::thread::sleep(BETWEEN_LOOKS));
+        let (found, seen) = self.look_settled(&registry, &mut || std::thread::sleep(BETWEEN_LOOKS));
         match found {
             Found::Whole(settings) => {
-                let next = with_shipped(&self.registry, &settings, &due);
+                let next = with_shipped(&registry, &settings, &due);
                 if next != *settings
-                    && !matches!(self.put_in_place(&next, &seen, &mut || {}), Ok(true))
+                    && !matches!(
+                        self.put_in_place(&registry, &next, &seen, &mut || {}),
+                        Ok(true)
+                    )
                 {
                     return;
                 }
@@ -2794,10 +2799,11 @@ impl Store {
         between: &mut dyn FnMut(),
         before_move: &mut dyn FnMut(),
     ) -> Result<Stored, String> {
-        let held = handed_over(&self.registry, held)?;
+        let registry = self.registry.snapshot();
+        let held = handed_over(&registry, held)?;
         let _writing = self.writing.lock().map_err(|_| "the settings are stuck")?;
         for _ in 0..MOST_LOOKS {
-            let (found, seen) = self.look_settled(between);
+            let (found, seen) = self.look_settled(&registry, between);
             match found {
                 Found::Whole(settings) => {
                     self.announce(&settings);
@@ -2812,12 +2818,12 @@ impl Store {
                     return Ok(Stored {
                         stored: true,
                         unreadable: true,
-                        settings: self.defaults(),
+                        settings: self.defaults(&registry),
                     });
                 }
                 Found::Missing => {}
             }
-            if self.put_in_place(&held, &seen, before_move)? {
+            if self.put_in_place(&registry, &held, &seen, before_move)? {
                 return Ok(Stored {
                     stored: true,
                     unreadable: false,
@@ -2834,6 +2840,7 @@ impl Store {
     /// what is there now is to be read again.
     fn put_in_place(
         &self,
+        registry: &crate::adapter::Registry,
         next: &Settings,
         seen: &Option<String>,
         before_move: &mut dyn FnMut(),
@@ -2843,7 +2850,7 @@ impl Store {
         let earlier = seen
             .clone()
             .or_else(|| self.whole.lock().ok().and_then(|whole| whole.clone()));
-        let text = render_over(&self.registry, earlier.as_deref(), next);
+        let text = render_over(registry, earlier.as_deref(), next);
         let staged = stage(&path, &text)?;
         before_move();
         let now = std::fs::read_to_string(&self.path).ok();
@@ -2917,10 +2924,11 @@ impl Store {
     /// One look of the watcher's. Answers false when the file was missing
     /// and `last` is false, having told no one.
     fn reread_once(&self, last: bool) -> bool {
+        let registry = self.registry.snapshot();
         let Ok(_writing) = self.writing.lock() else {
             return true;
         };
-        match self.look() {
+        match self.look(&registry) {
             Found::Whole(settings) => self.announce(&settings),
             Found::Unreadable | Found::Denied(_) => self.forget_announced(),
             Found::Missing if !last => return false,
@@ -2933,15 +2941,16 @@ impl Store {
     /// watched, since a write moves a new file into place and a watch on
     /// the old one would end with it.
     pub fn watch(self: &Arc<Self>) -> Result<(), String> {
+        let registry = self.registry.snapshot();
         let Some(directory) = self.path.parent() else {
             return Ok(());
         };
         std::fs::create_dir_all(directory)
             .map_err(|e| format!("could not create {}: {e}", directory.display()))?;
         if let Ok(mut announced) = self.announced.lock() {
-            *announced = match self.look() {
+            *announced = match self.look(&registry) {
                 Found::Whole(settings) => Some(*settings),
-                Found::Missing => Some(self.defaults()),
+                Found::Missing => Some(self.defaults(&registry)),
                 Found::Unreadable | Found::Denied(_) => None,
             };
         }
@@ -3002,6 +3011,39 @@ mod tests {
     use super::*;
     use crate::events::testing::Recorder;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn an_update_keeps_one_registry_snapshot_across_retries_and_writing() {
+        let home = Scratch::new("settings-registry-operation");
+        let owner = crate::adapter::SharedRegistry::new(crate::adapter::Registry::default());
+        let store = Store::with_registry(
+            &home,
+            Arc::new(crate::events::testing::Recorder::default()),
+            owner.clone(),
+        );
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        std::fs::write(&store.path, "{").unwrap();
+        let mut next = crate::adapter::Registry::default();
+        let manifest = crate::manifest::parse(crate::manifest::tests::FULL, "kestrel").unwrap();
+        next.register(Arc::new(crate::manifest_harness::ManifestHarness::new(
+            "kestrel.toml",
+            manifest,
+        )))
+        .unwrap();
+        let settings = store
+            .set_between(
+                &json!({"notesOn": false}),
+                &mut || {
+                    owner.publish(next.clone());
+                    std::fs::write(&store.path, r#"{"integrated":["kestrel"]}"#).unwrap();
+                },
+                &mut || {},
+            )
+            .unwrap();
+        assert!(!settings.integrated.iter().any(|id| id == "kestrel"));
+        assert!(!settings.notes_on);
+    }
+
     use serde_json::json;
     use std::time::{Duration, Instant};
 
@@ -4030,19 +4072,25 @@ mod tests {
     fn the_file_is_missing_whole_or_unreadable_and_a_read_says_which() {
         let home = home("three-states");
         let store = Store::new(&home, Arc::new(Recorder::default()));
-        assert_eq!(store.look(), Found::Missing);
+        assert_eq!(store.look(&store.registry.snapshot()), Found::Missing);
         let loaded = store.load();
         assert!(!loaded.stored && !loaded.unreadable);
 
         put(&home, &whole_text());
-        assert!(matches!(store.look(), Found::Whole(s) if s.palette == "rose"));
+        assert!(
+            matches!(store.look(&store.registry.snapshot()), Found::Whole(s) if s.palette == "rose")
+        );
         let loaded = store.load();
         assert!(loaded.stored && !loaded.unreadable);
         assert_eq!(loaded.settings.palette, "rose");
 
         for broken in ["", "   \n", "{ half", "[]", "null"] {
             put(&home, broken);
-            assert_eq!(store.look(), Found::Unreadable, "{broken:?}");
+            assert_eq!(
+                store.look(&store.registry.snapshot()),
+                Found::Unreadable,
+                "{broken:?}"
+            );
             let loaded = store.load();
             assert!(loaded.stored && loaded.unreadable, "{broken:?}");
         }
@@ -4053,7 +4101,10 @@ mod tests {
         let home = home("lenient-whole");
         let store = Store::new(&home, Arc::new(Recorder::default()));
         put(&home, "{}");
-        assert!(matches!(store.look(), Found::Whole(_)));
+        assert!(matches!(
+            store.look(&store.registry.snapshot()),
+            Found::Whole(_)
+        ));
         put(
             &home,
             r#"{ "palette": "mono", "workflows": { "list": [ { "name": "" } ], "default": null, "overrides": {} } }"#,
@@ -4166,7 +4217,7 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         let store = Store::new(&home, recorder.clone());
         put(&home, &whole_text());
-        let settings = match store.look() {
+        let settings = match store.look(&store.registry.snapshot()) {
             Found::Whole(s) => s,
             other => panic!("{other:?}"),
         };

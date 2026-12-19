@@ -298,6 +298,7 @@ export interface ManifestChecked {
 /** A harness file in `~/.chord/harnesses`, as the Setup tab lists it. */
 export interface ManifestHarness {
   /** The file's name in the folder. */
+  loaded?: Partial<ManifestHarness> & { product: string; binary: string } | null;
   file: string;
   /** The harness's id, product and program, where the file reads. */
   id?: string | null;
@@ -338,6 +339,9 @@ export interface ManifestHarness {
   /** Whether the running core offers it. A switch that differs takes
       effect when Chord starts again. */
   running: boolean;
+  /** A change retained for a running session; absent on an older daemon. */
+  pending?: boolean | null;
+  removed?: boolean;
   /** The shell or interpreter its commands start, as the file names it:
       its program, or the one `env` starts. Its arguments are code that
       program runs. */
@@ -4256,17 +4260,17 @@ export interface Core {
   /** Looks for the agents and git on the login shell's PATH. Nothing is
       sent anywhere and no agent is asked anything. Fresh reads the login
       shell again first, so a program installed since launch is found. */
-  setupChecks(fresh?: boolean): Promise<Setup>;
+  setupChecks(fresh?: boolean, path?: string): Promise<Setup>;
   /** The harness files in `~/.chord/harnesses` on this machine. */
-  manifestHarnesses(): Promise<ManifestHarness[]>;
+  manifestHarnesses(path?: string): Promise<ManifestHarness[]>;
   /** Turns the harness in `file` on or off from the next start. Turning it
       on approves the file with the `hash` it was listed with, and fails
       when the file no longer has it. */
-  manifestHarnessSet(file: string, on: boolean, hash: string | null): Promise<void>;
+  manifestHarnessSet(file: string, on: boolean, hash: string | null, path?: string): Promise<void>;
   /** Removes the harness file `file` from this machine and drops its
       switch, where the file still has the `hash` it was listed with. A
       harness the running core offers from it stays until the next start. */
-  manifestHarnessRemove(file: string, hash: string): Promise<void>;
+  manifestHarnessRemove(file: string, hash: string, path?: string): Promise<void>;
   /** The harnesses folder's path, made first where it is missing. */
   manifestFolder(): Promise<string>;
   /** Checks a manifest an agent asked to save, as its keys: a new file,
@@ -4874,6 +4878,7 @@ export interface Core {
   settingsHandOver(held: Settings): Promise<StoredSettings>;
   /** The settings changed, by this window, another, or an edit to the
       file. */
+  onHarnessesChanged(handler: () => void): Promise<() => void>;
   onSettingsChanged(handler: (settings: Settings) => void): Promise<() => void>;
   /** The settings file was there and is gone: the window hands over the
       settings it holds. A core that cannot say leaves it out. */

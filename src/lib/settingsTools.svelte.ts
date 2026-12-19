@@ -1100,12 +1100,12 @@ async function saveHarness(caller: string, checked: ManifestChecked): Promise<An
     },
   );
   const step =
-    "Turning it on is the user's own step in Settings, under Setup, and Chord offers it after its next start. Do not ask to turn it on through a tool.";
+    "Turning it on is the user's own step in Settings, under Setup, and Chord offers it at once when no session is using an earlier version. Do not ask to turn it on through a tool.";
   if (previous === null) {
     return said(`The user allowed it. ${checked.path} is written, and off. ${step} They can take it back for a short while.`);
   }
   const off = previous.on
-    ? "It is off until the user turns it on again; Chord runs it as it was until its next start."
+    ? "It is off until the user turns it on again. A running session keeps the version it started with."
     : "It stays off.";
   return said(`The user allowed it. ${checked.path} is changed. ${off} ${step} They can put back the file as it was for a short while.`);
 }

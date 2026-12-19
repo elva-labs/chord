@@ -192,11 +192,9 @@
                 >{/each}</pre>
             <p class="off" data-testid="settings-ask-harness-off">
               {#if shown.checked.previous === null}
-                It is written switched off. You turn it on in Settings, under Setup, and Chord offers it after
-                it next starts.
+                It is written switched off. You turn it on in Settings, under Setup, and Chord offers it at once.
               {:else if shown.checked.previous.on}
-                <Plain text={shown.checked.product} /> is on. A changed file goes off: it runs as it was until
-                Chord starts again, then is off until you turn it on again in Settings, under Setup.
+                <Plain text={shown.checked.product} /> is on. A changed file goes off. A running session keeps the version it started with. With no session using it, the harness is off until you turn it on again in Settings, under Setup.
               {:else}
                 It stays off. You turn it on in Settings, under Setup.
               {/if}

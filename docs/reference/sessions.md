@@ -1431,7 +1431,7 @@ an agent elsewhere, by the palette, another session or a plugin, terminals
 included, starts as it, and so does every later run of the session.
 The agent each session works as is kept for the 500 sessions last given
 one; a session past that works as none, and reads only no more unless the
-user turned it on, once the app starts again. An agent and a workflow are not both
+user turned it on. An added harness becomes available at once; an approved change to one in use waits until its sessions end. External file changes wait for Chord to start again. An agent and a workflow are not both
 chosen: either one takes the other off the plus. The chip waits while the
 session is not ready.
 

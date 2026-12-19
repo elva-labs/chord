@@ -426,7 +426,7 @@ impl Engine {
         self.local
             .update(&mut |current, stored| {
                 let mut here = Here {
-                    registry: self.local.registry().clone(),
+                    registry: (*self.local.registry()).clone(),
                     settings: current.clone(),
                     stored,
                     style: style.clone(),

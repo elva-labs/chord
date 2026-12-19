@@ -121,8 +121,8 @@ impl Inner {
                         if !active() {
                             continue;
                         }
-                        let Some(harness) = inner.settings.registry().adapter_for(&row.harness)
-                        else {
+                        let registry = inner.settings.registry();
+                        let Some(harness) = registry.adapter_for(&row.harness) else {
                             continue;
                         };
                         let Some(carry) = harness.carry() else {

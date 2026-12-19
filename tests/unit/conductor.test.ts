@@ -222,9 +222,13 @@ let past: Record<string, { id: string; title: string; modified: number; size: nu
 let accountsHere: string[] | "unknown" | null = null;
 /** How many times a machine was asked for its accounts. */
 let accountsAsked = 0;
+let remoteHarnesses: () => Promise<import("$lib/core").HarnessDescriptor[]>;
+let setupAsked = false;
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    harnesses: () => remoteHarnesses(),
+    setupChecks: () => { setupAsked = true; return new Promise(() => {}); },
     async accountsHere(_agent: string, _project: string, given: Record<string, unknown>) {
       accountsAsked++;
       if (accountsHere === "unknown") throw new Error("unknown method: accounts_here");
@@ -487,6 +491,15 @@ beforeEach(() => {
   localStorage.removeItem("chord.leadAgents");
   accountsHere = null;
   accountsAsked = 0;
+  remoteHarnesses = async () => [harnessDescriptor("claude-code")!, harnessDescriptor("codex")!];
+  const previousCore = window.__CHORD_CORE__;
+  window.__CHORD_CORE__ = {
+    ...previousCore,
+    harnesses: () => remoteHarnesses(),
+    setupChecks: () => { setupAsked = true; return new Promise(() => {}); },
+  } as unknown as import("$lib/core").Core;
+  onTestFinished(() => { window.__CHORD_CORE__ = previousCore; });
+  setupAsked = false;
   allowedRounds.length = 0;
   past = {};
   calls = 0;
@@ -9040,5 +9053,55 @@ describe("a session that went on on another machine", () => {
     wake(row.key);
     expect(row.status).toBe("dormant");
     expect(forProject(B)).toHaveLength(1);
+  });
+});
+
+describe("the remote registry used for a start", () => {
+  const project = "chord://catalog/work";
+  it("waits for the remote list alone and preserves a remote-only name", async () => {
+    workspace.open.push(repo(project));
+    let answer!: (list: import("$lib/core").HarnessDescriptor[]) => void;
+    remoteHarnesses = () => new Promise(resolve => { answer = resolve; });
+    const request = handle(call("start", { project, prompt: "Fix it", harness: "remote-only" }));
+    await settle();
+    expect(forProject(project)).toHaveLength(0);
+    expect(conductor.asking).toBeNull();
+    answer([madeUp("remote-only", { heard: true })]);
+    await vi.waitFor(() => expect(conductor.asking).not.toBeNull());
+    expect(setupAsked).toBe(false);
+    allow();
+    await settle();
+    const row = forProject(project).at(-1)!;
+    expect(row.agent).toBe("remote-only");
+    started(row.key, "pty-remote", "sid-remote");
+    flushSync();
+    await request;
+    expect(last().error).toBeNull();
+  });
+
+  it("refuses an unknown name instead of starting another harness", async () => {
+    workspace.open.push(repo(project));
+    await handle(call("start", { project, prompt: "Fix it", harness: "missing" }));
+    expect(last().error).toBe("No harness named missing is available on this machine.");
+    expect(forProject(project)).toHaveLength(0);
+    expect(conductor.asking).toBeNull();
+  });
+
+  it("chooses an unnamed start from the remote list rather than local preferences", async () => {
+    workspace.open.push(repo(project));
+    remoteHarnesses = async () => [madeUp("remote-default", { heard: true })];
+    sessions.preferred[project] = "claude-code";
+    const row = await startAllowed(call("start", { project, prompt: "Fix it" }), "pty-default", "sid-default");
+    expect(row.agent).toBe("remote-default");
+    expect(setupAsked).toBe(false);
+  });
+
+  it("bounds the wait for a machine that does not answer", async () => {
+    remoteHarnesses = () => new Promise(() => {});
+    const request = handle(call("start", { project, prompt: "Fix it" }));
+    await vi.advanceTimersByTimeAsync(5000);
+    await request;
+    expect(last().error).toContain("The remote machine did not answer with its harnesses");
+    expect(forProject(project)).toHaveLength(0);
   });
 });

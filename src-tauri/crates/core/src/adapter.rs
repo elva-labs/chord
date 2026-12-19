@@ -2184,13 +2184,53 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     ]),
 };
 
+/// The current immutable registry shared by a core's services. A snapshot
+/// keeps its adapters alive independently of later publications.
+#[derive(Clone, Debug)]
+pub struct SharedRegistry {
+    current: std::sync::Arc<RegistryCell>,
+}
+
+type RegistryCell = std::sync::RwLock<std::sync::Arc<Registry>>;
+
+impl From<Registry> for SharedRegistry {
+    fn from(registry: Registry) -> Self {
+        Self::new(registry)
+    }
+}
+
+impl SharedRegistry {
+    pub fn new(mut registry: Registry) -> Self {
+        Self {
+            current: std::sync::Arc::new_cyclic(|owner| {
+                registry.owner = Some(owner.clone());
+                std::sync::RwLock::new(std::sync::Arc::new(registry))
+            }),
+        }
+    }
+
+    pub fn snapshot(&self) -> std::sync::Arc<Registry> {
+        self.current
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn publish(&self, mut registry: Registry) {
+        registry.owner = Some(std::sync::Arc::downgrade(&self.current));
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(registry);
+    }
+}
+
 /// The harnesses available to one core, in the order they are offered.
-/// Built once at startup, before the core starts. Enabling or disabling a
-/// manifest takes effect on restart. Clones share harnesses and retain this
-/// startup list.
+/// An immutable snapshot whose clones retain the same adapters. Services
+/// obtain a current snapshot from the shared owner for each operation.
 #[derive(Clone)]
 pub struct Registry {
+    owner: Option<std::sync::Weak<RegistryCell>>,
     harnesses: Vec<std::sync::Arc<dyn Harness>>,
+    manifest_hashes: std::collections::BTreeMap<String, String>,
+    tool_manifests: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -2204,6 +2244,9 @@ impl std::fmt::Debug for Registry {
 impl Default for Registry {
     fn default() -> Self {
         Self {
+            owner: None,
+            manifest_hashes: Default::default(),
+            tool_manifests: Default::default(),
             harnesses: vec![
                 std::sync::Arc::new(ClaudeCode),
                 std::sync::Arc::new(Codex),
@@ -2214,6 +2257,15 @@ impl Default for Registry {
 }
 
 impl Registry {
+    /// The owner's current snapshot, or this standalone registry's snapshot.
+    pub fn current(&self) -> std::sync::Arc<Self> {
+        self.owner
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .map(|owner| owner.read().unwrap_or_else(|e| e.into_inner()).clone())
+            .unwrap_or_else(|| std::sync::Arc::new(self.clone()))
+    }
+
     /// The built-in harnesses, then each manifest harness turned on on the
     /// machine whose home is `home`, in its file's order. One whose id is
     /// taken is left out, as the settings say.
@@ -2225,7 +2277,196 @@ impl Registry {
                 eprintln!("{file}: {error}");
             }
         }
+        if let Some(home) = home {
+            for file in crate::manifest::found(home) {
+                if let (Ok(manifest), Some(hash)) = (file.manifest, file.hash) {
+                    if registry.adapter_for(&manifest.id).is_some() {
+                        if let Ok(text) =
+                            std::fs::read_to_string(crate::manifest::folder(home).join(&file.file))
+                        {
+                            if crate::manifest::hash(text.as_bytes()) == hash {
+                                registry.tool_manifests.insert(file.file, text);
+                            }
+                        }
+                        registry.manifest_hashes.insert(manifest.id, hash);
+                    }
+                }
+            }
+        }
         registry
+    }
+
+    pub(crate) fn restore_file(&self, approved: &Self, file: &str) -> Self {
+        let mut next = self.clone();
+        next.owner = None;
+        next.harnesses.retain(|h| h.source() != Some(file));
+        for h in approved
+            .harnesses
+            .iter()
+            .filter(|h| h.source() == Some(file))
+        {
+            next.harnesses.push(h.clone());
+            if let Some(hash) = approved.manifest_hashes.get(h.id()) {
+                next.manifest_hashes
+                    .insert(h.id().to_string(), hash.clone());
+            }
+        }
+        if let Some(text) = approved.tool_manifests.get(file) {
+            next.tool_manifests.insert(file.to_string(), text.clone());
+        }
+        next.harnesses.sort_by(|a, b| a.source().cmp(&b.source()));
+        next
+    }
+
+    pub(crate) fn tool_manifests(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.tool_manifests
+    }
+
+    pub(crate) fn for_tools(&self, home: &Path) -> std::sync::Arc<Self> {
+        if self
+            .owner
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some()
+        {
+            return self.current();
+        }
+        type Cached =
+            std::collections::HashMap<std::path::PathBuf, (Vec<u8>, std::sync::Arc<Registry>)>;
+        static CACHE: std::sync::LazyLock<std::sync::Mutex<Cached>> =
+            std::sync::LazyLock::new(Default::default);
+        let path = crate::home::dir(home).join("harness-registry.json");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return self.current();
+        };
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((before, registry)) = cache.get(&path) {
+            if *before == bytes {
+                return registry.clone();
+            }
+        }
+        let Ok(files) =
+            serde_json::from_slice::<std::collections::BTreeMap<String, (String, String)>>(&bytes)
+        else {
+            return self.current();
+        };
+        let mut registry = Self::default();
+        let switches = crate::manifest::switches(home);
+        for (file, (hash, text)) in files {
+            let Some(stem) = file.strip_suffix(".toml") else {
+                continue;
+            };
+            if crate::manifest::hash(text.as_bytes()) != hash
+                || !(switches.on.get(stem) == Some(&hash)
+                    || self.manifest_hash(stem) == Some(hash.as_str()))
+            {
+                continue;
+            }
+            let Ok(manifest) = crate::manifest::parse(&text, stem) else {
+                continue;
+            };
+            let _ = registry.register(std::sync::Arc::new(
+                crate::manifest_harness::ManifestHarness::new(&file, manifest),
+            ));
+        }
+        let registry = std::sync::Arc::new(registry);
+        cache.insert(path, (bytes, registry.clone()));
+        registry
+    }
+
+    pub(crate) fn signature(&self) -> Vec<(String, Option<String>)> {
+        self.adapters()
+            .map(|h| {
+                (
+                    h.id().to_string(),
+                    self.manifest_hash(h.id()).map(str::to_string),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn approved_file(
+        &self,
+        home: &Path,
+        file: &str,
+        remove: bool,
+    ) -> Result<Self, String> {
+        let mut next = self.clone();
+        next.owner = None;
+        let old_ids: Vec<_> = next
+            .harnesses
+            .iter()
+            .filter(|h| h.source() == Some(file))
+            .map(|h| h.id().to_string())
+            .collect();
+        let found = crate::manifest::found(home)
+            .into_iter()
+            .find(|f| f.file == file);
+        let replacement = if remove {
+            None
+        } else if let Some(found) = found {
+            let manifest = found
+                .manifest
+                .as_ref()
+                .map_err(|why| format!("{file}: {why}"))?;
+            if crate::manifest::is_on(&crate::manifest::switches(home), &found) {
+                Some((manifest.clone(), found.hash.expect("read manifest")))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        next.harnesses.retain(|h| h.source() != Some(file));
+        next.tool_manifests.remove(file);
+        for id in old_ids {
+            next.manifest_hashes.remove(&id);
+        }
+        if let Some((manifest, hash)) = replacement {
+            let id = manifest.id.clone();
+            let text = std::fs::read_to_string(crate::manifest::folder(home).join(file))
+                .map_err(|why| format!("{file}: {why}"))?;
+            if crate::manifest::hash(text.as_bytes()) != hash {
+                return Err(format!("{file}: the file changed; check it again"));
+            }
+            next.tool_manifests.insert(file.to_string(), text);
+            next.register(std::sync::Arc::new(
+                crate::manifest_harness::ManifestHarness::new(file, manifest),
+            ))?;
+            next.manifest_hashes.insert(id, hash);
+        }
+        next.harnesses.sort_by(|a, b| a.source().cmp(&b.source()));
+        Ok(next)
+    }
+
+    pub(crate) fn pinned(
+        &self,
+        desired: &Self,
+        in_use: &std::collections::HashSet<String>,
+    ) -> Self {
+        let mut next = desired.clone();
+        next.owner = None;
+        for old in self.harnesses.iter().filter(|h| in_use.contains(h.id())) {
+            if let Some(file) = old.source() {
+                if let Some(text) = self.tool_manifests.get(file) {
+                    next.tool_manifests.insert(file.to_string(), text.clone());
+                }
+            }
+            if let Some(at) = next.harnesses.iter().position(|h| h.id() == old.id()) {
+                next.harnesses[at] = old.clone();
+            } else {
+                next.harnesses.push(old.clone());
+            }
+            if let Some(hash) = self.manifest_hashes.get(old.id()) {
+                next.manifest_hashes
+                    .insert(old.id().to_string(), hash.clone());
+            }
+        }
+        next
+    }
+
+    pub(crate) fn manifest_hash(&self, id: &str) -> Option<&str> {
+        self.manifest_hashes.get(id).map(String::as_str)
     }
 
     /// Adds a harness after the others, or names its id when already registered.
@@ -2315,6 +2556,25 @@ impl Registry {
 
     pub fn adapter_for(&self, id: &str) -> Option<&dyn Harness> {
         self.adapters().find(|adapter| adapter.id() == id)
+    }
+}
+
+#[cfg(test)]
+mod shared_registry_tests {
+    use super::{Registry, SharedRegistry};
+
+    #[test]
+    fn publication_reaches_clones_without_changing_held_snapshots() {
+        let owner = SharedRegistry::new(Registry::default());
+        let other = owner.clone();
+        let running = owner.snapshot();
+        let mut next = (*running).clone();
+        next.harnesses.pop();
+        owner.publish(next);
+        assert_eq!(running.adapters().count(), 3);
+        assert_eq!(owner.snapshot().adapters().count(), 2);
+        assert!(std::sync::Arc::ptr_eq(&owner.snapshot(), &other.snapshot()));
+        assert!(!std::sync::Arc::ptr_eq(&running, &other.snapshot()));
     }
 }
 
@@ -2554,6 +2814,7 @@ mod tests {
                 std::sync::Arc::new(Described(quiet)),
                 std::sync::Arc::new(Described(description)),
             ],
+            ..Registry::default()
         };
         let defaults = crate::workflow::Workflows::for_registry(&registry);
         assert_eq!(defaults.list[0].orchestrator.agent, "gemini");
@@ -2576,6 +2837,7 @@ mod tests {
 
         let codex = Registry {
             harnesses: vec![std::sync::Arc::new(Codex)],
+            ..Registry::default()
         };
         assert_eq!(
             crate::workflow::Workflows::for_registry(&codex).list[0]
