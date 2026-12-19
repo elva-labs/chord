@@ -1007,6 +1007,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   const TERMINAL_HELD =
     "This conversation went back to an earlier message, and a terminal would bring back what that left out. Send it a message in Chord first, or agree to bring that back.";
   const sessions = new Map<string, Session>();
+  const lateMessages = new Map<string, Map<string, Extract<IntegratedEventBody, { type: "message" }>>>();
   const handlers = new Set<(event: IntegratedEvent) => void>();
   /** What takes the messages steered while `holdSteers` holds. */
   const steersHeld: (() => void)[] = [];
@@ -1510,10 +1511,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         ...(session.agent === "codex" && session.ready !== null ? { agentSettings: ownSettings(session) } : {}),
         ready: session.ready,
         requests: [...session.asked.values()].map((asked) => asked.event),
-        messages: session.pending.flatMap((message) => {
+        messages: [...lateMessages.get(id)?.values() ?? [], ...session.pending.flatMap((message) => {
           const told = session.told.get(message);
           return told ? [told] : [];
-        }),
+        })],
         limits: session.limits,
         resumedAt: session.resumedAt,
         tasks: [...session.starts.values()],
@@ -1744,7 +1745,11 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
           break;
         case "turnStarted": {
           session.recording = false;
-          const messages = body.messages.filter((m) => session.pending.includes(m));
+          const messages = body.messages.filter((m) => session.pending.includes(m) || lateMessages.get(id)?.has(m));
+          for (const message of messages) {
+            const late = lateMessages.get(id)?.get(message);
+            if (late !== undefined) fake.emit(id, { ...late, state: "taken", error: null });
+          }
           if (session.turn) {
             for (const message of messages)
               fake.emit(id, { ...movedOn(message, "taken"), error: null });
@@ -1761,7 +1766,17 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         case "message": {
           const message = body.message;
           if (body.state === "taken" || body.state === "dropped" || body.state === "withdrawn") {
-            if (!session.pending.includes(message)) return;
+            const late = lateMessages.get(id)?.get(message);
+            if (!session.pending.includes(message) && late === undefined) return;
+            if (body.state === "dropped" && body.error === "Not confirmed by the agent. It may still arrive.") {
+              const known = session.told.get(message);
+              const messages = lateMessages.get(id) ?? new Map();
+              messages.set(message, { ...known, ...body, text: known?.text ?? body.text, images: known?.images ?? body.images });
+              lateMessages.set(id, messages);
+            } else if (body.state === "taken" && late !== undefined) {
+              body = { ...late, state: "taken", error: null };
+              lateMessages.get(id)!.set(message, body);
+            }
             session.pending = session.pending.filter((m) => m !== message);
             session.told.delete(message);
             session.held = session.held.filter((held) => held.message !== message);

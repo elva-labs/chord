@@ -1840,7 +1840,11 @@
       <p class="state">Sending</p>
     {:else if said.state === "dropped"}
       <p class="state bad">
-        Not answered{#if said.error}: <Plain text={said.error} />{/if}
+        {#if said.error === "Not confirmed by the agent. It may still arrive."}
+          <Plain text={said.error} />
+        {:else}
+          Not answered{#if said.error}: <Plain text={said.error} />{/if}
+        {/if}
         {#if putBack}
           <button class="link" tabindex="-1" data-thread-item onclick={() => putBack(said)} data-testid="put-back">Put back in the composer</button>
         {/if}

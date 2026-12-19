@@ -23,7 +23,7 @@ function snapshot(over: Partial<IntegratedSnapshot> & { seq?: number } = {}): In
   };
 }
 
-function said(message: string, text: string, state: "sent" | "queued" = "sent"): IntegratedEventBody {
+function said(message: string, text: string, state: "sent" | "queued" = "sent"): Extract<IntegratedEventBody, { type: "message" }> {
   return { type: "message", message, state, error: null, text, images: [] };
 }
 
@@ -1204,4 +1204,25 @@ test("sending and answering survive a failed reading followed by a good one", as
     expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
     expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
   } finally { talk.close(); }
+});
+
+test.each([false, true])("a late receipt reconciles the phone after put-back=%s", async (putBack) => {
+  const fake = machine();
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  await talk.send("late words");
+  const message = Object.values(talk.conversation.messages).find((message) => message.text === "late words")!;
+  const dropped = { ...said(message.id, "late words"), state: "dropped" as const, error: "Not confirmed by the agent. It may still arrive." };
+  const receipt = { ...dropped, state: "taken" as const, error: null };
+  outboxOf(MACHINE, TOKEN).reconcile([message.id], { history: null, waiting: [dropped] });
+  expect(outboxOf(MACHINE, TOKEN).unsent[0].state).toBe("dropped");
+  talk.conversation.apply(dropped);
+  if (putBack) talk.putBack(message);
+  fake.answerCall("integrated_snapshot", () => snapshot({ messages: [receipt] }));
+  closeTalk();
+  const again = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  // It stands in the history that was read, and is not drawn after it.
+  expect(words(again)).not.toContain("late words");
+  expect(outboxOf(MACHINE, TOKEN).unsent).toHaveLength(0);
 });

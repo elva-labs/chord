@@ -1371,7 +1371,21 @@ is shown in plain words and comes back only in a new session once another
 is chosen. It shows how much of the context window the conversation takes. While
 the agent works its Send button is a Stop button, and a message sent
 meanwhile stands under the thread, marked as waiting, until the turn that
-takes it. The line under the last of them offers Send now, which sends
+takes it. Stopping stays visible until the turn ends. If the turn has not
+ended ten seconds after the stop was asked for, or the request fails, the
+Stop button becomes usable again. The composer explains that
+Stop in the session menu ends the agent's process and that the same
+conversation can be resumed. Ending the process can lose background work
+and requires the user's choice. The notice goes away when the turn ends
+or another starts.
+
+A message queued by the agent is marked as not confirmed only after two
+minutes with no turn, compaction or output from the agent. Work or output
+starts that interval again. The message stays visible and can be put back
+in the composer. It may still arrive. A later receipt marks the original
+message as delivered, including after a reload and on the phone.
+
+The line under the last of them offers Send now, which sends
 every waiting message at once, in the order sent: Claude Code takes them
 into its running turn, or stops the turn for them, which is then drawn as
 interrupted, and they start the next turn straight away; Codex is given

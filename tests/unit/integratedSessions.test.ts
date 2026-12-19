@@ -206,7 +206,7 @@ const userTextsOf = (key: string) =>
     .filter((text) => text !== undefined);
 
 /** An integrated row, started, with its conversation's id known. */
-async function started(options: { prompt?: string; resumedFrom?: string; agent?: "claude-code" | "codex" } = {}) {
+async function started(options: { prompt?: string; resumedFrom?: string; agent?: HarnessId } = {}) {
   const session = create(
     PROJECT,
     options.resumedFrom ?? null,
@@ -1875,6 +1875,99 @@ describe("an integrated session behind its row", () => {
     expect(conversationOf(session.key).messages[Object.keys(conversationOf(session.key).messages)[0]].text).toBe(
       "Scan the history",
     );
+  });
+
+  it.each([
+    ["claude-code", "acknowledged"], ["claude-code", "unanswered"],
+    ["codex", "acknowledged"], ["codex", "unanswered"],
+    ["acp-test", "acknowledged"], ["acp-test", "unanswered"],
+  ] as const)("settles a %s %s stop without a turn end", async (agent, answer) => {
+    if (agent === "acp-test") {
+      describeMadeUp(agent, { integrated: true, acp: true });
+      applyDetect({ id: agent, path: "/usr/local/bin/acp-test", caps: { integrated: true, acp: true, resumable: false, titles: false }, fromLoginShell: true }, true);
+    }
+    const { session, handle } = await started({ agent });
+    send(session.key, "go");
+    fake.startTurn(handle);
+    fake.startTool(handle, "mcp__chord__wait", {});
+    fake.task(handle, null, { kind: "shell", background: true, description: "watch" });
+    send(session.key, "message during wait");
+    vi.spyOn(fake, "interrupt").mockImplementation(() => {
+      if (answer === "unanswered") throw new Error("the agent did not answer in time");
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    interrupt(session.key);
+    await vi.advanceTimersByTimeAsync(0);
+    if (answer === "acknowledged") {
+      expect(conversationOf(session.key).interrupting).toBe(true);
+      expect(linkFor(session.key).nowError).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    expect(conversationOf(session.key).interrupting).toBe(false);
+    expect(conversationOf(session.key).current).not.toBeNull();
+    expect(conversationOf(session.key).waiting.some((message) => message.text === "message during wait")).toBe(true);
+    expect(linkFor(session.key).nowError).toContain("choose Stop");
+  });
+
+  it.each(["ordinary", "late", "next", "reset", "ended", "sendNow"])("clears the stop clock on %s", async (case_) => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    vi.spyOn(fake, "interrupt").mockImplementation(() => {});
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    if (case_ === "sendNow") {
+      send(session.key, "queued");
+      vi.spyOn(fake, "sendNow").mockReturnValue({ sendNow: "stopped" });
+      await sendNow(session.key);
+    } else interrupt(session.key);
+    await vi.advanceTimersByTimeAsync(0);
+    const link = linkFor(session.key);
+    expect(link.conversation.interrupting).toBe(true);
+    expect(link.nowError).toBeNull();
+    if (case_ === "late") {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(link.nowError).toContain("choose Stop");
+    }
+    if (case_ === "reset") resetIntegrated();
+    else if (case_ === "ended") fake.emit(handle, { type: "ended", code: 0, clean: true });
+    else {
+      fake.endTurn(handle);
+      if (case_ === "next") fake.startTurn(handle);
+    }
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(link.conversation.interrupting).toBe(false);
+    expect(link.nowError).toBeNull();
+  });
+
+  it("gives up on a stop whose request is never answered", async () => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    vi.spyOn(fake, "interrupt").mockReturnValue(new Promise(() => {}) as never);
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    interrupt(session.key);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(conversationOf(session.key).interrupting).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(conversationOf(session.key).interrupting).toBe(false);
+    expect(linkFor(session.key).nowError).toContain("choose Stop");
+  });
+
+  it("settles a stop that races the end of a turn without stopping background work", async () => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    fake.task(handle, null, { kind: "shell", background: true, description: "watch" });
+    vi.spyOn(fake, "interrupt").mockImplementation(() => fake.endTurn(handle));
+    interrupt(session.key);
+    await settled();
+    expect(conversationOf(session.key).interrupting).toBe(false);
+    expect(conversationOf(session.key).current).toBeNull();
+    expect(linkFor(session.key).nowError).toBeNull();
+    expect(fake.calls.some((call) => call.method === "stop")).toBe(false);
   });
 
   it("interrupts, answers, replies and changes the model through the core", async () => {

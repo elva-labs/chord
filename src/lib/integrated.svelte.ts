@@ -288,6 +288,8 @@ export class Link {
   /** Why the waiting messages could not be sent now, or a message taken
       back, until the waiting messages or the turn next change. */
   nowError = $state<string | null>(null);
+  stopTimer: ReturnType<typeof setTimeout> | null = null;
+  stopNotice = false;
   /** A compaction was asked for while a turn ran, and waits for it to
       end. */
   compactAsked = $state(false);
@@ -684,6 +686,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     body.type === "command" && body.state === "withdrawn" ? link.commandsBack.get(body.command) : undefined;
   if (backRun !== undefined) link.commandsBack.delete(backRun.id);
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
+  if (body.type === "turnEnded" || body.type === "turnStarted" || body.type === "ended") clearStop(link);
   link.conversation.apply(body);
   heardAnswer(link, body);
   const reviewing = link.conversation.reviewing;
@@ -714,7 +717,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   }
   // What failed to go now, or to come back, is old news once the waiting
   // messages or the turn move on.
-  if (body.type === "message" || body.type === "command" || body.type === "turnStarted" || body.type === "turnEnded")
+  if (!link.stopNotice && (body.type === "message" || body.type === "command" || body.type === "turnStarted" || body.type === "turnEnded"))
     link.nowError = null;
   if (body.type === "message" && body.state !== "sent" && link.sentNow.includes(body.message))
     link.sentNow = link.sentNow.filter((id) => id !== body.message);
@@ -1226,6 +1229,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     const fresh = new Conversation(clock);
     fresh.keptTeamLines = link.conversation.keptTeamLines;
     fresh.settings = link.conversation.settings;
+    clearStop(link);
     link.conversation = fresh;
     fresh.apply({ type: "notice", level: "info", message: notice });
   }
@@ -2271,6 +2275,7 @@ async function layAgain(key: string, handle: string, line: string | null, keeps:
   const fresh = new Conversation(clock);
   fresh.keptTeamLines = was.keptTeamLines;
   fresh.settings = was.settings;
+  clearStop(link);
   link.conversation = fresh;
   const how = await reattach(key, handle);
   if (how === "up" && line !== null) fresh.readAgainAt(said, line);
@@ -3429,6 +3434,32 @@ export function fixReview(key: string, target = "") {
   });
 }
 
+const STOP_NOTICE = "The agent has not stopped yet. You can choose Stop from the session menu and go on from the same conversation.";
+
+function clearStop(link: Link) {
+  if (link.stopTimer !== null) clearTimeout(link.stopTimer);
+  link.stopTimer = null;
+  link.conversation.interrupting = false;
+  if (link.stopNotice && link.nowError === STOP_NOTICE) link.nowError = null;
+  link.stopNotice = false;
+}
+
+function stopLate(link: Link) {
+  if (![...links.values()].includes(link)) return;
+  clearStop(link);
+  link.stopNotice = true;
+  link.nowError = STOP_NOTICE;
+}
+
+function awaitStop(link: Link, conversation: Conversation, turn: number | null) {
+  if (![...links.values()].includes(link) || link.conversation !== conversation || turn === null || conversation.current !== turn) return;
+  clearStop(link);
+  link.conversation.interrupting = true;
+  link.stopTimer = setTimeout(() => {
+    if (link.conversation === conversation && conversation.current === turn) stopLate(link);
+  }, 10_000);
+}
+
 /** Stops the running turn. Messages that wait go on waiting. */
 export function interrupt(key: string) {
   const link = links.get(key);
@@ -3436,10 +3467,16 @@ export function interrupt(key: string) {
   if (link.conversation.current === null && !link.conversation.working) return;
   // Only a turn has an end to wait for; with none running the interrupt
   // stops waiting on what was left at work, and nothing is stopping.
-  if (link.conversation.current !== null) link.conversation.interrupting = true;
-  core()
-    .integratedInterrupt(link.handle)
-    .catch(() => (link.conversation.interrupting = false));
+  const conversation = link.conversation;
+  const turn = conversation.current;
+  clearStop(link);
+  // The clock runs from the request: one that is never answered is told
+  // of like a turn that does not end.
+  awaitStop(link, conversation, turn);
+  core().integratedInterrupt(link.handle)
+    .catch(() => {
+      if (link.conversation === conversation && (turn === null || conversation.current === turn)) stopLate(link);
+    });
 }
 
 /** Why the messages that wait cannot be sent now, in the window's words,
@@ -3479,13 +3516,14 @@ export async function sendNow(key: string): Promise<boolean> {
   link.nowError = null;
   link.sendingNow = true;
   link.sentNow = link.conversation.waiting.filter((said) => said.state === "queued").map((said) => said.id);
-  const turn = link.conversation.current;
+  const conversation = link.conversation;
+  const turn = conversation.current;
   try {
     const sent = await core().integratedSendNow(link.handle);
     // The turn stopped for them ends as interrupted, its end to come; one
     // that has ended, or the next that has begun, is left as it is.
     if (sent.sendNow === "stopped" && turn !== null && link.conversation.current === turn)
-      link.conversation.interrupting = true;
+      awaitStop(link, conversation, turn);
     if (sent.sendNow === "nothingWaiting") link.sentNow = [];
     return true;
   } catch (error) {
@@ -4292,6 +4330,7 @@ onAgentsSwitched((on) => {
 async function stop(session: Session): Promise<void> {
   const link = links.get(session.key);
   cancelSignIn(session.key);
+  if (link !== undefined) clearStop(link);
   links.delete(session.key);
   reviewingNow.delete(session.key);
   reached.delete(session.key);
@@ -4353,6 +4392,7 @@ function message(error: unknown): string {
 
 /** Test seam. */
 export function resetIntegrated(time: () => number = Date.now) {
+  for (const link of links.values()) clearStop(link);
   links.clear();
   byHandle.clear();
   kept.clear();
