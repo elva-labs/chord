@@ -920,4 +920,43 @@ mod tests {
         binding.join().unwrap();
         assert!(free, "the app lock was held while the keychain was read");
     }
+    #[test]
+    fn history_worker_only_reads_the_outgoing_key() {
+        let first = opened();
+        let cache = first.gate.history(1).unwrap();
+        assert!(cache.read("m".into(), "s".into()).is_none());
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        let words = r#"{"version":1,"boxes":[]}"#;
+        first.gate.keep_outbox(1, words).unwrap();
+        let key = first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .unwrap();
+        cache.save(
+            "m".into(),
+            "s".into(),
+            serde_json::json!({"items":[],"cut":false}),
+        );
+        assert!(cache.read("m".into(), "s".into()).is_some());
+        assert_eq!(first.gate.outbox(1).unwrap().as_deref(), Some(words));
+        assert_eq!(
+            first
+                .platform
+                .keychain()
+                .unwrap()
+                .get(crate::outgoing::KEY)
+                .unwrap()
+                .unwrap(),
+            key
+        );
+    }
 }

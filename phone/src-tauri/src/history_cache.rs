@@ -67,7 +67,7 @@ impl Cache {
         io: Arc<Mutex<()>>,
     ) -> Arc<Self> {
         Self::start(generation, account, folder, io, move || {
-            words.key(true).ok().flatten()
+            words.key(false).ok().flatten()
         })
     }
 
@@ -343,7 +343,7 @@ fn bound_history(history: &mut Value) -> bool {
         };
         history[source].as_array_mut().unwrap().drain(..count);
         if source == "items" {
-            for key in ["ids", "edges"] {
+            for key in ["ids", "keys", "edges"] {
                 if let Some(values) = history["part"][key].as_array_mut() {
                     values.drain(..count.min(values.len()));
                 }

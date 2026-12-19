@@ -17,7 +17,7 @@ pub struct Read {
 
 /// Cursors identify content, rather than a position that a rewind can reuse.
 /// A changed or absent cursor returns the tail with `missing` set.
-pub fn read(history: History, request: Read) -> Result<Value, String> {
+pub fn read(mut history: History, request: Read) -> Result<Value, String> {
     if request.before.is_some() && request.after.is_some() {
         return Err("Ask for history before or after an item, not both.".into());
     }
@@ -41,6 +41,71 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
         let count = occurrences.entry(hash.clone()).or_insert(0usize);
         ids.push(format!("{hash}:{count}"));
         *count += 1;
+    }
+    let stable = ids.clone();
+    let mut prefix = Sha256::new();
+    for id in &mut ids {
+        prefix.update(id.as_bytes());
+        let mut proof = String::with_capacity(64);
+        for byte in prefix.clone().finalize() {
+            use std::fmt::Write;
+            let _ = write!(proof, "{byte:02x}");
+        }
+        *id = format!("{id}@{proof}");
+    }
+    let original_ids = ids.clone();
+    let original_stable = std::sync::Arc::new(stable.clone());
+    let mut additions = None;
+    let mut anchors = std::collections::HashMap::<String, String>::new();
+    let mut addition_floor = 0;
+    if let Some(cursor) = &request.after {
+        if !ids.contains(cursor) {
+            if let Some(old) = previous(cursor) {
+                if let Some(at) = stable
+                    .iter()
+                    .position(|id| Some(id.as_str()) == cursor.split('@').next())
+                {
+                    let mut known = old.iter().peekable();
+                    let mut added = Vec::new();
+                    let mut valid = true;
+                    for (n, id) in stable[..=at].iter().enumerate() {
+                        if known.peek().is_some_and(|next| *next == id) {
+                            known.next();
+                        } else if serde_json::to_value(&history.items[n])
+                            .ok()
+                            .is_some_and(|v| v["event"]["parent"].is_string())
+                        {
+                            added.push(n);
+                        } else {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    if valid && known.next().is_none() {
+                        let known: std::collections::HashSet<_> = old.iter().collect();
+                        let mut anchor = None;
+                        for n in (0..=at).rev() {
+                            if known.contains(&stable[n]) {
+                                anchor = Some(stable[n].clone());
+                            } else if let Some(anchor) = &anchor {
+                                anchors.insert(ids[n].clone(), anchor.clone());
+                            }
+                        }
+                        added.extend(at + 1..ids.len());
+                        addition_floor = at;
+                        additions = Some(added);
+                    }
+                }
+            }
+        }
+    }
+    let addition_read = additions.is_some();
+    if let Some(order) = additions {
+        ids = order.iter().map(|at| ids[*at].clone()).collect();
+        history.items = order
+            .into_iter()
+            .map(|at| history.items[at].clone())
+            .collect();
     }
     // A turn starts with the earliest message it answers. A message
     // queued inside the previous turn joins the two into one window unit.
@@ -80,7 +145,7 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
     }
     let named = request.before.as_ref().or(request.after.as_ref());
     let found = named.and_then(|id| ids.iter().position(|known| known == id));
-    let missing = named.is_some() && found.is_none();
+    let missing = named.is_some() && found.is_none() && !addition_read;
     let forward = request.after.is_some() && !missing;
     let mut start = 0;
     let mut end = len;
@@ -93,10 +158,26 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
     }
     let mut selected = if forward { start..start } else { end..end };
     let window = |range: std::ops::Range<usize>, shortened: bool| {
+        let mut cursor_at = ids
+            .get(range.end.wrapping_sub(1))
+            .and_then(|last| original_ids.iter().position(|id| id == last));
+        if addition_read && range.end == len {
+            cursor_at = Some(cursor_at.unwrap_or(0).max(addition_floor));
+        }
+        let cursor = cursor_at.map(|at| original_ids[at].clone());
         json!({"items": &history.items[range.clone()], "cut": history.cut || range.start > 0 || shortened,
-            "part": {"ids": &ids[range.clone()], "before": range.start > 0,
+            "part": {"ids": &ids[range.clone()], "keys": ids[range.clone()].iter().map(|id| id.split('@').next().unwrap()).collect::<Vec<_>>(), "before": range.start > 0,
                 "after": range.end < len, "missing": missing, "shortened": shortened,
+                "cursor": cursor, "anchors": ids[range.clone()].iter().map(|id| anchors.get(id)).collect::<Vec<_>>(),
                 "edges": range.clone().map(|at| at == range.start || edges.binary_search(&at).is_ok()).collect::<Vec<_>>()}})
+    };
+    let finish = |answer: Value| {
+        if let Some(cursor) = answer["part"]["cursor"].as_str() {
+            if let Some(at) = original_ids.iter().position(|id| id == cursor) {
+                remember(cursor.to_string(), original_stable.clone(), at + 1);
+            }
+        }
+        Ok(answer)
     };
     let fits = |value: &Value| -> Result<bool, String> {
         let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
@@ -147,22 +228,27 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
                 .unwrap_or(&start)..end
         };
         let mut answer = window(unit.clone(), false);
+        let mut plain_size = serde_json::to_vec(&answer)
+            .map_err(|e| e.to_string())?
+            .len();
         for at in 0..unit.len() {
             let event = &mut answer["items"][at]["event"];
             if matches!(event["type"].as_str(), Some("toolFinished" | "toolInput")) {
-                let original = event.clone();
+                let original = serde_json::to_vec(event).map_err(|e| e.to_string())?;
                 for key in ["output", "input", "delta", "changes"] {
                     if let Some(value) = event.get_mut(key) {
                         cut(value, 256);
                     }
                 }
-                if *event == original {
+                if serde_json::to_vec(event).map_err(|e| e.to_string())? == original {
                     continue;
                 }
                 event["truncated"] = json!(true);
+                plain_size = plain_size - original.len()
+                    + serde_json::to_vec(event).map_err(|e| e.to_string())?.len();
                 answer["part"]["shortened"] = json!(true);
-                if fits(&answer)? {
-                    return Ok(answer);
+                if plain_size <= PLAIN_BYTES && fits(&answer)? {
+                    return finish(answer);
                 }
             }
         }
@@ -207,7 +293,7 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
                 }
                 keep /= 2;
             }
-            return Ok(single);
+            return finish(single);
         }
         let mut low = 1;
         let mut high = end - start;
@@ -229,10 +315,58 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
         } else {
             end - low..end
         };
-        return Ok(window(range, false));
+        return finish(window(range, false));
     }
 
-    Ok(window(selected, false))
+    finish(window(selected, false))
+}
+
+struct CursorRead {
+    cursor: String,
+    ids: std::sync::Arc<Vec<String>>,
+    end: usize,
+    at: std::time::Instant,
+}
+fn cursors() -> &'static std::sync::Mutex<Vec<CursorRead>> {
+    static READS: std::sync::OnceLock<std::sync::Mutex<Vec<CursorRead>>> =
+        std::sync::OnceLock::new();
+    READS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+fn remember(cursor: String, ids: std::sync::Arc<Vec<String>>, end: usize) {
+    let mut reads = cursors()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reads.retain(|r| r.cursor != cursor && r.at.elapsed().as_secs() < 600);
+    let bytes = ids.iter().map(String::len).sum::<usize>();
+    if bytes > 16 * 1024 * 1024 {
+        return;
+    }
+    while !reads.is_empty()
+        && (reads.len() >= 128
+            || reads
+                .iter()
+                .map(|r| r.ids.iter().map(String::len).sum::<usize>())
+                .sum::<usize>()
+                + bytes
+                > 16 * 1024 * 1024)
+    {
+        reads.remove(0);
+    }
+    reads.push(CursorRead {
+        cursor,
+        ids,
+        end,
+        at: std::time::Instant::now(),
+    });
+}
+fn previous(cursor: &str) -> Option<Vec<String>> {
+    let reads = cursors()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reads
+        .iter()
+        .find(|r| r.cursor == cursor && r.at.elapsed().as_secs() < 600)
+        .map(|r| r.ids[..r.end].to_vec())
 }
 
 fn shorten_payload(value: &mut Value, keep: usize) {

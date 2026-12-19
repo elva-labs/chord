@@ -132,7 +132,7 @@ export class Talk {
     this.conversation.earlierCut = !this.hasEarlier && (this.#history?.cut ?? false);
   }
 
-  /** Prepends complete turns; the thread keeps its visible entry anchored. */
+  /** Rebuilds the joined history with its visible entry anchored. */
   async earlier(beforeLay?: () => void) {
     const kept = this.#history;
     if (Date.now() < this.#earlierRetryAt || !kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
@@ -146,7 +146,7 @@ export class Talk {
       this.#history = joinHistory(kept, read, "before");
       const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
       beforeLay?.();
-      this.conversation.lay({ items: read.items.map((item) => withImagesOf(item, of)), cut: read.cut }, null);
+      this.conversation.lay({ items: this.#history.items.map((item) => withImagesOf(item, of)), cut: this.#history.cut }, null);
       this.hasEarlier = read.part.before;
       this.#keepHistory();
     } catch (error) {
@@ -443,7 +443,7 @@ export class Talk {
     });
     const keptHistory = this.#history;
     const reading = () =>
-      this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: keptHistory.part.ids.at(-1) } : {} }).then(
+      this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: (keptHistory.part.cursor ?? keptHistory.part.ids.at(-1)) } : {} }).then(
         (read) => ({ read, why: null }),
         (error: unknown) => ({ read: null, why: words(error) }),
       );
@@ -458,10 +458,10 @@ export class Talk {
       completeSince = read?.part !== undefined && !read.part.missing && !read.part.shortened;
       let combined = read === null ? null : joinHistory(this.#history ?? keptHistory, read, "after");
       while (combined?.part?.after) {
-        const next = await this.#call<ReadHistory | null>("integrated_history", { part: { after: combined.part.ids.at(-1) } });
+        const next = await this.#call<ReadHistory | null>("integrated_history", { part: { after: (combined.part.cursor ?? combined.part.ids.at(-1)) } });
         if (this.#closed || this.#again) return combined;
         if (!next) throw new Error("History was unavailable during catch-up.");
-        if (next.part?.after && next.part.ids.at(-1) === combined.part.ids.at(-1)) throw new Error("History did not advance.");
+        if (next.part?.after && (next.part.cursor ?? next.part.ids.at(-1)) === (combined.part.cursor ?? combined.part.ids.at(-1))) throw new Error("History did not advance.");
         readSince = [...readSince, ...next.items];
         completeSince &&= next.part !== undefined && !next.part.missing && !next.part.shortened;
         combined = joinHistory(combined, next, "after");
@@ -472,7 +472,7 @@ export class Talk {
     if (this.#closed || this.#again) return;
     // Taken between the two answers: the run no longer has it, and the
     // history had it only after.
-    if ((!earlier.read?.part || (!earlier.read.part.before && !earlier.read.part.shortened)) && earlier.why === null && this.#outbox.missing(held, { history: earlier.read, waiting }).length > 0) {
+    if (earlier.why === null && this.#outbox.missing(held, { history: earlier.read, waiting }).length > 0) {
       const later = await reading();
       if (this.#closed || this.#again) return;
       if (later.why === null) earlier = { ...later, read: await collect(later.read) };
@@ -497,10 +497,10 @@ export class Talk {
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
     const covered = completeSince ? [...this.#sentAfterCursor].filter(([id, cursor]) =>
-      cursor === keptHistory?.part?.ids.at(-1) && !readSince.some(({ event }) =>
+      cursor === (keptHistory?.part?.cursor ?? keptHistory?.part?.ids.at(-1)) && !readSince.some(({ event }) =>
         event.type === "message" && event.text?.trim() === this.#outbox.unsent.find((message) => message.id === id)?.text.trim()),
     ).map(([id]) => id) : [];
-    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting, covered, shortened: earlier.read?.part?.shortened, partial: earlier.read?.part !== undefined && (earlier.read.part.before || earlier.read.part.shortened) });
+    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting, covered, partial: earlier.read?.part !== undefined && (earlier.read.part.before || earlier.read.part.shortened) });
     this.#showUnsent(fresh);
     for (const id of this.#outbox.asked) {
       if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);
@@ -747,7 +747,7 @@ export class Talk {
       process. */
   async send(text: string, images: IntegratedImage[] = []) {
     const id = this.#outbox.idFor(text, images);
-    const cursor = this.#history?.part?.ids.at(-1);
+    const cursor = (this.#history?.part?.cursor ?? this.#history?.part?.ids.at(-1));
     if (cursor) this.#sentAfterCursor.set(id, cursor);
     const alike = this.phase !== "open" || this.catchingUp || this.#history?.cut || this.#history?.part?.shortened ? -1 : Object.values(this.conversation.messages).filter(
       (message) => message.placed && message.text.trim() === text.trim(),

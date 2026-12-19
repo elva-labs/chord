@@ -26,7 +26,7 @@ function setup() {
 const questions = (talk: Talk) => talk.conversation.entries.filter((e) => e.kind === "user").map((e) => talk.conversation.messages[e.message].text);
 
 // Harness that numbers its messages itself, so they are told by their words.
-test("shortened_receipt_survives_reconnect", async () => {
+test("shortened_receipt_requires_confirmation", async () => {
   const { fake, talk } = setup(); const outbox = outboxOf("m", "s");
   fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
   fake.answerCall("integrated_send", () => null);
@@ -43,10 +43,10 @@ test("shortened_receipt_survives_reconnect", async () => {
     return read;
   });
   await talk.retry();
-  expect(outbox.unsent[0]?.state ?? "taken").toBe("held");
+  expect(outbox.unsent[0]).toMatchObject({ state: "dropped", doubtful: true });
   fake.answerCall("integrated_history", none);
   await talk.retry();
-  expect(outbox.unsent.map((m) => [m.state, m.error])).toEqual([["held", null]]);
+  expect(outbox.unsent[0]).toMatchObject({ state: "dropped", doubtful: true });
 });
 
 test("earlier_joins_preserve_shortened", () => {

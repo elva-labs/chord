@@ -218,3 +218,6 @@ pub mod profiles;
 mod history_paging_tests;
 
 mod history_read_cache;
+
+#[cfg(test)]
+mod history_subagent_paging_tests;

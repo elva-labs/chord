@@ -183,7 +183,7 @@ it. A failed read leaves the thread, its cursor, outgoing message and
 pending answer in place. Absence proves a held message was not taken only when the phone read its
 cursor before sending and has joined every item since it without a missing
 cursor or shortened content. Otherwise delivery needs more evidence;
-shortened reads preserve receipts already held.
+a shortened read without a current receipt asks the person to decide. Before declaring a message absent, the phone reads once more.
 
 The phone retries with growing pauses, up to a minute, and tries immediately
 when it catches up after reconnecting. Retries pause while the app is locked
@@ -219,6 +219,8 @@ cursor returns the tail. A cursor names content, so a rewind cannot reuse
 it for different words. Without a part, the desktop returns the whole
 history as before. A desktop that predates parts ignores the part request
 and returns the whole history.
+
+History cursors also identify the prefix already read. A changed prefix returns a missing cursor; newly appended subagent events can arrive as additions to that prefix. The phone joins additions by item identity and rebuilds the joined history so that a call and its result belong together across pages. Transcript reuse includes the subagents’ file metadata.
 
 Parts prefer complete turns and target at most 60 KiB compressed with
 Zstandard level 3, with a second bound of 512 KiB before compression.
