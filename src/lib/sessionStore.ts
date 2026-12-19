@@ -61,6 +61,9 @@ interface PendingOp {
   recovery: boolean;
   /** True once a write failure for this operation has been shown to the user. */
   surfacedError: boolean;
+  /** True once the core refused it together with others: it is then sent by
+      itself, so that only the one out of date is refused. */
+  alone?: boolean;
 }
 
 interface HostStream {
@@ -79,6 +82,8 @@ interface HostStream {
   /** True once an initialization failure has been surfaced during the current
       failure episode; resets to false once initialization succeeds. */
   initErrorSurfaced: boolean;
+  /** Called once the host's store is loaded, before what is pending is sent. */
+  loaded: (() => void)[];
 }
 
 export interface SessionStoreHooks {
@@ -173,7 +178,11 @@ export function applySessionStoreChange(
   data: SessionStoreData,
   change: SessionStoreChange,
 ): SessionStoreData {
-  const next = cloneData(data);
+  return applyChangeInto(cloneData(data), change);
+}
+
+/** Applies one change to `next` in place, for a caller that owns the copy. */
+function applyChangeInto(next: SessionStoreData, change: SessionStoreChange): SessionStoreData {
   switch (change.op) {
     case "adopt": {
       if (change.project === "" || change.id === "") return next;
@@ -231,7 +240,9 @@ export function applySessionStoreChange(
     }
     case "removeTokens": {
       for (const id of change.ids) delete next.tokens[id];
-      next.quarantined = (next.quarantined ?? []).filter((id) => !change.ids.includes(id));
+      if (next.quarantined?.some((id) => change.ids.includes(id)) ?? true) {
+        next.quarantined = (next.quarantined ?? []).filter((id) => !change.ids.includes(id));
+      }
       return next;
     }
   }
@@ -610,7 +621,7 @@ function preserveUnackedBaselineKeys(
     if (before === undefined) {
       if (preserved.versions !== undefined) delete preserved.versions[id];
     } else {
-      preserved.versions = { ...(preserved.versions ?? {}), [id]: before };
+      (preserved.versions ??= {})[id] = before;
     }
   };
   const preserveTokenVersion = (id: string) => {
@@ -618,7 +629,7 @@ function preserveUnackedBaselineKeys(
     if (before === undefined) {
       if (preserved.tokenVersions !== undefined) delete preserved.tokenVersions[id];
     } else {
-      preserved.tokenVersions = { ...(preserved.tokenVersions ?? {}), [id]: before };
+      (preserved.tokenVersions ??= {})[id] = before;
     }
   };
   const restoreFlag = (list: string[], id: string, had: boolean): string[] => {
@@ -948,6 +959,7 @@ function streamFor(host: string | null): HostStream {
       retryDelayMs: RETRY_BASE_MS,
       retryTarget: host === null ? "" : `${host}/`,
       initErrorSurfaced: false,
+      loaded: [],
     };
     streams.set(host, stream);
   }
@@ -1389,10 +1401,8 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   }
 
   const unacked = unackedPendingFor(host, incoming);
-  let effective = incoming;
-  for (const item of unacked) {
-    effective = applySessionStoreChange(effective, item.change);
-  }
+  const effective = unacked.length === 0 ? incoming : cloneData(incoming);
+  for (const item of unacked) applyChangeInto(effective, item.change);
   adoptHost(host, effective, incoming, unacked);
   return true;
 }
@@ -1465,11 +1475,12 @@ function applyConflictOutcome(
   for (const { entry, applyRow, applyToken } of accepted) {
     nextView = applyEntryInto(nextView, host, entry, applyRow, applyToken);
   }
+  nextView = cloneData(nextView);
   const touchedIds = new Set(accepted.map(({ entry }) => entry.id));
   for (const item of remaining) {
     const id = targetIdOf(item.change);
     if (id === null || touchedIds.has(id)) {
-      nextView = applySessionStoreChange(nextView, item.change);
+      applyChangeInto(nextView, item.change);
     }
   }
   hooks.apply(nextView);
@@ -1500,6 +1511,33 @@ function reconcileBuffered(host: string | null, primary: SessionStoreData): Sess
     return buffered;
   }
   return primary;
+}
+
+/** The pending operations the next request carries, the first one leading.
+    Removals of different conversations' tokens do not depend on one another,
+    so those at the front that share a target and a base version go together.
+    Everything else goes by itself. */
+function nextBatch(host: string | null, pending: PendingOp[]): PendingOp[] {
+  const head = pending[0];
+  head.baseVersion ??= knownVersionForChange(host, head.change);
+  if (head.change.op !== "removeTokens" || head.alone) return [head];
+  const batch = [head];
+  const ids = new Set(head.change.ids);
+  for (const item of pending.slice(1)) {
+    if (item.change.op !== "removeTokens") break;
+    const fits =
+      !item.alone &&
+      item.target === head.target &&
+      item.change.ids.every((id) => !ids.has(id)) &&
+      (item.baseVersion ?? knownVersionForChange(host, item.change)) === head.baseVersion;
+    // One left behind holds its conversations: a later removal of the same
+    // one never goes before it.
+    for (const id of item.change.ids) ids.add(id);
+    if (!fits) continue;
+    item.baseVersion = head.baseVersion;
+    batch.push(item);
+  }
+  return batch;
 }
 
 function pumpStream(
@@ -1616,24 +1654,40 @@ function pumpStream(
       observed.tokenVersions = Object.fromEntries(tokenVersionMap(host));
       stream.pending = unackedPendingFor(host, observed, true);
 
-      // Drain strictly one operation at a time. Each op takes its base version
-      // on first send from the newest observed version and keeps it unchanged
-      // across retries.
+      for (const heard of stream.loaded.splice(0)) heard();
+
+      // Drain strictly in order, one request at a time. Each op takes its base
+      // version on first send from the newest observed version and keeps it
+      // unchanged across retries.
       let failed = false;
       while (stream.pending.length > 0) {
         if (gen !== generation) return;
         const head = stream.pending[0];
-        if (head.baseVersion === null) {
-          head.baseVersion = knownVersionForChange(host, head.change);
-        }
+        const batch = nextBatch(host, stream.pending);
+        const base = head.baseVersion ?? undefined;
+        const change: SessionStoreChange =
+          batch.length === 1
+            ? head.change
+            : {
+                op: "removeTokens",
+                ids: batch.flatMap((item) =>
+                  item.change.op === "removeTokens" ? item.change.ids : [],
+                ),
+              };
         try {
           const outcome = await core().sessionStoreUpdate(
             head.target,
-            head.change,
-            head.baseVersion,
+            change,
+            base,
           );
           if (gen !== generation) return;
-          if (stream.pending[0] === head) stream.pending.shift();
+          // One of them is out of date and none was applied.
+          if (outcome.conflict && batch.length > 1) {
+            for (const item of batch) item.alone = true;
+            continue;
+          }
+          const sent = new Set(batch);
+          stream.pending = stream.pending.filter((item) => !sent.has(item));
           lastError = null;
           stream.retryDelayMs = RETRY_BASE_MS;
           if (outcome.conflict) {
@@ -1672,11 +1726,26 @@ function pumpStream(
   return run;
 }
 
-/** Ensures the core owning `project` has completed handover/load and drained
-    any pending operations in its stream. */
+/** Settles once the store of the core owning `project` is loaded, or could
+    not be. What is pending in its stream is sent as well, and not waited for. */
 export function ensureSessionStore(project: string): Promise<void> {
   const host = hostOf(project);
-  return pumpStream(host, host === null ? "" : project, true);
+  return loadSessionStore(host, host === null ? "" : project);
+}
+
+/** Connects a host's store and settles once it is loaded, or could not be.
+    What is pending is sent afterwards, and nothing at a start waits for it. */
+function loadSessionStore(
+  host: string | null,
+  target: string,
+  beforeGet?: Promise<unknown>,
+): Promise<void> {
+  if (readyHosts.has(host)) {
+    void pumpStream(host, target, true, beforeGet);
+    return Promise.resolve();
+  }
+  const loaded = new Promise<void>((resolve) => streamFor(host).loaded.push(resolve));
+  return Promise.race([loaded, pumpStream(host, target, true, beforeGet)]);
 }
 
 /** Re-syncs a host when it becomes reachable again if it is not yet ready or
@@ -1729,7 +1798,7 @@ export async function followSessionStore(): Promise<() => void> {
         if (gen === generation) detachedCore = true;
       },
     );
-  await pumpStream(null, "", true, subscribed);
+  await loadSessionStore(null, "", subscribed);
   return () => {
     stop();
   };
