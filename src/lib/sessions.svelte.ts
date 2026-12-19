@@ -532,8 +532,39 @@ configureSessionStore({
       host === null ? "Could not save sessions" : `Could not save sessions on ${machineName(host)}`;
     sayError(`${where}: ${message}`);
   },
-  apply(next) {
+  apply(next, before) {
     checkWaitingStore(next);
+    if (before !== undefined) {
+      const changed: MirrorKey[] = [];
+      function patch<T>(
+        key: MirrorKey,
+        target: Record<string, T>,
+        previous: Record<string, T>,
+        incoming: Record<string, T>,
+      ) {
+        let dirty = false;
+        for (const id of new Set([...Object.keys(previous), ...Object.keys(incoming)])) {
+          if (sameValue(previous[id], incoming[id])) continue;
+          if (incoming[id] === undefined) delete target[id];
+          else target[id] = incoming[id];
+          dirty = true;
+        }
+        if (dirty) changed.push(key);
+      }
+      const flags = (ids: string[]) => Object.fromEntries(ids.map(id => [id, true as const]));
+      patch("mine", sessions.mine, before.mine, next.mine);
+      patch("names", sessions.names, before.names, next.names);
+      patch("tokens", sessions.tokens, before.tokens, next.tokens);
+      patch("own", sessions.own, flags(before.ownNames), flags(next.ownNames));
+      patch("placeholders", sessions.placeholders, flags(before.placeholderNames), flags(next.placeholderNames));
+      if (!sameValue(before.quarantined ?? [], next.quarantined ?? [])) {
+        sessions.quarantined = [...(next.quarantined ?? [])];
+        changed.push("quarantined");
+      }
+      for (const key of changed) dirtyMirror.add(key);
+      inheritNames(true);
+      return;
+    }
     const changed: MirrorKey[] = [];
     const nextQuarantined = [...(next.quarantined ?? [])];
     if (!sameValue(sessions.quarantined, nextQuarantined)) {
