@@ -78,6 +78,8 @@ pub struct MachineView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
+    /// The token of the session that started this one, when known.
+    pub starter: Option<String>,
     pub token: String,
     /// The device of the machine it lives on.
     pub machine: String,
@@ -508,6 +510,7 @@ pub fn list(
                 let name = projects.get(session.project.as_str())?;
                 Some(SessionView {
                     token: session.token.clone(),
+                    starter: session.starter.clone(),
                     machine: device.to_string(),
                     project: format!("#{}", session.project),
                     project_name: name.to_string(),
@@ -584,6 +587,7 @@ pub fn list(
 fn told(device: &str, session: &HeldRow) -> SessionView {
     SessionView {
         token: session.token.clone(),
+        starter: session.starter.clone(),
         machine: device.to_string(),
         project: session.project.clone(),
         project_name: folder_name(&session.project),
@@ -681,6 +685,25 @@ mod tests {
             "waitsFor": "Go on?"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn starter_reaches_the_page_from_held_and_synced_rows() {
+        let mut row = held("child");
+        row.starter = Some("parent".into());
+        assert_eq!(told("device", &row).starter.as_deref(), Some("parent"));
+        let mut records = synced();
+        records.sessions[0].starter = Some("synced-parent".into());
+        let rows = [machine(1, "studio", "offline")];
+        let listed = list(&Standing::Connected, &rows, &HashMap::new(), &records);
+        assert!(listed
+            .sessions
+            .iter()
+            .any(|s| s.starter.as_deref() == Some("synced-parent")));
+        assert_eq!(
+            serde_json::to_value(told("device", &row)).unwrap()["starter"],
+            "parent"
+        );
     }
 
     #[test]
@@ -814,6 +837,7 @@ mod tests {
                 "run",
                 "running",
                 "started",
+                "starter",
                 "terminal",
                 "title",
                 "token",

@@ -14,7 +14,7 @@
   import Chevron from "$lib/components/Chevron.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import AwayCard from "../components/AwayCard.svelte";
-  import SessionRow from "../components/SessionRow.svelte";
+  import SessionBranch from "../components/SessionBranch.svelte";
   import ViewMenu from "../components/ViewMenu.svelte";
   import { phone, type ListedSession } from "../phone";
   import { push } from "../route.svelte";
@@ -103,6 +103,8 @@
       </div>
     {/if}
 
+    <div class="viewlabel">{view.group === "needs" ? "Needs you first" : "By project"}</div>
+
     {#if shown !== null}
       {#if shown.relay !== null}
         <div class="relay" data-testid="relay-line">
@@ -114,8 +116,8 @@
       {#if shown.needs.length > 0}
         <section data-testid="needs-you">
           <h2 class="grp"><b>Needs you</b><span class="n">{shown.needs.length}</span></h2>
-          {#each shown.needs as session (`${session.machine}\n${session.token}`)}
-            <SessionRow {session} {now} pinned machine={names.get(session.machine)} onOpen={open} />
+          {#each shown.needsTrees as node (`${node.session.machine}\n${node.session.token}`)}
+            <SessionBranch {node} all={list?.sessions ?? []} {now} pinned machine={names.get(node.session.machine)} onOpen={open} />
           {/each}
         </section>
         {#if shown.projects.length > 0}<div class="sep"></div>{/if}
@@ -130,8 +132,8 @@
             {@const away = group.away}
             <AwayCard {away} onTry={tryNow} onClose={() => putAway(away)} />
           {/if}
-          {#each group.sessions as session (`${session.machine}\n${session.token}`)}
-            <SessionRow {session} {now} dim={group.dim} onOpen={open} />
+          {#each group.trees as node (`${node.session.machine}\n${node.session.token}`)}
+            <SessionBranch {node} all={list?.sessions ?? []} {now} dim={group.dim} onOpen={open} />
           {/each}
         </section>
       {/snippet}
@@ -289,6 +291,8 @@
     background: none;
     border-color: var(--ink-3);
   }
+
+  .viewlabel { margin:10px 10px 0; color:var(--ground-quiet); font-size:12px; }
 
   .grp {
     display: flex;

@@ -180,3 +180,21 @@ including those from older machines and histories whose harness does not
 preserve message ids. A waiting message from the user or a
 plugin offers Take back. A plugin's words are removed without being put in
 the composer. Another session's and Chord's messages cannot be taken back.
+
+## Sessions started by sessions
+
+Sessions started by another session fold beneath it. The starter's row has
+its own fold button with counts of running sessions, sessions that need you,
+and done sessions, in that order. Each fold starts closed and keeps its
+expanded state while the app runs. Children can have folds of their own.
+An expanded fold connects its starter's dot to each child's dot with a
+rounded rail that ends at the last child. Closed folds show no rail.
+
+With Needs you first, a child that needs attention appears once at the top,
+with its starter's name when known. Its starter's count still includes it.
+By project keeps a highlighted request beneath a folded starter; tapping
+that request opens the child. Search finds children inside closed folds.
+A machine filter leaves matching children visible even when their starter
+is on another machine. A child whose starter is absent stands on its own,
+with the starter's name when known. Cyclic starter relationships leave all
+sessions reachable.

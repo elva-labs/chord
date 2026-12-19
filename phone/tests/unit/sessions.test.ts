@@ -292,3 +292,47 @@ it("looks for an unheard machine before showing it offline", () => {
   expect(awayOf(machine(STUDIO, "Studio", { state: "looking" }), NOW)?.text).toContain("Looking for");
   expect(awayOf(machine(STUDIO, "Studio", { state: "offline" }), NOW)?.text).toContain("is offline");
 });
+
+describe("sub-session trees", () => {
+  it("folds descendants, retaining every cycle member and orphan", async () => {
+    const { sessionForest, startedWords } = await import("../../src/sessions.svelte");
+    const rows = [session("a", "Starter"), session("b", "Child", { starter: "a", running: true }), session("c", "Grandchild", { starter: "b" }), session("x", "Cycle", { starter: "y" }), session("y", "Cycle", { starter: "x" }), session("z", "Orphan", { starter: "missing" })];
+    const roots = sessionForest(rows);
+    expect(tokens(roots.map(n => n.session))).toEqual(["a", "x", "y", "z"]);
+    expect(roots[0].children[0].children[0].session.token).toBe("c");
+    expect(startedWords([rows[1], { ...rows[2], unread: true }, rows[0]])).toBe("1 running, 1 needs you, 1 done");
+  });
+  it("search and machine filters expose children whose starter is filtered out", () => {
+    const list = mockupList();
+    list.sessions = [session("a", "Starter"), session("b", "Needle", { starter: "a", machine: LAB })];
+    const search = drawn(list, shown({ query: "Needle" }), NOW);
+    expect(search.projects.flatMap(g => g.trees).map(n => n.session.token)).toEqual(["b"]);
+    const machineOnly = drawn(list, shown({ machine: LAB }), NOW);
+    expect(machineOnly.projects.flatMap(g => g.trees).map(n => n.session.token)).toEqual(["b"]);
+    const both = drawn(list, shown(), NOW);
+    expect(both.projects.flatMap(g => g.trees)[0].children[0].session.token).toBe("b");
+  });
+});
+
+it("pins an asking child once while retaining its starter's count", async () => {
+  const { startedWords } = await import("../../src/sessions.svelte");
+  const list = mockupList();
+  list.sessions = [session("a", "Starter"), session("b", "Question", { starter: "a", waits: "question" }), session("c", "Grandchild", { starter: "b" })];
+  const needs = drawn(list, shown(), NOW);
+  expect(needs.needsTrees.map(n => n.session.token)).toEqual(["b"]);
+  expect(needs.needsTrees[0].children[0].session.token).toBe("c");
+  expect(needs.projects.flatMap(g => g.trees)[0].children).toEqual([]);
+  expect(startedWords(list.sessions.filter(s => s.starter === "a"))).toBe("1 needs you");
+  const projects = drawn(list, shown({ group: "project" }), NOW);
+  expect(projects.needsTrees).toEqual([]);
+  expect(projects.projects.flatMap(g => g.trees)[0].children[0].session.token).toBe("b");
+});
+
+
+it("search exposes an old child instead of putting the result under Inactive", () => {
+  const list = mockupList();
+  list.sessions = [session("old-child", "Old needle", { starter: "missing", lastTurn: NOW - 30 * DAY, running: false, live: false })];
+  const result = drawn(list, shown({ query: "needle" }), NOW);
+  expect(result.inactive).toEqual([]);
+  expect(result.projects[0].trees[0].session.token).toBe("old-child");
+});
