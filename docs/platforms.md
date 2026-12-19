@@ -79,6 +79,23 @@ it is not running and sends them to it when it is. Folders named to
 `open -a "Chord"` arrive the same way. `chord --version` prints the
 version of the app it belongs to, and `chord help` how it is used.
 
+One copy of the app runs at a time, as two would resume the same sessions and
+what the open window keeps would no longer be saved. The system goes to the
+running copy by itself, but starts another for `open -n`, for the program
+inside the app bundle run directly, and for an app that was updated while it
+was open. That copy waits for the one before it to end: ten seconds, or
+thirty-five from when the one before it left the Dock to stop its sessions.
+If the other is still there the new copy ends. Opened by the system, it
+brings the running one to the front, and shows a dialog when that one is
+still quitting or when it was given folders, which it names and does not
+open. Close the dialog before opening Chord again: until then the system
+sends what you open to the copy that shows it. Run directly, the new copy
+prints that Chord is already open and exits with an error.
+
+The program inside the bundle answers `--help` and `--version` without
+starting the app, as the app's program does on Linux. On Windows it exits
+without printing them.
+
 On Linux and Windows the app takes folders as arguments. Started again while
 it runs, it hands its folders to the running app, which comes to the front,
 and exits. Debug builds do not: they have the installed app's identifier,
