@@ -2184,6 +2184,29 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     ]),
 };
 
+/// The current immutable registry shared by a core's services. A snapshot
+/// keeps its adapters alive independently of later publications.
+#[derive(Clone, Debug)]
+pub struct SharedRegistry {
+    current: std::sync::Arc<std::sync::RwLock<std::sync::Arc<Registry>>>,
+}
+
+impl SharedRegistry {
+    pub fn new(registry: Registry) -> Self {
+        Self {
+            current: std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(registry))),
+        }
+    }
+
+    pub fn snapshot(&self) -> std::sync::Arc<Registry> {
+        self.current.read().expect("registry lock").clone()
+    }
+
+    pub fn publish(&self, registry: Registry) {
+        *self.current.write().expect("registry lock") = std::sync::Arc::new(registry);
+    }
+}
+
 /// The harnesses available to one core, in the order they are offered.
 /// Built once at startup, before the core starts. Enabling or disabling a
 /// manifest takes effect on restart. Clones share harnesses and retain this
@@ -2315,6 +2338,25 @@ impl Registry {
 
     pub fn adapter_for(&self, id: &str) -> Option<&dyn Harness> {
         self.adapters().find(|adapter| adapter.id() == id)
+    }
+}
+
+#[cfg(test)]
+mod shared_registry_tests {
+    use super::{Registry, SharedRegistry};
+
+    #[test]
+    fn publication_reaches_clones_without_changing_held_snapshots() {
+        let owner = SharedRegistry::new(Registry::default());
+        let other = owner.clone();
+        let running = owner.snapshot();
+        let mut next = (*running).clone();
+        next.harnesses.pop();
+        owner.publish(next);
+        assert_eq!(running.adapters().count(), 3);
+        assert_eq!(owner.snapshot().adapters().count(), 2);
+        assert!(std::sync::Arc::ptr_eq(&owner.snapshot(), &other.snapshot()));
+        assert!(!std::sync::Arc::ptr_eq(&running, &other.snapshot()));
     }
 }
 
