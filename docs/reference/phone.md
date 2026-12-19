@@ -193,6 +193,24 @@ interrupted by disconnection also waits. Other first-read failures explain
 the error and offer Try again. Returning to an active conversation resets
 its retry delay to one second after the immediate attempt.
 
+## Reading parts of a conversation
+
+A desktop advertising `historyParts` accepts a `part` on its history read.
+An empty part asks for the tail; `before` and `after` name an item's opaque
+cursor. Each answer includes the cursors of its items, whether there is
+more before or after, and whether the named item was missing. A missing
+cursor returns the tail. A cursor names content, so a rewind cannot reuse
+it for different words. Without a part, the desktop returns the whole
+history as before. A desktop that predates parts ignores the part request
+and returns the whole history.
+
+Parts contain complete turns and target at most 60 KiB compressed with
+Zstandard level 3, with a second bound of 512 KiB before compression.
+This leaves room for framing within one second at 512 kbit/s. A single
+turn beyond either bound has its verbose fields shortened and says so;
+a turn with too many structural events returns an error. Images come as
+references. The readers' own retained-history limit still applies.
+
 A relay reply can carry at most 16 MiB before compression, including its
 record header. A larger reply reports the size limit while keeping the
 connection available. A transcript's file size can differ from the history

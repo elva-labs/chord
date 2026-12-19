@@ -114,6 +114,9 @@ pub fn shape(
             });
             if method == "integrated_history" {
                 params["imagesApart"] = json!(true);
+                if let Some(part) = given.get("part") {
+                    params["part"] = part.clone();
+                }
             } else {
                 let refs = given["refs"]
                     .as_array()

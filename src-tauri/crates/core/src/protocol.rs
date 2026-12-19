@@ -19,7 +19,8 @@ use crate::Core;
 
 pub use chord_link::protocol::{
     agreed, can, output_bytes, pick, refusal, refused, unknown_method, Behind, Message, Request,
-    HISTORY_BY_ACCOUNT, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST, PTY_OUTPUT,
+    HISTORY_BY_ACCOUNT, HISTORY_PARTS, NO_SUCH_METHOD, PHONE_METHODS, PROTOCOL, PROTOCOL_OLDEST,
+    PTY_OUTPUT,
 };
 
 /// How long a terminal hung up on by `sessions_stop_all` has to go before
@@ -70,7 +71,7 @@ fn hello(params: Value) -> Result<Value, String> {
             "protocol": protocol,
             "version": version,
             "resumed": false,
-            "can": [HISTORY_BY_ACCOUNT],
+            "can": [HISTORY_BY_ACCOUNT, HISTORY_PARTS],
         })),
         Err(behind) => Err(refusal(version, ours, p.protocol, behind)),
     }
@@ -297,6 +298,8 @@ struct IntegratedHistoryParams {
     /// The images are sent apart, each with a ref `history_images` takes.
     #[serde(default)]
     images_apart: bool,
+    #[serde(default)]
+    part: Option<crate::history_part::Read>,
 }
 
 #[derive(Deserialize)]
@@ -1332,19 +1335,23 @@ fn run(
         "integrated_history" => {
             let p: IntegratedHistoryParams = parse(params)?;
             let config_dir = history_dir(core, &p.agent, p.config_dir, p.account.as_deref())?;
-            let read = if p.images_apart {
+            let read = if p.images_apart || p.part.is_some() {
                 Core::integrated_history_apart
             } else {
                 Core::integrated_history
             };
-            value(read(
+            let history = read(
                 core,
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
                 &p.session,
                 config_dir.as_deref(),
-            )?)
+            )?;
+            match (history, p.part) {
+                (Some(history), Some(part)) => crate::history_part::read(history, part),
+                (history, _) => value(history),
+            }
         }
         "history_images" => {
             let p: HistoryImagesParams = parse(params)?;
@@ -2775,6 +2782,7 @@ mod tests {
         assert_eq!(answer["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(answer["resumed"], false);
         assert!(can(&answer, HISTORY_BY_ACCOUNT));
+        assert!(can(&answer, HISTORY_PARTS));
 
         let newer = json!({"client": "c", "label": "laptop", "protocol": [PROTOCOL, PROTOCOL + 5]});
         let answer = dispatch(&core(), "hello", newer, no_output).unwrap();

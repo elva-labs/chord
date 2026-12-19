@@ -138,6 +138,8 @@ pub fn unknown_method(error: &str) -> bool {
 /// method it lacks, such as a parameter an older core passes over: the
 /// names in the `can` of its answer to a hello. This one says a history
 /// and its images are read by the name of their account.
+pub const HISTORY_PARTS: &str = "historyParts";
+
 pub const HISTORY_BY_ACCOUNT: &str = "historyByAccount";
 
 /// Whether the answer to a hello names `what` among what its core can do.
