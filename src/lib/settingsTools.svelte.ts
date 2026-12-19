@@ -1105,7 +1105,7 @@ async function saveHarness(caller: string, checked: ManifestChecked): Promise<An
     return said(`The user allowed it. ${checked.path} is written, and off. ${step} They can take it back for a short while.`);
   }
   const off = previous.on
-    ? "It is off until the user turns it on again; A running session keeps the version it started with."
+    ? "It is off until the user turns it on again. A running session keeps the version it started with."
     : "It stays off.";
   return said(`The user allowed it. ${checked.path} is changed. ${off} ${step} They can put back the file as it was for a short while.`);
 }

@@ -119,11 +119,39 @@ struct GoalUndo<'a> {
     done: Option<&'a crate::goals::Goal>,
 }
 
+struct HarnessMonitor {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for HarnessMonitor {
+    fn drop(&mut self) {
+        self.stop.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct HarnessReservation {
+    slots: Arc<Mutex<HashMap<String, String>>>,
+    key: String,
+}
+
+impl Drop for HarnessReservation {
+    fn drop(&mut self) {
+        self.slots
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.key);
+    }
+}
+
 pub struct Core {
     registry: adapter::SharedRegistry,
+    desired_harnesses: adapter::SharedRegistry,
     /// Serializes publication with starts and tracks terminal harnesses.
     harness_reload: Arc<Mutex<HashMap<String, String>>>,
-    manifest_watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    manifest_watcher: Mutex<Option<HarnessMonitor>>,
     pub sessions: Arc<Sessions>,
     /// The integrated sessions, beside the ptys.
     pub integrated: Arc<crate::integrated::Sessions>,
@@ -655,6 +683,7 @@ impl Core {
             judging: Arc::clone(&judging),
         }));
         Self {
+            desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             registry,
             harness_reload: Arc::default(),
             manifest_watcher: Mutex::default(),
@@ -897,12 +926,30 @@ impl Core {
         crate::setup::agent_on_path(&registry)
     }
 
+    fn reserve_harness(&self, agent: &str) -> (HarnessReservation, Arc<adapter::Registry>) {
+        let mut slots = self
+            .harness_reload
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let key = format!("starting:{}", uuid::Uuid::new_v4());
+        slots.insert(key.clone(), agent.to_string());
+        let registry = self.registry.snapshot();
+        (
+            HarnessReservation {
+                slots: Arc::clone(&self.harness_reload),
+                key,
+            },
+            registry,
+        )
+    }
+
     /// Reconciles approved files with the current adapters. Starts and
     /// publication share a lock so a start cannot escape the in-use check.
     pub fn reload_harnesses(&self) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
         Self::reload_registry(
             &self.registry,
+            &self.desired_harnesses,
             home,
             &self.harness_reload,
             &self.sessions,
@@ -911,16 +958,18 @@ impl Core {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn reload_registry(
         registry: &adapter::SharedRegistry,
+        desired: &adapter::SharedRegistry,
         home: &Path,
         terminals: &Mutex<HashMap<String, String>>,
         sessions: &Sessions,
         runs: &Mutex<HashMap<String, Run>>,
         integrated: &crate::integrated::Sessions,
     ) -> Result<(), String> {
-        let mut terminals = terminals.lock().expect("harness reload lock");
-        terminals.retain(|id, _| sessions.holds(id));
+        let mut terminals = terminals.lock().unwrap_or_else(|error| error.into_inner());
+        terminals.retain(|id, _| id.starts_with("starting:") || sessions.holds(id));
         let mut in_use: std::collections::HashSet<String> = terminals.values().cloned().collect();
         for (id, run) in runs.lock().expect("runs lock").iter() {
             if integrated.holds(id) {
@@ -928,73 +977,80 @@ impl Core {
             }
         }
         let current = registry.snapshot();
-        let next = current.reloaded(home, &in_use)?;
+        let next = current.pinned(&desired.snapshot(), &in_use);
+        if current.signature() == next.signature() {
+            return Ok(());
+        }
         crate::mcp::publish_harnesses(home, &next)?;
         registry.publish(next);
         Ok(())
     }
 
-    /// Watches manifests and their separate approval file. The callback
-    /// shares the same publication gate as explicit changes and starts.
+    fn reload_harness_file(&self, file: &str, remove: bool) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        {
+            let _gate = self
+                .harness_reload
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let next = self
+                .desired_harnesses
+                .snapshot()
+                .approved_file(home, file, remove)?;
+            self.desired_harnesses.publish(next);
+        }
+        self.watch_manifests()?;
+        let answer = self.reload_harnesses();
+        crate::events::emit(&self.sink, "harnesses_changed", &serde_json::json!({}));
+        answer
+    }
+
+    /// Applies approved deferred changes after their last session ends.
     fn watch_manifests(&self) -> Result<(), String> {
-        use notify::Watcher;
         let Some(home) = self.home.clone() else {
             return Ok(());
         };
-        let folder = crate::manifest::folder(&home);
-        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        let folder = std::fs::canonicalize(&folder).map_err(|error| error.to_string())?;
-        let parent =
-            std::fs::canonicalize(crate::home::dir(&home)).map_err(|error| error.to_string())?;
-        let mut kept = self.manifest_watcher.lock().expect("manifest watcher lock");
+        let mut kept = self
+            .manifest_watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if kept.is_some() {
             return Ok(());
         }
-        let (registry, terminals, sessions, runs, integrated, sink) = (
+        let (registry, desired, terminals, sessions, runs, integrated, sink) = (
             self.registry.clone(),
+            self.desired_harnesses.clone(),
             Arc::clone(&self.harness_reload),
             Arc::clone(&self.sessions),
             Arc::clone(&self.runs),
             Arc::clone(&self.integrated),
             Arc::clone(&self.sink),
         );
-        let watched_home = home.clone();
-        let watched_folder = folder.clone();
-        let switches = parent.join("harness-switches.json");
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let Ok(event) = event else { return };
-                if matches!(
-                    event.kind,
-                    notify::EventKind::Access(_) | notify::EventKind::Other
-                ) {
-                    return;
-                }
-                if !event.paths.iter().any(|path| {
-                    path == &switches
-                        || (path.starts_with(&watched_folder)
-                            && path.extension().is_some_and(|ext| ext == "toml"))
-                }) {
-                    return;
-                }
+        let (stop, ending) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            while matches!(
+                ending.recv_timeout(std::time::Duration::from_millis(100)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                let before = registry.snapshot().signature();
                 let _ = Self::reload_registry(
                     &registry,
-                    &watched_home,
+                    &desired,
+                    &home,
                     &terminals,
                     &sessions,
                     &runs,
                     &integrated,
                 );
-                crate::events::emit(&sink, "harnesses_changed", &serde_json::json!({}));
-            })
-            .map_err(|error| error.to_string())?;
-        watcher
-            .watch(&folder, notify::RecursiveMode::NonRecursive)
-            .map_err(|error| error.to_string())?;
-        watcher
-            .watch(&parent, notify::RecursiveMode::NonRecursive)
-            .map_err(|error| error.to_string())?;
-        *kept = Some(watcher);
+                if registry.snapshot().signature() != before {
+                    crate::events::emit(&sink, "harnesses_changed", &serde_json::json!({}));
+                }
+            }
+        });
+        *kept = Some(HarnessMonitor {
+            stop: Some(stop),
+            thread: Some(thread),
+        });
         Ok(())
     }
 
@@ -1815,6 +1871,12 @@ impl Core {
             eprintln!("could not watch harnesses: {error}");
         }
         let _ = self.reload_harnesses();
+        if let Some(home) = self.home() {
+            crate::mcp::publish_harnesses(home, &self.registry.snapshot())?;
+        }
+        if let Some(home) = self.home() {
+            crate::mcp::publish_harnesses(home, &self.registry.snapshot())?;
+        }
         let registry = self.registry.snapshot();
         match &self.home {
             Some(home) => {
@@ -1902,7 +1964,21 @@ impl Core {
         let _ = self.reload_harnesses();
         let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("no home folder")?;
-        let listed = crate::manifest::list(home, &registry, &env::environment().vars);
+        let mut listed = crate::manifest::list(home, &registry, &env::environment().vars);
+        let desired = self.desired_harnesses.snapshot();
+        for row in &mut listed {
+            let id = row.id.as_deref().or_else(|| {
+                registry
+                    .adapters()
+                    .find(|h| h.source() == Some(row.file.as_str()))
+                    .map(|h| h.id())
+            });
+            row.pending = Some(id.is_some_and(|id| {
+                registry.adapter_for(id).is_some()
+                    && (desired.adapter_for(id).is_none()
+                        || desired.manifest_hash(id) != registry.manifest_hash(id))
+            }));
+        }
         self.synced(Ok(self.with_harness_sync(listed)))
     }
 
@@ -2001,8 +2077,7 @@ impl Core {
             hash,
             &env::environment().vars,
         ))?;
-        let _ = self.reload_harnesses();
-        Ok(())
+        self.reload_harness_file(file, !on)
     }
 
     /// Removes the manifest in `file` from this machine and drops its
@@ -2010,8 +2085,7 @@ impl Core {
     pub fn manifest_harness_remove(&self, file: &str, hash: &str) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
         self.synced(crate::manifest::remove(home, file, hash))?;
-        let _ = self.reload_harnesses();
-        Ok(())
+        self.reload_harness_file(file, true)
     }
 
     /// Checks a manifest an agent asked to save, as its keys, on this
@@ -2041,8 +2115,7 @@ impl Core {
         self.synced(crate::manifest_save::write(
             home, file, text, hash, previous,
         ))?;
-        let _ = self.reload_harnesses();
-        Ok(())
+        self.reload_harness_file(file, true)
     }
 
     /// Takes back a manifest written as `hash`: removes it, or puts back
@@ -2055,8 +2128,7 @@ impl Core {
     ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
         self.synced(crate::manifest_save::undo(home, file, hash, previous))?;
-        let _ = self.reload_harnesses();
-        Ok(())
+        self.reload_harness_file(file, false)
     }
 
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
@@ -2128,8 +2200,7 @@ impl Core {
         output: impl FnOnce(&str) -> Output,
     ) -> Result<Spawned, String> {
         let _ = self.reload_harnesses();
-        let mut harnesses_in_use = self.harness_reload.lock().expect("harness reload lock");
-        let registry = self.registry.snapshot();
+        let (_reservation, registry) = self.reserve_harness(agent);
         let login = if token.is_some() && self.home().is_some() {
             Some(self.session_login(
                 agent,
@@ -2254,7 +2325,10 @@ impl Core {
                 },
             );
         }
-        harnesses_in_use.insert(pty_id.clone(), agent.to_string());
+        self.harness_reload
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(pty_id.clone(), agent.to_string());
         Ok(Spawned { pty_id, session_id })
     }
 
@@ -2943,8 +3017,7 @@ impl Core {
         at: Option<String>,
     ) -> Result<crate::integrated::Started, String> {
         let _ = self.reload_harnesses();
-        let _harnesses_in_use = self.harness_reload.lock().expect("harness reload lock");
-        let registry = self.registry.snapshot();
+        let (_reservation, registry) = self.reserve_harness(&run.agent);
         self.review_start_context(&mut run)?;
         if run.token.is_some() && self.home().is_some() {
             let login = self.session_login(
@@ -6188,6 +6261,9 @@ pub(crate) mod tests {
         );
         core.watch_manifests().unwrap();
         approved_manifest(&home, "Watched Kestrel");
+        core.reload_harnesses().unwrap();
+        assert!(core.registry().adapter_for("kestrel").is_none());
+        core.reload_harness_file("kestrel.toml", false).unwrap();
         crate::events::testing::Waits::default().until(
             || vec![json!({"loaded": core.registry().adapter_for("kestrel").is_some(),
                 "announced": heard.events.lock().unwrap().iter().any(|(name, _)| name == "harnesses_changed")})],
@@ -6196,13 +6272,16 @@ pub(crate) mod tests {
         let text =
             std::fs::read_to_string(crate::home::dir(&home).join("harness-tools.json")).unwrap();
         let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(schema["start"]["enum"], json!(core.registry().heard_ids()));
+        assert_eq!(schema, json!(core.registry().heard_ids()));
         std::fs::write(
             crate::manifest::folder(&home).join("kestrel.toml"),
             "not = [",
         )
         .unwrap();
-        assert!(core.reload_harnesses().is_err());
+        assert!(core
+            .reload_harness_file("kestrel.toml", false)
+            .unwrap_err()
+            .contains("kestrel.toml"));
         assert_eq!(
             core.registry()
                 .adapter_for("kestrel")
@@ -6211,6 +6290,116 @@ pub(crate) mod tests {
                 .product,
             "Watched Kestrel"
         );
+    }
+
+    #[test]
+    fn reservations_allow_parallel_starts_and_recover_after_poisoning() {
+        struct Waiting {
+            entered: std::sync::mpsc::Sender<()>,
+            release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        }
+        impl adapter::Harness for Waiting {
+            fn describe(&self) -> &adapter::Description {
+                &SIGNING_HARNESS
+            }
+            fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("unused".into())
+            }
+            fn resume(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("unused".into())
+            }
+            fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
+                Some(&crate::antigravity_acp::ANTIGRAVITY_ACP)
+            }
+            fn start(&self, _: &adapter::StartCtx) -> Result<adapter::Start, String> {
+                self.entered.send(()).unwrap();
+                let (lock, ready) = &*self.release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = ready.wait(released).unwrap();
+                }
+                Err("recorded".into())
+            }
+        }
+        let home = Scratch::new("parallel-harness-starts");
+        let (entered, heard) = std::sync::mpsc::channel();
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let mut registry = adapter::Registry::default();
+        registry
+            .register(Arc::new(Waiting {
+                entered,
+                release: release.clone(),
+            }))
+            .unwrap();
+        let core = core_at_with_registry(&home, registry);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    assert!(core
+                        .start_run(run_of(SIGNING_HARNESS.id.as_ref()), None)
+                        .is_err());
+                });
+            }
+            let all = (0..3).all(|_| {
+                heard
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .is_ok()
+            });
+            let (sent, received) = std::sync::mpsc::channel();
+            let querying = &core;
+            scope.spawn(move || {
+                let _ = sent.send(querying.harnesses().len());
+            });
+            let listed = received
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .is_ok();
+            *release.0.lock().unwrap() = true;
+            release.1.notify_all();
+            assert!(all, "starts must overlap");
+            assert!(listed, "a list must not wait on a start");
+        });
+        assert!(core.harness_reload.lock().unwrap().is_empty());
+        std::thread::scope(|scope| {
+            assert!(scope
+                .spawn(|| {
+                    let _gate = core.harness_reload.lock().unwrap();
+                    panic!("poison test");
+                })
+                .join()
+                .is_err());
+        });
+        assert!(!core.harnesses().is_empty());
+    }
+
+    #[test]
+    fn unreadable_neighbors_do_not_block_off_or_remove() {
+        let home = Scratch::new("independent-harness-files");
+        let core = core_at(&home);
+        approved_manifest(&home, "Kestrel");
+        core.reload_harness_file("kestrel.toml", false).unwrap();
+        std::fs::write(
+            crate::manifest::folder(&home).join("broken.toml"),
+            "not = [",
+        )
+        .unwrap();
+        core.manifest_harness_set("kestrel.toml", false, None)
+            .unwrap();
+        assert!(core.registry().adapter_for("kestrel").is_none());
+        approved_manifest(&home, "Kestrel again");
+        core.reload_harness_file("kestrel.toml", false).unwrap();
+        assert!(core.registry().adapter_for("kestrel").is_some());
+        let bytes = std::fs::read(crate::manifest::folder(&home).join("kestrel.toml")).unwrap();
+        core.manifest_harness_remove("kestrel.toml", &crate::manifest::hash(&bytes))
+            .unwrap();
+        assert!(core.registry().adapter_for("kestrel").is_none());
+        assert!(core
+            .manifest_harnesses()
+            .unwrap()
+            .iter()
+            .any(|row| row.file == "broken.toml" && row.error.is_some()));
     }
 
     fn approved_manifest(home: &Path, product: &str) {
@@ -6237,7 +6426,7 @@ pub(crate) mod tests {
         );
         let before = core.registry();
         approved_manifest(&home, "First Kestrel");
-        core.reload_harnesses().unwrap();
+        core.reload_harness_file("kestrel.toml", false).unwrap();
         assert!(before.adapter_for("kestrel").is_none());
         assert_eq!(
             core.registry()
@@ -6275,7 +6464,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         approved_manifest(&home, "Second Kestrel");
-        let why = core.reload_harnesses().unwrap_err();
+        let why = core.reload_harness_file("broken.toml", false).unwrap_err();
         assert!(why.contains("broken.toml"), "{why}");
         assert!(Arc::ptr_eq(&current, &core.registry()));
         assert!(core
@@ -6323,7 +6512,7 @@ pub(crate) mod tests {
             .unwrap()
             .insert(id.clone(), "codex".into());
         approved_manifest(&home, "First Kestrel");
-        core.reload_harnesses().unwrap();
+        core.reload_harness_file("kestrel.toml", false).unwrap();
         assert!(core.registry().adapter_for("kestrel").is_some());
         assert!(core.sessions.holds(&id));
         core.harness_reload
@@ -6332,7 +6521,7 @@ pub(crate) mod tests {
             .insert(id.clone(), "kestrel".into());
         let running = core.registry();
         approved_manifest(&home, "Second Kestrel");
-        core.reload_harnesses().unwrap();
+        core.reload_harness_file("kestrel.toml", false).unwrap();
         assert!(std::ptr::eq(
             running.adapter_for("kestrel").unwrap(),
             core.registry().adapter_for("kestrel").unwrap()
@@ -6347,8 +6536,11 @@ pub(crate) mod tests {
             Some(true)
         );
         assert!(core.sessions.holds(&id));
-        core.harness_reload.lock().unwrap().remove(&id);
-        core.reload_harnesses().unwrap();
+        crate::pty::kill(&core.sessions, &id).unwrap();
+        crate::events::testing::Waits::default().until(
+            || vec![json!({"updated": core.registry().adapter_for("kestrel").is_some_and(|h| h.describe().product == "Second Kestrel")})],
+            |state| state["updated"] == true,
+        );
         assert_eq!(
             core.registry()
                 .adapter_for("kestrel")
@@ -6362,7 +6554,7 @@ pub(crate) mod tests {
             "First Kestrel"
         );
         std::fs::remove_file(crate::manifest::folder(&home).join("kestrel.toml")).unwrap();
-        core.reload_harnesses().unwrap();
+        core.reload_harness_file("kestrel.toml", false).unwrap();
         assert!(core.registry().adapter_for("kestrel").is_none());
     }
 
@@ -6386,6 +6578,7 @@ pub(crate) mod tests {
             judging: Arc::clone(&judging),
         }));
         Core {
+            desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             registry,
             harness_reload: Arc::default(),
             manifest_watcher: Mutex::default(),

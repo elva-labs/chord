@@ -105,7 +105,7 @@ test("files that are off show their commands, what they can do and an off switch
   await expect(kilo).toContainText(
     "Runs in a terminal only. Chord does not hear its turns end, so workflows cannot use it.",
   );
-  await expect(page.getByTestId("manifest-note")).toContainText("A change takes effect at once unless a session is using that harness; then it waits for the next start.");
+  await expect(page.getByTestId("manifest-note")).toContainText("An approved change takes effect at once or when its sessions end. External file changes wait until Chord starts again.");
   await expect(page.getByTestId("manifest-note")).not.toContainText("sync");
 
   // The note stands under the card, and the switch ends its row's meta.
@@ -385,7 +385,7 @@ test("a file that arrived through the account says where from, shows its command
   expect(Math.abs(origin!.y - status!.y)).toBeLessThan(4);
   await expect(row(page, "kilo.toml").getByTestId("manifest-origin")).toHaveCount(0);
   await expect(page.getByTestId("manifest-note")).toHaveText(
-    "A harness runs its program with your rights, so each one is off until you turn it on. Your harness files sync through your Chord account and arrive off on each of your machines: each machine has its own switch. One that is off is not offered anywhere in Chord. A change takes effect at once unless a session is using that harness; then it waits for the next start.",
+    "A harness runs its program with your rights, so each one is off until you turn it on. Your harness files sync through your Chord account and arrive off on each of your machines: each machine has its own switch. One that is off is not offered anywhere in Chord. An approved change takes effect at once or when its sessions end. External file changes wait until Chord starts again.",
   );
 
   await grok.getByRole("switch", { name: "Grok Build" }).click();
@@ -478,7 +478,7 @@ test("turning on an idle added harness applies at once and retains a harness alr
   await page.getByRole("button", { name: "Check again", exact: true }).click();
   const grok = row(page, "grok.toml");
   await grok.getByRole("switch").click();
-  await expect(grok).not.toContainText("On when Chord starts again");
+  await expect(grok).not.toContainText("On when its sessions end");
   await expect(grok.getByRole("switch")).toHaveAttribute("aria-checked", "true");
   const box = await grok.boundingBox();
   expect(box?.width).toBeGreaterThan(200);
@@ -488,7 +488,7 @@ test("turning on an idle added harness applies at once and retains a harness alr
   });
   await page.getByRole("button", { name: "Check again", exact: true }).click();
   await expect(grok).toContainText("A running session uses the version you turned on before");
-  await expect(grok).toContainText("On when Chord starts again");
+  await expect(grok).toContainText("On when its sessions end");
   await expect(grok.getByRole("switch")).toBeVisible();
   await page.getByTestId("settings-close").click();
   await expect(running.locator(".dot.live")).toBeVisible();

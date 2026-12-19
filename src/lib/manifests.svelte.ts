@@ -35,7 +35,9 @@ export async function readManifests(): Promise<void> {
     const listed = await core().manifestHarnesses();
     if (generation !== readGeneration) return;
     manifests.list = listed;
-    if (manifests.list.some((row) => row.pending != null)) {
+    if (manifests.list.length === 0) {
+      await refreshHarnesses();
+    } else if (manifests.list.some((row) => row.pending != null)) {
       await refreshHarnesses();
       await checkSetup();
     }

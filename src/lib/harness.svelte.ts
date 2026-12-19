@@ -1,3 +1,4 @@
+import { setup } from "$lib/setup.svelte";
 import { hostOf } from "$lib/remotePath";
 import { SvelteMap } from "svelte/reactivity";
 import { core, type HarnessId, type DetectReport, type HarnessCaps, type HarnessDescriptor } from "$lib/core";
@@ -44,6 +45,7 @@ export function replaceHarnesses(list: HarnessDescriptor[]) {
   HARNESSES.splice(0, HARNESSES.length);
   describeHarnesses(list);
   const known = new Set(HARNESSES);
+  if (setup.found) setup.found = { ...setup.found, checks: setup.found.checks.filter(check => !check.agent || known.has(check.id)) };
   harnesses.installed = harnesses.installed.filter((id) => known.has(id));
   harnesses.asked = harnesses.asked.filter((id) => known.has(id));
   harnesses.integrable = harnesses.integrable.filter((id) => known.has(id));

@@ -2,7 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import type { Core, ManifestHarness } from "$lib/core";
 import { HARNESSES, applyDetect, harnessDescriptor, installed, installedAt, loadHarnesses, refreshHarnesses, replaceHarnesses } from "$lib/harness.svelte";
 import { manifestRow } from "$lib/manifestRows";
-import { manifests, readManifests, turnManifest } from "$lib/manifests.svelte";
+import { manifests, readManifests, removeManifest, turnManifest } from "$lib/manifests.svelte";
 import { fakeIntegrated } from "../fakeIntegrated";
 import { madeUp } from "../madeUpHarness";
 
@@ -52,6 +52,12 @@ it("offers an enabled manifest immediately while another harness remains availab
   await readManifests();
   expect(HARNESSES).toContain("added");
   expect(manifests.list?.[0].error).toBe("not valid TOML");
+  window.__CHORD_CORE__.manifestHarnesses = async () => [];
+  window.__CHORD_CORE__.manifestHarnessRemove = async () => {};
+  window.__CHORD_CORE__.harnesses = async () => baseline;
+  await removeManifest("added.toml", "aa");
+  expect(HARNESSES).not.toContain("added");
+  expect(installed()).not.toContain("added");
 });
 
 it("explains a changed approved harness retained for a running session", () => {
@@ -60,7 +66,7 @@ it("explains a changed approved harness retained for a running session", () => {
     found: "/bin/added" }, null);
   expect(row.kind).toBe("harness");
   if (row.kind !== "harness") return;
-  expect(row.status?.text).toBe("On when Chord starts again");
+  expect(row.status?.text).toBe("On when its sessions end");
   expect(row.say?.before).toContain("running session");
 });
 

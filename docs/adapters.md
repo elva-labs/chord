@@ -88,7 +88,7 @@ may name, the harnesses whose turns Chord hears, the ones that can run as a
 session in Chord, and the adapter for an id. Nothing outside a harness's
 own code picks one by its name. The app and a remote machine's core run the
 same version, so the list a window gets is that machine's, its manifests
-included. An approved manifest becomes available at once. A change to a harness in use keeps its old entry until its sessions end; a change to an idle harness applies at once. A reload validates every file before publishing a new snapshot, so a file that does not read leaves the current list intact.
+included. An approved manifest becomes available at once. A change to a harness in use keeps its old entry until its sessions end; a change to an idle harness applies at once. Each approved file updates independently. A file that does not read keeps its loaded entry and does not block changes to another file. External file changes, including account sync, wait until the core next starts unless the owner approves them through Chord.
 
 ### Detection
 

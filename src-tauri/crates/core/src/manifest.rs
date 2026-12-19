@@ -2126,57 +2126,6 @@ pub(crate) fn taken(
     })
 }
 
-/// Reads a complete reload candidate. Any unreadable or conflicting file
-/// rejects the candidate, including a file whose switch is off.
-pub(crate) fn checked_on(
-    home: &Path,
-    registry: &crate::adapter::Registry,
-) -> Result<Vec<(String, String, Manifest)>, String> {
-    let entries = match std::fs::read_dir(folder(home)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("could not read harnesses: {error}")),
-    };
-    let mut paths = Vec::new();
-    for entry in entries {
-        let path = entry
-            .map_err(|error| format!("could not read harnesses: {error}"))?
-            .path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == EXTENSION)
-        {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    let all: Vec<_> = paths.iter().map(|path| read_one(path)).collect();
-    let switches = switches(home);
-    let mut ids = BTreeMap::<String, usize>::new();
-    for file in &all {
-        let manifest = file
-            .manifest
-            .as_ref()
-            .map_err(|why| format!("{}: {why}", file.file))?;
-        *ids.entry(manifest.id.clone()).or_default() += 1;
-    }
-    let mut enabled = Vec::new();
-    for file in &all {
-        let manifest = file.manifest.as_ref().expect("validated manifest");
-        if let Some(why) = taken(registry, manifest, ids[&manifest.id]) {
-            return Err(format!("{}: {why}", file.file));
-        }
-        if is_on(&switches, file) {
-            enabled.push((
-                file.file.clone(),
-                file.hash.clone().expect("read file"),
-                manifest.clone(),
-            ));
-        }
-    }
-    Ok(enabled)
-}
-
 /// The manifests that are on and read without an error, each with its
 /// file's name, for a registry to add: each whose id no other file gives
 /// too.

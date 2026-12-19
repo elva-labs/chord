@@ -9042,3 +9042,22 @@ describe("a session that went on on another machine", () => {
     expect(forProject(B)).toHaveLength(1);
   });
 });
+
+it("does not wait for a remote setup probe before answering a start request", async () => {
+  const previous = window.__CHORD_CORE__;
+  let checking = false;
+  let finish!: (value: import("$lib/core").Setup) => void;
+  const pending = new Promise<import("$lib/core").Setup>(resolve => { finish = resolve; });
+  window.__CHORD_CORE__ = {
+    harnesses: async () => [],
+    setupChecks: () => { checking = true; return pending; },
+  } as unknown as import("$lib/core").Core;
+  try {
+    await handle(call("start", { project: "chord://unopened/work", prompt: "Fix it" }));
+    expect(checking).toBe(true);
+    expect(last().error).toContain("No project at chord://unopened/work");
+  } finally {
+    finish({ checks: [], fromLoginShell: true });
+    window.__CHORD_CORE__ = previous;
+  }
+});

@@ -231,9 +231,9 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
       file: harness.file,
       icon: "need",
       problem: sentence(harness.error ?? "it does not describe a harness"),
-      status: harness.running ? "On until Chord starts again" : "Not loaded",
+      status: harness.running ? (harness.pending ? "On until its sessions end" : "On until Chord starts again") : "Not loaded",
       still: harness.running
-        ? "Chord keeps running the version you turned on until it starts again. After that it is not loaded until the file reads."
+        ? (harness.pending ? "The approved change takes effect when its sessions end." : "Chord keeps running the version you turned on until it starts again. After that it is not loaded until the file reads.")
         : null,
       hash: harness.hash ?? null,
       remove: harness.hash ? removeAsk(null, harness.file, false, harness.running, harness.others ?? null, harness.pending != null) : null,
@@ -253,9 +253,9 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
       icon: "none",
       origin: `Removed on ${where}`,
       version: null,
-      status: { text: "On until Chord starts again", tone: "warn" },
+      status: { text: harness.pending ? "On until its sessions end" : "On until Chord starts again", tone: "warn" },
       say: {
-        before: `${name} was removed on ${where}, so its file is gone from this machine too and it is off. Chord keeps running it until it starts again.`,
+        before: `${name} was removed on ${where}, so its file is gone from this machine too and it is off. ${harness.pending ? "The removal takes effect when its sessions end." : "Chord keeps running it until it starts again."}`,
       },
       commands: [],
       code: null,
@@ -300,8 +300,8 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
       ...row,
       icon: "none",
       version: null,
-      status: { text: "On when Chord starts again", tone: "plain" },
-      say: { before: "A running session uses the version you turned on before. The change waits for the next start." },
+      status: { text: "On when its sessions end", tone: "plain" },
+      say: { before: "A running session uses the version you turned on before. The change takes effect when its sessions end." },
     };
   }
   if (harness.changed && !harness.on && harness.running) {
@@ -312,7 +312,7 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
       status: { text: "Changed since you turned it on", tone: "warn" },
       say: {
         before:
-          "The file changed. Chord keeps running the version you turned on until it starts again, then it is off until you turn it on again. Check the commands below first.",
+          harness.pending ? "The file changed. The loaded version stays available until its sessions end, then it is off until you turn it on again. Check the commands below first." : "The file changed. Chord keeps running the version you turned on until it starts again, then it is off until you turn it on again. Check the commands below first.",
       },
     };
   }
@@ -328,16 +328,11 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     };
   }
   if (harness.on !== harness.running) {
-    if (harness.pending === false) return {
-      ...row, icon: "need", version: null,
-      status: { text: "Waiting for files to read", tone: "warn" },
-      say: { before: "A harness file could not be loaded. Fix its error and check again." },
-    };
     return {
       ...row,
       icon: "none",
       version: null,
-      status: { text: `${harness.on ? "On" : "Off"} when Chord starts again`, tone: "plain" },
+      status: { text: `${harness.on ? "On" : "Off"} when ${harness.pending ? "its sessions end" : "Chord starts again"}`, tone: "plain" },
       say: null,
     };
   }

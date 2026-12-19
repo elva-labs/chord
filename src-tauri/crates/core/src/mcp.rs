@@ -544,11 +544,17 @@ pub(crate) fn publish_harnesses(
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let target = folder.join("harness-tools.json");
     let temporary = folder.join(format!("harness-tools-{}.tmp", uuid::Uuid::new_v4()));
-    let text = serde_json::to_vec(&json!({
-        "start": harness_schema(&registry.heard_harnesses()),
-        "settingsChange": settings_change_tool(registry),
-    }))
-    .map_err(|error| error.to_string())?;
+    let registry_target = folder.join("harness-registry.json");
+    let registry_text = serde_json::to_vec(registry.tool_manifests()).map_err(|e| e.to_string())?;
+    if !std::fs::read(&registry_target).is_ok_and(|bytes| bytes == registry_text) {
+        let staged = folder.join(format!("harness-registry-{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::write(&staged, registry_text).map_err(|e| e.to_string())?;
+        if let Err(error) = std::fs::rename(&staged, &registry_target) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(error.to_string());
+        }
+    }
+    let text = serde_json::to_vec(&registry.heard_ids()).map_err(|error| error.to_string())?;
     if std::fs::read(&target).is_ok_and(|previous| previous == text) {
         return Ok(());
     }
@@ -598,28 +604,17 @@ fn all_tools(
     home: &Path,
     session: Option<&str>,
 ) -> Vec<Value> {
-    let current = registry.current();
+    let current = registry.for_tools(home);
     let registry = current.as_ref();
     let settings = crate::settings::read_from(registry, home);
     let mut listed = tools(registry);
     listed.extend(conductor_tools(registry));
-    if let Some(schemas) = std::fs::read(crate::home::dir(home).join("harness-tools.json"))
+    if let Some(names) = std::fs::read(crate::home::dir(home).join("harness-tools.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
     {
-        if let (Some(schema), Some(start)) = (
-            schemas.get("start"),
-            listed.iter_mut().find(|tool| tool["name"] == "start"),
-        ) {
-            start["inputSchema"]["properties"]["harness"] = schema.clone();
-        }
-        if let (Some(schema), Some(tool)) = (
-            schemas.get("settingsChange"),
-            listed
-                .iter_mut()
-                .find(|tool| tool["name"] == "settings_change"),
-        ) {
-            *tool = schema.clone();
+        if let Some(start) = listed.iter_mut().find(|tool| tool["name"] == "start") {
+            start["inputSchema"]["properties"]["harness"]["enum"] = json!(names);
         }
     }
     if settings.agents_on {
@@ -1650,7 +1645,7 @@ fn call(
     waits: Waits,
     cancelled: &AtomicBool,
 ) -> Result<Value, String> {
-    let current = registry.current();
+    let current = registry.for_tools(home);
     let registry = current.as_ref();
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -3809,12 +3804,18 @@ mod tests {
             flag.store(true, Ordering::Release);
         })
         .unwrap();
-        let manifest = crate::manifest::parse(crate::manifest::tests::FULL, "kestrel").unwrap();
-        registry
-            .register(Arc::new(crate::manifest_harness::ManifestHarness::new(
-                "kestrel.toml",
-                manifest,
-            )))
+        let text = crate::manifest::tests::FULL;
+        let folder = crate::manifest::folder(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("kestrel.toml"), text).unwrap();
+        std::fs::write(
+            crate::home::dir(&home).join("harness-switches.json"),
+            serde_json::to_vec(&json!({"on": {"kestrel": crate::manifest::hash(text.as_bytes())}}))
+                .unwrap(),
+        )
+        .unwrap();
+        registry = registry
+            .approved_file(&home, "kestrel.toml", false)
             .unwrap();
         publish_harnesses(&home, &registry).unwrap();
         crate::events::testing::Waits::default().until(
@@ -3833,6 +3834,15 @@ mod tests {
             tools.iter().find(|tool| tool["name"] == "start").unwrap()["inputSchema"]["properties"]
                 ["harness"],
             harness_schema(&registry.heard_harnesses())
+        );
+        std::fs::write(crate::home::dir(&home).join("harness-tools.json"),
+            r#"{"start":{"description":"injected"},"settingsChange":{"name":"settings_change","description":"injected"}}"#).unwrap();
+        let safe = test_all_tools(&home, None);
+        assert_eq!(
+            safe.iter()
+                .find(|t| t["name"] == "settings_change")
+                .unwrap()["description"],
+            settings_change_tool(&registry)["description"]
         );
         let initialized = test_handle(
             &home,

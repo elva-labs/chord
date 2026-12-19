@@ -57,7 +57,7 @@ new = []
 A manifest names a program Chord runs with your rights, so every file is
 off until you turn it on. Settings lists the files under Added harnesses
 in the Setup tab, which reads the folder each time the tab opens and again
-on Check again. The core also watches the files and their switches while it runs.
+on Check again. Only changes approved through Chord update its running registry.
 
 A file that reads shows the product's name and program, what it can do in
 one line, and every thing its switch approves that runs or is written.
@@ -100,35 +100,30 @@ gives that hash back: if the file changed between the listing and the
 click, the switch is refused with "the file changed; check it again", and
 the list is read afresh to show what the file holds now.
 
-Turning a file on makes it available at once, with the same version and
-sign-in checks as at startup. Settings, New session and the start tool use
-the updated list. Running sessions keep the adapter they started with.
-Turning off, changing or removing a harness takes effect at once when no
-session is using it. While a session uses it, Chord keeps its loaded version
-and the card says the change waits for the next start. The next check after
-its sessions end applies the change without restarting Chord.
+Turning a file on through Chord makes it available at once, with the same
+version and sign-in checks as at startup. Settings, New session and the
+start tool use the updated list. Running sessions keep their adapters.
+An approved change, switch off or removal applies at once when no session
+uses the harness. Otherwise it applies automatically when its sessions end,
+and the card says so.
 
-A reload checks every manifest before replacing the list. An unreadable or
-conflicting file shows its reason and leaves the offered harnesses unchanged.
-Fix the file and choose Check again.
+Changing a manifest or its switches file outside Chord waits until Chord
+starts again. A file arriving through account sync is off and has no
+approval question; it needs the owner's explicit approval in Settings.
+Sync changes and removals also leave the running registry alone.
 
 ### Changing the file
 
-A switch holds the file's bytes, not its name, so any change to a file
-that is on turns it off.
+A switch holds the file's bytes. Editing an approved file makes its stored
+approval invalid. The loaded version remains available until Chord starts
+again or the owner approves a change through Chord.
 
-- With no session using it, the harness is no longer offered until you
-  approve the changed file. The row asks you to check its commands first.
-- While a session uses it, the loaded version stays available and the row
-  says the change waits for the next start.
-- A file that stops reading shows its error. The offered list stays as it
-  was until every file reads again.
-- A file deleted by hand is removed from the offered list when no session
-  uses it. Its switch stays in the switches file, and turns the same bytes
-  on again if the file comes back unchanged. Remove drops the switch too.
+A file that does not read shows its filename and error. It leaves that
+file's loaded entry alone. It never blocks an approved change to another
+file, including switching it off or removing it.
 
-Copying a newer version of a manifest over the old one is a change like
-any other: turn it on again after checking the commands it shows.
+Copying a newer manifest over an old one is an external change. Check its
+commands in Settings and turn it on to approve it for the running Chord.
 
 ### Removing a file
 

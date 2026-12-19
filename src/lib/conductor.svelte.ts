@@ -2995,7 +2995,7 @@ async function startSession(request: Placed): Promise<Answered> {
   const prompt = text(request, "prompt");
   const name = text(request, "name");
   if (project === null) return refused("Starting a session needs a project.");
-  if (hostOf(project) !== null) await refreshHarnesses(project);
+  if (hostOf(project) !== null) void refreshHarnesses(project);
   if (prompt === null)
     return refused("Starting a session needs a prompt to give it.");
   if (holdsAgentNote(prompt)) return refused(AGENT_NOTE_HELD);
