@@ -3,7 +3,8 @@
 //! The page follows one session at a time, by its machine and token, and
 //! names that session with every call. A call that names another is
 //! refused, except a message and the start it needs to a session the page
-//! followed before: a message goes to the session it was written to, also
+//! followed before, and the snapshot and history used to check delivery:
+//! a message goes to the session it was written to, also
 //! once the page has left it. Besides the session, the page names a method
 //! and what is its own to give, such as the text of a message; the
 //! session's run and where its history is kept come from the session's row
@@ -65,7 +66,12 @@ pub const UPDATE: &str = "The Chord there is too old to say what was said before
 
 /// What is asked of a session the page followed before, besides of the one
 /// it follows.
-const WRITES: &[&str] = &["integrated_send", "sessions_held_resume"];
+const WRITES: &[&str] = &[
+    "integrated_send",
+    "sessions_held_resume",
+    "integrated_snapshot",
+    "integrated_history",
+];
 
 /// The params of `method` for the session followed, from the page's
 /// `given`, the session's `row` and the run followed.
@@ -172,9 +178,7 @@ pub fn call(
         return Err(Failure::new(UPDATE));
     }
     if method != "sessions_held_resume" {
-        let mut answer = machine
-            .call_on(*opening, method, params)
-            .map_err(Failure::of_call)?;
+        let mut answer = machine.call_for_phone(*opening, method, params)?;
         // The run the snapshot is of, for what acts on it to name.
         if method == "integrated_snapshot" && answer.is_object() {
             answer["run"] = json!(followed.run);
@@ -188,13 +192,13 @@ pub fn call(
     if !watch.resuming(&followed.machine, &followed.token) {
         return Err(Failure::new("The session is being started already."));
     }
-    let started = machine.call_on(*opening, method, params);
+    let started = machine.call_for_phone(*opening, method, params);
     let run = started
         .as_ref()
         .ok()
         .and_then(|started| started["id"].as_str());
     watch.resumed(of.device, of.token, run);
-    let mut started = started.map_err(Failure::of_call)?;
+    let mut started = started?;
     // Whose start it is goes with the answer, for the page to hold against
     // the session it started.
     started["machine"] = json!(of.device);
@@ -241,9 +245,7 @@ pub fn listed_call(
     } else {
         json!({ "token": row.token })
     };
-    machine
-        .call_on(opening, method, params)
-        .map_err(Failure::of_call)
+    machine.call_for_phone(opening, method, params)
 }
 
 #[cfg(test)]
@@ -468,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_names_its_run_and_an_answer_lost_on_the_way_is_not_said_refused() {
+    fn a_snapshot_names_its_run_and_peer_refusals_are_not_transport_loss() {
         let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
             "hello" => hello_ok(),
             "sessions_held" => Ok(json!({ "rows": [
@@ -490,7 +492,9 @@ mod tests {
             ask("integrated_snapshot"),
             Ok(json!({ "state": "asking", "run": "int-1", "instance": null }))
         );
-        assert!(ask("integrated_answer").unwrap_err().unsure);
+        let refusal = ask("integrated_answer").unwrap_err();
+        assert!(!refusal.unsure);
+        assert!(refusal.refused);
         assert!(!ask("integrated_reply").unwrap_err().unsure);
         drop(far);
     }
@@ -549,8 +553,6 @@ mod tests {
         watch.follow("studio", "t-1", Some("int-1".into()));
         watch.follow("lab", "t-1", Some("int-1".into()));
         for method in [
-            "integrated_snapshot",
-            "integrated_history",
             "integrated_configure",
             "integrated_answer",
             "integrated_reply",

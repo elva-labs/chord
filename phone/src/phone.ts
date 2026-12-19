@@ -174,6 +174,7 @@ export function unsure(error: unknown): boolean {
 /** Whether a call failed because the machine is out of reach, so that
     nothing was sent. */
 export function outOfReach(error: unknown): boolean {
+  if (error !== null && typeof error === "object" && "refused" in error && error.refused === true) return false;
   const why = words(error);
   return why === AWAY || why.startsWith("not connected");
 }

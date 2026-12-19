@@ -202,13 +202,13 @@ test("a session with no process is started once when written to, and the message
 test("a refused start leaves the message failed, to be sent again", async () => {
   const fake = machine(null);
   fake.answerCall("sessions_held_resume", () => {
-    throw { message: "The machine is not reachable." };
+    throw { message: "Start refused." };
   });
   const talk = new Talk(fake.phone, MACHINE, TOKEN);
   await talk.open();
   await talk.send("Go on");
   const [failed] = Object.values(talk.conversation.messages).filter((message) => message.text === "Go on");
-  expect(failed?.error).toBe("The machine is not reachable.");
+  expect(failed?.error).toBe("Start refused.");
 });
 
 test("a turn is marked read once", async () => {
@@ -720,8 +720,8 @@ test("where the history cannot say what became of a message, the next waits for 
   const [stays] = Object.values(talk.conversation.messages);
   expect([stays.text, stays.state, stays.error]).toEqual([
     "Push it to main",
-    "failed",
-    "an earlier try may have got there, and the history could not be read. Put it back and send it to send it anyway",
+    "dropped",
+    "an earlier try may have got there, and the history does not say for sure. Put it back and send it to send it anyway",
   ]);
   talk.putBack(stays);
   await talk.send("Push it to main");
@@ -754,7 +754,7 @@ test("messages that wait for one start go in the order written, each once the on
 test("a start that fails fails every message that waits for it", async () => {
   const fake = machine(null);
   fake.answerCall("sessions_held_resume", () => {
-    throw { message: "The machine is not reachable." };
+    throw { message: "Start refused." };
   });
   const talk = new Talk(fake.phone, MACHINE, TOKEN);
   await talk.open();

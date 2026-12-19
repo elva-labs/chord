@@ -151,7 +151,13 @@ export class Talk {
     this.token = token;
     this.#outbox = outboxOf(machine, token);
     this.#outbox.shown = {
-      failed: (id, error) => this.conversation.sendFailed(id, error),
+      failed: (id, error) => {
+        const message = this.conversation.messages[id];
+        if (message?.state === "queued") message.state = "sending";
+        this.conversation.sendFailed(id, error);
+      },
+      uncertain: (id, error) => this.conversation.apply({ type: "message", message: id, state: "dropped", error, text: null, images: [] }),
+      waiting: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "queued"; },
       starting: () => this.#starts(),
       started: (runs) => void this.#started(runs),
       readAgain: () => {
@@ -234,6 +240,8 @@ export class Talk {
   #apply(conversation: Conversation, event: FollowedEvent) {
     // What it says of a message counts also where the snapshot has it.
     const { id: _run, ...body } = event;
+    const local = body.type === "message" && this.#outbox.unsent.some((message) => message.id === body.message && message.state === "waiting");
+    if (local && body.type === "message" && this.conversation.messages[body.message]) this.conversation.messages[body.message].state = "sending";
     const gotThere = this.#outbox.heard(body);
     const seq = seqOf(event);
     // The snapshot laid holds it already.
@@ -428,6 +436,7 @@ export class Talk {
       conversation.sending(id, text, images);
       if (state === "failed") conversation.sendFailed(id, error ?? "");
       if (state === "held") conversation.messages[id].state = "sent";
+      if (state === "waiting") conversation.messages[id].state = "queued";
     }
   }
 
@@ -622,10 +631,11 @@ export class Talk {
       process. */
   async send(text: string, images: IntegratedImage[] = []) {
     const id = this.#outbox.idFor(text, images);
-    const alike = Object.values(this.conversation.messages).filter(
+    const alike = this.phase !== "open" || this.catchingUp ? -1 : Object.values(this.conversation.messages).filter(
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
     this.conversation.sending(id, text, images);
+    if (!this.#following) await onceOpen(() => this.#phone.conversationFollow(this.machine, this.token));
     await this.#outbox.send(this.#phone, id, text, images, alike);
   }
 

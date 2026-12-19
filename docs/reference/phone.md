@@ -223,3 +223,22 @@ A machine filter leaves matching children visible even when their starter
 is on another machine. A child whose starter is absent stands on its own,
 with the starter's name when known. Cyclic starter relationships leave all
 sessions reachable.
+
+## Outgoing messages
+
+A message written while its machine is away waits in the thread with
+“Goes when … is back” and can be taken back into the composer offline.
+Messaging sessions keep their composer while history is unavailable or a
+session is missing from the list. Terminal sessions stay on the desktop.
+
+Following wakes delivery when the machine returns. Failed attempts while
+it is reachable wait two seconds before trying again, without a retry
+limit. Messages go in the order written. A machine or agent refusal is
+marked as not sent; a lost connection or unanswered call keeps waiting.
+
+Every attempt uses the same message id. After an unanswered attempt the
+phone checks the run's receipts, then history, before sending again, also
+when the run ended or the desktop restarted. A receipt or a matching
+history entry prevents another send. Missing or truncated history asks the
+person to put the message back and send it explicitly. An already-sent
+reply triggers a fresh read to find whether the agent took the message.

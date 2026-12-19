@@ -1,4 +1,4 @@
-import { accountPhone } from "./phone";
+import { outOfReach, unsure, accountPhone } from "./phone";
 /**
  * What the user wrote to a session and its agent has not taken yet, per
  * session: the draft in its composer, the messages on their way, waiting
@@ -11,6 +11,9 @@ import { accountPhone } from "./phone";
  * back, so one that could not be sent, or whose run ended before the agent
  * took it, is there again, marked, when its session is opened.
  *
+ * Connection failures wait for following and retry without a limit, with
+ * two seconds between attempts while reachable. Refusals are marked not
+ * sent. Unanswered attempts check receipts and history before retrying.
  * Messages go one at a time, in the order written, each once the one
  * before it was answered.
  *
@@ -52,11 +55,11 @@ export interface Unsent {
   images: IntegratedImage[];
   /** On its way; with the machine, for the agent to take; not sent, or
       its answer lost; or let go of by a run that had not taken it. */
-  state: "sending" | "held" | "failed" | "dropped";
+  state: "waiting" | "sending" | "held" | "failed" | "dropped";
   /** Why it was not sent or not taken. */
   error: string | null;
   /** How many messages of the same words stood in the thread when it was
-      written. */
+      written; -1 where history had not been read. */
   alike: number;
   /** It may have got there without the phone having heard so. */
   doubtful: boolean;
@@ -80,7 +83,7 @@ const NOT_TAKEN = "the agent did not take it";
 const UNSEEN = "the history could not be read, so whether the agent took it is not known";
 
 const ASK_AGAIN =
-  "an earlier try may have got there, and the history could not be read. Put it back and send it to send it anyway";
+  "an earlier try may have got there, and the history does not say for sure. Put it back and send it to send it anyway";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -96,7 +99,7 @@ function took(history: IntegratedHistory, message: Unsent): boolean {
     if (event.message === message.id) return true;
     if (!UUID.test(event.message) && event.text?.trim() === message.text.trim()) alike += 1;
   }
-  return message.state !== "sending" && alike > message.alike;
+  return message.alike >= 0 && alike > message.alike;
 }
 
 const same = (message: Unsent, text: string, images: readonly IntegratedImage[]) =>
@@ -106,6 +109,8 @@ const same = (message: Unsent, text: string, images: readonly IntegratedImage[])
     the start they share. */
 export interface Shown {
   failed(id: string, error: string): void;
+  waiting?(id: string): void;
+  uncertain?(id: string, error: string): void;
   starting(): void;
   /** The start ended: with a new run, or with none. */
   started(runs: boolean): void;
@@ -129,7 +134,8 @@ export class Outbox {
   /** The conversation on screen, while the session's is. */
   shown: Shown | null = null;
 
-  #unsent: Unsent[] = [];
+  #unsent = $state<Unsent[]>([]);
+  #wake: (() => void) | null = null;
   /** The answers not sent yet, by the request each is for. */
   #asks = new Map<string, AskDraft>();
   /** Messages put back into the composer that may have got there. */
@@ -205,6 +211,7 @@ export class Outbox {
   /** The agent took the message, or the user took it back. */
   settle(id: string) {
     this.#unsent = this.#unsent.filter((message) => message.id !== id);
+    this.#wake?.();
   }
 
   /** Takes in what an event says of the messages here. Answers whether it
@@ -280,8 +287,9 @@ export class Outbox {
       again first where it runs no process. Resolves once it is sent or
       marked as not sent. */
   send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number): Promise<void> {
-    const message: Unsent = { id, text, images, state: "sending", error: null, alike, doubtful: false, asked: false };
+    let message: Unsent = { id, text, images, state: "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
+    message = this.#unsent[this.#unsent.length - 1];
     const scoped = accountPhone(phone);
     const last = this.#last.then(() => this.#deliver(scoped, message));
     this.#last = last;
@@ -289,16 +297,25 @@ export class Outbox {
   }
 
   async #deliver(phone: Phone, message: Unsent) {
-    const waits = () => message.state === "sending" && this.#unsent.includes(message);
+    const waits = () => (message.state === "sending" || message.state === "waiting") && this.#unsent.includes(message);
     // A start that failed before it failed it too.
     if (!waits()) return;
     const { id, text, images } = message;
+    const list = await phone.sessions().catch(() => null);
+    if (list?.inAccount && !list.machines.some((machine) => machine.device === this.machine && machine.follows === "held")) {
+      message.state = "waiting";
+      this.shown?.waiting?.(id);
+      await this.#whenBack(phone);
+    }
+    for (;;) {
+    if (!waits()) return;
     try {
       if (await this.#gotThere(phone, message)) {
         if (waits()) this.#held(message);
         this.shown?.readAgain();
         return;
       }
+      if (!waits()) return;
       const params = { message: id, text, images };
       message.doubtful = true;
       try {
@@ -306,20 +323,66 @@ export class Outbox {
       } catch (error) {
         if (words(error) !== NOT_RUNNING) throw error;
         await this.#startAgain(phone);
+        if (!waits()) return;
         await this.#call(phone, "integrated_send", params);
       }
       if (waits()) this.#held(message);
+      return;
     } catch (error) {
       if (!waits()) return;
       const why = words(error);
+      if (outOfReach(error) || unsure(error)) {
+        if (outOfReach(error)) message.doubtful = false;
+        if (unsure(error)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== id), message];
+        message.state = "waiting";
+        this.shown?.waiting?.(id);
+        await this.#whenBack(phone);
+        continue;
+      }
       if (why === `message ${id} was sent already`) {
         this.#held(message);
         this.shown?.readAgain();
       } else this.#fail(message, why);
+      return;
+    }
     }
   }
 
+  /** Waits for following to report the machine, spacing failures while up. */
+  async #whenBack(phone: Phone) {
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let stop = () => {};
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timer !== null) clearTimeout(timer);
+        stop();
+        this.#wake = null;
+        resolve();
+      };
+      this.#wake = finish;
+      const check = (list: import("./phone").SessionsList) => {
+        const up = list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
+        if (!up && timer !== null) { clearTimeout(timer); timer = null; }
+        if (up && timer === null) timer = setTimeout(finish, 2000);
+      };
+      void phone.onSessions(check).then((unlisten) => {
+        stop = unlisten;
+        if (done) stop();
+        else void phone.sessions().then(check).catch(() => {});
+      });
+    });
+  }
+
   #fail(message: Unsent, why: string) {
+    if (message.asked) {
+      message.state = "dropped";
+      message.error = why;
+      this.shown?.uncertain?.(message.id, why);
+      return;
+    }
     message.state = "failed";
     message.error = why;
     this.shown?.failed(message.id, why);
@@ -346,11 +409,16 @@ export class Outbox {
     };
     // The run first: what it has no longer is in the history by then.
     const waits = await waiting();
+    if (waits.some((receipt) => receipt.message === message.id)) {
+      this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
+      return true;
+    }
     let history: IntegratedHistory | null = null;
     try {
       history = await this.#call<IntegratedHistory | null>(phone, "integrated_history");
     } catch (error) {
       if (words(error) !== NO_CONVERSATION) {
+        if (outOfReach(error) || unsure(error)) throw error;
         // Fails where the machine is away, and the doubts stay.
         await waiting();
         settled();
@@ -363,6 +431,12 @@ export class Outbox {
     );
     settled();
     if (got.some((doubt) => doubt.id === message.id)) return true;
+    const uncounted = doubts.some((doubt) => doubt.alike < 0 && !got.includes(doubt) && history?.items.some(({ event }) =>
+      event.type === "message" && !UUID.test(event.message) && event.text?.trim() === doubt.text.trim()));
+    if (uncounted || ((history === null || history.cut) && doubts.some((doubt) => !got.includes(doubt)))) {
+      message.asked = true;
+      throw { message: ASK_AGAIN };
+    }
     if (got.length > 0) this.shown?.readAgain();
     return false;
   }
@@ -394,7 +468,8 @@ export class Outbox {
         throw { message: "Another session was started." };
       runs = true;
     } catch (error) {
-      for (const message of this.#unsent) if (message.state === "sending") this.#fail(message, words(error));
+      if (!outOfReach(error) && !unsure(error))
+        for (const message of this.#unsent) if (message.state === "sending" || message.state === "waiting") this.#fail(message, words(error));
       throw error;
     } finally {
       this.starting = false;
@@ -405,6 +480,7 @@ export class Outbox {
   /** Forgets all of it. A message on its way is sent no more. */
   clear() {
     this.#cleared = true;
+    this.#wake?.();
     this.#unsent = [];
     this.#doubts = [];
     this.#asks.clear();

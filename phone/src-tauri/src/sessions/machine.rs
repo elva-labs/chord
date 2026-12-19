@@ -328,6 +328,23 @@ impl Machine {
         self.connection.call_on(opening, method, params)
     }
 
+    /// Calls for the page with transport failures distinguished from refusals.
+    pub fn call_for_phone(
+        &self,
+        opening: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, crate::edge::Failure> {
+        use crate::edge::Failure;
+        if !PHONE_METHODS.contains(&method) {
+            return Err(Failure::new(format!("the phone does not call {method}")));
+        }
+        self.connection
+            .call_on_answer(opening, method, params)
+            .map_err(Failure::of_call)?
+            .map_err(Failure::refusal)
+    }
+
     pub fn close(&self) {
         self.connection.close();
     }

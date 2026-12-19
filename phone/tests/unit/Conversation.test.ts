@@ -30,14 +30,14 @@ function omit(away = false) {
   flushSync();
 }
 
-test("a missing followed session expires after a grace, with history readable and no composer", async () => {
+test("a missing followed session expires after a grace, with history and composer available", async () => {
   await open();
   omit();
   expect(screen.queryByTestId("conversation-gone")).toBeNull();
   await vi.advanceTimersByTimeAsync(5000);
   expect(screen.getByTestId("conversation-gone")).toBeInTheDocument();
   expect(screen.getByText("Readable history")).toBeInTheDocument();
-  expect(screen.queryByTestId("composer-field")).toBeNull();
+  expect(screen.getByTestId("composer-field")).toBeInTheDocument();
 });
 
 test("an away machine retains the session until it is followed again, then grants a grace", async () => {
