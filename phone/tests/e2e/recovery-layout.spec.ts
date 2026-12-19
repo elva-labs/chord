@@ -51,9 +51,15 @@ for (const scheme of ["light", "dark"] as const) {
           const box = await label.boundingBox(); const area = await page.locator(".status").boundingBox();
           return box && area ? Math.abs(box.y + box.height / 2 - (area.y + area.height / 2)) : 999;
         }).toBeLessThan(state === "failed" ? 40 : 2);
+        if (state === "failed" || state === "away") {
+          expect(await page.getByTestId("conversation-card").evaluate((card) => getComputedStyle(card).boxShadow.includes("inset"))).toBe(false);
+        }
         if (state === "failed") {
           const button = await page.getByTestId("conversation-again").boundingBox(); const card = await page.getByTestId("conversation-card").boundingBox();
           expect(button!.width).toBeLessThan(card!.width / 2);
+          const line = await label.boundingBox();
+          expect(button!.y - (line!.y + line!.height)).toBeGreaterThanOrEqual(11);
+          expect(button!.y - (line!.y + line!.height)).toBeLessThanOrEqual(13);
         }
       }
       if (process.env.SHOTS) {
@@ -80,4 +86,18 @@ test("only messages still on the phone say they go when the machine returns", as
   await expect(local.getByTestId("message-waiting")).toContainText("Goes when studio is back");
   await expect(held.getByTestId("message-waiting")).not.toContainText("Goes when");
   await expect(held.getByTestId("message-waiting")).toContainText("Waiting for the agent");
+});
+
+test("waiting words stay reachable when their session disappears from the list", async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await installFakePhone(page, { sessions: list(true), conversations: { relay: { snapshot: relaySnapshot(false), history: relayDone() } } });
+  await page.goto("/"); await page.locator('[data-testid="session-row"][data-token="relay"]').click();
+  await page.getByTestId("composer-field").fill("Keep these missing-session words"); await page.getByTestId("send").click();
+  await expect(page.getByTestId("message-waiting")).toBeVisible();
+  await page.getByTestId("back").click(); await expect(page.getByTestId("sessions")).toBeVisible();
+  await setSessions(page, { ...list(true), sessions: [] });
+  await expect(page.getByTestId("outgoing-session")).toBeVisible(); await page.getByTestId("outgoing-session").click();
+  await expect(page.getByText("Keep these missing-session words", { exact: true })).toBeVisible();
+  await page.getByTestId("take-back").click();
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep these missing-session words");
 });
