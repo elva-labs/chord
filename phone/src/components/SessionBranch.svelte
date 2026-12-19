@@ -20,6 +20,7 @@
 </script>
 <div class="branch" data-testid="session-branch" data-token={session.token}>
   <div class="own">
+    {#if open && node.children.length}<span class="rail-stem" data-testid="session-rail-stem" aria-hidden="true"></span>{/if}
     <SessionRow {session} {now} {pinned} {dim} {machine} {onOpen} />
     {#if starter && !nested}
       <div class="context">Started by {starter.title ?? starter.harness ?? "Untitled session"}</div>
@@ -41,14 +42,19 @@
   {/if}
   {#if open && node.children.length}
     <div class="children" data-testid="sub-sessions">
-      {#each node.children as child (sessionKey(child.session))}
-        <SessionBranch nested node={child} {all} {now} dim={!child.session.held} {onOpen} />
+      {#each node.children as child, index (sessionKey(child.session))}
+        <div class="child">
+          <span class="rail-in" data-testid="session-rail-in" aria-hidden="true"></span>
+          {#if index < node.children.length - 1}<span class="rail-on" data-testid="session-rail-on" aria-hidden="true"></span>{/if}
+          <SessionBranch nested node={child} {all} {now} dim={!child.session.held} {onOpen} />
+        </div>
       {/each}
     </div>
   {/if}
 </div>
 <style>
   .own {
+    position: relative;
     border-radius: var(--radius);
   }
 
@@ -76,7 +82,45 @@
 
   .children {
     margin-left: 28px;
+  }
+
+  /* The desktop rail's one-pixel borders and rounded elbow join the
+     starter's dot column to each child's dot. The incoming rail ends at
+     the dot; only a child with a following sibling carries it onward. */
+  .child {
+    position: relative;
+  }
+
+  .rail-stem,
+  .rail-in,
+  .rail-on {
+    position: absolute;
     border-left: 1px solid var(--rule-strong);
+    pointer-events: none;
+  }
+
+  .rail-stem {
+    left: 13.5px;
+    top: 24px;
+    bottom: 0;
+  }
+
+  .rail-in,
+  .rail-on {
+    left: -14.5px;
+  }
+
+  .rail-in {
+    top: 0;
+    width: 24.5px;
+    height: 20.5px;
+    border-bottom: 1px solid var(--rule-strong);
+    border-bottom-left-radius: var(--radius-sm);
+  }
+
+  .rail-on {
+    top: 20px;
+    bottom: 0;
   }
 
   .context {

@@ -112,3 +112,43 @@ test("cycles and unknown starters keep every row reachable", async ({ page }) =>
   await page.getByTestId("sessions-search").fill("needle");
   await expect(page.getByTestId("session-row")).toBeVisible();
 });
+
+test("rounded rails connect dots and end at each level's last child", async ({ page }) => {
+  const list = fixture();
+  list.sessions.push(session("grandchild", "Nested review", { starter: "kid-0", projectName: "Willow shop" }));
+  await installFakePhone(page, { sessions: list });
+  await page.goto("/");
+  const branch = (token: string) => page.locator('[data-testid="session-branch"][data-token="' + token + '"]');
+  const fold = branch("parent").getByTestId("sub-sessions-fold").first();
+  await expect(page.getByTestId("session-rail-in")).toHaveCount(0);
+  await expect(page.getByTestId("session-rail-stem")).toHaveCount(0);
+  await fold.click();
+  await expect(page.getByTestId("session-rail-in")).toHaveCount(7);
+  await expect(page.getByTestId("session-rail-on")).toHaveCount(6);
+  async function checkRail(parent: string, child: string, last: boolean) {
+    const dot = branch(parent).getByTestId("session-dot").first();
+    const childDot = branch(child).getByTestId("session-dot").first();
+    const incoming = branch(child).locator("..").getByTestId("session-rail-in").first();
+    const stem = branch(parent).getByTestId("session-rail-stem").first();
+    const [a, b, rail, start] = await Promise.all([dot.boundingBox(), childDot.boundingBox(), incoming.boundingBox(), stem.boundingBox()]);
+    expect(Math.abs(rail!.x + 0.5 - (a!.x + a!.width / 2))).toBeLessThan(1);
+    expect(Math.abs(rail!.y + rail!.height - 0.5 - (b!.y + b!.height / 2))).toBeLessThan(1);
+    expect(Math.abs(rail!.x + rail!.width - b!.x)).toBeLessThan(1);
+    expect(Math.abs(start!.y - (a!.y + a!.height))).toBeLessThan(1);
+    const style = await incoming.evaluate(el => {
+      const css = getComputedStyle(el);
+      return { radius: css.borderBottomLeftRadius, expectedRadius: css.getPropertyValue("--radius-sm").trim(), color: css.borderLeftColor, bottom: css.borderBottomColor, width: css.borderLeftWidth };
+    });
+    expect(style.radius).toBe(style.expectedRadius);
+    expect(style.color).toBe(style.bottom);
+    expect(style.width).toBe("1px");
+    if (last) await expect(branch(child).locator("..").locator(":scope > [data-testid=session-rail-on]")).toHaveCount(0);
+  }
+  await checkRail("parent", "kid-6", true);
+  await branch("kid-0").getByTestId("sub-sessions-fold").click();
+  await checkRail("kid-0", "grandchild", true);
+  await checkRail("parent", "kid-6", true);
+  await fold.click();
+  await expect(page.getByTestId("session-rail-in")).toHaveCount(0);
+  await expect(page.getByTestId("session-rail-stem")).toHaveCount(0);
+});

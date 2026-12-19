@@ -169,6 +169,8 @@ Sessions started by another session fold beneath it. The starter's row has
 its own fold button with counts of running sessions, sessions that need you,
 and done sessions, in that order. Each fold starts closed and keeps its
 expanded state while the app runs. Children can have folds of their own.
+An expanded fold connects its starter's dot to each child's dot with a
+rounded rail that ends at the last child. Closed folds show no rail.
 
 With Needs you first, a child that needs attention appears once at the top,
 with its starter's name when known. Its starter's count still includes it.
