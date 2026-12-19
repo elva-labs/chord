@@ -98,7 +98,7 @@ pub fn shape(
         params.insert("id".into(), json!(run));
         return Ok(Value::Object(params));
     }
-    let row = row.ok_or_else(|| Failure::new(AWAY))?;
+    let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
         "integrated_history" | "history_images" => {
             let conversation = row

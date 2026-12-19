@@ -63,7 +63,7 @@
   // through a drop of the connection.
   $effect(() => {
     if (talk === null || talk.machine !== machine || talk.token !== token) talk = shownTalk(machine, token);
-    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (session !== undefined || kept !== undefined)) talk = talkFor(phone(), machine, token);
+    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (session !== undefined || kept !== undefined || outbox.unsent.length > 0 || outbox.text !== "")) talk = talkFor(phone(), machine, token);
   });
 
   let omitted = false;
@@ -91,9 +91,12 @@
     sendNow: () => void talk?.sendNow().catch(() => {}),
     // One the agent took already stays in the thread.
     takeBack: (message: Message) => {
-      if (outbox.unsent.some((unsent) => unsent.id === message.id && unsent.state === "waiting")) talk?.putBack(message);
+      if (outbox.unsent.some((unsent) => unsent.id === message.id && unsent.state === "waiting" && !unsent.doubtful && !unsent.heldBefore)) talk?.putBack(message);
       else void talk?.takeBack(message).catch(() => {});
     },
+    lineFor: (id: string) => outbox.unsent.some((message) => message.id === id && message.state === "waiting" && !message.heldBefore)
+      ? reachable ? "Waiting to send" : `Goes when ${place} is back`
+      : "Waiting for the agent to finish what it is doing",
     line:
       outbox.unsent.some((message) => message.state === "waiting") ? `Goes when ${place} is back` :
       conversation !== null && conversation.open.length > 0
@@ -156,12 +159,15 @@
     <div class="card" data-card data-testid="conversation-card" data-phase={talk.phase}>
       {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
       {#if talk.phase === "failed"}
+        <div class="status">
         <p class="line" data-testid="conversation-failed">{talk.why}</p>
         <button class="again" data-testid="conversation-again" onclick={() => void talk?.retry()}>Try again</button>
+        </div>
       {/if}
-      {#if talk.phase === "reading"}
-        <p class="line quiet" data-testid="conversation-reading">{reachable ? "Reading the conversation…" : `Opens when ${place} is back.`}</p>
+      {#if talk.phase === "reading" && conversation.entries.length === 0 && conversation.below.length === 0}
+        <div class="status"><p class="line quiet" data-testid="conversation-reading">{reachable ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
       {/if}
+      {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
           sender={messageSender}
           {conversation}
@@ -172,8 +178,9 @@
           onPutBack={(message) => talk?.putBack(message)}
           {waiting}
         />
-      {#if talk.catchingUp}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
-      {#if !reachable}
+      {/if}
+      {#if talk.catchingUp && talk.phase === "open"}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
+      {#if !reachable && talk.phase === "open" && !(expired && listed === undefined)}
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
       {/if}
       {#if asked !== null && onlyThere}
@@ -214,6 +221,9 @@
 {#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
 
 <style>
+  .status { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .status .line { flex: none; }
+
   .conversation {
     height: 100vh;
     height: 100dvh;

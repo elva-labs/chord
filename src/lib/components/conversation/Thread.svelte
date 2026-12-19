@@ -81,6 +81,7 @@
       takeBack: (message: Message) => void;
       /** The line under each, which says what it waits for. */
       line: string;
+      lineFor?: (id: string) => string;
       /** Whether they can be sent now. */
       canSend: boolean;
       /** Whether a message can be taken back: not while they are on
@@ -1835,7 +1836,7 @@
       {@const send = waiting !== undefined && last && waiting.canSend}
       {@const take = waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake}
       <p class="state" data-testid="message-waiting">
-        {waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
+        {waiting?.lineFor?.(said.id) ?? waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
             >{#if send}<button
                 class="link"

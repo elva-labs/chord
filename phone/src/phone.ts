@@ -177,7 +177,7 @@ export function unsure(error: unknown): boolean {
 export function outOfReach(error: unknown): boolean {
   if (error !== null && typeof error === "object" && "refused" in error && error.refused === true) return false;
   const why = words(error);
-  return why === AWAY || why.startsWith("not connected");
+  return why === AWAY || why.startsWith("not connected") || why.startsWith("The command answered after Chord locked.");
 }
 
 /** What it answers when the session has said nothing yet, and so has no

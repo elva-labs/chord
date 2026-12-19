@@ -1,5 +1,3 @@
-import { untrack } from "svelte";
-import { outOfReach, unsure, accountPhone } from "./phone";
 /**
  * What the user wrote to a session and its agent has not taken yet, per
  * session: the draft in its composer, the messages on their way, waiting
@@ -11,6 +9,16 @@ import { outOfReach, unsure, accountPhone } from "./phone";
  * an event or the history shows that the agent took it, or the user took it
  * back, so one that could not be sent, or whose run ended before the agent
  * took it, is there again, marked, when its session is opened.
+ *
+ * Delivery evidence              Next state
+ * Run says taken/withdrawn       Settled
+ * Run says queued/sent           Held
+ * Run says dropped              Dropped, words available
+ * History proves taken          Settled
+ * Formerly held, full absence   Dropped, never resent automatically
+ * Same run and instance         Retry the same id through its receipt ledger
+ * Missing/ambiguous history     Ask before sending again
+ * Full absence, never held      Retry the same id
  *
  * Connection failures wait for following and retry without a limit, with
  * two seconds between attempts while reachable. Refusals are marked not
@@ -34,6 +42,8 @@ import { outOfReach, unsure, accountPhone } from "./phone";
  * leaves the account.
  */
 
+import { untrack } from "svelte";
+import { outOfReach, unsure, accountPhone } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
 import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone } from "./phone";
@@ -68,6 +78,9 @@ export interface Unsent {
   /** The user was asked whether to send it without knowing what became of
       those before it. */
   asked: boolean;
+  heldBefore?: boolean;
+  run?: string | null;
+  instance?: string | null;
 }
 
 /** Where a session's history was read and what waits in its run. */
@@ -104,6 +117,20 @@ function took(history: IntegratedHistory, message: Unsent): boolean {
   return message.alike >= 0 && alike > message.alike;
 }
 
+/** Delivery evidence is read in this order; an absent receipt alone proves nothing. */
+export function deliveryDecision(message: Unsent, { waiting, history }: Read, sameRun = false): "taken" | "held" | "dropped" | "ask" | "retry" {
+  const receipt = waiting.find((receipt) => receipt.message === message.id);
+  if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
+  if (receipt?.state === "dropped") return "dropped";
+  if (receipt !== undefined) return "held";
+  if (history !== null && took(history, message)) return "taken";
+  const ambiguous = message.alike < 0 && history?.items.some(({ event }) => event.type === "message" && !UUID.test(event.message) && event.text?.trim() === message.text.trim());
+  if (ambiguous) return "ask";
+  if (message.heldBefore || message.state === "held") return history !== null && !history.cut ? "dropped" : "ask";
+  if (sameRun) return "retry";
+  return history === null || history.cut ? "ask" : "retry";
+}
+
 const same = (message: Unsent, text: string, images: readonly IntegratedImage[]) =>
   message.text.trim() === text.trim() && JSON.stringify(message.images) === JSON.stringify(images);
 
@@ -112,6 +139,7 @@ const same = (message: Unsent, text: string, images: readonly IntegratedImage[])
 export interface Shown {
   failed(id: string, error: string): void;
   waiting?(id: string): void;
+  sending?(id: string): void;
   uncertain?(id: string, error: string): void;
   starting(): void;
   /** The start ended: with a new run, or with none. */
@@ -266,7 +294,7 @@ export class Outbox {
     const missing = this.missing(held, read);
     for (const message of [...this.#unsent]) {
       const receipt = read.waiting.find((told) => told.message === message.id);
-      if (receipt?.state === "taken") this.settle(message.id);
+      if (receipt?.state === "taken" || receipt?.state === "withdrawn") this.settle(message.id);
       else if (receipt?.state === "dropped") {
         message.state = "dropped";
         message.error = receipt.error;
@@ -275,7 +303,7 @@ export class Outbox {
       else if (read.history !== null && took(read.history, message)) this.settle(message.id);
       else if (missing.includes(message.id)) {
         message.state = "dropped";
-        message.error = read.history === null ? UNSEEN : NOT_TAKEN;
+        message.error = deliveryDecision(message, read) === "ask" ? UNSEEN : NOT_TAKEN;
         message.doubtful = read.history === null;
       }
     }
@@ -290,14 +318,21 @@ export class Outbox {
   /** Delivers a message once those before it were, starting the session
       again first where it runs no process. Resolves once it is sent or
       marked as not sent. */
-  send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number): Promise<void> {
+  send(phone: Phone, id: string, text: string, images: IntegratedImage[], alike: number, prepare?: () => Promise<unknown>): Promise<void> {
     this.#draftImagesMissing = false;
     this.notice = null;
-    let message: Unsent = { id, text, images, state: "sending", error: null, alike, doubtful: false, asked: false };
+    const behind = this.#unsent.some((message) => message.state === "sending" || message.state === "waiting");
+    let message: Unsent = { id, text, images, state: behind ? "waiting" : "sending", error: null, alike, doubtful: false, asked: false };
     this.#unsent.push(message);
     message = this.#unsent[this.#unsent.length - 1];
+    if (behind) this.shown?.waiting?.(id);
     const scoped = accountPhone(phone);
-    const last = this.#last.then(() => this.#deliver(scoped, message));
+    const last = this.#last.then(async () => {
+      if (prepare) {
+        try { await prepare(); } catch (error) { this.#fail(message, words(error)); return; }
+      }
+      await this.#deliver(scoped, message);
+    });
     this.#last = last;
     return last;
   }
@@ -314,60 +349,68 @@ export class Outbox {
       await this.#whenBack(phone);
     }
     for (;;) {
-    if (!waits()) return;
-    try {
-      if (await this.#gotThere(phone, message)) {
-        if (waits()) this.#held(message);
-        this.shown?.readAgain();
-        return;
-      }
-      if (!waits()) return;
-      const params = { message: id, text, images };
-      message.doubtful = true;
-      try { await persistNow?.(); }
-      catch { message.state = "waiting"; this.shown?.waiting?.(id); await this.#whenBack(phone); continue; }
       if (!waits()) return;
       try {
-        await this.#call(phone, "integrated_send", params);
-      } catch (error) {
-        if (words(error) !== NOT_RUNNING) throw error;
-        await this.#startAgain(phone);
+        if (await this.#gotThere(phone, message)) {
+          if (waits()) this.#held(message);
+          this.shown?.readAgain();
+          return;
+        }
         if (!waits()) return;
-        await this.#call(phone, "integrated_send", params);
-      }
-      if (waits()) this.#held(message);
-      return;
-    } catch (error) {
-      if (!waits()) return;
-      const why = words(error);
-      if (outOfReach(error) || unsure(error)) {
-        if (outOfReach(error)) message.doubtful = false;
-        if (unsure(error)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== id), message];
-        message.state = "waiting";
-        this.shown?.waiting?.(id);
-        await this.#whenBack(phone);
-        continue;
-      }
-      if (why === `message ${id} was sent already`) {
-        this.#held(message);
-        this.shown?.readAgain();
-      } else this.#fail(message, why);
-      return;
+        const params = { message: id, text, images };
+        if (message.run === undefined) {
+          const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot").catch(() => null);
+          message.run = snapshot?.run ?? null;
+          message.instance = snapshot?.instance ?? null;
+        }
+        message.doubtful = true;
+        try { await persistNow?.(); }
+        catch { /* The in-memory delivery remains available when sealing fails. */ }
+        if (!waits()) return;
+        message.state = "sending";
+        this.shown?.sending?.(id);
+        try {
+          await this.#call(phone, "integrated_send", params);
+        } catch (error) {
+          if (words(error) !== NOT_RUNNING) throw error;
+          await this.#startAgain(phone);
+          if (!waits()) return;
+          await this.#call(phone, "integrated_send", params);
+        }
+        if (waits()) this.#held(message);
+        return;
+      } catch (error) {
+        if (!waits()) return;
+        const why = words(error);
+        if (outOfReach(error) || unsure(error)) {
+          if (outOfReach(error)) message.doubtful = false;
+          if (unsure(error)) this.#doubts = [...this.#doubts.filter((doubt) => doubt.id !== id), message];
+          message.state = "waiting";
+          this.shown?.waiting?.(id);
+          await this.#whenBack(phone);
+          continue;
+        }
+        if (why === "that message was sent already" || why === `message ${id} was sent already`) {
+          this.#held(message);
+          this.shown?.readAgain();
+        } else this.#fail(message, why);
+        return;
     }
     }
   }
-
   /** Waits for following to report the machine, spacing failures while up. */
   async #whenBack(phone: Phone) {
     await new Promise<void>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       let stop = () => {};
+      let gateStop = () => {};
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
         if (timer !== null) clearTimeout(timer);
         stop();
+        gateStop();
         this.#wake = null;
         resolve();
       };
@@ -377,6 +420,9 @@ export class Outbox {
         if (!up && timer !== null) { clearTimeout(timer); timer = null; }
         if (up && timer === null) timer = setTimeout(finish, 2000);
       };
+      void phone.onGate((view) => {
+        if (view.state === "open" && !done) void phone.sessions().then(check).catch(() => {});
+      }).then((stop) => { gateStop = stop; if (done) stop(); });
       void phone.onSessions(check).then((unlisten) => {
         stop = unlisten;
         if (done) stop();
@@ -408,9 +454,14 @@ export class Outbox {
       settled();
       return false;
     }
+    let run: string | null = null;
+    let instance: string | null = null;
     const waiting = async () => {
       try {
-        return (await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot")).messages;
+        const snapshot = await this.#call<IntegratedSnapshot>(phone, "integrated_snapshot");
+        run = snapshot.run ?? null;
+        instance = snapshot.instance ?? null;
+        return snapshot.messages;
       } catch (error) {
         if (words(error) === NOT_RUNNING) return [];
         throw error;
@@ -418,7 +469,7 @@ export class Outbox {
     };
     // The run first: what it has no longer is in the history by then.
     const waits = await waiting();
-    if (waits.some((receipt) => receipt.message === message.id)) {
+    if (waits.some((receipt) => receipt.message === message.id && receipt.state !== "dropped" && receipt.state !== "withdrawn")) {
       this.#doubts = this.#doubts.filter((doubt) => doubt.id !== message.id);
       return true;
     }
@@ -435,14 +486,20 @@ export class Outbox {
         throw { message: ASK_AGAIN };
       }
     }
-    const got = doubts.filter(
-      (doubt) => waits.some((told) => told.message === doubt.id) || (history !== null && took(history, doubt)),
-    );
+    const sameRun = run !== null && instance !== null && run === message.run && instance === message.instance;
+    const decisions = doubts.map((doubt) => ({ doubt, next: deliveryDecision(doubt, { waiting: waits, history }, sameRun && doubt.id === message.id) }));
+    const got = decisions.filter(({ next }) => next === "taken" || next === "held").map(({ doubt }) => doubt);
     settled();
     if (got.some((doubt) => doubt.id === message.id)) return true;
-    const uncounted = doubts.some((doubt) => doubt.alike < 0 && !got.includes(doubt) && history?.items.some(({ event }) =>
-      event.type === "message" && !UUID.test(event.message) && event.text?.trim() === doubt.text.trim()));
-    if (uncounted || ((history === null || history.cut) && doubts.some((doubt) => !got.includes(doubt)))) {
+    const own = decisions.find(({ doubt }) => doubt.id === message.id);
+    if (own?.next === "dropped") {
+      message.state = "dropped";
+      message.error = NOT_TAKEN;
+      message.doubtful = false;
+      this.shown?.uncertain?.(message.id, NOT_TAKEN);
+      return true;
+    }
+    if (decisions.some(({ next }) => next === "ask")) {
       message.asked = true;
       throw { message: ASK_AGAIN };
     }
@@ -496,15 +553,14 @@ export class Outbox {
   }
 
   /** The durable words exclude all answers to requests. */
-  saved(images: (images: IntegratedImage[]) => IntegratedImage[]) {
+  saved(_images?: (images: IntegratedImage[]) => IntegratedImage[]) {
     const keep = (message: Unsent) => {
-      const kept = images(message.images);
-      if (kept.length !== message.images.length) this.notice = "Some images are too large to keep after Chord closes. The text is kept; attach those images again after reopening.";
+      const kept: IntegratedImage[] = [];
       return { ...message, images: kept, missingImages: kept.length !== message.images.length };
     };
-    const kept = images(this.images);
+    const kept: IntegratedImage[] = [];
     if (this.images.length > 0) this.#draftImagesMissing = false;
-    if (kept.length !== this.images.length) this.notice = "Some images are too large to keep after Chord closes. The text is kept; attach those images again after reopening.";
+    if (kept.length !== this.images.length) this.notice = "Images are kept while Chord is open. Attach them again after reopening.";
     return { machine: this.machine, token: this.token, text: this.text, images: kept,
       missingImages: this.#draftImagesMissing || kept.length !== this.images.length, unsent: this.#unsent.map(keep), doubts: this.#doubts.map(keep) };
   }
@@ -512,14 +568,14 @@ export class Outbox {
   /** Restores words and checks uncertain deliveries before any retry. */
   restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
     this.text = saved.text;
-    this.#draftImagesMissing = saved.missingImages;
-    this.images = saved.images;
-    this.notice = saved.missingImages ? "Some images were too large to keep. Attach them again." : null;
+    this.#draftImagesMissing = saved.missingImages || saved.images.length > 0;
+    this.images = [];
+    this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
     this.#doubts = saved.doubts;
     this.#unsent = saved.unsent.map((message) => {
-      if (message.missingImages) return { ...message, state: "dropped" as const, error: "Some images were too large to keep. Attach them again.", doubtful: true };
+      if (message.missingImages || message.images.length > 0) return { ...message, images: [], state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
-        return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held" };
+        return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
       }
       return message;
     });
@@ -554,7 +610,7 @@ export function outboxOf(machine: string, token: string): Outbox {
   if (box === undefined) {
     box = new Outbox(machine, token);
     boxes.set(key, box);
-    revision = untrack(() => revision + 1);
+    queueMicrotask(() => { revision += 1; });
   }
   return box;
 }
@@ -564,26 +620,21 @@ export function clearOutboxes() {
   for (const box of boxes.values()) box.clear();
   boxes.clear();
   loaded = false;
+  protectedCopy = false;
   outgoing.ready = false;
   outgoing.error = null;
   revision = untrack(() => revision + 1);
 }
 
-/** At most four MiB of encoded images are kept across every draft and message. */
-export const IMAGE_BUDGET = 4 * 1024 * 1024;
 export const outgoing = $state({ ready: false, error: null as string | null });
 let loaded = false;
+let protectedCopy = false;
+let preservedInitial = "";
 let persistNow: (() => Promise<void>) | null = null;
 
 export function savedOutboxes() {
   void revision;
-  let left = IMAGE_BUDGET;
-  const images = (images: IntegratedImage[]) => images.filter((image) => {
-    const size = new TextEncoder().encode(JSON.stringify(image)).byteLength;
-    if (size > left) return false;
-    left -= size;
-    return true;
-  });
+  const images = (_images: IntegratedImage[]): IntegratedImage[] => [];
   return JSON.stringify({ version: 1, boxes: [...boxes.values()].map((box) => box.saved(images)) });
 }
 
@@ -595,11 +646,16 @@ export function followOutgoing(phone: Phone): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writes = Promise.resolve();
   let tracked = false;
+  let checkpoint: ReturnType<typeof setTimeout> | null = null;
+
   const flush = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
+    if (protectedCopy && untrack(savedOutboxes) === preservedInitial) return Promise.resolve();
+    if (checkpoint !== null) clearTimeout(checkpoint);
+    checkpoint = null;
     const words = untrack(savedOutboxes);
-    const write = writes.then(async () => { await scoped.outgoing?.(words); if (!stopped) outgoing.error = null; });
+    const write = writes.then(async () => { await scoped.outgoing?.(words); protectedCopy = false; if (!stopped) outgoing.error = null; });
     writes = write.catch(() => { if (!stopped) outgoing.error = "What is written could not be kept on this phone. Keep Chord open and try again."; });
     return write;
   };
@@ -615,6 +671,11 @@ export function followOutgoing(phone: Phone): () => void {
           for (const box of saved.boxes) outboxOf(box.machine, box.token).restore(scoped, box);
         }
       }
+    } catch {
+      protectedCopy = true;
+      preservedInitial = untrack(savedOutboxes);
+      outgoing.error = "The saved words could not be read. They are kept aside on this phone.";
+    }
       if (stopped) return;
       loaded = true;
       persistNow = flush;
@@ -626,10 +687,16 @@ export function followOutgoing(phone: Phone): () => void {
           tracked = true;
           if (timer !== null) clearTimeout(timer);
           timer = setTimeout(() => void flush().catch(() => {}), 300);
+          checkpoint ??= setTimeout(() => void flush().catch(() => {}), 3000);
         });
       });
       document.addEventListener("visibilitychange", hidden);
-    } catch { outgoing.error = "What was written could not be read from this phone. Close Chord and try again."; }
   })();
-  return () => { if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); };
+  return () => { if (loaded && tracked) void flush().catch(() => {}); persistNow = null; stopped = true; dispose(); document.removeEventListener("visibilitychange", hidden); if (timer !== null) clearTimeout(timer); if (checkpoint !== null) clearTimeout(checkpoint); };
+}
+
+/** Sessions whose words still need the person, even when absent from the list. */
+export function pendingOutboxes() {
+  void revision;
+  return [...boxes.values()].filter((box) => box.unsent.length > 0 || box.text !== "");
 }

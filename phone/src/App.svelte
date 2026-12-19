@@ -75,7 +75,7 @@
   /** The app has not said yet where the pairing stands, or a paired phone
       has no sessions list yet. */
   const asking = $derived(
-    (paired.state === "paired" && !outgoing.ready) || paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
+    (paired.state === "paired" && following.list?.inAccount === true && !outgoing.ready) || paired.state === "starting" || (paired.state === "paired" && following.list === null && !following.failed),
   );
   const follows = $derived(following.list?.inAccount === true);
   const top = $derived(current());

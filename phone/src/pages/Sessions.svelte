@@ -8,6 +8,7 @@
    * Starting a session is not on the phone, so there is no + on the list or
    * on the projects.
    */
+  import { outgoing, pendingOutboxes } from "../outbox.svelte";
   import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import AccountGlyph from "$lib/components/AccountGlyph.svelte";
@@ -73,6 +74,10 @@
   {/if}
 
   <div class="list">
+    {#if outgoing.error}<p class="relay" role="status">{outgoing.error}</p>{/if}
+    {#each pendingOutboxes().filter((box) => !list?.sessions.some((session) => session.machine === box.machine && session.token === box.token)) as box}
+      <button class="btn" data-testid="outgoing-session" onclick={() => push({ screen: "session", machine: box.machine, token: box.token })}>Waiting messages · {names.get(box.machine) ?? "another machine"}</button>
+    {/each}
     <label class="search">
       <Icon name="search" size={17} />
       <input

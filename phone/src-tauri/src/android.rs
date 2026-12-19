@@ -245,11 +245,15 @@ impl Platform for Android {
         self.state().is_some_and(|told| told.secured)
     }
 
+    fn known_secured(&self) -> Option<bool> {
+        self.state().map(|told| told.secured)
+    }
+
     fn standing(&self) -> Standing {
         self.state().map_or(
             Standing {
                 lock: Lock::Locked,
-                secured: false,
+                secured: true,
             },
             |told| Standing {
                 lock: lock(told.locked),

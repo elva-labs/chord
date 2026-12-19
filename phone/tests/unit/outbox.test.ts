@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { flushSync } from "svelte";
-import { Outbox, clearOutboxes, outboxOf, followOutgoing, savedOutboxes, IMAGE_BUDGET } from "../../src/outbox.svelte";
+import { Outbox, clearOutboxes, outboxOf, followOutgoing, savedOutboxes } from "../../src/outbox.svelte";
 import { AWAY, NOT_RUNNING } from "../../src/phone";
 import { fakePhone } from "./fakePhone";
 
@@ -47,12 +47,12 @@ test("away messages wait without polling and deliver in order when following ret
   await vi.advanceTimersByTimeAsync(0);
   fake.setSessions({ inAccount: true, relay: { state: "connecting" }, sessions: [], machines: [] });
   await vi.advanceTimersByTimeAsync(600_000);
-  expect(fake.calls).toHaveLength(1);
+  expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
   up = true;
   fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: "m", name: "Studio", platform: "linux", state: "online", lastSeen: 0, follows: "held" }] });
   await vi.advanceTimersByTimeAsync(2000);
   await Promise.all([first, second]);
-  expect(fake.calls.map((call) => call.params.message)).toEqual(["one", "one", "two"]);
+  expect(fake.calls.filter((call) => call.method === "integrated_send").map((call) => call.params.message)).toEqual(["one", "one", "two"]);
 });
 
 test("durable words keep text, bound images and exclude every request answer", async () => {
@@ -69,7 +69,7 @@ test("durable words keep text, bound images and exclude every request answer", a
   boxes.push(restored);
   restored.restore(fake.phone, saved);
   expect(restored.text).toBe(saved.text);
-  expect(restored.notice).toContain("Attach them again");
+  expect(restored.notice).toContain("Attach the images again");
 });
 
 test("drafts restore from the sealed bridge after a debounce and a fresh realm", async () => {
@@ -100,18 +100,18 @@ test("drafts restore from the sealed bridge after a debounce and a fresh realm",
   clearOutboxes();
 });
 
-test("the shared image budget keeps every draft's text", () => {
+test("saved drafts retain words and omit images", () => {
   clearOutboxes();
   const first = outboxOf("a", "one");
   const second = outboxOf("b", "two");
   first.text = "First words";
   second.text = "Second words";
-  const image = { data: "x".repeat(Math.floor(IMAGE_BUDGET * 0.75)), mediaType: "image/png" } as never;
+  const image = { data: "x".repeat(1024), mediaType: "image/png" } as never;
   first.images = [image];
   second.images = [image];
   const saved = JSON.parse(savedOutboxes());
   expect(saved.boxes.map((box: { text: string }) => box.text)).toEqual(["First words", "Second words"]);
-  expect(saved.boxes.map((box: { images: unknown[] }) => box.images.length)).toEqual([1, 0]);
+  expect(saved.boxes.map((box: { images: unknown[] }) => box.images.length)).toEqual([0, 0]);
   expect(saved.boxes[1].missingImages).toBe(true);
   clearOutboxes();
 });

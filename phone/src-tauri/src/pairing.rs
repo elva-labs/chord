@@ -310,6 +310,15 @@ impl Pairing {
         call()
     }
 
+    /// Runs a network operation without holding the pairing state lock.
+    pub(crate) fn conversation_operation<T>(
+        &self,
+        generation: u64,
+        call: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        self.account_call(generation, |_| call())
+    }
+
     /// Runs account IO without holding the pairing state. Wiping waits
     /// for admitted calls, and replies belong only to their generation.
     fn account_call<T>(

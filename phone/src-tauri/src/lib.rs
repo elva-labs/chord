@@ -167,7 +167,13 @@ async fn answer<T>(
         "The command answered after Chord locked. Open it again to see what happened.",
     );
     failure.completed = result.is_ok();
-    failure.unsure = result.as_ref().err().is_some_and(|error| error.unsure);
+    if let Err(error) = result {
+        failure.unsure = error.unsure;
+        failure.refused = error.refused;
+        if error.message == conversation::AWAY {
+            failure.message = error.message;
+        }
+    }
     Err(failure)
 }
 
@@ -362,7 +368,7 @@ async fn conversation_call(
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
     guarded_blocking(&phone, "conversation_call", move || {
-        app.state::<Pairing>().in_account(account, || {
+        app.state::<Pairing>().conversation_operation(account, || {
             let sessions = app.state::<sessions::Sessions>();
             let of = conversation::Of {
                 device: &machine,
@@ -387,7 +393,7 @@ async fn session_action(
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
     guarded_blocking(&phone, "session_action", move || {
-        app.state::<Pairing>().in_account(account, || {
+        app.state::<Pairing>().conversation_operation(account, || {
             let sessions = app.state::<sessions::Sessions>();
             let open = sessions.machine(&machine);
             conversation::listed_call(

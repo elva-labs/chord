@@ -157,6 +157,7 @@ export class Talk {
         this.conversation.sendFailed(id, error);
       },
       uncertain: (id, error) => this.conversation.apply({ type: "message", message: id, state: "dropped", error, text: null, images: [] }),
+      sending: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "sending"; },
       waiting: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "queued"; },
       starting: () => this.#starts(),
       started: (runs) => void this.#started(runs),
@@ -183,7 +184,12 @@ export class Talk {
       stop();
       return;
     }
-    const gate = await this.#phone.onGate((view) => this.#activity(() => { this.#unlocked = view.state === "open"; }));
+    const gate = await this.#phone.onGate((view) => {
+      this.#activity(() => { this.#unlocked = view.state === "open"; });
+      if (view.state === "open") void this.#phone.sessions().then((list) => this.#activity(() => {
+        this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
+      })).catch(() => {});
+    });
     const sessions = await this.#phone.onSessions((list) => this.#activity(() => {
       this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
     }));
@@ -636,8 +642,8 @@ export class Talk {
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
     this.conversation.sending(id, text, images);
-    if (!this.#following) await onceOpen(() => this.#phone.conversationFollow(this.machine, this.token));
-    await this.#outbox.send(this.#phone, id, text, images, alike);
+    await this.#outbox.send(this.#phone, id, text, images, alike,
+      this.#following ? undefined : () => onceOpen(() => this.#phone.conversationFollow(this.machine, this.token)));
   }
 
   /** Puts a message that was not sent, or not answered, back into the

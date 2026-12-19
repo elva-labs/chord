@@ -140,6 +140,10 @@ pub trait Platform: Send + Sync {
     fn lock(&self) -> Lock;
     /// Whether the phone has a screen lock.
     fn secured(&self) -> bool;
+    /// Whether a platform query certainly established the screen lock state.
+    fn known_secured(&self) -> Option<bool> {
+        Some(self.secured())
+    }
     /// Whether the phone is locked and has a screen lock, asked together.
     fn standing(&self) -> Standing {
         Standing {
@@ -283,6 +287,7 @@ mod stand_in {
         follows: Result<(), PlatformError>,
         lock: Lock,
         secured: bool,
+        security_known: bool,
         shielded: bool,
         settings_opened: u32,
         network: Network,
@@ -315,6 +320,7 @@ mod stand_in {
                     follows: Ok(()),
                     lock: Lock::Unlocked,
                     secured: true,
+                    security_known: true,
                     shielded: false,
                     settings_opened: 0,
                     network: Network::Online {
@@ -350,6 +356,11 @@ mod stand_in {
     impl StandIn {
         fn state(&self) -> std::sync::MutexGuard<'_, State> {
             self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// Makes a security query answer unknown without reporting lock removal.
+        pub fn security_known(&self, known: bool) {
+            self.state().security_known = known;
         }
 
         /// Locks or unlocks the phone, and tells whoever follows.
@@ -541,6 +552,11 @@ mod stand_in {
 
         fn secured(&self) -> bool {
             self.state().secured
+        }
+
+        fn known_secured(&self) -> Option<bool> {
+            let state = self.state();
+            state.security_known.then_some(state.secured)
         }
 
         fn shield(&self, on: bool) {
