@@ -50,7 +50,7 @@ local images, data URLs and blobs, with no other web image hosts.
 
 Machines counts and lists computers, leaving phones out. The account's
 encrypted labels supply their names; the followed machines supply online,
-asleep and offline status. Labels are display names and do not prove a
+looking, asleep and offline status. While discovering, the phone says it is looking for an unheard computer. After 31 seconds it shows that computer offline. Only a computer that says it refuses is shown as refusing. Labels are display names and do not prove a
 device's identity.
 
 The Name row renames this phone through its encrypted device label. A name

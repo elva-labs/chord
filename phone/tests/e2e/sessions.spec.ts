@@ -433,3 +433,15 @@ test("a row says its status to a screen reader, which can open its menu without 
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("session-menu")).toBeVisible();
 });
+
+test("an unheard computer is looking and then offline", async ({ page }) => {
+  const list = mockupList();
+  list.machines = [machine(STUDIO, "studio", { state: "looking", follows: "synced" })];
+  list.sessions = [];
+  await open(page, list);
+  await expect(page.getByText("Looking for studio…", { exact: true })).toBeVisible();
+  list.machines[0].state = "offline";
+  await setSessions(page, list);
+  await expect(page.getByText("Studio is offline.", { exact: false })).toBeVisible();
+  await expect(page.getByText("doesn't let other machines open it", { exact: false })).toHaveCount(0);
+});

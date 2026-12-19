@@ -211,6 +211,7 @@ export function awayOf(machine: FollowedMachine, now: number): Away | null {
     tryNow: true,
     closable,
   });
+  if (machine.state === "looking") return card(`Looking for ${name}…`, false, false);
   if (machine.state === "app_update")
     return card(`This app is too old for Chord on ${name}. Update it to see all of ${name}'s sessions here.`, false, false);
   if (machine.follows === "update")

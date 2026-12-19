@@ -73,7 +73,7 @@ its sessions, removes the service and signs the machine out.
 "Open a project on another machine", in the menu on the sessions pane's title
 row, lists the account's machines. Each shows its name from the device list,
 its platform and where it stands: online, needing an update on either side,
-asleep or offline with when it was last seen, or not letting others open it. A
+looking for it, asleep or offline with when it was last seen, or not letting others open it. An unheard machine is never listed as refusing. Discovery asks again after 1, 3, 7 and 15 seconds and ends after 31 seconds; unanswered machines then show offline. A host that reads a newly verified device certificate announces itself to that device. A
 machine is asleep once it said so on its way to sleep, until it is there
 again. Only an online machine can be chosen; the others are greyed. Choosing
 one shows its folders, and Open this folder opens the one shown as a project.
