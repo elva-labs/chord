@@ -9,6 +9,11 @@ messages and answer what an agent asks.
 preview's capabilities and privacy. [Building](building.md#the-phone-app)
 covers running it from source.
 
+Sessions started by sessions fold beneath their starter. Open a fold to
+follow the children, or use search to find one directly. The
+[sessions list reference](reference/phone.md#sessions-started-by-sessions)
+explains attention requests, filters and nested folds.
+
 ## Account settings
 
 Settings shows the account, its computers and this phone's registration.

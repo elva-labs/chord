@@ -24,6 +24,9 @@ pub enum Waits {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    /// The token of the session that started this one, when known.
+    #[serde(default)]
+    pub starter: Option<String>,
     /// The life of the daemon that told the row; see `Machine::instance`.
     #[serde(default)]
     pub instance: Option<String>,
@@ -144,6 +147,7 @@ mod tests {
             rows,
             vec![HeldRow {
                 instance: None,
+                starter: None,
                 token: "t-1".into(),
                 project: "/work/chord".into(),
                 title: Some("Fix it".into()),
@@ -162,6 +166,14 @@ mod tests {
             }]
         );
         assert!(answered(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn reads_the_starters_token_when_present() {
+        let mut value = row("child", "Review");
+        value["starter"] = json!("parent");
+        let rows = answered(&json!({ "rows": [value] }));
+        assert_eq!(rows[0].starter.as_deref(), Some("parent"));
     }
 
     #[test]

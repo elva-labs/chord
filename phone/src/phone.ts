@@ -74,6 +74,8 @@ export interface FollowedMachine {
 
 /** One session of the list. */
 export interface ListedSession {
+  /** The token of the session that started this one, when known. */
+  starter?: string | null;
   token: string;
   /** The device of the machine it lives on. */
   machine: string;

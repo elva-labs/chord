@@ -275,6 +275,7 @@ export interface ProjectGroup {
   name: string;
   machine: FollowedMachine | undefined;
   sessions: ListedSession[];
+  trees: SessionTree[];
   away: Away | null;
   /** Its machine is away: its rows are drawn dimmed. */
   dim: boolean;
@@ -283,6 +284,7 @@ export interface ProjectGroup {
 
 export interface Drawn {
   needs: ListedSession[];
+  needsTrees: SessionTree[];
   projects: ProjectGroup[];
   inactive: ProjectGroup[];
   relay: { text: string; tryNow: boolean } | null;
@@ -329,6 +331,7 @@ export function drawn(
         name: session.projectName,
         machine,
         sessions: [],
+        trees: [],
         away: away(machine),
         dim: machine !== undefined && machine.follows !== "held",
         activeAt: 0,
@@ -351,20 +354,41 @@ export function drawn(
         name: machineName(machine),
         machine: undefined,
         sessions: [],
+        trees: [],
         away: card,
         dim: true,
         activeAt: 0,
       });
     }
 
+  const needsTrees: SessionTree[] = [];
+  function detachPinned(nodes: SessionTree[]): SessionTree[] {
+    return nodes.filter((node) => {
+      node.children = detachPinned(node.children);
+      if (pinned && needsYou(node.session)) {
+        needsTrees.push(node);
+        return false;
+      }
+      return true;
+    });
+  }
+  const roots = detachPinned(sessionForest(sessions));
+  needsTrees.sort((a, b) => byActivity(now)(a.session, b.session));
+  for (const group of groups.values())
+    group.trees = roots.filter((node) => `${node.session.machine}\n${node.session.project}` === group.key);
   const ordered = [...groups.values()]
-    .filter((group) => group.sessions.length > 0 || group.away !== null)
+    .filter((group) => group.trees.length > 0 || group.away !== null)
     .sort((a, b) =>
       shown.order === "name"
         ? a.name.localeCompare(b.name) || machineName(a.machine).localeCompare(machineName(b.machine))
         : b.activeAt - a.activeAt || a.key.localeCompare(b.key),
     );
+  function liveTree(node: SessionTree): boolean {
+    return needsYou(node.session) || node.session.running === true || node.children.some(liveTree);
+  }
   const inUse = (group: ProjectGroup) =>
+    query !== "" ||
+    group.trees.some(liveTree) ||
     group.away !== null ||
     now - group.activeAt <= INACTIVE_AFTER ||
     list.sessions.some(
@@ -373,6 +397,7 @@ export function drawn(
     );
   return {
     needs,
+    needsTrees,
     projects: ordered.filter(inUse),
     inactive: ordered.filter((group) => !inUse(group)),
     relay,
@@ -398,4 +423,45 @@ export function resetSessions() {
   view.query = "";
   view.inactiveOpen = false;
   view.putAway = {};
+  for (const key of Object.keys(expanded)) delete expanded[key];
+}
+
+/** Folds stay as the person left them for this app run. */
+export const expanded = $state<Record<string, boolean>>({});
+export const sessionKey = (session: ListedSession) => session.machine + "\n" + session.token;
+export interface SessionTree {
+  session: ListedSession;
+  children: SessionTree[];
+}
+/** Break cyclic edges so every row remains reachable. */
+export function sessionForest(sessions: ListedSession[]): SessionTree[] {
+  const nodes: SessionTree[] = sessions.map((session) => ({ session, children: [] }));
+  const tokens = new Map(nodes.map((node) => [node.session.token, node]));
+  const parent = (node: SessionTree) => tokens.get(node.session.starter ?? "");
+  const cyclic = (node: SessionTree) => {
+    const seen = new Set<SessionTree>();
+    let at: SessionTree | undefined = node;
+    while (at) {
+      if (seen.has(at)) return at === node;
+      seen.add(at);
+      at = parent(at);
+    }
+    return false;
+  };
+  return nodes.filter((node) => {
+    const starter = parent(node);
+    if (!starter || cyclic(node)) return true;
+    starter.children.push(node);
+    return false;
+  });
+}
+export function startedWords(children: ListedSession[]): string {
+  const asking = children.filter(needsYou).length;
+  const running = children.filter((session) => !needsYou(session) && session.running).length;
+  const done = children.length - asking - running;
+  return [
+    running ? `${running} running` : "",
+    asking ? `${asking} needs you` : "",
+    done ? `${done} done` : "",
+  ].filter(Boolean).join(", ");
 }
