@@ -4940,13 +4940,17 @@ fn move_failed(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Before anything is read, written or moved: the running copy has it.
-    #[cfg(target_os = "macos")]
-    if only_copy::another_runs() {
-        eprintln!("Chord is already open, and a second copy would lose what its window keeps. To open a folder in it, run `chord <folder>`.");
-        std::process::exit(1);
+    if let Some(answer) = launch::answer(std::env::args()) {
+        // A reader that has gone is no reason to fail, as it is to println.
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("{answer}\n"));
+        return;
     }
     let context: tauri::Context = tauri::generate_context!();
+    // Before anything is read, written or moved: the running copy has it.
+    #[cfg(target_os = "macos")]
+    if let Err(other) = only_copy::claim() {
+        return only_copy::refuse(other, context);
+    }
     if let Some(halt) = earlier::still_open() {
         return earlier::say(halt, None, context);
     }
@@ -5057,6 +5061,8 @@ pub fn run() {
             probe::maybe_run_probe(app.handle());
             let cwd = std::env::current_dir().unwrap_or_default();
             launch::request(app.handle(), launch::folders(std::env::args(), &cwd));
+            #[cfg(target_os = "macos")]
+            only_copy::answer_others(app.handle());
             welcome::at_launch(app.handle());
             Ok(())
         })

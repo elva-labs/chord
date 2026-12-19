@@ -3,7 +3,8 @@
 //! They come three ways: named on the command line the app starts with;
 //! handed over on Linux and Windows by a second launch, which then exits;
 //! and on macOS sent by the system, which is what `open -a` and the `chord`
-//! command do, to a running app and a starting one alike. Each lands on one
+//! command do, to a running app and a starting one alike, or handed over
+//! there by a second copy that does not start. Each lands on one
 //! list and the window is told. The window takes the list when told, and
 //! once when it has loaded, since the first ones arrive before it has.
 
@@ -28,6 +29,22 @@ pub fn folders(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<PathBu
         .map(|arg| cwd.join(arg).components().collect::<PathBuf>())
         .filter(|path| path.is_dir())
         .collect()
+}
+
+/// What the program prints in place of starting the app, where its command
+/// line asks for its help or its version.
+pub fn answer(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter().skip(1).find_map(|arg| match arg.as_str() {
+        "-h" | "--help" => Some(
+            "usage: chord [folder ...]\n\
+                 Starts Chord and opens each folder named in it.\n\n  \
+                 -h, --help     show this help\n  \
+                 -v, --version  show the version of Chord"
+                .into(),
+        ),
+        "-v" | "--version" => Some(format!("chord {}", env!("CARGO_PKG_VERSION"))),
+        _ => None,
+    })
 }
 
 /// Puts folders on the list and tells the window.
@@ -117,21 +134,25 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
     let _ = (app, event);
 }
 
+/// Brings the app's window to the front: the welcome in place of the main
+/// window while it is open.
+pub fn to_front(app: &AppHandle) {
+    let welcome = app.get_window(crate::welcome::WELCOME);
+    if let Some(window) = welcome.or_else(|| crate::welcome::main_window(app)) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 /// Makes a second launch on Linux and Windows hand its folders to the
-/// running app, which comes to the front, and exit. The welcome comes
-/// forward in place of the main window while it is open.
+/// running app, which comes to the front, and exit.
 #[cfg(any(target_os = "linux", windows))]
 pub fn single_instance() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_single_instance::init(|app, args, cwd| {
         request(app, folders(args, Path::new(&cwd)));
-        if crate::ending::under_way(app) {
-            return;
-        }
-        let welcome = app.get_window(crate::welcome::WELCOME);
-        if let Some(window) = welcome.or_else(|| crate::welcome::main_window(app)) {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
+        if !crate::ending::under_way(app) {
+            to_front(app);
         }
     })
 }
@@ -167,6 +188,21 @@ mod tests {
             folders(named, &dir),
             vec![dir.join("project"), elsewhere.to_path_buf()]
         );
+    }
+
+    #[test]
+    fn help_and_version_are_answered_and_nothing_else_is() {
+        let version = format!("chord {}", env!("CARGO_PKG_VERSION"));
+        for flag in ["-v", "--version"] {
+            assert_eq!(answer(args(&["chord", flag])).as_ref(), Some(&version));
+        }
+        for flag in ["-h", "--help"] {
+            let help = answer(args(&["chord", "project", flag])).unwrap();
+            assert!(help.starts_with("usage: chord"), "{help}");
+        }
+        assert_eq!(answer(args(&["chord"])), None);
+        assert_eq!(answer(args(&["--help"])), None);
+        assert_eq!(answer(args(&["chord", "help", "--verbose"])), None);
     }
 
     #[test]
