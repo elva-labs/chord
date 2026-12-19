@@ -1087,7 +1087,10 @@ mod tests {
         platform.answer(Ok(Prompted::Passed));
         phone.gate.unlock();
 
-        let cell = Network::Online { metered: true };
+        let cell = Network::Online {
+            metered: true,
+            identity: 0,
+        };
         platform.set_network(Network::Offline);
         platform.set_network(cell);
         platform.set_lock(Lock::Locked);

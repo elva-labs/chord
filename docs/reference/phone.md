@@ -138,6 +138,31 @@ Neither Chord nor its scanner plugin offers a switch to turn this reporting
 off. Removing the datatransport libraries outright would leave ML Kit's
 references to them unresolved.
 
+## Connection recovery
+
+Returning to the foreground checks the broker and every open machine
+session, including after a stay shorter than the 30-second background close
+delay. The broker has three seconds to answer, by the acknowledgement of a
+subscription or any frame, and is connected to anew where it does not. A
+machine session is asked with its ping, under the same wait as after any
+reconnection. Connections that answer stay open.
+
+Android reports the default network's identity as well as whether it is
+online and metered. On another network the connection is renewed at once and
+the sessions go on across it. Where none can be made, the old one is let go
+and connecting starts over. Foreground checks, network changes and the
+broker's return restart the machines' retry delays. Conversation retries
+restart at one second when visibility or connectivity returns.
+
+A session's end writes its reason to the app log, in fixed words without
+device names, credentials, addresses or conversation text. The end of
+opening, of a peer's probe and of the broker's check have words of their
+own.
+
+A gap in the frames may last two seconds and hold at most 256 later frames.
+A receiver that pauses takes the frames it finds in order and goes on, so
+only frames lost or out of order end a session this way.
+
 ## Catching up an open conversation
 
 A conversation stays on screen while the phone reads it again after a gap

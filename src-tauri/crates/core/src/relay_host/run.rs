@@ -560,6 +560,8 @@ impl Running {
                     self.apply(out);
                 }
             }
+            // The host asks for no check of its own.
+            Event::Heard(_, Heard::Checked) => {}
             Event::Heard(seq, Heard::Ended(_)) => {
                 self.replaced.retain(|(of, _)| *of != seq);
             }

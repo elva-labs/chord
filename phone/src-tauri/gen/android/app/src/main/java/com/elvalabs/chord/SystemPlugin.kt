@@ -104,7 +104,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   }
 
   private val networks = object : ConnectivityManager.NetworkCallback() {
-    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = sendNetwork()
+    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = sendNetwork(network)
     override fun onLost(network: Network) = sendNetwork()
   }
 
@@ -182,28 +182,29 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     channel?.send(change)
   }
 
-  private fun online(): Pair<Boolean, Boolean> {
-    val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
-      ?: return Pair(false, false)
+  private fun online(network: Network? = connectivity.activeNetwork): Triple<Boolean, Boolean, Long> {
+    val capabilities = connectivity.getNetworkCapabilities(network)
+      ?: return Triple(false, false, 0L)
     val online = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     val metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-    return Pair(online, metered)
+    return Triple(online, metered, network?.networkHandle ?: 0L)
   }
 
-  private fun sendNetwork() {
-    val (online, metered) = online()
-    send(JSObject().put("kind", "network").put("online", online).put("metered", metered))
+  private fun sendNetwork(network: Network? = connectivity.activeNetwork) {
+    val (online, metered, identity) = online(network)
+    send(JSObject().put("kind", "network").put("online", online).put("metered", metered).put("identity", identity))
   }
 
   @Command
   fun state(invoke: Invoke) {
-    val (online, metered) = online()
+    val (online, metered, identity) = online()
     invoke.resolve(
       JSObject()
         .put("locked", keyguard.isDeviceLocked)
         .put("secured", keyguard.isDeviceSecure)
         .put("online", online)
         .put("metered", metered)
+        .put("identity", identity)
     )
   }
 

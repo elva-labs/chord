@@ -309,8 +309,17 @@ impl<H: Hosts> RelayClient<H> {
         *heard != was
     }
 
-    /// Says the machine woke from sleep: the client connects again at once
-    /// rather than waiting for the old connection's keep-alive to fail.
+    /// Replaces the old network socket and starts connecting immediately.
+    pub fn network_changed(&self) {
+        self.tell(Event::Network);
+    }
+
+    /// Checks broker and session liveness without closing live connections.
+    pub fn check(&self) {
+        self.tell(Event::Check);
+    }
+
+    /// Renews a connection after sleep while retaining its sessions.
     pub fn woke(&self) {
         let _ = self.events.send(Event::Woke);
     }

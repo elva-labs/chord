@@ -98,6 +98,25 @@ impl Session {
         self.keys.ends().session
     }
 
+    /// A fixed diagnostic category containing no peer or record data.
+    pub fn end_detail(&self, end: End, now: Instant) -> &'static str {
+        match end {
+            End::Close(CloseReason::Gap)
+                if self.reorder.deadline().is_some_and(|due| now >= due) =>
+            {
+                "gap-deadline-2s"
+            }
+            End::Close(CloseReason::Gap) => "gap-limit-256-frames",
+            End::Close(CloseReason::Expired) if now >= self.started + SESSION_LIFETIME => {
+                "session-lifetime-24h"
+            }
+            End::Close(CloseReason::Expired) => "session-frame-limit",
+            End::Close(CloseReason::TooLarge) => "record-or-frame-size-limit",
+            End::Close(_) => "local-close",
+            End::Closed(_) => "peer-close",
+        }
+    }
+
     pub fn keys(&self) -> &SessionKeys {
         &self.keys
     }

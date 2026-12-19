@@ -992,3 +992,36 @@ fn a_large_history_answer_can_fail_without_losing_the_relay_session() {
         [incoming(&ping)]
     );
 }
+
+#[test]
+fn a_receiver_pause_does_not_create_a_gap_but_reordering_during_it_does() {
+    let mut p = pair();
+    let frames: Vec<_> = (0..1000)
+        .flat_map(|n| p.client.send(&line(&n.to_string()), p.t0).unwrap())
+        .collect();
+    // The consumer resumes after the gap deadline, with a bounded backlog.
+    let resumed = p.t0 + HOLD_TIME * 2;
+    for batch in frames.chunks(200) {
+        assert_eq!(
+            deliver(&mut p.host, batch, resumed).unwrap().len(),
+            batch.len()
+        );
+        assert!(p.host.poll(resumed).is_ok());
+    }
+
+    let mut p = pair();
+    let frames: Vec<_> = (0..258)
+        .flat_map(|n| p.client.send(&line(&n.to_string()), p.t0).unwrap())
+        .collect();
+    assert!(deliver(&mut p.host, &frames[1..257], p.t0)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        deliver(&mut p.host, &frames[257..], p.t0),
+        Err(End::Close(CloseReason::Gap))
+    );
+    assert_eq!(
+        p.host.poll(p.t0 + HOLD_TIME),
+        Err(End::Close(CloseReason::Gap))
+    );
+}

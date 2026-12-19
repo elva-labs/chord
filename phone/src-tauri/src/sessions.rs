@@ -435,6 +435,9 @@ impl Sessions {
     /// closed in the background, on a thread of its own since it reads the
     /// disk. The list stays as it stood until it has started.
     pub fn foreground(&self) {
+        if let Some(following) = self.following() {
+            following.foreground();
+        }
         let (moved, start) = {
             let mut state = self.state();
             state.moved += 1;
@@ -773,8 +776,14 @@ mod tests {
     #[test]
     fn a_network_report_moves_only_onto_another_network() {
         let watch = NetworkWatch::default();
-        let wifi = Network::Online { metered: false };
-        let cell = Network::Online { metered: true };
+        let wifi = Network::Online {
+            metered: false,
+            identity: 0,
+        };
+        let cell = Network::Online {
+            metered: true,
+            identity: 0,
+        };
         assert!(!watch.moved(wifi), "the first report says where it is");
         assert!(!watch.moved(wifi));
         assert!(watch.moved(cell));
@@ -783,9 +792,31 @@ mod tests {
     }
 
     #[test]
+    fn equally_metered_networks_have_distinct_identities() {
+        let watch = NetworkWatch::default();
+        let first = Network::Online {
+            metered: false,
+            identity: 1,
+        };
+        let second = Network::Online {
+            metered: false,
+            identity: 2,
+        };
+        watch.starts_on(first);
+        assert!(watch.moved(second));
+        assert!(!watch.moved(second));
+    }
+
+    #[test]
     fn the_first_report_after_the_start_is_told_from_the_network_then() {
-        let wifi = Network::Online { metered: false };
-        let cell = Network::Online { metered: true };
+        let wifi = Network::Online {
+            metered: false,
+            identity: 0,
+        };
+        let cell = Network::Online {
+            metered: true,
+            identity: 0,
+        };
         let watch = NetworkWatch::default();
         watch.starts_on(wifi);
         assert!(watch.moved(cell));
@@ -1046,8 +1077,10 @@ mod tests {
             let (sessions, relays) = sessions(Duration::from_millis(50));
             sessions.background();
             sessions.foreground();
+            assert_eq!(*relays.lock().unwrap()[0].checked.lock().unwrap(), 1);
             sessions.background();
             sessions.foreground();
+            assert_eq!(*relays.lock().unwrap()[0].checked.lock().unwrap(), 2);
             std::thread::sleep(Duration::from_millis(150));
             assert!(!relays.lock().unwrap()[0].stopped.load(Ordering::SeqCst));
             assert_eq!(relays.lock().unwrap().len(), 1);

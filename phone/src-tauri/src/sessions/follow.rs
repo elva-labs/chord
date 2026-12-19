@@ -21,7 +21,7 @@
 //! tells no list more.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -52,6 +52,7 @@ pub trait Relay: Send + Sync {
     /// Connects to the relay again at once, as on another network, rather
     /// than waiting for the old connection's keep-alive to fail.
     fn reconnect(&self);
+    fn check(&self);
     fn stop(&self);
     /// Stops, and returns once nothing of the relay runs any more, or
     /// after `within`.
@@ -119,6 +120,7 @@ struct Inner {
     stopped: AtomicBool,
     synced: LastSynced,
     reading: AtomicBool,
+    retry_epoch: AtomicU64,
     wake: Mutex<mpsc::Sender<Wake>>,
 }
 
@@ -173,6 +175,7 @@ impl Following {
             stopped: AtomicBool::new(false),
             synced,
             reading: AtomicBool::new(false),
+            retry_epoch: AtomicU64::new(0),
             wake: Mutex::new(wake),
         });
         let deciding = Arc::clone(&inner);
@@ -209,8 +212,18 @@ impl Following {
         self.inner.send(Wake::TryNow);
     }
 
-    /// The phone moved to another network: connects to the relay again at
-    /// once, and tries every machine as Try now does.
+    /// Checks retained connections and starts retry delays over.
+    pub fn foreground(&self) {
+        self.inner.relay.check();
+        self.inner.send(Wake::TryNow);
+        let inner = Arc::clone(&self.inner);
+        self.inner.spawn(move || {
+            inner.relay.look();
+            inner.read_records();
+        });
+    }
+
+    /// Replaces the broker connection and retries machines on the new network.
     pub fn network_changed(&self) {
         self.inner.relay.reconnect();
         self.try_now();
@@ -293,7 +306,13 @@ impl Inner {
 
     fn decide(self: Arc<Self>, woken: mpsc::Receiver<Wake>) {
         let mut records_at = Instant::now() + RECORDS_EVERY;
+        let mut connected = false;
         loop {
+            let up = matches!(self.relay.standing(), Standing::Connected);
+            if up && !connected {
+                self.reset_waits();
+            }
+            connected = up;
             self.reconcile();
             self.publish();
             let now = Instant::now();
@@ -301,11 +320,7 @@ impl Inner {
             match woken.recv_timeout(next.saturating_duration_since(now)) {
                 Ok(Wake::Changed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Wake::TryNow) => {
-                    for slot in lock(&self.slots).values_mut() {
-                        if let Slot::Waiting { until, .. } = slot {
-                            *until = Instant::now();
-                        }
-                    }
+                    self.reset_waits();
                 }
                 Ok(Wake::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -320,6 +335,16 @@ impl Inner {
             }
         }
         self.relay.stop();
+    }
+
+    fn reset_waits(&self) {
+        self.retry_epoch.fetch_add(1, Ordering::SeqCst);
+        for slot in lock(&self.slots).values_mut() {
+            if let Slot::Waiting { until, tries, .. } = slot {
+                *tries = 0;
+                *until = Instant::now();
+            }
+        }
     }
 
     fn next_try(&self) -> Option<Instant> {
@@ -373,13 +398,14 @@ impl Inner {
             };
             slots.insert(device.clone(), Slot::Opening);
             let inner = Arc::clone(self);
-            self.spawn(move || inner.open(device, tries, kept));
+            let epoch = self.retry_epoch.load(Ordering::SeqCst);
+            self.spawn(move || inner.open(device, tries, kept, epoch));
         }
     }
 
     /// Opens a connection to `device`, or opens `kept` again where its
     /// connection dropped.
-    fn open(self: Arc<Self>, device: String, tries: u32, kept: Option<Arc<Machine>>) {
+    fn open(self: Arc<Self>, device: String, tries: u32, kept: Option<Arc<Machine>>, epoch: u64) {
         let wake = Mutex::new(lock(&self.wake).clone());
         let heard = Arc::new(move |_: Heard| {
             let _ = lock(&wake).send(Wake::Changed);
@@ -407,6 +433,11 @@ impl Inner {
             }
             Err(_) if !matches!(slots.get(&device), Some(Slot::Opening)) => {}
             Err(_) => {
+                let tries = if self.retry_epoch.load(Ordering::SeqCst) == epoch {
+                    tries
+                } else {
+                    0
+                };
                 slots.insert(
                     device,
                     Slot::Waiting {
@@ -492,6 +523,7 @@ pub(crate) mod tests {
         /// How long a look takes.
         pub(crate) look_takes: Mutex<Duration>,
         pub(crate) reconnected: Mutex<usize>,
+        pub(crate) checked: Mutex<usize>,
         pub(crate) stopped: AtomicBool,
         pub(crate) blocked_shutdown: AtomicBool,
         pub(crate) changed: Mutex<Option<Changed>>,
@@ -507,6 +539,7 @@ pub(crate) mod tests {
                 looked: Mutex::default(),
                 look_takes: Mutex::default(),
                 reconnected: Mutex::default(),
+                checked: Mutex::default(),
                 stopped: AtomicBool::new(false),
                 blocked_shutdown: AtomicBool::new(false),
                 changed: Mutex::default(),
@@ -543,6 +576,9 @@ pub(crate) mod tests {
         fn look(&self) {
             thread::sleep(*lock(&self.look_takes));
             *lock(&self.looked) += 1;
+        }
+        fn check(&self) {
+            *lock(&self.checked) += 1;
         }
         fn reconnect(&self) {
             *lock(&self.reconnected) += 1;
@@ -838,6 +874,37 @@ pub(crate) mod tests {
             heard.last().is_some_and(|list| held_tokens(&list) == ["a"])
         });
         assert!(*lock(&relay.looked) >= 1, "Try now asks who is there");
+    }
+
+    #[test]
+    fn foreground_restarts_a_machine_retry_from_one_second() {
+        let relay = FakeRelay::new();
+        lock(&relay.far).insert("studio".into(), Box::new(|| Err("no answer".into())));
+        relay.set(vec![machine("studio", "online")]);
+        let (following, _) = follow(&relay);
+        until("opening failed", || {
+            matches!(
+                lock(&following.inner.slots).get("studio"),
+                Some(Slot::Waiting { .. })
+            )
+        });
+        {
+            let mut slots = lock(&following.inner.slots);
+            let Some(Slot::Waiting { until, tries, .. }) = slots.get_mut("studio") else {
+                panic!("waiting")
+            };
+            *until = Instant::now() + LONGEST_WAIT;
+            *tries = 6;
+        }
+        following.foreground();
+        until("a fresh retry failed", || {
+            matches!(
+                lock(&following.inner.slots).get("studio"),
+                Some(Slot::Waiting { tries: 1, .. })
+            )
+        });
+        assert_eq!(*lock(&relay.checked), 1);
+        assert_eq!(*lock(&relay.reconnected), 0);
     }
 
     #[test]

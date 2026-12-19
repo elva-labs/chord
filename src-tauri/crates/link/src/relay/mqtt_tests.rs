@@ -52,6 +52,7 @@ fn heard(connection: &Connection) -> Heard {
             frame: frame.to_vec(),
         },
         Got::Ended(ending) => Heard::Ended(ending),
+        Got::Checked => heard(connection),
     }
 }
 
@@ -283,4 +284,17 @@ fn a_large_history_failure_leaves_the_session_usable_through_the_broker() {
     );
     phone.disconnect();
     desktop.disconnect();
+}
+
+#[test]
+fn a_broker_check_keeps_the_connection() {
+    let broker = Broker::start(false);
+    broker.allow(id(1), id(2), "check");
+    let connection =
+        Connection::connect(&options(&broker, Carrier::PlainTcp, id(1), id(2), "check")).unwrap();
+    connection.check();
+    assert_eq!(
+        connection.heard().recv_timeout(PATIENCE).unwrap(),
+        Got::Checked
+    );
 }
