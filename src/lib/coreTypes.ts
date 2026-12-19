@@ -4399,8 +4399,9 @@ export interface Core {
       says how: `stopped` when the running turn was stopped for them, after
       which the agent takes them all at once; `delivering` when the running
       turn takes them in; `nothingWaiting` when the agent had none waiting
-      by then. Fails saying why when they cannot go now. */
-  integratedSendNow(id: string): Promise<IntegratedSentNow>;
+      by then. Null from a machine whose release does not say, up to
+      1.0.0-beta.30. Fails saying why when they cannot go now. */
+  integratedSendNow(id: string): Promise<IntegratedSentNow | null>;
   /** Takes back a message the agent has not taken yet; it comes back as
       withdrawn. Fails once the agent has taken it. A command that waits is
       taken back the same way, by its id. */

@@ -7833,6 +7833,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_window_on_any_machine_hears_how_the_messages_were_sent_now() {
+        let bench = two_held();
+        let home = crate::scratch::Scratch::new("send-now-answer");
+        let mut core = crate::api::Core::in_home(bench.recorder.clone(), home.path().to_path_buf());
+        core.integrated = Arc::clone(&bench.sessions);
+        let answer = crate::protocol::dispatch(
+            &core,
+            "integrated_send_now",
+            serde_json::json!({ "id": "int-bench" }),
+            |_| Box::new(|_| true),
+        )
+        .unwrap();
+        assert_eq!(answer, serde_json::json!({ "sendNow": "delivering" }));
+    }
+
+    #[test]
     fn a_steered_message_the_agent_never_answers_is_dropped_in_time() {
         let bench = Bench::keeping(
             fake(),
