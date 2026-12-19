@@ -302,10 +302,18 @@ again is left out. A session another session started comes back under its
 starter, where it stood among the others, with the starter folded or
 open as it was at the quit, and a line sent to it, by the user or by its
 starter, starts it in its row. One Chord had put away before the
-quit stays put away, one whose work was over at the quit is put away by
-the same rest as before it, and one the quit cut off at work stays until
-it is woken, closed or stopped; see
+quit stays put away, one whose work was over at the quit is put away after
+the same five minutes as before it, once its starter has heard the result.
+One the quit cut off at work stays until its starter lists its end, it is
+woken, closed or stopped; see
 [orchestrator](../orchestrator.md#when-the-work-is-over).
+
+Restored unread marks are checked against the core's account of the last
+turn and whether it was read, and against newer records of rows put away.
+A read of an older turn does not clear a newer unseen turn. A mark made by
+hand also stays when the core reports only the same turn read. An unanswered
+question keeps its mark. Restoring several marks together logs their
+storage source and count.
 
 A question or a permission request an in-Chord session waited on when the
 app quit, updated or stopped unexpectedly comes back on its card when the

@@ -1,3 +1,4 @@
+import { readSessionValue, writeSessionValue, sameValue, mergeTokenDomains } from "$lib/sessionStorage";
 import { captureLogin, sessionDir, readLoginStore, retainedLoginSources, resolveChoices, loginForChoice, resetLogins } from "$lib/logins.svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { accountThere, asksThere } from "$lib/accountThere";
@@ -357,6 +358,10 @@ export interface KeptWaiting {
   /** When a run last had the row. A record from before there was one
       reads as seen now. */
   seen?: number;
+  /** Last activity represented by this mark, in milliseconds. */
+  turn?: number;
+  /** Core row version represented by this mark, where known. */
+  version?: number;
 }
 
 /** How many records are kept, the latest last. */
@@ -480,38 +485,22 @@ let mirrorFlushScheduled = false;
 
 function flushSessionStoreMirror() {
   mirrorFlushScheduled = false;
-  if (dirtyMirror.size === 0) return;
-  const keys = [...dirtyMirror];
-  dirtyMirror.clear();
-  for (const key of keys) {
+  if (dirtyMirror.size === 0) return true;
+  let stored = true;
+  const values = { mine: () => sessions.mine, names: () => sessions.names,
+    own: () => Object.keys(sessions.own), placeholders: () => Object.keys(sessions.placeholders),
+    tokens: () => sessions.tokens, quarantined: () => sessions.quarantined };
+  const storageKeys = { mine: MINE_KEY, names: NAMES_KEY, own: OWN_NAMES_KEY,
+    placeholders: PLACEHOLDERS_KEY, tokens: TOKENS_KEY, quarantined: QUARANTINED_KEY };
+  for (const key of [...dirtyMirror]) {
     try {
-      switch (key) {
-        case "mine":
-          localStorage.setItem(MINE_KEY, JSON.stringify(sessions.mine));
-          break;
-        case "names":
-          localStorage.setItem(NAMES_KEY, JSON.stringify(sessions.names));
-          break;
-        case "own":
-          localStorage.setItem(OWN_NAMES_KEY, JSON.stringify(Object.keys(sessions.own)));
-          break;
-        case "placeholders":
-          localStorage.setItem(
-            PLACEHOLDERS_KEY,
-            JSON.stringify(Object.keys(sessions.placeholders)),
-          );
-          break;
-        case "tokens":
-          localStorage.setItem(TOKENS_KEY, JSON.stringify(sessions.tokens));
-          break;
-        case "quarantined":
-          localStorage.setItem(QUARANTINED_KEY, JSON.stringify(sessions.quarantined));
-          break;
-      }
+      writeSessionValue(storageKeys[key], values[key](), key === "tokens" ? mergeTokenDomains : undefined);
+      dirtyMirror.delete(key);
     } catch {
-      // Non-fatal: the core holds the truth.
+      stored = false;
     }
   }
+  return stored;
 }
 
 function scheduleSessionStoreMirror(keys: MirrorKey[]) {
@@ -544,35 +533,35 @@ configureSessionStore({
     sayError(`${where}: ${message}`);
   },
   apply(next) {
+    checkWaitingStore(next);
     const changed: MirrorKey[] = [];
     const nextQuarantined = [...(next.quarantined ?? [])];
-    if (JSON.stringify(sessions.quarantined) !== JSON.stringify(nextQuarantined)) {
+    if (!sameValue(sessions.quarantined, nextQuarantined)) {
       sessions.quarantined = nextQuarantined;
       changed.push("quarantined");
     }
     const nextMine = Object.fromEntries(
       Object.entries(next.mine).map(([project, ids]) => [project, [...ids]]),
     );
-    if (JSON.stringify(sessions.mine) !== JSON.stringify(nextMine)) {
+    if (!sameValue(sessions.mine, nextMine)) {
       sessions.mine = nextMine;
       changed.push("mine");
     }
     const nextNames = { ...next.names };
-    if (JSON.stringify(sessions.names) !== JSON.stringify(nextNames)) {
+    if (!sameValue(sessions.names, nextNames)) {
       sessions.names = nextNames;
       changed.push("names");
     }
     const own: Record<string, true> = {};
     for (const id of next.ownNames) own[id] = true;
-    if (JSON.stringify(Object.keys(sessions.own)) !== JSON.stringify(Object.keys(own))) {
+    if (!sameValue(Object.keys(sessions.own), Object.keys(own))) {
       sessions.own = own;
       changed.push("own");
     }
     const placeholders: Record<string, true> = {};
     for (const id of next.placeholderNames) placeholders[id] = true;
     if (
-      JSON.stringify(Object.keys(sessions.placeholders)) !==
-      JSON.stringify(Object.keys(placeholders))
+      !sameValue(Object.keys(sessions.placeholders), Object.keys(placeholders))
     ) {
       sessions.placeholders = placeholders;
       changed.push("placeholders");
@@ -585,11 +574,11 @@ configureSessionStore({
           : { token: kept.token, project: kept.project, team: kept.team },
       ]),
     );
-    if (JSON.stringify(sessions.tokens) !== JSON.stringify(nextTokens)) {
+    if (!sameValue(sessions.tokens, nextTokens)) {
       sessions.tokens = nextTokens;
       changed.push("tokens");
     }
-    if (changed.length > 0) scheduleSessionStoreMirror(changed);
+    for (const key of changed) dirtyMirror.add(key);
     inheritNames(true);
   },
 });
@@ -947,7 +936,7 @@ export function loadRemembered() {
   loadPickedAgents();
   const presence = { any: false, mine: false, names: false, tokens: false };
   try {
-    const raw = localStorage.getItem(MINE_KEY);
+    const raw = readSessionValue(MINE_KEY);
     if (raw !== null) {
       presence.any = true;
       presence.mine = true;
@@ -968,7 +957,7 @@ export function loadRemembered() {
     // Nothing is ours, then.
   }
   try {
-    const raw = localStorage.getItem(NAMES_KEY);
+    const raw = readSessionValue(NAMES_KEY);
     if (raw !== null) {
       presence.any = true;
       presence.names = true;
@@ -985,7 +974,7 @@ export function loadRemembered() {
     // Nothing is named, then.
   }
   try {
-    const raw = localStorage.getItem(OWN_NAMES_KEY);
+    const raw = readSessionValue(OWN_NAMES_KEY);
     if (raw !== null) presence.any = true;
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored)) {
@@ -997,7 +986,7 @@ export function loadRemembered() {
     // No name is the user's own, then.
   }
   try {
-    const raw = localStorage.getItem(PLACEHOLDERS_KEY);
+    const raw = readSessionValue(PLACEHOLDERS_KEY);
     if (raw !== null) presence.any = true;
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored)) {
@@ -1009,7 +998,7 @@ export function loadRemembered() {
     // Every kept name is a name, then.
   }
   try {
-    const raw = localStorage.getItem(TOKENS_KEY);
+    const raw = readSessionValue(TOKENS_KEY);
     if (raw !== null) {
       presence.any = true;
       presence.tokens = true;
@@ -1029,7 +1018,7 @@ export function loadRemembered() {
     // No token is kept, then: a session resumed is given a new one.
   }
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(QUARANTINED_KEY) ?? "[]");
+    const stored: unknown = JSON.parse(readSessionValue(QUARANTINED_KEY) ?? "[]");
     if (Array.isArray(stored)) {
       sessions.quarantined = stored.filter((id): id is string => typeof id === "string");
     }
@@ -1462,12 +1451,8 @@ export function forgetLeftover(project: string) {
 }
 
 function saveTokens() {
-  dirtyMirror.delete("tokens");
-  try {
-    localStorage.setItem(TOKENS_KEY, JSON.stringify(sessions.tokens));
-  } catch {
-    // Non-fatal: the session resumed after a restart is given a new token.
-  }
+  dirtyMirror.add("tokens");
+  flushSessionStoreMirror();
 }
 
 /** Chooses a single conversation id among all kept entries sharing `token`,
@@ -3142,11 +3127,13 @@ function marksChanged() {
 
 function isKeptWaiting(value: unknown): value is KeptWaiting {
   if (typeof value !== "object" || value === null) return false;
-  const { unread, note, notice, at, mark, seen } = value as Record<string, unknown>;
+  const { unread, note, notice, at, mark, seen, turn, version } = value as Record<string, unknown>;
   const line = (text: unknown) => text === null || typeof text === "string";
   return (
     typeof unread === "boolean" &&
     (seen === undefined || typeof seen === "number") &&
+    (turn === undefined || (typeof turn === "number" && Number.isFinite(turn))) &&
+    (version === undefined || (typeof version === "number" && Number.isFinite(version))) &&
     line(note) &&
     line(notice) &&
     typeof at === "number" &&
@@ -3164,6 +3151,7 @@ function isKeptWaiting(value: unknown): value is KeptWaiting {
     than what that version did and is not taken. */
 function loadWaiting() {
   waitingBack.clear();
+  restoredWaiting.clear();
   try {
     const open: unknown = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
     if (typeof open !== "object" || open === null || (open as Record<string, unknown>).waiting !== true) return;
@@ -3176,6 +3164,7 @@ function loadWaiting() {
       if (now - seen > WAITING_FOR) continue;
       waitingBack.set(id, { ...kept, seen });
     }
+    if (waitingBack.size > 1) console.info("Restored waiting marks", { source: WAITING_KEY, rows: OPEN_KEY, count: waitingBack.size });
   } catch {
     // Nothing waits, then: the rows come back read.
   }
@@ -3189,6 +3178,7 @@ function backAsItWas(session: Session) {
   const kept = waitingBack.get(session.id);
   if (kept === undefined) return;
   waitingBack.delete(session.id);
+  restoredWaiting.set(session.key, { turn: kept.turn ?? kept.at, at: kept.at, version: kept.version ?? 0, manual: kept.mark !== undefined });
   session.unread = true;
   session.note = kept.note;
   session.notice = kept.notice;
@@ -3197,6 +3187,48 @@ function backAsItWas(session: Session) {
     marks.set(session.key, { ...kept.mark });
     marksChanged();
   }
+}
+
+/** Marks restored from storage, until current core evidence settles them. */
+const restoredWaiting = new Map<string, { turn: number; at: number; version: number; manual: boolean }>();
+const waitingVersions = new Map<string, number>();
+let waitingOn: (session: Session) => string | null = (session) => session.needs;
+
+/** Supplies the questions and permissions held by an integrated run. */
+export function onWaitingCheck(check: typeof waitingOn) { waitingOn = check; }
+
+/** A core tombstone newer than the mark's row version proves that row
+    was archived or put away later. Membership again supersedes it. */
+export function checkWaitingStore(data: SessionStoreData) {
+  for (const [id, version] of Object.entries(data.versions ?? {})) waitingVersions.set(id, version);
+  for (const [project, gone] of Object.entries(data.tombstones ?? {})) {
+    for (const [id, version] of Object.entries(gone)) {
+      if (data.mine[project]?.includes(id)) continue;
+      const kept = waitingBack.get(id);
+      if (kept && version > (kept.version ?? 0)) waitingBack.delete(id);
+      for (const session of sessions.all) {
+        const restored = restoredWaiting.get(session.key);
+        if (session.id !== id || !restored || version <= restored.version || waitingOn(session) !== null) continue;
+        if (session.changedAt === restored.at) markRead(session.key);
+        restoredWaiting.delete(session.key);
+      }
+    }
+  }
+}
+
+/** Compare the activity covered by a saved mark with the core's last turn.
+    A read covering that turn supersedes the mark. An older read cannot
+    clear a later unseen turn, and an unanswered question always waits. */
+export function checkRestoredWaiting(session: Session, turn: number | null, unread: boolean, asking: boolean) {
+  const saved = restoredWaiting.get(session.key);
+  if (saved === undefined || unread || asking || waitingOn(session) !== null) return;
+  // A change since restoration belongs to this run, not the saved mark.
+  if (session.changedAt !== saved.at || turn === null || turn < saved.turn) return;
+  // A manual mark was made after reading this turn. A read of the same
+  // turn predates that choice; a later turn's read supersedes it.
+  if (saved.manual && turn === saved.turn) return;
+  restoredWaiting.delete(session.key);
+  markRead(session.key);
 }
 
 /** Whether a row is one that comes back after a restart: one whose
@@ -3223,6 +3255,8 @@ export function waitingRecord(): Record<string, KeptWaiting> {
       at: session.changedAt,
       ...(mark === undefined ? {} : { mark: { restored: mark.restored, heard: mark.heard } }),
       seen: now,
+      turn: lastActive(session),
+      version: waitingVersions.get(id),
     });
   }
   return Object.fromEntries([...record].slice(-WAITING_KEPT));
@@ -4960,6 +4994,8 @@ export function reset() {
   rested.clear();
   marks.clear();
   waitingBack.clear();
+  restoredWaiting.clear();
+  waitingVersions.clear();
   markedOnScreen = null;
   bulleted.clear();
   sessions.all = [];
@@ -4984,6 +5020,8 @@ export function reset() {
   sessions.pastSessions = "forever";
   counter = 0;
   ordinals = {};
+  dirtyMirror.clear();
+  mirrorFlushScheduled = false;
   resetSessionStore();
   resetExits();
 }

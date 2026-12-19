@@ -19,6 +19,7 @@
  * overwriting legacy `localStorage` keys.
  */
 
+import { readSessionValue, writeSessionValue, resetSessionValues, mergeAckedDomains } from "$lib/sessionStorage";
 import {
   core,
   type SessionStoreChange,
@@ -96,7 +97,7 @@ export interface SessionStoreHooks {
   /** Optional lookup for a conversation's project path from open rows, history or lineage. */
   projectOfId?(id: string): string | null;
   /** Optional hook to flush coalesced mirror writes when waiting on persistence. */
-  flushMirror?(): void;
+  flushMirror?(): boolean | void;
   /** Optional hook notified once per failed write or init failure episode. */
   onError?(message: string, host: string | null): void;
 }
@@ -818,7 +819,7 @@ function clearSeed(key: string) {
 
 function readAcked(): SessionStoreData | null {
   try {
-    const raw = localStorage.getItem(ACKED_KEY);
+    const raw = readSessionValue(ACKED_KEY);
     if (raw === null) return null;
     return parseDataObject(JSON.parse(raw));
   } catch {
@@ -934,7 +935,7 @@ let handedOver = new Set<string>();
 let seedCache: Record<string, SessionStoreData> = {};
 let ackedBaseline: SessionStoreData | null = null;
 let ackedDirty = false;
-let ackedFlushScheduled = false;
+let ackedTimer: ReturnType<typeof setTimeout> | null = null;
 let lastError: string | null = null;
 let detachedCore = false;
 
@@ -1071,26 +1072,32 @@ function isHandedOver(host: string | null): boolean {
 }
 
 function flushAckedBaseline() {
-  ackedFlushScheduled = false;
+  if (ackedTimer !== null) clearTimeout(ackedTimer);
+  ackedTimer = null;
   if (!ackedDirty || ackedBaseline === null) return;
-  ackedDirty = false;
+  // The mirror must reach storage before the baseline. A crash or failed
+  // mirror write leaves an older CAS baseline, never a false removal intent.
+  if (hooks?.flushMirror?.() === false) return;
   try {
-    localStorage.setItem(ACKED_KEY, JSON.stringify(ackedBaseline));
+    writeSessionValue(ACKED_KEY, ackedBaseline, mergeAckedDomains);
+    ackedDirty = false;
   } catch {
-    // Non-fatal.
+    // Keep the checkpoint pending when storage is full or unavailable.
   }
 }
 
 function scheduleAckedBaselineWrite() {
   ackedDirty = true;
-  if (ackedFlushScheduled) return;
-  ackedFlushScheduled = true;
-  queueMicrotask(flushAckedBaseline);
+  // A fixed deadline bounds a continuous burst; later answers do not reset it.
+  if (ackedTimer === null) ackedTimer = setTimeout(flushAckedBaseline, 250);
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushAckedBaseline);
   window.addEventListener("beforeunload", flushAckedBaseline);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushAckedBaseline();
+  });
 }
 
 function recordHostAcked(
@@ -1722,6 +1729,7 @@ function pumpStream(
   stream.activePump = run;
   void run.finally(() => {
     if (stream.activePump === run) stream.activePump = null;
+    if (gen === generation && ![...streams.values()].some(s => s.activePump !== null)) flushAckedBaseline();
   });
   return run;
 }
@@ -1854,7 +1862,9 @@ export function resetSessionStore() {
   seedCache = {};
   ackedBaseline = null;
   ackedDirty = false;
-  ackedFlushScheduled = false;
+  if (ackedTimer !== null) clearTimeout(ackedTimer);
+  ackedTimer = null;
+  resetSessionValues();
   lastError = null;
   detachedCore = false;
   readyHosts.clear();

@@ -16,7 +16,7 @@ import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { hostOf } from "$lib/remotePath";
 import { rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
-import { lastActive, markRead, markUnread, sessions, type Session } from "$lib/sessions.svelte";
+import { checkRestoredWaiting, lastActive, markRead, markUnread, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
@@ -100,6 +100,10 @@ function forget(host: string) {
     machine that keeps no unread, such as one with no window, never marks
     one read this way. */
 function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
+  for (const row of rows) {
+    const session = sessions.all.find((candidate) => candidate.token === row.token && hostOf(candidate.project) === (host ?? null));
+    if (session) checkRestoredWaiting(session, row.lastTurn, row.unread, row.waits != null);
+  }
   if (host === undefined) return;
   for (const token of gone) theirs.delete(theirKey(host, token));
   for (const row of rows) {
@@ -110,7 +114,7 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     const session = sessions.all.find(
       (candidate) => candidate.token === row.token && hostOf(candidate.project) === host,
     );
-    if (session?.unread) readHere(session);
+    if (session?.unread && row.waits == null && session.needs === null) readHere(session);
   }
 }
 

@@ -1348,6 +1348,62 @@ describe("a start that is refused", () => {
     return { starter, request, answering, row: forProject(A).at(-1)! };
   }
 
+  it.each(["refused", "timeout", "failed", "late"] as const)("handles a remote start answered %s without an id", async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const project = "chord://box/srv/api";
+      workspace.open.push({ path: project, name: "api", repository: project, isGit: true });
+      const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      core.integratedStart = async (options: Parameters<FakeIntegrated["start"]>[0]) => {
+        if (outcome === "refused") throw new Error("start refused");
+        await gate;
+        if (outcome === "failed") throw new Error("no answer to integrated_start in time");
+        return fake.start(options);
+      };
+      const request = call("start", { project, prompt: "Fix it" });
+      const answering = handle(request);
+      await vi.advanceTimersByTimeAsync(0);
+      if (conductor.asking !== null) allow();
+      await vi.advanceTimersByTimeAsync(0);
+      const row = forProject(project).at(-1)!;
+      expect(row.id).toBeNull();
+      const launching = launch(row.key);
+      await vi.advanceTimersByTimeAsync(START_WAIT + 1);
+      await answering;
+      expect(answerTo(request)?.error).not.toBeNull();
+      if (outcome !== "refused") expect(byKey(row.key)?.id).toBeNull();
+      if (outcome === "failed") {
+        release();
+        await launching;
+        expect(byKey(row.key)?.status).toBe("failed");
+        expect(byKey(row.key)?.id).toBeNull();
+      }
+      if (outcome === "late") {
+        release();
+        await launching;
+        fake.startTurn(handleOf(row.key)!);
+        flushSync();
+        await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER * 2);
+        expect(byKey(row.key)?.working).toBe(true);
+      } else {
+        if (outcome === "timeout") {
+          await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER - 2);
+          expect(byKey(row.key)?.id).toBeNull();
+          await vi.advanceTimersByTimeAsync(2);
+        } else {
+          await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+        }
+        expect(byKey(row.key)).toBeNull();
+        release();
+        await launching;
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("takes back a start whose row failed", async () => {
     const { starter, request, answering, row } = await startAndHold();
     failed(row.key, "spawn failed");

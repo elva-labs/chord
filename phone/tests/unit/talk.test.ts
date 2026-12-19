@@ -1002,6 +1002,27 @@ for (const secret of [false, true]) test(`reply evidence releases text and settl
   talk.close();
 });
 
+test.each([false, true])("a late receipt reconciles the phone after put-back=%s", async (putBack) => {
+  const fake = machine();
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  await talk.send("late words");
+  const message = Object.values(talk.conversation.messages).find((message) => message.text === "late words")!;
+  const dropped = { ...said(message.id, "late words"), state: "dropped" as const, error: "Not confirmed by the agent. It may still arrive." };
+  const receipt = { ...dropped, state: "taken" as const, error: null };
+  outboxOf(MACHINE, TOKEN).reconcile([message.id], { history: null, waiting: [dropped] });
+  expect(outboxOf(MACHINE, TOKEN).unsent[0].state).toBe("dropped");
+  talk.conversation.apply(dropped);
+  if (putBack) talk.putBack(message);
+  fake.answerCall("integrated_snapshot", () => snapshot({ messages: [receipt] }));
+  closeTalk();
+  const again = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  // It stands in the history that was read, and is not drawn after it.
+  expect(words(again)).not.toContain("late words");
+  expect(outboxOf(MACHINE, TOKEN).unsent).toHaveLength(0);
+});
+
 for (const method of ["integrated_history", "integrated_snapshot"] as const) {
   test(`a failed ${method} after a gap preserves the open conversation`, async () => {
     const fake = machine();
@@ -1204,27 +1225,6 @@ test("sending and answering survive a failed reading followed by a good one", as
     expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
     expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
   } finally { talk.close(); }
-});
-
-test.each([false, true])("a late receipt reconciles the phone after put-back=%s", async (putBack) => {
-  const fake = machine();
-  const talk = talkFor(fake.phone, MACHINE, TOKEN);
-  await settle();
-  await talk.send("late words");
-  const message = Object.values(talk.conversation.messages).find((message) => message.text === "late words")!;
-  const dropped = { ...said(message.id, "late words"), state: "dropped" as const, error: "Not confirmed by the agent. It may still arrive." };
-  const receipt = { ...dropped, state: "taken" as const, error: null };
-  outboxOf(MACHINE, TOKEN).reconcile([message.id], { history: null, waiting: [dropped] });
-  expect(outboxOf(MACHINE, TOKEN).unsent[0].state).toBe("dropped");
-  talk.conversation.apply(dropped);
-  if (putBack) talk.putBack(message);
-  fake.answerCall("integrated_snapshot", () => snapshot({ messages: [receipt] }));
-  closeTalk();
-  const again = talkFor(fake.phone, MACHINE, TOKEN);
-  await settle();
-  // It stands in the history that was read, and is not drawn after it.
-  expect(words(again)).not.toContain("late words");
-  expect(outboxOf(MACHINE, TOKEN).unsent).toHaveLength(0);
 });
 
 test.each([undefined, null, { kind: "plugin" as const, name: "Calendar" }])("take back preserves the composer for a plugin: %j", async (sender) => {

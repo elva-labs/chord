@@ -507,3 +507,23 @@ test("hands over legacy window storage to the core store and restores from it ac
   await expect(page.getByTestId("past-session")).toContainText("Handed name");
   await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
 });
+
+test("keeps names learned during an answer burst visible across reload", async ({ page }) => {
+  await withTwo(page);
+  await expect(page.getByTestId("past-session")).toHaveCount(2);
+  await page.evaluate((key) => {
+    const data = JSON.parse(localStorage.getItem(key)!);
+    const receive = (window as unknown as { __sessionStoreChanged: (event: { data: unknown }) => void }).__sessionStoreChanged;
+    for (let i = 0; i < 30; i++) {
+      data.revision = (data.revision ?? 0) + 1;
+      data.names["fresh-1"] = `Learned title ${i}`;
+      data.versions = { ...data.versions, "fresh-1": (data.versions?.["fresh-1"] ?? 0) + 1 };
+      receive({ data: structuredClone(data) });
+    }
+    localStorage.setItem(key, JSON.stringify(data));
+  }, SESSION_STORE_FILE);
+  await expect(page.getByTestId("past-session").filter({ hasText: "Learned title 29" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByTestId("past-session")).toHaveCount(2);
+  await expect(page.getByTestId("past-session").filter({ hasText: "Learned title 29" })).toBeVisible();
+});
