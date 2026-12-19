@@ -268,6 +268,7 @@ export interface AccountSettings {
 }
 
 export interface Phone {
+  historyCache?(machine: string, token: string, history?: import("./historyParts").ReadHistory): Promise<import("./historyParts").ReadHistory | null>;
   /** Sealed outgoing words, scoped to the current account. */
   outgoing?(words?: string): Promise<string | null>;
   forAccount?(): Phone;
@@ -388,6 +389,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),
     outgoing: (words) => ask<string | null>("outgoing", { words: words ?? null }),
     forAccount: () => scopedPhone(account),
     onAppearance: (heard) => listen<number>("chord-appearance", (event) => {
@@ -406,6 +408,7 @@ function scopedPhone(account: number | null): Phone {
 }
 
 const tauriPhone: Phone = {
+  historyCache: (machine, token, history) => scopedPhone(accountGeneration).historyCache!(machine, token, history),
   outgoing: (words) => scopedPhone(accountGeneration).outgoing!(words),
   forAccount: () => scopedPhone(accountGeneration),
   onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),

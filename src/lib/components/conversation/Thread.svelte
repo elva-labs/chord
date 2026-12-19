@@ -46,6 +46,7 @@
    * whole.
    */
   interface Props {
+    autoEarlier?: boolean;
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
     /** The session's machine is out of reach: the thread stops where its
@@ -144,6 +145,7 @@
   }
 
   let {
+    autoEarlier = false,
     chatCards,
     conversation,
     stalled = false,
@@ -1333,6 +1335,7 @@
   onscroll={() => {
     onscroll();
     look();
+    if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void showEarlier();
   }}
   onpointerdown={(e) => {
     touched = performance.now();

@@ -167,22 +167,24 @@ only frames lost or out of order end a session this way.
 
 ## Catching up an open conversation
 
-A conversation stays on screen while the phone reads it again after a gap
-or a lost connection. A failed history or snapshot read leaves the thread,
-unsent message and pending answer in place. The phone retries with growing
-pauses, up to a minute, and tries immediately when it catches up after
-reconnecting. Retries pause while the app is locked or hidden or the machine
-is disconnected. A nonempty history replaces the old one once its snapshot has also been
-read, even when the history is shorter or cut. An empty or missing history
-keeps messages already shown, including across a new run or instance, and
-is checked three more times in the background. A snapshot alone updates
-live state without replacing the thread.
+A conversation opens on its last part. Scrolling near the top reads earlier
+turns above it while the visible message stays in place. Show earlier
+messages also reads the next part. A desktop without parts returns the
+whole conversation.
 
-The displayed conversation is kept in memory when the page is remounted,
-as through a lock or while its machine is offline. Restarting its follow
-also keeps the thread until the replacement read succeeds. Leaving the
-account or removing the screen lock still clears it. Destroying the
-WebView destroys this memory; a new WebView reads from the desktop again.
+After a gap or lost connection, the phone asks from the last history item
+it read. An item the desktop no longer knows replaces the thread with the
+tail, so rewinds and compaction do not leave obsolete turns on screen.
+The phone commits a read together with its snapshot and the events around
+it. A failed read leaves the thread, its cursor, outgoing message and
+pending answer in place. Absence from a partial history cannot establish
+that a message was not taken.
+
+The phone retries with growing pauses, up to a minute, and tries immediately
+when it catches up after reconnecting. Retries pause while the app is locked
+or hidden or the machine is disconnected. An empty or missing history keeps
+messages already shown and is checked three more times in the background.
+A snapshot alone updates live state without replacing the thread.
 
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone

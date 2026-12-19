@@ -1,3 +1,4 @@
+import { joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -15,7 +16,7 @@ import { following } from "./sessions.svelte";
  * after the app was locked, has the page ask for those it missed; where
  * they are gone, where the machine could not send what came while its
  * connection was down, or where the session went on another run or ended,
- * the conversation is read again whole, and once more where it was told
+ * the conversation is read again from its last known item, and once more where it was told
  * so while it was read.
  *
  * Every call names the session it is of. What the user writes goes through
@@ -100,6 +101,46 @@ export class Talk {
   /** The place of the snapshot laid last, where its core says. */
   #laid: number | undefined;
   #reading: Promise<void> | null = null;
+  #history: ReadHistory | null = null;
+  #live: IntegratedHistory["items"] = [];
+  asLastRead = $state(false);
+  #saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  #keepHistory() {
+    if (!this.#phone.historyCache || !this.#history || this.#closed) return;
+    if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
+    this.#saveTimer = setTimeout(() => {
+      this.#saveTimer = null;
+      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live }).catch(() => {});
+    }, 0);
+  }
+  hasEarlier = $state(false);
+  readingEarlier = $state(false);
+
+  #earlierState() {
+    this.conversation.earlierMore = this.hasEarlier ? () => this.earlier() : null;
+    this.conversation.earlierMoreLoading = this.readingEarlier;
+    this.conversation.earlierCut = !this.hasEarlier && (this.#history?.cut ?? false);
+  }
+
+  /** Prepends complete turns; the thread keeps its visible entry anchored. */
+  async earlier() {
+    const kept = this.#history;
+    if (!kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
+    this.readingEarlier = true;
+    this.#earlierState();
+    try {
+      const read = await this.#call<ReadHistory | null>("integrated_history", { part: { before: kept.part.ids[0] } });
+      if (this.#closed || this.#history !== kept || read === null) return;
+      if (!read.part || read.part.missing) { this.#history = null; await this.#readAgain(); return; }
+      this.#history = joinHistory(kept, read, "before");
+      const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
+      this.conversation.lay({ items: read.items.map((item) => withImagesOf(item, of)), cut: read.cut }, null);
+      this.hasEarlier = read.part.before;
+      this.#keepHistory();
+    } catch { /* The same cursor is tried on the next scroll. */ }
+    finally { this.readingEarlier = false; this.#earlierState(); }
+  }
   catchingUp = $state(false);
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
   #retryDelay = 1000;
@@ -179,6 +220,22 @@ export class Talk {
 
   /** Follows the session and reads its conversation. */
   async open() {
+    try {
+      const cached = await this.#phone.historyCache?.(this.machine, this.token);
+      if (this.#closed) return;
+      if (cached && this.phase !== "open") {
+        const { live, ...history } = cached;
+        this.#history = history;
+        this.#live = live ?? [];
+        const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
+        this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
+        this.#showUnsent(this.conversation);
+        this.hasEarlier = cached.part?.before ?? false;
+        this.asLastRead = true;
+        this.phase = "open";
+        this.#earlierState();
+      }
+    } catch { /* An unavailable cache leaves the live read available. */ }
     const stop = await this.#phone.onConversation((item) => this.#heard(item));
     if (this.#closed) {
       stop();
@@ -212,6 +269,7 @@ export class Talk {
     if (this.#closed) return this.#closing;
     this.#closed = true;
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
+    if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#deferred.clear();
     this.#outbox.shown = null;
     this.#stop();
@@ -262,6 +320,10 @@ export class Talk {
       }
     }
     conversation.apply(body);
+    if (conversation === this.conversation && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput"].includes(body.type)) {
+      this.#live.push({ at: Date.now(), event: body });
+      this.#keepHistory();
+    }
     if (body.type === "turnEnded" && event.id === this.run) this.#stopping = null;
     if (body.type === "answered" && event.id === this.run) {
       const key = this.askKey(body.request);
@@ -314,7 +376,7 @@ export class Talk {
     if (gone) await this.#readAgain();
   }
 
-  /** Follows anew and reads the conversation whole, once at a time, and
+  /** Follows anew and reads from the last known history item, once at a time, and
       again where it is told to while it reads. */
   #readAgain(quiet = false): Promise<void> {
     if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
@@ -364,8 +426,9 @@ export class Talk {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
     });
+    const keptHistory = this.#history;
     const reading = () =>
-      this.#call<IntegratedHistory | null>("integrated_history").then(
+      this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: keptHistory.part.ids.at(-1) } : {} }).then(
         (read) => ({ read, why: null }),
         (error: unknown) => ({ read: null, why: words(error) }),
       );
@@ -374,9 +437,18 @@ export class Talk {
     if (this.#closed || this.#again) return;
     const waiting = snapshot?.messages ?? [];
     let earlier = first;
+    let combined = earlier.read === null ? null : joinHistory(keptHistory, earlier.read, "after");
+    while (combined?.part?.after) {
+      const read = await this.#call<ReadHistory | null>("integrated_history", { part: { after: combined.part.ids.at(-1) } });
+      if (this.#closed || this.#again) return;
+      if (!read) break;
+      if (read.part?.after && read.part.ids.at(-1) === combined.part.ids.at(-1)) throw new Error("History did not advance.");
+      combined = joinHistory(combined, read, "after");
+    }
+    if (combined !== null) earlier = { read: combined, why: null };
     // Taken between the two answers: the run no longer has it, and the
     // history had it only after.
-    if (earlier.why === null && this.#outbox.missing(held, { history: earlier.read, waiting }).length > 0) {
+    if (!earlier.read?.part && earlier.why === null && this.#outbox.missing(held, { history: earlier.read, waiting }).length > 0) {
       const later = await reading();
       if (this.#closed || this.#again) return;
       if (later.why === null) earlier = later;
@@ -398,7 +470,7 @@ export class Talk {
     this.#lay(fresh, snapshot);
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
-    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting });
+    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting, partial: earlier.read?.part !== undefined && (earlier.read.part.before || earlier.read.part.shortened) });
     this.#showUnsent(fresh);
     for (const id of this.#outbox.asked) {
       if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);
@@ -420,10 +492,15 @@ export class Talk {
     if (!incomplete) this.#emptyTries = 0;
     this.catchingUp = false;
     this.#retryDelay = 1000;
+    if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = []; }
+    this.hasEarlier = this.#history?.part?.before ?? false;
     this.conversation = fresh;
+    this.#earlierState();
     this.running = snapshot !== null;
     this.phase = "open";
+    this.asLastRead = false;
     this.why = null;
+    this.#keepHistory();
     if (stays && this.#emptyTries++ < 3) this.#scheduleRetry();
   }
 

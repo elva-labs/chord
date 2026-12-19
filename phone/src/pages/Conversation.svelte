@@ -169,6 +169,7 @@
       {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
           sender={messageSender}
+          autoEarlier
           {conversation}
           stalled={!reachable}
           root={session?.project ?? kept?.project ?? ""}
@@ -178,9 +179,10 @@
           {waiting}
         />
       {/if}
+      {#if talk.asLastRead && reachable}<p class="note" data-testid="conversation-last-read">As last read.</p>{/if}
       {#if talk.catchingUp && talk.phase === "open"}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
       {#if !reachable && talk.phase === "open" && !(expired && listed === undefined)}
-        <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
+        <p class="note" data-testid="conversation-stalled">As last read. {place} is away. The conversation goes on when it is back.</p>
       {/if}
       {#if asked !== null && onlyThere}
         <div class="dock">
