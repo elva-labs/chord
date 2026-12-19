@@ -1582,6 +1582,10 @@ export class Conversation {
     // The commands that wait or run, a running one with its output so far.
     for (const told of snapshot.commands ?? []) this.#command(told, now, null);
     for (const told of snapshot.messages) {
+      if (told.state === "dropped" || told.state === "taken") {
+        this.#message(told, now);
+        continue;
+      }
       const known = this.messages[told.message];
       if (known === undefined) {
         this.messages[told.message] = {
@@ -1677,6 +1681,7 @@ export class Conversation {
         if (message.state === "sending") message.state = "queued";
         break;
       case "taken":
+        message.error = null;
         message.state = "taken";
         if (!message.placed) {
           this.#place(message);
@@ -1809,6 +1814,7 @@ export class Conversation {
         message = this.messages[id];
       }
       message.state = "taken";
+      message.error = null;
       this.#place(message);
     }
     const id = ++this.#turnCount;

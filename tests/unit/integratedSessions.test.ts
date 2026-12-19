@@ -1895,12 +1895,50 @@ describe("an integrated session behind its row", () => {
     vi.spyOn(fake, "interrupt").mockImplementation(() => {
       if (answer === "unanswered") throw new Error("the agent did not answer in time");
     });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
     interrupt(session.key);
-    await settled();
+    await vi.advanceTimersByTimeAsync(0);
+    if (answer === "acknowledged") {
+      expect(conversationOf(session.key).interrupting).toBe(true);
+      expect(linkFor(session.key).nowError).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
     expect(conversationOf(session.key).interrupting).toBe(false);
     expect(conversationOf(session.key).current).not.toBeNull();
     expect(conversationOf(session.key).waiting.some((message) => message.text === "message during wait")).toBe(true);
-    expect(linkFor(session.key).nowError).toContain("resume the conversation");
+    expect(linkFor(session.key).nowError).toContain("choose Stop");
+  });
+
+  it.each(["ordinary", "late", "next", "reset", "ended", "sendNow"])("clears the stop clock on %s", async (case_) => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    vi.spyOn(fake, "interrupt").mockImplementation(() => {});
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    if (case_ === "sendNow") {
+      send(session.key, "queued");
+      vi.spyOn(fake, "sendNow").mockReturnValue({ sendNow: "stopped" });
+      await sendNow(session.key);
+    } else interrupt(session.key);
+    await vi.advanceTimersByTimeAsync(0);
+    const link = linkFor(session.key);
+    expect(link.conversation.interrupting).toBe(true);
+    expect(link.nowError).toBeNull();
+    if (case_ === "late") {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(link.nowError).toContain("choose Stop");
+    }
+    if (case_ === "reset") resetIntegrated();
+    else if (case_ === "ended") fake.emit(handle, { type: "ended", code: 0, clean: true });
+    else {
+      fake.endTurn(handle);
+      if (case_ === "next") fake.startTurn(handle);
+    }
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(link.conversation.interrupting).toBe(false);
+    expect(link.nowError).toBeNull();
   });
 
   it("settles a stop that races the end of a turn without stopping background work", async () => {

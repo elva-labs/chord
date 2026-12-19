@@ -1629,3 +1629,24 @@ it("attaches a live MCP view to its completed step and keeps the text result", (
   conversation.apply(app);
   expect(conversation.call(call)).toMatchObject({ result: "echoed", app: { token: "view", server: "demo" } });
 });
+
+
+describe("late message confirmation", () => {
+  it.each([false, true])("reconciles live and reload receipts after put-back=%s", (putBack) => {
+    const { fake, conversation, id, send } = played();
+    send(M1, "late words");
+    fake.drop(id, M1, "Not confirmed by the agent. It may still arrive.");
+    if (putBack) {
+      conversation.forget(M1);
+      send(M2, "late words");
+    }
+    const receipt = { type: "message" as const, message: M1, state: "taken" as const, text: "late words", images: [], error: null };
+    conversation.apply(receipt);
+    expect(conversation.messages[M1]).toMatchObject({ state: "taken", error: null, text: "late words" });
+    if (putBack) expect(conversation.messages[M2].state).toBe("sent");
+    const reload = new Conversation();
+    reload.restore({ ...fake.snapshot(id), messages: [receipt] });
+    expect(reload.messages[M1]).toMatchObject({ state: "taken", error: null, text: "late words" });
+    expect(reload.entries.filter((entry) => entry.kind === "note")).toEqual([]);
+  });
+});

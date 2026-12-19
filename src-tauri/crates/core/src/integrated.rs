@@ -60,9 +60,8 @@ pub struct Deadlines {
     /// answers before the call gives up on it.
     pub configure: Duration,
     /// How long an agent has to name a message handed to it, in a turn's
-    /// start or as dropped. For agents that queue messages themselves,
-    /// the deadline begins once the previous turn ends. An unconfirmed
-    /// message is dropped visibly so the user can recover it.
+    /// start or as dropped. Agents that queue messages themselves instead
+    /// get two minutes of idle silence before a missing receipt is marked.
     pub handover: Duration,
     /// How long a stopped session has to end once its stdin is closed
     /// before it is asked to end.
@@ -1972,6 +1971,9 @@ struct Tracker {
     pending: Vec<String>,
     /// The first message event of each pending message, as it went out.
     told: HashMap<String, Event>,
+    /// Messages marked late, including subsequent receipts, for live events
+    /// and windows that attach after the pending message has gone.
+    late_messages: BTreeMap<String, Event>,
     /// Every message and command id used, so none is used twice.
     used: BTreeSet<String>,
     /// The user's commands queued or running, in the order sent, each as
@@ -2197,6 +2199,28 @@ impl Tracker {
     /// Takes an event from the driver, fills in what the tracker knows, and
     /// hands back what goes out.
     fn observe(&mut self, mut event: Event, out: &mut Vec<Event>) {
+        let late: Vec<String> = match &event {
+            Event::TurnStarted { messages } => messages
+                .iter()
+                .filter(|id| self.late_messages.contains_key(*id))
+                .cloned()
+                .collect(),
+            Event::Message {
+                message,
+                state: MessageState::Taken,
+                ..
+            } if self.late_messages.contains_key(message) => vec![message.clone()],
+            _ => vec![],
+        };
+        for id in late {
+            if let Some(known) = self.late_messages.get_mut(&id) {
+                if let Event::Message { state, error, .. } = known {
+                    *state = MessageState::Taken;
+                    *error = None;
+                }
+                out.push(known.clone());
+            }
+        }
         if matches!(event, Event::Command { .. } | Event::CommandOutput { .. }) {
             out.extend(self.commanded(event));
             return;
@@ -2244,7 +2268,9 @@ impl Tracker {
             Event::TurnStarted { messages } => {
                 let messages: Vec<String> = messages
                     .iter()
-                    .filter(|message| self.pending.contains(message))
+                    .filter(|message| {
+                        self.pending.contains(message) || self.late_messages.contains_key(*message)
+                    })
                     .cloned()
                     .collect();
                 if self.turn {
@@ -2612,6 +2638,7 @@ impl Tracker {
                 .pending
                 .iter()
                 .filter_map(|message| self.told.get(message).cloned())
+                .chain(self.late_messages.values().cloned())
                 .collect(),
             limits: self.limits.clone(),
             resumed_at: self.resumed_at,
@@ -2925,6 +2952,8 @@ struct Machine {
     /// Where a message handed over is told to the watch that gives up on
     /// it, with when it is due; None where nothing watches.
     handovers: Option<Sender<(String, Instant)>>,
+    quiet_since: Instant,
+    confirmations: HashMap<String, Instant>,
     /// Where the driver's wish to look again is told to the watch that
     /// wakes it then; None where nothing watches.
     laters: Option<Sender<Instant>>,
@@ -2964,6 +2993,15 @@ struct Machine {
 }
 
 impl Machine {
+    /// Starts another full interval in which the agent may take a queued message.
+    fn wait_for_receipt(&mut self, message: &str, now: Instant) {
+        let due = now + Duration::from_secs(120);
+        self.confirmations.insert(message.to_string(), due);
+        if let Some(handovers) = &self.handovers {
+            let _ = handovers.send((message.to_string(), due));
+        }
+    }
+
     /// Hands a message over: nothing more goes until the agent names it,
     /// or the time it has to do so runs out.
     fn hand(&mut self, message: String) {
@@ -2983,6 +3021,8 @@ impl Machine {
             replying: HashMap::new(),
             handed: None,
             handovers: None,
+            quiet_since: Instant::now(),
+            confirmations: HashMap::new(),
             laters: None,
             replies: HashMap::new(),
             ready,
@@ -3167,6 +3207,7 @@ impl Live {
         if machine.ended {
             return;
         }
+        machine.quiet_since = Instant::now();
         let reading = machine.driver.read(line);
         self.absorb(&mut machine, reading);
     }
@@ -3175,6 +3216,7 @@ impl Live {
     fn skipping(&self, bytes: &[u8]) {
         let mut machine = self.machine.lock().expect("machine lock");
         if !machine.ended {
+            machine.quiet_since = Instant::now();
             machine.driver.skipping(bytes);
         }
     }
@@ -3198,6 +3240,9 @@ impl Live {
 
     /// Acts on what the driver made of a line.
     fn absorb(&self, machine: &mut Machine, reading: Reading) {
+        if !reading.events.is_empty() || !reading.writes.is_empty() {
+            machine.quiet_since = Instant::now();
+        }
         if let (Some(after), Some(laters)) = (reading.again, &machine.laters) {
             let _ = laters.send(Instant::now() + after);
         }
@@ -3251,16 +3296,6 @@ impl Live {
             let event = Self::ended_command(machine, event);
             if matches!(event, Event::TurnEnded { .. }) {
                 machine.allowed.clear();
-                if machine.driver.takes_while_busy() {
-                    if let Some(handovers) = &machine.handovers {
-                        for message in &machine.tracker.pending {
-                            let _ = handovers.send((
-                                message.clone(),
-                                Instant::now() + machine.deadlines.handover,
-                            ));
-                        }
-                    }
-                }
             }
             let answered = self.allowed_before(machine, &event);
             machine.tracker.observe(bounded(event), &mut out);
@@ -3868,9 +3903,40 @@ impl Live {
     }
 
     fn overdue(&self, message: &str) {
+        self.overdue_at(message, Instant::now());
+    }
+
+    fn overdue_at(&self, message: &str, now: Instant) {
         let mut machine = self.machine.lock().expect("machine lock");
         if machine.ended || self.stopping.load(Ordering::SeqCst) {
             return;
+        }
+        if let Some(due) = machine.confirmations.get(message).copied() {
+            if !machine.tracker.pending.iter().any(|id| id == message) {
+                machine.confirmations.remove(message);
+                return;
+            }
+            if now < due {
+                return;
+            }
+            if machine.tracker.turn
+                || machine.tracker.compacting
+                || now.saturating_duration_since(machine.quiet_since) < Duration::from_secs(120)
+            {
+                machine.wait_for_receipt(message, now);
+                return;
+            }
+            machine.confirmations.remove(message);
+            if let Some(mut event) = machine.tracker.told.get(message).cloned() {
+                if let Event::Message { state, error, .. } = &mut event {
+                    *state = MessageState::Dropped;
+                    *error = Some("Not confirmed by the agent. It may still arrive.".into());
+                }
+                machine
+                    .tracker
+                    .late_messages
+                    .insert(message.to_string(), event);
+            }
         }
         let steered = machine
             .steered
@@ -3892,10 +3958,7 @@ impl Live {
                 Event::message(
                     message,
                     MessageState::Dropped,
-                    Some(
-                        "the agent did not confirm taking the message in time; it may still arrive"
-                            .into(),
-                    ),
+                    Some("Not confirmed by the agent. It may still arrive.".into()),
                 ),
                 &mut out,
             );
@@ -4289,12 +4352,31 @@ fn watch_handovers(live: &Arc<Live>) {
     live.machine.lock().expect("machine lock").handovers = Some(handovers);
     let live = Arc::downgrade(live);
     std::thread::spawn(move || {
-        for (message, due) in handed {
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
-            let Some(live) = live.upgrade() else {
-                return;
+        let mut pending =
+            std::collections::BinaryHeap::<std::cmp::Reverse<(Instant, String)>>::new();
+        loop {
+            let next = match pending.peek() {
+                Some(std::cmp::Reverse((due, _))) => {
+                    handed.recv_timeout(due.saturating_duration_since(Instant::now()))
+                }
+                None => match handed.recv() {
+                    Ok(item) => Ok(item),
+                    Err(_) => return,
+                },
             };
-            live.overdue(&message);
+            match next {
+                Ok((message, due)) => pending.push(std::cmp::Reverse((due, message))),
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    let Some(std::cmp::Reverse((_, message))) = pending.pop() else {
+                        continue;
+                    };
+                    let Some(live) = live.upgrade() else {
+                        return;
+                    };
+                    live.overdue(&message);
+                }
+            }
         }
     });
 }
@@ -5011,13 +5093,8 @@ fn deliver(
                 Ok(went) => {
                     if holding {
                         machine.hand(message.to_string());
-                    } else if let Some(handovers) =
-                        machine.handovers.as_ref().filter(|_| !machine.tracker.turn)
-                    {
-                        let _ = handovers.send((
-                            message.to_string(),
-                            Instant::now() + machine.deadlines.handover,
-                        ));
+                    } else {
+                        machine.wait_for_receipt(message, Instant::now());
                     }
                     let (settled, last) = settle_in_chat(
                         &live,
@@ -7383,20 +7460,50 @@ pub(crate) mod tests {
         assert_eq!(due.try_recv().unwrap().0, M1);
         bench.live.take(&format!("start {M1}"));
         bench.send(M2, "message during wait");
-        assert!(
-            due.try_recv().is_err(),
-            "queued messages wait for the turn's end"
-        );
+        let (_, first_due) = due.try_recv().unwrap();
+        bench.live.overdue_at(M2, first_due);
+        assert!(!bench
+            .events()
+            .iter()
+            .any(|e| e["message"] == M2 && e["state"] == "dropped"));
+        let (_, second_due) = due.try_recv().unwrap();
+        // A self-started turn remains busy even after the message's deadline.
         bench.live.take("end");
-        assert_eq!(due.try_recv().unwrap().0, M2);
-        bench.live.overdue(M2);
-        bench.live.overdue(M2);
+        bench.live.take("start");
+        bench.live.overdue_at(M2, second_due);
+        let (_, third_due) = due.try_recv().unwrap();
+        bench.live.take("end");
+        // Any output renews the whole quiet interval.
+        bench.live.machine.lock().unwrap().quiet_since = third_due;
+        bench.live.overdue_at(M2, third_due);
+        let (_, fourth_due) = due.try_recv().unwrap();
+        bench.live.machine.lock().unwrap().tracker.compacting = true;
+        bench.live.overdue_at(M2, fourth_due);
+        let (_, fifth_due) = due.try_recv().unwrap();
+        bench.live.machine.lock().unwrap().tracker.compacting = false;
+        bench.live.overdue_at(M2, fifth_due);
+        bench.live.overdue_at(M2, fifth_due);
         let events = bench.events();
         let dropped: Vec<_> = events
             .iter()
             .filter(|e| e["type"] == "message" && e["message"] == M2 && e["state"] == "dropped")
             .collect();
         assert_eq!(dropped.len(), 1, "{events:?}");
+        bench.live.take(&format!("start {M2}"));
+        let snapshot =
+            serde_json::to_value(bench.live.machine.lock().unwrap().tracker.snapshot()).unwrap();
+        assert!(snapshot["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["message"] == M2
+                && e["state"] == "taken"
+                && e["text"] == "message during wait"));
+        assert!(bench
+            .events()
+            .iter()
+            .any(|e| e["message"] == M2 && e["state"] == "taken"));
+
         assert!(events
             .iter()
             .any(|e| e["message"] == M2 && e["text"] == "message during wait"));
@@ -7803,9 +7910,9 @@ pub(crate) mod tests {
             assert!(Instant::now() < deadline, "{events:?}");
             std::thread::sleep(Duration::from_millis(20));
         };
-        assert!(
-            dropped["error"].as_str().unwrap().contains("in time"),
-            "{dropped}"
+        assert_eq!(
+            dropped["error"],
+            "Not confirmed by the agent. It may still arrive."
         );
         let next = bench
             .written
