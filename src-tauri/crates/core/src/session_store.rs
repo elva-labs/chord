@@ -111,9 +111,6 @@ pub struct SessionData {
     /// Monotonically increasing revision bumped on every write to `sessions.json`.
     #[serde(default)]
     pub revision: u64,
-    /// Authors of messages sent by this machine, keyed by message id.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub message_senders: BTreeMap<String, Option<crate::integrated::MessageSender>>,
     /// Conversation ids Chord owns per project, in order.
     #[serde(default)]
     pub mine: BTreeMap<String, Vec<String>>,
@@ -186,7 +183,6 @@ impl Default for SessionData {
         Self {
             version: VERSION,
             revision: 0,
-            message_senders: BTreeMap::new(),
             mine: BTreeMap::new(),
             names: BTreeMap::new(),
             own_names: BTreeSet::new(),
@@ -345,6 +341,7 @@ impl SessionData {
 
     /// Cleans up empty/duplicate entries while preserving order and unknown fields.
     pub fn sanitize(&mut self) {
+        self.extra.remove("messageSenders");
         if self.version == 0 {
             self.version = VERSION;
         }
@@ -1117,7 +1114,6 @@ impl SessionStore {
         held.quarantined.clear();
         held.tombstones.clear();
         held.goals.clear();
-        held.message_senders.clear();
         held.gone_goals.clear();
         held.goal_checks.clear();
         held.revision = 0;
@@ -1283,35 +1279,6 @@ impl SessionStore {
             return Err("the session store is not there to keep a goal in".to_string());
         }
         Ok(())
-    }
-
-    /// Keeps a message's author before its delivery, or removes a refused message.
-    pub fn keep_message_sender(
-        &self,
-        message: &str,
-        sender: Option<&Option<crate::integrated::MessageSender>>,
-    ) -> Result<(), String> {
-        let _guard = self
-            .writing
-            .lock()
-            .map_err(|_| "the session store is stuck")?;
-        let target = resolve_path(&self.path);
-        let _file_lock = lock_resolved(&target)?;
-        let mut data = match read_file(&target) {
-            Found::Whole(data) => *data,
-            Found::Missing => SessionData::default(),
-            Found::Unreadable(reason) => return Err(reason),
-        };
-        if let Some(sender) = sender {
-            if data.message_senders.contains_key(message) {
-                return Err("that message was sent already".into());
-            }
-            data.message_senders
-                .insert(message.to_string(), sender.clone());
-        } else {
-            data.message_senders.remove(message);
-        }
-        write_atomic_resolved(&target, &render(&data)?)
     }
 
     /// The goal of a conversation.
@@ -1697,24 +1664,15 @@ mod tests {
     }
 
     #[test]
-    fn handover_cannot_supply_message_authors() {
-        let (_home, _sink, store) = make_store();
-        let mut incoming = SessionData::default();
-        incoming
-            .message_senders
-            .insert("m".into(), Some(crate::integrated::MessageSender::Chord));
-        assert!(store
-            .hand_over(incoming.clone())
-            .unwrap()
-            .data
-            .message_senders
-            .is_empty());
-        store
-            .keep_message_sender("real", Some(&Some(crate::integrated::MessageSender::Chord)))
-            .unwrap();
-        let kept = store.hand_over(incoming).unwrap().data.message_senders;
-        assert_eq!(kept.len(), 1);
-        assert!(kept.contains_key("real"));
+    fn obsolete_message_authors_are_not_kept_in_session_state() {
+        let mut data: SessionData = serde_json::from_value(
+            serde_json::json!({"messageSenders":{"m":{"kind":"chord"}},"futureField":true}),
+        )
+        .unwrap();
+        data.sanitize();
+        let rendered = serde_json::to_value(data).unwrap();
+        assert!(rendered.get("messageSenders").is_none());
+        assert_eq!(rendered["futureField"], true);
     }
 
     #[test]

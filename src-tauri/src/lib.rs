@@ -547,10 +547,11 @@ async fn integrated_send(
     text: String,
     images: Option<Vec<chord_core::integrated::Image>>,
     answering: Option<Vec<String>>,
-    sender: Option<chord_core::integrated::MessageSender>,
+    sender: Option<Value>,
 ) -> Result<Value, String> {
     let images = images.unwrap_or_default();
     let answering = answering.unwrap_or_default();
+    let sender = chord_core::integrated::MessageSender::read(sender);
     let author = sender.clone();
     let (named, sent, typed, replying) = (
         message.clone(),
@@ -5361,6 +5362,52 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn integrated_send_command_accepts_unknown_and_malformed_authors() {
+        struct Silent;
+        impl chord_core::events::Sink for Silent {
+            fn emit(&self, _: &str, _: Value) {}
+        }
+        let home = chord_core::scratch::Scratch::new("command-author-lenient");
+        let core = Arc::new(Core::in_home(Arc::new(Silent), home.to_path_buf()));
+        let message = "00000000-0000-4000-8000-000000000001";
+        let expected = core
+            .integrated_send_as("missing", message, "go", &[], &[], None)
+            .unwrap_err();
+        let app = tauri::test::mock_builder()
+            .manage(core)
+            .manage(Remotes::for_test())
+            .invoke_handler(tauri::generate_handler![integrated_send])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        for sender in [
+            json!({"kind":"future"}),
+            json!({"kind":"plugin","name":false}),
+            json!(["bad"]),
+            json!(42),
+            Value::Null,
+        ] {
+            tauri::test::assert_ipc_response(
+                &webview,
+                tauri::webview::InvokeRequest {
+                    cmd: "integrated_send".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(
+                        json!({"id":"missing","message":message,"text":"go","sender":sender}),
+                    ),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                },
+                Err::<Value, Value>(json!(expected)),
+            );
+        }
+    }
 
     #[test]
     fn a_cancel_reaches_only_its_own_attempt() {

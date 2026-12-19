@@ -1945,19 +1945,31 @@ or a session's token and display name. The session computer's own window
 may supply it. The core drops authors supplied by other clients, including
 phones and windows on other computers. This is separate from the computer
 recorded as `by`. Names are plain text, at most 100 characters, with control
-and bidirectional formatting characters removed.
+and invisible formatting characters removed.
 
 The first message event and waiting snapshots carry the author. The core
-keeps it by message id in its session store and adds it to history read
-after a restart where the harness preserves that id. Claude Code and Codex
-preserve message ids; Antigravity and generic ACP history currently use
-generated ids, so their history cannot recover authors from this record.
-An explicit null author marks a message the core knows is the user's own.
-The core reserves message ids on disk and refuses their reuse, so a client
-cannot borrow a previous message's author. Missing authors also mean the
-user's own message. Older peers
-ignore the optional field; the desktop's remembered senders remain the
-fallback for older messages. Authors are never inferred from message text.
+loads a separate author file in Chord's folder once and holds the newest
+2,000 authored messages in memory. It keeps no entry for the user's own
+messages. A background writer coalesces changes and replaces the file
+atomically. Author-file I/O never holds a send;
+failures are logged and delivery continues. Author names read from disk
+are cleaned by the same rules as names supplied by a window, including
+removal of invisible formatting characters. Unknown or malformed sender
+metadata is ignored, including when a newer window adds a sender kind.
+
+History reads look up authors in memory by message id where the harness
+preserves that id. Claude Code and Codex preserve message ids; Antigravity
+and generic ACP history use generated ids and cannot recover authors from
+this record. A client cannot send under an id whose author is still in
+the cache, including after a persistence failure.
+
+An explicit null author marks a message the core knows is the user's own
+and overrides the desktop's saved sender. A structured core author also
+wins over the desktop's storage. When the field is absent, as with an older
+core, a message sent before core authors, or history with no cached author,
+the desktop uses its saved sender by message id. Without either source the
+message is the user's. The phone has no legacy sender storage. Older peers
+ignore the optional field. Authors are never inferred from message text.
 
 ## Dropping files
 

@@ -1173,20 +1173,62 @@ impl MessageSender {
         if crate::caller::current().is_some() {
             return None;
         }
+        Some(self.clean())
+    }
+
+    /// Unknown or malformed metadata is absent, independently of message delivery.
+    pub fn read(value: Option<serde_json::Value>) -> Option<Self> {
+        value.and_then(|value| serde_json::from_value::<Self>(value).ok())
+    }
+
+    /// Applies the display-name rules to both incoming and stored authors.
+    pub(crate) fn clean(self) -> Self {
         let plain = |text: String| {
             text.chars()
-            .filter(|c| !c.is_control() && !matches!(*c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-            .take(100).collect::<String>()
+                .filter(|c| !c.is_control() && !sender_hidden(*c))
+                .take(100)
+                .collect::<String>()
         };
-        Some(match self {
+        match self {
             Self::Plugin { name } => Self::Plugin { name: plain(name) },
             Self::Session { token, name } => Self::Session {
                 token: plain(token),
                 name: plain(name),
             },
             Self::Chord => Self::Chord,
-        })
+        }
     }
+}
+
+fn sender_hidden(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x034F
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
 }
 
 impl Event {

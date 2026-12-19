@@ -414,7 +414,7 @@ struct IntegratedTrustParams {
 #[derive(Deserialize)]
 struct IntegratedSendParams {
     #[serde(default)]
-    sender: Option<crate::integrated::MessageSender>,
+    sender: Option<Value>,
     id: String,
     message: String,
     #[serde(default)]
@@ -1241,7 +1241,7 @@ fn run(
                 &p.text,
                 &p.images,
                 &p.answering,
-                p.sender,
+                crate::integrated::MessageSender::read(p.sender),
             )?;
             Ok(Value::Null)
         }
@@ -1944,7 +1944,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            params.sender,
+            crate::integrated::MessageSender::read(params.sender),
             Some(crate::integrated::MessageSender::Plugin {
                 name: "Calendar".into()
             })
