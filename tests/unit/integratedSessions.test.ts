@@ -206,7 +206,7 @@ const userTextsOf = (key: string) =>
     .filter((text) => text !== undefined);
 
 /** An integrated row, started, with its conversation's id known. */
-async function started(options: { prompt?: string; resumedFrom?: string; agent?: "claude-code" | "codex" } = {}) {
+async function started(options: { prompt?: string; resumedFrom?: string; agent?: HarnessId } = {}) {
   const session = create(
     PROJECT,
     options.resumedFrom ?? null,
@@ -1875,6 +1875,46 @@ describe("an integrated session behind its row", () => {
     expect(conversationOf(session.key).messages[Object.keys(conversationOf(session.key).messages)[0]].text).toBe(
       "Scan the history",
     );
+  });
+
+  it.each([
+    ["claude-code", "acknowledged"], ["claude-code", "unanswered"],
+    ["codex", "acknowledged"], ["codex", "unanswered"],
+    ["acp-test", "acknowledged"], ["acp-test", "unanswered"],
+  ] as const)("settles a %s %s stop without a turn end", async (agent, answer) => {
+    if (agent === "acp-test") {
+      describeMadeUp(agent, { integrated: true, acp: true });
+      applyDetect({ id: agent, path: "/usr/local/bin/acp-test", caps: { integrated: true, acp: true, resumable: false, titles: false }, fromLoginShell: true }, true);
+    }
+    const { session, handle } = await started({ agent });
+    send(session.key, "go");
+    fake.startTurn(handle);
+    fake.startTool(handle, "mcp__chord__wait", {});
+    fake.task(handle, null, { kind: "shell", background: true, description: "watch" });
+    send(session.key, "message during wait");
+    vi.spyOn(fake, "interrupt").mockImplementation(() => {
+      if (answer === "unanswered") throw new Error("the agent did not answer in time");
+    });
+    interrupt(session.key);
+    await settled();
+    expect(conversationOf(session.key).interrupting).toBe(false);
+    expect(conversationOf(session.key).current).not.toBeNull();
+    expect(conversationOf(session.key).waiting.some((message) => message.text === "message during wait")).toBe(true);
+    expect(linkFor(session.key).nowError).toContain("resume the conversation");
+  });
+
+  it("settles a stop that races the end of a turn without stopping background work", async () => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    fake.task(handle, null, { kind: "shell", background: true, description: "watch" });
+    vi.spyOn(fake, "interrupt").mockImplementation(() => fake.endTurn(handle));
+    interrupt(session.key);
+    await settled();
+    expect(conversationOf(session.key).interrupting).toBe(false);
+    expect(conversationOf(session.key).current).toBeNull();
+    expect(linkFor(session.key).nowError).toBeNull();
+    expect(fake.calls.some((call) => call.method === "stop")).toBe(false);
   });
 
   it("interrupts, answers, replies and changes the model through the core", async () => {

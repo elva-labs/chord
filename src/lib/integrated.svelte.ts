@@ -3437,9 +3437,21 @@ export function interrupt(key: string) {
   // Only a turn has an end to wait for; with none running the interrupt
   // stops waiting on what was left at work, and nothing is stopping.
   if (link.conversation.current !== null) link.conversation.interrupting = true;
+  const turn = link.conversation.current;
+  link.nowError = null;
   core()
     .integratedInterrupt(link.handle)
-    .catch(() => (link.conversation.interrupting = false));
+    .then(() => {
+      if (turn !== null && link.conversation.current === turn)
+        link.nowError = "The stop request was sent, but the agent has not ended its turn. You can end its process and resume the conversation from the session menu.";
+    })
+    .catch((error) => {
+      if (turn === null || link.conversation.current === turn)
+        link.nowError = `Stop was not confirmed: ${message(error)}. You can end the agent's process and resume the conversation from the session menu.`;
+    })
+    .finally(() => {
+      if (link.conversation.current === turn) link.conversation.interrupting = false;
+    });
 }
 
 /** Why the messages that wait cannot be sent now, in the window's words,
@@ -3485,7 +3497,7 @@ export async function sendNow(key: string): Promise<boolean> {
     // The turn stopped for them ends as interrupted, its end to come; one
     // that has ended, or the next that has begun, is left as it is.
     if (sent.sendNow === "stopped" && turn !== null && link.conversation.current === turn)
-      link.conversation.interrupting = true;
+      link.nowError = "The stop request was sent, but the agent has not ended its turn. You can end its process and resume the conversation from the session menu.";
     if (sent.sendNow === "nothingWaiting") link.sentNow = [];
     return true;
   } catch (error) {

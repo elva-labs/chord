@@ -59,10 +59,10 @@ pub struct Deadlines {
     /// takes: less than a call to another machine is given, so that one
     /// answers before the call gives up on it.
     pub configure: Duration,
-    /// How long an agent that takes one message at a time has to name the
-    /// one handed to it, in a turn's start or as dropped. A message it has
-    /// not named by then is dropped, so that one request it never answers
-    /// does not hold every message after it.
+    /// How long an agent has to name a message handed to it, in a turn's
+    /// start or as dropped. For agents that queue messages themselves,
+    /// the deadline begins once the previous turn ends. An unconfirmed
+    /// message is dropped visibly so the user can recover it.
     pub handover: Duration,
     /// How long a stopped session has to end once its stdin is closed
     /// before it is asked to end.
@@ -3251,6 +3251,16 @@ impl Live {
             let event = Self::ended_command(machine, event);
             if matches!(event, Event::TurnEnded { .. }) {
                 machine.allowed.clear();
+                if machine.driver.takes_while_busy() {
+                    if let Some(handovers) = &machine.handovers {
+                        for message in &machine.tracker.pending {
+                            let _ = handovers.send((
+                                message.clone(),
+                                Instant::now() + machine.deadlines.handover,
+                            ));
+                        }
+                    }
+                }
             }
             let answered = self.allowed_before(machine, &event);
             machine.tracker.observe(bounded(event), &mut out);
@@ -3872,6 +3882,8 @@ impl Live {
                 machine.replying.remove(message);
             }
             None if machine.handed.as_deref() == Some(message) => machine.handed = None,
+            None if machine.driver.takes_while_busy()
+                && !machine.held.iter().any(|held| held.message == message) => {}
             None => return,
         }
         let mut out = Vec::new();
@@ -3880,7 +3892,10 @@ impl Live {
                 Event::message(
                     message,
                     MessageState::Dropped,
-                    Some("the agent did not take the message in time".into()),
+                    Some(
+                        "the agent did not confirm taking the message in time; it may still arrive"
+                            .into(),
+                    ),
                 ),
                 &mut out,
             );
@@ -4996,6 +5011,13 @@ fn deliver(
                 Ok(went) => {
                     if holding {
                         machine.hand(message.to_string());
+                    } else if let Some(handovers) =
+                        machine.handovers.as_ref().filter(|_| !machine.tracker.turn)
+                    {
+                        let _ = handovers.send((
+                            message.to_string(),
+                            Instant::now() + machine.deadlines.handover,
+                        ));
                     }
                     let (settled, last) = settle_in_chat(
                         &live,
@@ -7347,6 +7369,49 @@ pub(crate) mod tests {
                 .map(|(_, payload)| payload.clone())
                 .collect()
         }
+    }
+
+    #[test]
+    fn direct_messages_without_receipts_are_dropped_once_and_keep_their_words() {
+        let mut driver = fake();
+        driver.busy = true;
+        let bench = Bench::new(driver);
+        let (scheduled, due) = mpsc::channel();
+        bench.live.machine.lock().unwrap().handovers = Some(scheduled);
+        bench.live.take("ready c1");
+        bench.send(M1, "go");
+        assert_eq!(due.try_recv().unwrap().0, M1);
+        bench.live.take(&format!("start {M1}"));
+        bench.send(M2, "message during wait");
+        assert!(
+            due.try_recv().is_err(),
+            "queued messages wait for the turn's end"
+        );
+        bench.live.take("end");
+        assert_eq!(due.try_recv().unwrap().0, M2);
+        bench.live.overdue(M2);
+        bench.live.overdue(M2);
+        let events = bench.events();
+        let dropped: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "message" && e["message"] == M2 && e["state"] == "dropped")
+            .collect();
+        assert_eq!(dropped.len(), 1, "{events:?}");
+        assert!(events
+            .iter()
+            .any(|e| e["message"] == M2 && e["text"] == "message during wait"));
+    }
+
+    #[test]
+    fn direct_messages_named_by_the_agent_do_not_expire() {
+        let mut driver = fake();
+        driver.busy = true;
+        let bench = Bench::new(driver);
+        bench.live.take("ready c1");
+        bench.send(M1, "go");
+        bench.live.take(&format!("start {M1}"));
+        bench.live.overdue(M1);
+        assert!(!bench.events().iter().any(|e| e["state"] == "dropped"));
     }
 
     /// Chord's own line goes only to the conversation it names, on a
