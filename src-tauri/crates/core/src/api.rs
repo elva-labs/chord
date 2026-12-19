@@ -5438,12 +5438,21 @@ impl Core {
         for one in list {
             if data.continuations.contains_key(&one.id)
                 || data.continuation_checked.contains(&one.id)
+                || data.continuation_deferred.get(&one.id) == Some(&(one.modified, one.size))
             {
                 continue;
             }
             let Some(first) =
                 records.first_message(ctx, project, one.cwd.as_deref().map(Path::new), &one.id)
             else {
+                let _ = store.update(
+                    &crate::session_store::Change::DeferContinuation {
+                        id: one.id.clone(),
+                        modified: one.modified,
+                        size: one.size,
+                    },
+                    None,
+                );
                 continue;
             };
             let from = crate::going_on::source(&first, &candidates).filter(|from| from != &one.id);
@@ -6651,6 +6660,9 @@ pub(crate) mod tests {
                 session: &str,
             ) -> Option<String> {
                 self.0.fetch_add(1, Ordering::SeqCst);
+                if session == "unreadable" {
+                    return None;
+                }
                 Some(if session == "new" {
                     crate::going_on::with_source(
                         crate::going_on::GoingOn {
@@ -6676,7 +6688,7 @@ pub(crate) mod tests {
             .records(&registry, "claude-code", config.to_str())
             .unwrap();
         let records = Firsts(AtomicUsize::new(0));
-        let list: Vec<_> = ["new", "unrelated"]
+        let mut list: Vec<_> = ["new", "unrelated", "unreadable"]
             .iter()
             .map(|id| transcripts::Transcript {
                 id: (*id).into(),
@@ -6690,11 +6702,15 @@ pub(crate) mod tests {
         core.recover_continuations(&records, &ctx, &home, &list);
         let restarted = core_at(&home);
         restarted.recover_continuations(&records, &ctx, &home, &list);
-        assert_eq!(records.0.load(Ordering::SeqCst), 2);
+        assert_eq!(records.0.load(Ordering::SeqCst), 3);
         let data = restarted.session_store_get().unwrap().data;
         assert_eq!(data.continuations["new"].from.as_deref(), Some("old"));
         assert!(!data.continuations.contains_key("unrelated"));
         assert!(data.continuation_checked.contains("unrelated"));
+        assert_eq!(data.continuation_deferred["unreadable"], (1, 1));
+        list[2].size = 2;
+        restarted.recover_continuations(&records, &ctx, &home, &list);
+        assert_eq!(records.0.load(Ordering::SeqCst), 4);
     }
 
     #[test]

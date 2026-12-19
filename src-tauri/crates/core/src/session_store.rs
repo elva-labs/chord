@@ -175,6 +175,9 @@ pub struct SessionData {
     /// Conversations whose first message has been checked for an origin.
     #[serde(default)]
     pub continuation_checked: BTreeSet<String>,
+    /// Unreadable first messages, by transcript modification time and size.
+    #[serde(default)]
+    pub continuation_deferred: BTreeMap<String, (u64, u64)>,
     /// Whether each conversation's session reads only, as the core last
     /// ran it, by conversation id: kept by the core, so a session that
     /// ended where no window holds it starts again as it ran.
@@ -215,6 +218,7 @@ impl Default for SessionData {
             forks: BTreeMap::new(),
             continuations: BTreeMap::new(),
             continuation_checked: BTreeSet::new(),
+            continuation_deferred: BTreeMap::new(),
             reads_only: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
@@ -673,6 +677,14 @@ impl SessionData {
                 self.bump_version(id);
                 true
             }
+            Change::DeferContinuation { id, modified, size } => {
+                let stamp = (*modified, *size);
+                if self.continuation_deferred.get(id) == Some(&stamp) {
+                    return false;
+                }
+                self.continuation_deferred.insert(id.clone(), stamp);
+                true
+            }
             Change::ScanContinuation { id, from } => {
                 if id.is_empty() || !self.continuation_checked.insert(id.clone()) {
                     return false;
@@ -824,6 +836,12 @@ pub enum Change {
     ReadsOnly { id: String, on: bool },
     /// Records a completed origin check without overwriting explicit lineage.
     ScanContinuation { id: String, from: Option<String> },
+    /// Defers an unreadable first message until its transcript changes.
+    DeferContinuation {
+        id: String,
+        modified: u64,
+        size: u64,
+    },
     /// Sets a row's ancestry and reversible replacements atomically. Legacy
     /// imports fill only entries this store has never recorded.
     Continuation {
@@ -850,6 +868,7 @@ impl Change {
             | Change::Rebind { id, .. }
             | Change::Quarantine { id }
             | Change::Fork { id, .. }
+            | Change::DeferContinuation { id, .. }
             | Change::ScanContinuation { id, .. }
             | Change::Continuation { id, .. }
             | Change::ReadsOnly { id, .. } => vec![id.as_str()],
@@ -1347,6 +1366,7 @@ impl SessionStore {
             | Change::Fork { .. }
             | Change::ReadsOnly { .. }
             | Change::Continuation { .. }
+            | Change::DeferContinuation { .. }
             | Change::ScanContinuation { .. } => {}
             Change::Rebind { id, .. } => {
                 // Another writer bound the id first and wins; the resumed run's token stays unsaved.
