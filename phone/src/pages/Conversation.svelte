@@ -29,8 +29,19 @@
 
   let { machine, token }: { machine: string; token: string } = $props();
 
-  const session = $derived(following.list?.sessions.find((s) => s.machine === machine && s.token === token));
+  const listed = $derived(following.list?.sessions.find((s) => s.machine === machine && s.token === token));
+  let remembered = $state<typeof listed>(undefined);
+  let expired = $state(false);
   const where = $derived(following.list?.machines.find((m) => m.device === machine));
+  const followed = $derived(where?.follows === "held");
+  const kept = $derived(remembered?.machine === machine && remembered?.token === token ? remembered : undefined);
+  $effect(() => {
+    if (listed !== undefined) { remembered = listed; expired = false; return; }
+    if (!followed || kept === undefined) return;
+    const timer = setTimeout(() => { expired = true; }, 5000);
+    return () => clearTimeout(timer);
+  });
+  const session = $derived(listed ?? (expired ? undefined : kept));
   const place = $derived(machineName(where));
   /** The machine tells this session over its connection. */
   const reachable = $derived(where?.follows === "held" && session?.held === true);
@@ -50,10 +61,11 @@
   // The conversation is followed once its machine can tell it, and kept
   // through a drop of the connection.
   $effect(() => {
-    if (talk === null && reachable && !terminal) talk = talkFor(phone(), machine, token);
+    if ((talk === null || talk.closed || talk.machine !== machine || talk.token !== token) && reachable && !terminal) talk = talkFor(phone(), machine, token);
   });
 
-  const conversation = $derived(talk?.conversation ?? null);
+  const conversation = $derived(talk?.machine === machine && talk.token === token ? talk.conversation : null);
+  $effect(() => { if (expired && listed === undefined) talk?.close(); });
 
   // Reading the session here marks it read on its machine, as far as its
   // last turn.
@@ -120,7 +132,10 @@
   </header>
 
   {#if session === undefined}
-    <div class="card plain"><p class="line" data-testid="conversation-gone">This session is no longer on {place}.</p></div>
+    <div class="card">
+      <p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>
+      {#if conversation !== null}<Thread {conversation} stalled root={kept?.project ?? ""} intro={null} {agent} />{/if}
+    </div>
   {:else if terminal}
     <div class="card plain"><p class="line" data-testid="conversation-terminal">Runs in a terminal on {place}. Read it on the desktop.</p></div>
   {:else if talk === null}
@@ -145,6 +160,7 @@
           {waiting}
         />
       {/if}
+      {#if talk.catchingUp}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
       {#if !reachable}
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
       {/if}

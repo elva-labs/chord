@@ -88,6 +88,7 @@ export class Talk {
   #last = 0;
   #newest = 0;
   #following = false;
+  #refollowing = false;
   #closed = false;
   /** Events heard while the conversation is read, or while the session
       starts, laid once that is done. */
@@ -97,6 +98,41 @@ export class Talk {
   /** The place of the snapshot laid last, where its core says. */
   #laid: number | undefined;
   #reading: Promise<void> | null = null;
+  catchingUp = $state(false);
+  #retryTimer: ReturnType<typeof setTimeout> | null = null;
+  #retryDelay = 1000;
+  #emptyTries = 0;
+  #retryPending = false;
+  #unlocked = true;
+  #visible = document.visibilityState !== "hidden";
+  #connected = true;
+  #deferred = new Set<() => void>();
+
+  get #active() { return this.#unlocked && this.#visible && this.#connected; }
+
+  #activity(change: () => void) {
+    const was = this.#active;
+    change();
+    if (!this.#active) {
+      if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
+      this.#retryTimer = null;
+    } else if (!was && !this.#closed) {
+      for (const work of this.#deferred) work();
+      this.#deferred.clear();
+      if (this.#retryPending) void this.#readAgain();
+      else void this.catchUp();
+    }
+  }
+
+  #scheduleRetry() {
+    this.#retryPending = true;
+    if (!this.#active || this.#closed) return;
+    this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = null;
+      if (!this.#closed && this.#active) void this.#readAgain();
+    }, this.#retryDelay);
+    this.#retryDelay = Math.min(this.#retryDelay * 2, 60000);
+  }
   /** Told to read again while it is read. */
   #again = false;
   #catching = false;
@@ -135,13 +171,20 @@ export class Talk {
       stop();
       return;
     }
-    this.#stop = stop;
+    const gate = await this.#phone.onGate((view) => this.#activity(() => { this.#unlocked = view.state === "open"; }));
+    const sessions = await this.#phone.onSessions((list) => this.#activity(() => {
+      this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
+    }));
+    const visibility = () => this.#activity(() => { this.#visible = document.visibilityState !== "hidden"; });
+    document.addEventListener("visibilitychange", visibility);
+    this.#stop = () => { stop(); gate(); sessions(); document.removeEventListener("visibilitychange", visibility); };
+    if (this.#closed) { this.#stop(); return; }
     await this.#readAgain();
   }
 
   /** Reads the conversation again after it could not be read. */
   retry(): Promise<void> {
-    this.phase = "reading";
+    if (this.phase !== "open") this.phase = "reading";
     this.why = null;
     return this.#readAgain();
   }
@@ -150,6 +193,8 @@ export class Talk {
   close() {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
+    this.#deferred.clear();
     this.#outbox.shown = null;
     this.#stop();
     for (const timer of this.#timers) clearTimeout(timer);
@@ -172,6 +217,7 @@ export class Talk {
   #take(item: ConversationItem) {
     this.#last = item.n;
     if (item.again !== undefined) {
+      if (this.#refollowing) return;
       void this.#readAgain();
       return;
     }
@@ -216,7 +262,12 @@ export class Talk {
       app was locked, or past a gap, until none told is missing. Where it
       is gone, reads the conversation again. */
   async catchUp() {
-    if (this.#closed || !this.#following || this.#catching) return;
+    if (this.#closed || this.#catching || !this.#active) return;
+    if (this.catchingUp) {
+      await this.#readAgain();
+      return;
+    }
+    if (!this.#following) return;
     this.#catching = true;
     let gone = false;
     try {
@@ -236,7 +287,7 @@ export class Talk {
             this.#take(item);
       } while (!gone && this.#following && this.#newest > this.#last && this.#last > since);
     } catch {
-      // Asked again with the next item, or the next time the screen is back.
+      gone = true;
     } finally {
       this.#catching = false;
     }
@@ -246,19 +297,28 @@ export class Talk {
   /** Follows anew and reads the conversation whole, once at a time, and
       again where it is told to while it reads. */
   #readAgain(quiet = false): Promise<void> {
+    if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
+    this.#retryTimer = null;
+    if (this.#closed) return Promise.resolve();
+    if (!this.#active) { this.#retryPending = true; return Promise.resolve(); }
+    this.#retryPending = false;
     this.#again = true;
     if (this.#reading !== null) return this.#reading;
     this.#reading = (async () => {
       try {
-        while (this.#again && !this.#closed) {
+        while (this.#again && !this.#closed && this.#active) {
           this.#again = false;
           await this.#readOnce();
         }
       } catch (error) {
-        this.phase = quiet ? "open" : "failed";
-        this.why = quiet ? null : words(error);
-        if (quiet) this.#following = true;
+        const open = this.phase === "open";
+        this.phase = open || quiet ? "open" : "failed";
+        this.why = open ? null : words(error);
+        const held = this.#held ?? [];
         this.#held = null;
+        for (const event of held) this.#apply(this.conversation, event);
+        this.catchingUp = true;
+        this.#scheduleRetry();
       } finally {
         this.#reading = null;
       }
@@ -270,8 +330,11 @@ export class Talk {
 
   async #readOnce() {
     this.#held = [];
-    this.#following = false;
-    this.#last = await onceOpen(() => this.#phone.conversationFollow(this.machine, this.token));
+    this.#refollowing = true;
+    try {
+      const followed = await onceOpen(() => this.#phone.conversationFollow(this.machine, this.token));
+      this.#last = Math.max(this.#last, followed);
+    } finally { this.#refollowing = false; }
     if (this.#closed) return;
     this.#following = true;
     // Told between the answer and here.
@@ -298,12 +361,16 @@ export class Talk {
       if (this.#closed || this.#again) return;
       if (later.why === null) earlier = later;
     }
-    const fresh = new Conversation();
+    if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
+    const missing = earlier.read === null;
+    // Nothing to read and nothing wrong: what is on screen stays.
+    const stays = missing && (snapshot !== null || this.phase === "open");
+    const fresh = stays ? this.conversation : new Conversation();
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
     const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
-    if (earlier.read === null) fresh.unread(earlier.why);
-    else if (earlier.read.items.length > 0)
+    if (earlier.read === null && fresh !== this.conversation) fresh.unread(earlier.why);
+    else if (earlier.read !== null && earlier.read.items.length > 0)
       fresh.lay(
         { items: earlier.read.items.map((item) => withImagesOf(item, of)), cut: earlier.read.cut },
         snapshot === null ? null : runOf(snapshot),
@@ -311,7 +378,7 @@ export class Talk {
     this.#lay(fresh, snapshot);
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
-    this.#outbox.reconcile(held, { history: earlier.read ?? (none ? { items: [], cut: false } : null), waiting });
+    this.#outbox.reconcile(held, { history: stays ? null : earlier.read ?? (none ? { items: [], cut: false } : null), waiting });
     this.#showUnsent(fresh);
     for (const id of this.#outbox.asked) {
       if (!fresh.open.some((request) => this.askKey(request.request) === id)) this.#returnDraft(id);
@@ -330,10 +397,14 @@ export class Talk {
       if (answer) fresh.answering(request.request, answer.error === null, answer.error);
     }
     fresh.interrupting = this.#stopping !== null && this.#stopping === this.run && fresh.turn !== null;
+    if (!missing) this.#emptyTries = 0;
+    this.catchingUp = false;
+    this.#retryDelay = 1000;
     this.conversation = fresh;
     this.running = snapshot !== null;
     this.phase = "open";
     this.why = null;
+    if (stays && this.#emptyTries++ < 3) this.#scheduleRetry();
   }
 
   /** Shows the messages the agent has not taken under what was read. */
@@ -479,7 +550,7 @@ export class Talk {
   }
 
   #later(work: () => void, ms: number) {
-    const timer = setTimeout(() => { this.#timers.delete(timer); if (!this.#closed) work(); }, ms);
+    const timer = setTimeout(() => { this.#timers.delete(timer); if (!this.#closed) { if (this.#active) work(); else this.#deferred.add(work); } }, ms);
     this.#timers.add(timer);
   }
 

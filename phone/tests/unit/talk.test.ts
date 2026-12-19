@@ -1001,3 +1001,207 @@ for (const secret of [false, true]) test(`reply evidence releases text and settl
   expect(box.asked).toEqual([]);
   talk.close();
 });
+
+for (const method of ["integrated_history", "integrated_snapshot"] as const) {
+  test(`a failed ${method} after a gap preserves the open conversation`, async () => {
+    const fake = machine();
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    await talk.open();
+    const shown = talk.conversation;
+    fake.answerCall(method, () => { throw { message: "Timed out" }; });
+    fake.tellItem({ event: { ...said("lost", "Lost"), id: "run" } }, true);
+    fake.forgetItems();
+    fake.tellItem({ event: { ...said("after", "After"), id: "run" } });
+    await settle();
+    expect(talk.conversation).toBe(shown);
+    expect(talk.phase).toBe("open");
+    expect(words(talk)).toContain("Three files.");
+    talk.close();
+  });
+}
+
+test("a first failed history read explains the failure and can be retried", async () => {
+  const fake = machine();
+  fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  expect(talk.phase).toBe("failed");
+  expect(talk.why).toBe("Timed out");
+  fake.answerCall("integrated_history", () => HISTORY);
+  await talk.retry();
+  expect(talk.phase).toBe("open");
+  expect(words(talk)).toContain("Three files.");
+  talk.close();
+});
+
+test("a failed refresh retries by itself", async () => {
+  vi.useFakeTimers();
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    const shown = talk.conversation;
+    fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
+    await talk.retry();
+    expect(talk.conversation).toBe(shown);
+    fake.answerCall("integrated_history", () => HISTORY);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(talk.catchingUp).toBe(false);
+    expect(words(talk)).toContain("Three files.");
+  } finally {
+    talk.close();
+    vi.useRealTimers();
+  }
+});
+
+for (const cut of [false, true]) {
+  test(`a successful shorter history is authoritative, cut=${cut}`, async () => {
+    const fake = machine();
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    try {
+      await talk.open();
+      fake.answerCall("integrated_history", () => ({ items: [{ at: 2_000, event: said("fresh", "A fresh conversation") }], cut }));
+      await talk.retry();
+      expect(words(talk)).toEqual(["A fresh conversation"]);
+      expect(talk.catchingUp).toBe(false);
+    } finally { talk.close(); }
+  });
+}
+
+for (const missing of [null, "The session has no conversation to read."]) {
+  test(`missing history (${missing}) restores the live snapshot and stops retrying`, async () => {
+    vi.useFakeTimers();
+    const fake = machine(snapshot({ run: "run-2" }));
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    try {
+      await talk.open();
+      fake.setRun(snapshot({ run: "run-2", messages: [said("new", "Snapshot message", "queued") as never] }));
+      fake.answerCall("integrated_history", () => { if (missing) throw { message: missing }; return null; });
+      await talk.retry();
+      expect(words(talk)).toContain("Three files.");
+      expect(words(talk)).toContain("Snapshot message");
+      expect(talk.phase).toBe("open");
+      expect(talk.catchingUp).toBe(false);
+      await vi.advanceTimersByTimeAsync(120_000);
+      const calls = fake.calls.filter((call) => call.method === "integrated_history").length;
+      expect(calls).toBe(5);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fake.calls.filter((call) => call.method === "integrated_history")).toHaveLength(calls);
+      expect(talk.catchingUp).toBe(false);
+    } finally { talk.close(); vi.useRealTimers(); }
+  });
+}
+
+for (const missing of [null, "The session has no conversation to read."]) {
+  test(`missing history (${missing}) of a session at rest leaves what is shown`, async () => {
+    vi.useFakeTimers();
+    const fake = machine();
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    try {
+      await talk.open();
+      expect(words(talk)).toContain("Three files.");
+      fake.setRun(null);
+      fake.answerCall("integrated_history", () => { if (missing) throw { message: missing }; return null; });
+      await talk.retry();
+      expect(talk.running).toBe(false);
+      expect(talk.phase).toBe("open");
+      expect(words(talk)).toContain("Three files.");
+      fake.answerCall("integrated_history", () => HISTORY);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(words(talk)).toContain("Three files.");
+      expect(talk.catchingUp).toBe(false);
+    } finally { talk.close(); vi.useRealTimers(); }
+  });
+}
+
+for (const background of ["locked", "hidden", "disconnected"] as const) {
+  test(`retry pauses while ${background} and resumes immediately with a pending timer`, async () => {
+    vi.useFakeTimers();
+    const fake = machine();
+    const talk = new Talk(fake.phone, MACHINE, TOKEN);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const connection = (held: boolean) => fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: held ? "held" : "synced" } as never] });
+    const active = (yes: boolean) => {
+      if (background === "locked") fake.tell({ state: yes ? "open" : "locked", ask: false });
+      if (background === "hidden") { visibility.mockReturnValue(yes ? "visible" : "hidden"); document.dispatchEvent(new Event("visibilitychange")); }
+      if (background === "disconnected") connection(yes);
+    };
+    try {
+      await talk.open();
+      fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
+      await talk.retry();
+      active(false);
+      const calls = fake.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fake.calls).toHaveLength(calls);
+      fake.answerCall("integrated_history", () => HISTORY);
+      active(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(talk.catchingUp).toBe(false);
+      expect(fake.calls.length).toBeGreaterThan(calls);
+      // A new failure has a pending timer; returning must not wait for it.
+      await talk.retry();
+      fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
+      await talk.retry();
+      active(false);
+      fake.answerCall("integrated_history", () => HISTORY);
+      active(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(talk.catchingUp).toBe(false);
+    } finally { talk.close(); visibility.mockRestore(); vi.useRealTimers(); }
+  });
+}
+
+test("events during a failed follow and a successful reread are laid exactly once", async () => {
+  const fake = machine(snapshot({ run: "run-2", seq: 0 }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    let fail!: (reason: unknown) => void;
+    vi.mocked(fake.phone.conversationFollow).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const reading = talk.retry();
+    fake.tellItem({ event: { id: "run-2", seq: 1, type: "text", block: "live", parent: null, text: "One", done: false } });
+    fail({ message: "Follow failed" });
+    await reading;
+    expect(words(talk).filter((text) => text === "One")).toHaveLength(1);
+    fake.tellItem({ event: { id: "run-2", seq: 2, type: "text", block: "live", parent: null, text: "Two", done: false } });
+    expect(words(talk)).toContain("OneTwo");
+    fake.answerCall("integrated_history", () => ({ ...HISTORY, items: [...HISTORY.items, { at: 2_000, event: { type: "text", block: "live", parent: null, text: "OneTwo", done: false } }] }));
+    let finish!: (value: IntegratedSnapshot) => void;
+    fake.answerCall("integrated_snapshot", () => new Promise((resolve) => { finish = resolve; }));
+    const again = talk.retry();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    fake.tellItem({ event: { id: "run-2", seq: 3, type: "text", block: "live", parent: null, text: "Three", done: false } });
+    finish(snapshot({ run: "run-2", seq: 0 }));
+    await again;
+    expect(words(talk).filter((text) => text.startsWith("One"))).toEqual(["OneTwoThree"]);
+    expect(talk.catchingUp).toBe(false);
+  } finally { talk.close(); }
+});
+
+test("sending and answering survive a failed reading followed by a good one", async () => {
+  const fake = machine(snapshot({ run: "run-2", requests: [ASK as never] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    let sent!: () => void;
+    let answered!: () => void;
+    fake.answerCall("integrated_send", () => new Promise<void>((resolve) => { sent = resolve; }));
+    fake.answerCall("integrated_reply", () => new Promise<void>((resolve) => { answered = resolve; }));
+    const sending = talk.send("Still sending");
+    const answering = talk.reply("ask-1", [["Answer in flight"]]);
+    await vi.waitFor(() => expect(answered).toBeDefined());
+    fake.answerCall("integrated_history", () => { throw { message: "Timed out" }; });
+    await talk.retry();
+    expect(words(talk)).toContain("Still sending");
+    expect(talk.conversation.open[0].answering).toBe(true);
+    fake.answerCall("integrated_history", () => HISTORY);
+    await talk.retry();
+    expect(words(talk)).toContain("Still sending");
+    expect(talk.conversation.open[0].answering).toBe(true);
+    sent(); answered();
+    await Promise.all([sending, answering]);
+    expect(fake.calls.filter((call) => call.method === "integrated_send")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.method === "integrated_reply")).toHaveLength(1);
+  } finally { talk.close(); }
+});
