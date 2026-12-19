@@ -1,3 +1,4 @@
+import { takeStoredContinuations } from "$lib/goingOn.svelte";
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import type { HarnessId, SpawnOptions } from "$lib/core";
@@ -170,6 +171,17 @@ describe("keeping the record", () => {
     flushSync();
     expect(record().open.map((entry) => entry.id)).toEqual(["one", "two"]);
     expect(record().active).toBe("two");
+  });
+
+  it("leaves a superseded conversation out of stale open rows even when its successor is closed", () => {
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "earlier", agent: "claude-code", startIn: null, model: null },
+      { project: A, id: "unrelated", agent: "claude-code", startIn: null, model: null },
+    ], active: "earlier" }));
+    takeStoredContinuations(null, { mine: { [A]: ["earlier", "later", "unrelated"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
+      continuations: { later: { from: "earlier", back: null, took: "earlier" } } });
+    stop = reopen();
+    expect(forProject(A).map((row) => row.resumedFrom ?? row.id)).toEqual(["unrelated"]);
   });
 
   it("takes a session closed by hand off the record", () => {

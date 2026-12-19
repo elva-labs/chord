@@ -29,6 +29,7 @@ import {
   type SessionStoreToken,
   type SessionStoreUpdateOutcome,
 } from "$lib/core";
+import { receiveContinuations, onContinuationWrite } from "$lib/continuationStore";
 import { takeStoredForks } from "$lib/forkStore.svelte";
 import { takeStoredGoals } from "$lib/goals.svelte";
 import { hostOf, isFromSsh } from "$lib/remotePath";
@@ -145,6 +146,7 @@ function cloneData(data: SessionStoreData): SessionStoreData {
       Object.entries(data.tombstones).map(([project, map]) => [project, { ...map }]),
     );
   }
+  if (data.continuations !== undefined) cloned.continuations = Object.fromEntries(Object.entries(data.continuations).map(([id, entry]) => [id, { ...entry }]));
   return cloned;
 }
 
@@ -163,6 +165,7 @@ function domainOf(change: SessionStoreChange): ChangeDomain {
 
 function targetIdOf(change: SessionStoreChange): string | null {
   switch (change.op) {
+    case "continuation":
     case "adopt":
     case "disown":
     case "setName":
@@ -186,6 +189,12 @@ export function applySessionStoreChange(
 /** Applies one change to `next` in place, for a caller that owns the copy. */
 function applyChangeInto(next: SessionStoreData, change: SessionStoreChange): SessionStoreData {
   switch (change.op) {
+    case "continuation": {
+      const entries = next.continuations ??= {};
+      if (!change.legacy || entries[change.id] === undefined)
+        entries[change.id] = { from: change.from, back: change.back, took: change.took };
+      return next;
+    }
     case "adopt": {
       if (change.project === "" || change.id === "") return next;
       const list = next.mine[change.project] ?? [];
@@ -1264,7 +1273,7 @@ function unackedPendingFor(
       kept.push(item);
       continue;
     }
-    const neverStale = item.change.op === "setToken" || item.change.op === "quarantine";
+    const neverStale = item.change.op === "continuation" || item.change.op === "setToken" || item.change.op === "quarantine";
     if (item.baseVersion !== null && (item.recovery || !neverStale)) {
       const currentVer = incomingVersionForChange(incoming, item.change);
       if (currentVer > item.baseVersion) {
@@ -1412,6 +1421,7 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   const unacked = unackedPendingFor(host, incoming);
   const effective = unacked.length === 0 ? incoming : cloneData(incoming);
   for (const item of unacked) applyChangeInto(effective, item.change);
+  receiveContinuations(host, effective);
   adoptHost(host, effective, incoming, unacked);
   return true;
 }
@@ -1878,3 +1888,5 @@ export function resetSessionStore() {
   streams.clear();
   hostIds.clear();
 }
+
+onContinuationWrite((project, change) => { void sendSessionStoreChange(project, change); });

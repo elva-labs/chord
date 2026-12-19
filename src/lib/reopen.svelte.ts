@@ -1,3 +1,4 @@
+import { hasListedSuccessor } from "$lib/goingOn.svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
 import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
@@ -591,6 +592,7 @@ export function reopen(
   const here = (project: string) => isOpen(project) || known.has(project);
   const bring = (entry: Open) => {
     if (!here(entry.project)) return;
+    if (entry.id !== null && hasListedSuccessor(entry.id)) return;
     if (entry.id !== null && sessions.all.some((session) => session.id === entry.id)) return;
     // A run the core may still be running is taken up under the token it
     // was started with; anything else starts afresh, under a token the

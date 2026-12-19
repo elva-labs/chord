@@ -1,3 +1,4 @@
+import { onContinuationWrite } from "$lib/continuationStore";
 import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoingOn, GoingOnOptions } from "$lib/core";
@@ -56,6 +57,8 @@ const {
   spoke,
   superseded,
   takeUp,
+  takeStoredContinuations,
+  hasListedSuccessor,
   tokensText,
   wentOn,
   wentOnFrom,
@@ -80,6 +83,7 @@ const COLD: GoingOn = { context: 967_000, idle: 10_800, goesOn: true, briefing: 
 
 beforeEach(() => {
   resetGoingOn();
+  onContinuationWrite(() => {});
   localStorage.clear();
   asked.length = 0;
   failing.clear();
@@ -89,6 +93,58 @@ beforeEach(() => {
   notes = { brief: true, standing: 1, open: 0, page: null };
   always = null;
   onWentOn(null);
+});
+
+describe("core lineage", () => {
+  it("keeps more than 500 links in memory while bounding only the legacy copy", async () => {
+    for (let i = 0; i < 700; i++) going.lineage[`new-${i}`] = `old-${i}`;
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "new-id");
+    expect(Object.keys(lineage())).toHaveLength(701);
+    expect(superseded("old-0")).toBe(true);
+    expect(Object.keys(JSON.parse(localStorage.getItem("chord.wentOn")!))).toHaveLength(500);
+  });
+
+  it("imports the legacy record once and sends explicit changes for going back and undo", () => {
+    localStorage.setItem("chord.wentOn", JSON.stringify({ new: "old" }));
+    const writes: unknown[] = [];
+    onContinuationWrite((_project, change) => writes.push(change));
+    const snapshot = { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} };
+    takeStoredContinuations(null, snapshot);
+    takeStoredContinuations(null, snapshot);
+    expect(writes).toEqual([{ op: "continuation", id: "new", from: "old", back: null, took: null, legacy: true }]);
+    expect(localStorage.getItem("chord.wentOn")).not.toBeNull();
+    replacedBy("row-1", "new", "replacement");
+    expect(writes).toContainEqual({ op: "continuation", id: "new", from: null, back: null, took: null });
+    expect(writes).toContainEqual({ op: "continuation", id: "replacement", from: "old", back: "new", took: "new" });
+    replacedBy("row-1", "replacement", "new");
+    expect(lineageOf("new")).toEqual(["old", "new"]);
+    expect(superseded("replacement")).toBe(false);
+  });
+
+  it("keeps the window fallback for an older daemon without sending an unknown op", async () => {
+    const writes: unknown[] = [];
+    onContinuationWrite((_project, change) => writes.push(change));
+    takeStoredContinuations(null, { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {} });
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "new-id");
+    expect(writes).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("chord.wentOn")!)["new-id"]).toBe("old-id");
+  });
+
+  it("restores ancestry and undo state from another window without its localStorage", () => {
+    takeStoredContinuations(null, { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
+      continuations: { new: { from: "old", back: null, took: "old" } } });
+    expect(lineageOf("new")).toEqual(["old", "new"]);
+    expect(hasListedSuccessor("old")).toBe(true);
+    expect(hasListedSuccessor("unrelated")).toBe(false);
+    takeStoredContinuations(null, { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
+      continuations: { new: { from: null, back: null, took: "old" }, old: { from: null, back: "new", took: "new" } } });
+    expect(hasListedSuccessor("old")).toBe(false);
+    expect(hasListedSuccessor("new")).toBe(true);
+  });
 });
 
 describe("a started conversation taken up at its figure", () => {
@@ -208,7 +264,7 @@ describe("taking a conversation up again", () => {
     expect(wentOnFrom("other")).toBeNull();
   });
 
-  it("goes on with the newest stored conversation of the chain where nothing is stored under the id, and drops that id from it", async () => {
+  it("goes on with the newest stored conversation of the chain where nothing is stored under the id, and retains its stored ancestry", async () => {
     const moved: [string, string][] = [];
     onWentOn((from, to) => moved.push([from, to]));
     // old-id went on as new-id, never spoken to, so nothing is stored
@@ -224,7 +280,7 @@ describe("taking a conversation up again", () => {
     expect(wentOn("row-1")).toBeNull();
     expect(lostAt("row-1")).toEqual({ id: "new-id", to: "old-id", earlier: true, notes: false });
     expect(lostAt("row-1")).toBeNull();
-    expect(lineage()).toEqual({});
+    expect(lineage()).toEqual({ "new-id": "old-id" });
     expect(moved).toEqual([["new-id", "old-id"]]);
     // Cold and large, the stored one goes on from its notes as its own would.
     answer = COLD;
@@ -234,8 +290,8 @@ describe("taking a conversation up again", () => {
     expect(await takeUp(row({ resumedFrom: "new-id" }))).toBeNull();
     expect(wentOn("row-1")).toMatchObject({ from: "old-id", briefing: "BRIEFING" });
     identified("row-1", "newer-id");
-    expect(lineage()).toEqual({ "newer-id": "old-id" });
-    expect(wentOnFrom("old-id")).toBe("newer-id");
+    expect(lineage()).toEqual({ "new-id": "old-id", "newer-id": "old-id" });
+    expect(wentOnFrom("old-id")).toBeNull();
   });
 
   it("goes on fresh from the notes alone where nothing of the chain is stored, and drops the chain", async () => {
@@ -262,6 +318,19 @@ describe("taking a conversation up again", () => {
     expect(moved).toEqual([["new-id", "fresh-id"]]);
   });
 
+  it("keeps ancestry when transcript lookup says missing but the earlier conversation is listed", async () => {
+    going.lineage["new-id"] = "old-id";
+    takeStoredContinuations(null, { mine: { "/p": ["old-id", "new-id"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {} });
+    const nothing = { context: null, idle: null, goesOn: false, briefing: "NOTES", missing: true };
+    answers["new-id"] = nothing;
+    answers["old-id"] = nothing;
+    await takeUp(row({ resumedFrom: "new-id" }));
+    expect(lineage()["new-id"]).toBe("old-id");
+    identified("row-1", "fresh-id");
+    expect(lineage()["fresh-id"]).toBe("new-id");
+    expect(superseded("old-id")).toBe(true);
+  });
+
   it("walks a chain of several ids that hold nothing back to the stored one", async () => {
     going.lineage["c"] = "b";
     going.lineage["b"] = "a";
@@ -272,7 +341,7 @@ describe("taking a conversation up again", () => {
     answers["a"] = nothing;
     expect(await takeUp(row({ resumedFrom: "c" }))).toBe("stored");
     expect(asked.map((one) => one.session)).toEqual(["c", "b", "a", "stored"]);
-    expect(lineage()).toEqual({});
+    expect(lineage()).toEqual({ a: "stored" });
     expect(lostAt("row-1")).toEqual({ id: "c", to: "stored", earlier: true, notes: false });
   });
 
@@ -284,7 +353,7 @@ describe("taking a conversation up again", () => {
     failing.add("old-id");
     expect(await takeUp(row({ resumedFrom: "new-id" }))).toBe("old-id");
     expect(wentOn("row-1")).toBeNull();
-    expect(lineage()).toEqual({});
+    expect(lineage()).toEqual({ "new-id": "old-id" });
     expect(moved).toEqual([["new-id", "old-id"]]);
     expect(lostAt("row-1")).toEqual({ id: "new-id", to: "old-id", earlier: true, notes: false });
   });

@@ -4037,7 +4037,14 @@ export interface SessionStoreToken {
 }
 
 /** The session store contents kept by a core (`sessions.json`). */
+export interface SessionContinuation {
+  from: string | null;
+  back: string | null;
+  took: string | null;
+}
+
 export interface SessionStoreData {
+  continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
   revision?: number;
@@ -4237,6 +4244,7 @@ export interface SessionStoreChanged {
 
 /** One atomic change applied to a core's session store. */
 export type SessionStoreChange =
+  | ({ op: "continuation"; id: string; legacy?: boolean } & SessionContinuation)
   | { op: "adopt"; project: string; id: string }
   | { op: "disown"; project: string; id: string }
   | { op: "setName"; id: string; name: string; own?: boolean; placeholder?: boolean }

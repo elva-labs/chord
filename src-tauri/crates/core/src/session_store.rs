@@ -102,6 +102,17 @@ pub struct Forked {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// The earlier conversation of a row and its reversible replacements.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Continuation {
+    pub from: Option<String>,
+    pub back: Option<String>,
+    pub took: Option<String>,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 /// The full contents of `sessions.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +169,9 @@ pub struct SessionData {
     /// Where each conversation forked in Chord was forked from, by its id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forks: BTreeMap<String, Forked>,
+    /// Row lineage, including explicit empty entries after undo or removal.
+    #[serde(default)]
+    pub continuations: BTreeMap<String, Continuation>,
     /// Whether each conversation's session reads only, as the core last
     /// ran it, by conversation id: kept by the core, so a session that
     /// ended where no window holds it starts again as it ran.
@@ -196,6 +210,7 @@ impl Default for SessionData {
             gone_goals: BTreeMap::new(),
             goal_checks: BTreeMap::new(),
             forks: BTreeMap::new(),
+            continuations: BTreeMap::new(),
             reads_only: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
@@ -654,6 +669,34 @@ impl SessionData {
                 self.bump_version(id);
                 true
             }
+            Change::Continuation {
+                id,
+                from,
+                back,
+                took,
+                legacy,
+            } => {
+                if id.is_empty()
+                    || [from, back, took]
+                        .into_iter()
+                        .flatten()
+                        .any(|other| other.is_empty() || other == id)
+                {
+                    return false;
+                }
+                if *legacy && self.continuations.contains_key(id) {
+                    return false;
+                }
+                let mut next = self.continuations.get(id).cloned().unwrap_or_default();
+                next.from.clone_from(from);
+                next.back.clone_from(back);
+                next.took.clone_from(took);
+                if self.continuations.get(id) == Some(&next) {
+                    return false;
+                }
+                self.continuations.insert(id.clone(), next);
+                true
+            }
             Change::ReadsOnly { id, on } => {
                 if id.is_empty() || self.reads_only.get(id) == Some(on) {
                     return false;
@@ -731,6 +774,16 @@ pub enum Change {
     /// Records whether a conversation's session reads only, as the core
     /// runs it.
     ReadsOnly { id: String, on: bool },
+    /// Sets a row's ancestry and reversible replacements atomically. Legacy
+    /// imports fill only entries this store has never recorded.
+    Continuation {
+        id: String,
+        from: Option<String>,
+        back: Option<String>,
+        took: Option<String>,
+        #[serde(default)]
+        legacy: bool,
+    },
 }
 
 impl Change {
@@ -744,6 +797,7 @@ impl Change {
             | Change::Rebind { id, .. }
             | Change::Quarantine { id }
             | Change::Fork { id, .. }
+            | Change::Continuation { id, .. }
             | Change::ReadsOnly { id, .. } => vec![id.as_str()],
             Change::RemoveTokens { ids } => ids.iter().map(String::as_str).collect(),
         }
@@ -1235,7 +1289,10 @@ impl SessionStore {
                     });
                 }
             }
-            Change::Quarantine { .. } | Change::Fork { .. } | Change::ReadsOnly { .. } => {}
+            Change::Quarantine { .. }
+            | Change::Fork { .. }
+            | Change::ReadsOnly { .. }
+            | Change::Continuation { .. } => {}
             Change::Rebind { id, .. } => {
                 // Another writer bound the id first and wins; the resumed run's token stays unsaved.
                 if !data.quarantined.contains(id) || base_version != Some(data.token_version_of(id))
@@ -1725,6 +1782,61 @@ mod tests {
         assert!(!store.get().unwrap().data.forks.contains_key("x"));
         let read: SessionData = serde_json::from_str(r#"{"version":1}"#).unwrap();
         assert!(read.forks.is_empty());
+    }
+
+    #[test]
+    fn continuations_survive_reload_and_legacy_import_cannot_undo_removal() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let change = |from: Option<&str>, legacy| Change::Continuation {
+            id: "new".into(),
+            from: from.map(str::to_string),
+            back: None,
+            took: Some("old".into()),
+            legacy,
+        };
+        store.update(&change(Some("old"), true), None).unwrap();
+        assert_eq!(
+            store.get().unwrap().data.continuations["new"]
+                .from
+                .as_deref(),
+            Some("old")
+        );
+        store.update(&change(None, false), None).unwrap();
+        store.update(&change(Some("old"), true), None).unwrap();
+        assert_eq!(store.get().unwrap().data.continuations["new"].from, None);
+        let old: SessionData = serde_json::from_str(r#"{"version":1}"#).unwrap();
+        assert!(old.continuations.is_empty());
+    }
+
+    #[test]
+    fn continuations_are_not_evicted_and_preserve_unknown_entry_fields() {
+        let mut data = SessionData::default();
+        for i in 0..1001 {
+            data.apply(&Change::Continuation {
+                id: format!("new-{i}"),
+                from: Some(format!("old-{i}")),
+                back: None,
+                took: None,
+                legacy: false,
+            });
+        }
+        data.continuations
+            .get_mut("new-0")
+            .unwrap()
+            .extra
+            .insert("future".into(), serde_json::json!({"value": 7}));
+        data.apply(&Change::Continuation {
+            id: "new-0".into(),
+            from: None,
+            back: Some("replacement".into()),
+            took: None,
+            legacy: false,
+        });
+        let read: SessionData =
+            serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(read.continuations.len(), 1001);
+        assert_eq!(read.continuations["new-0"].extra["future"]["value"], 7);
     }
 
     #[test]
