@@ -105,9 +105,11 @@ not receive biometric data or the phone's PIN.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Conversation contents and unsent messages are held in memory while the app
-is running. The app clears its conversation and outgoing messages when it
-no longer follows the account or the phone has no screen lock.
+Conversation contents and request answers are held in memory while the app
+is running. Drafts and untaken words are sealed in an app-private file
+excluded from backup. An independent random key lives in Android’s
+Keystore-backed keychain. The app clears its conversation and outgoing
+words when it leaves the account or the phone has no screen lock.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -223,6 +225,60 @@ A machine filter leaves matching children visible even when their starter
 is on another machine. A child whose starter is absent stands on its own,
 with the starter's name when known. Cyclic starter relationships leave all
 sessions reachable.
+
+## Outgoing messages
+
+A message written while its machine is away waits in the thread with
+“Goes when … is back” and can be taken back into the composer offline.
+Messaging sessions keep their composer while history is unavailable or a
+session is missing from the list. Terminal sessions stay on the desktop.
+
+Following wakes delivery when the machine returns. Failed attempts while
+it is reachable wait two seconds before trying again, without a retry
+limit. Messages go in the order written. A machine or agent refusal is
+marked as not sent; a lost connection or unanswered call keeps waiting.
+
+Every attempt uses the same message id. After an unanswered attempt the
+phone checks the run's receipts, then history, before sending again, also
+when the run ended or the desktop restarted. A receipt or a matching
+history entry prevents another send. A text match from a harness that
+renumbers messages counts only when the phone knew the earlier number of
+matches. Missing or truncated history, or an unknown earlier count, asks the
+person to put the message back and send it explicitly. An already-sent
+reply triggers a fresh read to find whether the agent took the message.
+
+Drafts and untaken messages survive process death. Writes follow a
+300-millisecond typing pause, flush when the page goes into the background,
+and run alongside delivery. A failed save does not prevent sending.
+Account generation checks prevent a late write from entering another account. Removing the screen lock erases
+these words, including when removal is discovered at startup; leaving the
+account deletes the independent key first, then the current, temporary and
+set-aside files. Ordinary locking keeps them sealed and refuses reads
+until unlock. A key without its file, or a file without its key, is an
+empty outbox. The record envelope binds the file to its purpose and account.
+
+A failed read is retried before any save is allowed. A failed key query
+leaves the file in place. Words written while loading is retried stay in
+the composer alongside the saved draft. Saved messages precede newer
+queued messages, with one entry per message id. Delivery waits for loading
+to finish. A listed destination is admitted for delivery without taking
+the conversation follow from the session on screen.
+
+Saving runs off the app thread, uses no account lock and releases the app
+lock before writing. It never rewrites the account’s keys. A save
+writes a temporary file, syncs it, renames it over the current file, and
+syncs the containing directory. An error is reported as an unconfirmed
+save, while sending remains available. Unreadable files are renamed beside
+the current file, with at most one set-aside copy. A second unreadable
+file replaces the previous set-aside copy so saving can continue.
+
+The saved envelope contains session destinations, draft text, untaken
+message text, ids, delivery state and receipt evidence. Conversation
+history, images and request answers are excluded, including secret answers.
+A draft or message that had images keeps its words and asks for its images
+to be attached again after reopening. Such messages are not sent
+automatically. Continuous typing is saved at least every three seconds.
+An unreadable saved copy stays untouched while the app remains usable.
 
 ## Composer controls
 

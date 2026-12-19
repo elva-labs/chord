@@ -153,13 +153,21 @@ export class Talk {
     this.token = token;
     this.#outbox = outboxOf(machine, token);
     this.#outbox.shown = {
-      failed: (id, error) => this.conversation.sendFailed(id, error),
+      failed: (id, error) => {
+        const message = this.conversation.messages[id];
+        if (message?.state === "queued") message.state = "sending";
+        this.conversation.sendFailed(id, error);
+      },
+      uncertain: (id, error) => this.conversation.apply({ type: "message", message: id, state: "dropped", error, text: null, images: [] }),
+      sending: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "sending"; },
+      waiting: (id) => { const message = this.conversation.messages[id]; if (message) message.state = "queued"; },
       starting: () => this.#starts(),
       started: (runs) => void this.#started(runs),
       readAgain: () => {
         if (!this.#closed) void this.#readAgain();
       },
     };
+    this.#showUnsent(this.conversation);
   }
 
   get closed(): boolean {
@@ -178,7 +186,12 @@ export class Talk {
       stop();
       return;
     }
-    const gate = await this.#phone.onGate((view) => this.#activity(() => { this.#unlocked = view.state === "open"; }));
+    const gate = await this.#phone.onGate((view) => {
+      this.#activity(() => { this.#unlocked = view.state === "open"; });
+      if (view.state === "open") void this.#phone.sessions().then((list) => this.#activity(() => {
+        this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
+      })).catch(() => {});
+    });
     const sessions = await this.#phone.onSessions((list) => this.#activity(() => {
       this.#connected = list.relay.state === "connected" && list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
     }));
@@ -236,6 +249,8 @@ export class Talk {
   #apply(conversation: Conversation, event: FollowedEvent) {
     // What it says of a message counts also where the snapshot has it.
     const { id: _run, ...body } = event;
+    const local = body.type === "message" && this.#outbox.unsent.some((message) => message.id === body.message && message.state === "waiting");
+    if (local && body.type === "message" && this.conversation.messages[body.message]) this.conversation.messages[body.message].state = "sending";
     const gotThere = this.#outbox.heard(body);
     const seq = seqOf(event);
     // The snapshot laid holds it already.
@@ -430,6 +445,7 @@ export class Talk {
       conversation.sending(id, text, images);
       if (state === "failed") conversation.sendFailed(id, error ?? "");
       if (state === "held") conversation.messages[id].state = "sent";
+      if (state === "waiting") conversation.messages[id].state = "queued";
     }
   }
 
@@ -626,7 +642,7 @@ export class Talk {
       process. */
   async send(text: string, images: IntegratedImage[] = []) {
     const id = this.#outbox.idFor(text, images);
-    const alike = Object.values(this.conversation.messages).filter(
+    const alike = this.phase !== "open" || this.catchingUp ? -1 : Object.values(this.conversation.messages).filter(
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
     this.conversation.sending(id, text, images);
@@ -648,12 +664,12 @@ export class Talk {
   /** Takes a message that waits back into the composer, once the agent
       let go of it. */
   async takeBack(message: Message) {
-    const { text, images } = message;
+    this.#outbox.withdrawing(message);
     await this.#call("integrated_withdraw", { message: message.id }).catch((error) => {
-      if (!completed(error)) throw error;
+      if (!completed(error)) { this.answerNotice = words(error); throw error; }
     });
-    this.#outbox.settle(message.id);
-    if (message.sender == null) this.#outbox.draft(text, images);
+    this.#outbox.withdrawn(message.id);
+    this.conversation.forget(message.id);
   }
 
   /** Switches the model, effort or permission mode. */

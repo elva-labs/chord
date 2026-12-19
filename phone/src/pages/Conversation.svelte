@@ -6,8 +6,8 @@
    * by the desktop's own thread, and at its foot the composer, or what the
    * agent waits on in its place.
    *
-   * A session on a machine that is away says it opens when the machine is
-   * back; one that runs in a terminal is read on the desktop. What only a
+   * A session on a machine that is away keeps its composer available;
+   * one that runs in a terminal is read on the desktop. What only a
    * window on the machine can settle says to answer it there.
    *
    * The conversation stays followed while the app is locked over it, and
@@ -22,7 +22,7 @@
   import type { RequestAnswers } from "$lib/requestAsk";
   import SessionMenu from "../components/SessionMenu.svelte";
   import Composer from "../components/Composer.svelte";
-  import { outboxOf } from "../outbox.svelte";
+  import { outboxOf, outgoing } from "../outbox.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
@@ -46,7 +46,7 @@
   const place = $derived(machineName(where));
   /** The machine tells this session over its connection. */
   const reachable = $derived(where?.follows === "held" && session?.held === true);
-  const terminal = $derived(session?.terminal === true);
+  const terminal = $derived((session ?? kept)?.terminal === true);
 
   /** What the agent is called, and the product it is, by its harness. */
   const HARNESSES: Record<string, { agent: string; product: string }> = {
@@ -63,11 +63,17 @@
   // through a drop of the connection.
   $effect(() => {
     if (talk === null || talk.machine !== machine || talk.token !== token) talk = shownTalk(machine, token);
-    if ((talk === null || talk.closed || talk.machine !== machine || talk.token !== token) && reachable && !terminal) talk = talkFor(phone(), machine, token);
+    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (session !== undefined || kept !== undefined || outbox.unsent.length > 0 || outbox.text !== "")) talk = talkFor(phone(), machine, token);
+  });
+
+  let omitted = false;
+  $effect(() => {
+    if (listed === undefined) omitted = true;
+    else if (omitted) { omitted = false; void talk?.retry(); }
   });
 
   const conversation = $derived(talk?.machine === machine && talk.token === token ? talk.conversation : null);
-  $effect(() => { if (expired && listed === undefined) talk?.close(); });
+
 
   // Reading the session here marks it read on its machine, as far as its
   // last turn.
@@ -81,15 +87,21 @@
   const outbox = $derived(outboxOf(machine, token));
 
   const queued = $derived(conversation?.waiting.filter((message) => message.state === "queued") ?? []);
+  const agentWaitLine = $derived(conversation !== null && conversation.open.length > 0
+    ? "Waits for the turn. Answer the request below to send it now"
+    : "Waiting for the agent to finish what it is doing");
   const waiting = $derived({
     sendNow: () => void talk?.sendNow().catch(() => {}),
     // One the agent took already stays in the thread.
-    takeBack: (message: Message) => void talk?.takeBack(message).catch(() => {}),
-    line:
-      conversation !== null && conversation.open.length > 0
-        ? "Waits for the turn. Answer the request below to send it now"
-        : "Waiting for the agent to finish what it is doing",
-    canSend: queued.length > 0,
+    takeBack: (message: Message) => {
+      if (outbox.unsent.some((unsent) => unsent.id === message.id && unsent.state === "waiting" && !unsent.doubtful && !unsent.heldBefore)) talk?.putBack(message);
+      else void talk?.takeBack(message).catch(() => {});
+    },
+    lineFor: (id: string) => outbox.unsent.some((message) => message.id === id && message.state === "waiting" && !message.heldBefore)
+      ? reachable ? "Waiting to send" : `Goes when ${place} is back`
+      : agentWaitLine,
+    line: agentWaitLine,
+    canSend: queued.length > 0 && !outbox.unsent.some((message) => message.state === "waiting"),
     canTake: true,
     title: `Adds ${queued.length > 1 ? `the ${queued.length} waiting messages` : "this"} to the running turn`,
     takeTitle: "Takes it back into the composer",
@@ -133,7 +145,7 @@
     <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (menu = true)}>···</button>
   </header>
 
-  {#if session === undefined}
+  {#if session === undefined && (talk === null || terminal)}
     <div class="card">
       <p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>
       {#if conversation !== null}<Thread sender={messageSender} {conversation} stalled root={kept?.project ?? ""} intro={null} {agent} />{/if}
@@ -142,29 +154,32 @@
     <div class="card plain"><p class="line" data-testid="conversation-terminal">Runs in a terminal on {place}. Read it on the desktop.</p></div>
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
-  {:else if talk.phase === "failed"}
-    <div class="card plain">
-      <p class="line" data-testid="conversation-failed">{talk.why}</p>
-      <button class="again" data-testid="conversation-again" onclick={() => void talk?.retry()}>Try again</button>
-    </div>
   {:else if conversation !== null}
-    <div class="card" data-card data-testid="conversation-card" data-phase={talk.phase}>
-      {#if talk.phase === "reading"}
-        <p class="line quiet" data-testid="conversation-reading">Reading the conversation…</p>
-      {:else}
+    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || !reachable)} data-card data-testid="conversation-card" data-phase={talk.phase}>
+      {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
+      {#if talk.phase === "failed"}
+        <div class="status">
+        <p class="line" data-testid="conversation-failed">{talk.why}</p>
+        <button class="again" data-testid="conversation-again" onclick={() => void talk?.retry()}>Try again</button>
+        </div>
+      {/if}
+      {#if talk.phase === "reading" && conversation.entries.length === 0 && conversation.below.length === 0}
+        <div class="status"><p class="line" class:quiet={reachable} data-testid="conversation-reading">{reachable ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
+      {/if}
+      {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
           sender={messageSender}
           {conversation}
           stalled={!reachable}
-          root={session.project}
+          root={session?.project ?? kept?.project ?? ""}
           intro={null}
           {agent}
           onPutBack={(message) => talk?.putBack(message)}
           {waiting}
         />
       {/if}
-      {#if talk.catchingUp}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
-      {#if !reachable}
+      {#if talk.catchingUp && talk.phase === "open"}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
+      {#if !reachable && talk.phase === "open" && !(expired && listed === undefined)}
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
       {/if}
       {#if asked !== null && onlyThere}
@@ -176,7 +191,7 @@
         </div>
       {:else if asked !== null}
         <div class="dock" data-testid="conversation-ask">
-          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session.project} armed={settled && reachable && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
+          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && reachable && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
 
         </div>
       {:else}
@@ -196,6 +211,7 @@
           onConfigure={(change) => void talk?.configure(change)}
         />
       {/if}
+      {#if outbox.notice || outgoing.error}<p class="note" role="status">{outbox.notice ?? outgoing.error}</p>{/if}
       {#if talk.compactError}<p class="note error" role="alert">{talk.compactError}</p>{/if}
       {#if talk.answerNotice}<p class="note" role="status">{talk.answerNotice}</p>{/if}
       {#if talk.stopError}<p class="note error" role="alert">{talk.stopError}</p>{/if}
@@ -209,6 +225,10 @@
 {#if menu && session}<SessionMenu session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={back} />{/if}
 
 <style>
+  .status { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+  .card.unread { box-shadow: var(--card-cast); }
+  .status .line { flex: none; }
+
   .conversation {
     height: 100vh;
     height: 100dvh;

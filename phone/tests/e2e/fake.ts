@@ -25,6 +25,7 @@ export const GOOD_CODE = "HX4F9KQ2";
 
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
+  outgoing?: string;
   accountSettings?: AccountSettings;
   appearance?: AccountAppearance;
   signOutOffline?: boolean;
@@ -53,6 +54,7 @@ export interface FakePhone {
 /** What the page did through the fakes, read back by a spec. */
 export interface Heard {
   bars: boolean[];
+  outgoing?: string | null;
   opened: string[];
   unlocks: number;
   settings: number;
@@ -85,6 +87,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
   await page.addInitScript((options: FakePhone) => {
     const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
+    heard.outgoing = options.outgoing ?? null;
     const appearanceListeners = new Set<() => void>();
     const items: ConversationItem[] = [];
     const itemListeners = new Set<(item: ConversationItem) => void>();
@@ -105,9 +108,12 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       heard.refused += 1;
       throw { message: "Chord is locked." };
     };
+    const admitted = new Set<string>();
     const answer = async (device: string, of: string, method: string, params: Record<string, unknown>, listed = false): Promise<unknown> => {
-      const writes = method === "integrated_send" || method === "sessions_held_resume";
-      if (!listed && !writes && (device !== machine || of !== token)) throw { message: "That conversation is not open." };
+      const writes = ["integrated_send", "sessions_held_resume", "integrated_snapshot", "integrated_history"].includes(method);
+      const destination = JSON.stringify([device, of]);
+      if (writes && sessions.inAccount && sessions.sessions.some((row) => row.machine === device && row.token === of)) admitted.add(destination);
+      if (!listed && !(writes && admitted.has(destination)) && (device !== machine || of !== token)) throw { message: "That conversation is not open." };
       const followed = conversations[of];
       if (followed === undefined) throw { message: "The machine is not reachable." };
       const told = device === machine && of === token;
@@ -215,6 +221,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       },
     };
     const phone: Phone = {
+      async outgoing(words) { if (words !== undefined) { heard.outgoing = words; return null; } requireOpen(); return heard.outgoing ?? null; },
     onAppearance: async (heard) => { appearanceListeners.add(heard); return () => { appearanceListeners.delete(heard); }; },
     async appearance() { requireOpen(); return options.appearance ?? { look: null, themes: [] }; },
     async settings() { requireOpen(); return options.accountSettings ?? { name: "Sample Person", login: "sample", picture: null, devices: [] }; },
@@ -261,6 +268,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       },
       async conversationFollow(device, followed) {
         requireOpen();
+        admitted.add(JSON.stringify([device, followed]));
         machine = device;
         token = followed;
         heard.followed = `${device}/${followed}`;

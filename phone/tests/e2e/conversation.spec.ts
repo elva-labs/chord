@@ -157,7 +157,8 @@ test("a machine that is away says the conversation opens when it is back", async
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, {
     sessions: list({ held: false, live: false }, { state: "asleep", follows: "synced" }),
   });
-  await expect(page.getByTestId("conversation-away")).toHaveText("Opens when studio is back.");
+  await expect(page.getByTestId("conversation-reading")).toHaveText("Opens when studio is back.");
+  await expect(page.getByTestId("composer-field")).toBeVisible();
   expect((await heard(page)).followed).toBeNull();
   await shoot(page, "conversation-away-light");
 
@@ -682,7 +683,7 @@ test("reports alone have a fold without a user header or bubble", async ({ page 
   await expect(report.getByTestId("workbench-reports-text")).toBeVisible();
 });
 
-test("a removed session becomes read-only after its grace", async ({ page }) => {
+test("a missing session keeps its composer after its grace", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setSessions(page, { ...list(), sessions: [] });
@@ -690,7 +691,7 @@ test("a removed session becomes read-only after its grace", async ({ page }) => 
   await page.clock.runFor(5000);
   await expect(page.getByTestId("conversation-gone")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
-  await expect(page.getByTestId("composer-field")).toHaveCount(0);
+  await expect(page.getByTestId("composer-field")).toBeVisible();
 });
 
 test("a failed refresh keeps a draft and recovers when the connection returns", async ({ page }) => {
@@ -803,6 +804,56 @@ test("a rebuilt webview starts afresh and reads the conversation from the deskto
   await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
 });
+
+for (const takeBack of [true, false]) {
+  test(`offline writing ${takeBack ? "can be taken back" : "goes when following returns"}`, async ({ page }) => {
+    await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() }, {
+      sessions: list({ held: false, live: false }, { state: "asleep", follows: "synced" }),
+    });
+    await page.getByTestId("composer-field").fill("Keep these words");
+    await page.getByTestId("send").click();
+    await expect(page.getByTestId("message-waiting")).toContainText("Goes when studio is back");
+    expect((await heard(page)).calls.filter((call) => call.method === "integrated_send")).toHaveLength(0);
+    if (takeBack) {
+      await page.getByTestId("take-back").click();
+      await expect(page.getByTestId("composer-field")).toHaveValue("Keep these words");
+    }
+    await setSessions(page, list());
+    await page.clock.runFor(2000);
+    if (!takeBack) await expect.poll(async () => (await heard(page)).calls.filter((call) => call.method === "integrated_send").length).toBe(1);
+    else expect((await heard(page)).calls.filter((call) => call.method === "integrated_send")).toHaveLength(0);
+  });
+}
+
+for (const queued of [false, true]) {
+  test(`sealed ${queued ? "waiting messages" : "drafts"} restore in a fresh page`, async ({ page, context }) => {
+    const away = list({ held: false, live: false }, { state: "asleep", follows: "synced" });
+    const conversation = { snapshot: relaySnapshot(false), history: relayDone() };
+    await openConversation(page, conversation, { sessions: away });
+    await page.getByTestId("composer-field").fill("Words that survive closing");
+    if (queued) {
+      await page.getByTestId("send").click();
+      await expect(page.getByTestId("message-waiting")).toBeVisible();
+    }
+    await page.clock.runFor(300);
+    await expect.poll(async () => (await heard(page)).outgoing).toContain("Words that survive closing");
+    const sealed = (await heard(page)).outgoing!;
+    await page.close();
+    const reopened = await context.newPage();
+    await reopened.clock.install({ time: NOW });
+    await installFakePhone(reopened, { sessions: away, outgoing: sealed, conversations: { [RELAY]: conversation } });
+    await reopened.goto("/");
+    await reopened.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+    if (!queued) await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
+    else {
+      await expect(reopened.getByTestId("message-waiting")).toBeVisible();
+      await setSessions(reopened, list());
+      await reopened.clock.runFor(2000);
+      await expect.poll(async () => (await heard(reopened)).calls.filter((call) => call.method === "integrated_send").length).toBe(1);
+    }
+    await reopened.close();
+  });
+}
 
 for (const width of [360, 412]) for (const scheme of ["light", "dark"] as const) {
   test(`composer controls at ${width} px in ${scheme}`, async ({ page }) => {

@@ -22,6 +22,7 @@ mod android;
 pub mod conversation;
 pub mod edge;
 pub mod gate;
+mod outgoing;
 pub mod pairing;
 pub mod platform;
 #[cfg(debug_assertions)]
@@ -167,7 +168,30 @@ async fn answer<T>(
         "The command answered after Chord locked. Open it again to see what happened.",
     );
     failure.completed = result.is_ok();
-    failure.unsure = result.as_ref().err().is_some_and(|error| error.unsure);
+    if let Err(error) = result {
+        failure.unsure = error.unsure;
+        failure.refused = error.refused;
+        let safe = matches!(
+            error.message.as_str(),
+            conversation::AWAY
+                | conversation::NOT_RUNNING
+                | conversation::ANOTHER_RUN
+                | "That session is no longer on the machine."
+                | "that message was sent already"
+        ) || error
+            .message
+            .strip_prefix("message ")
+            .and_then(|text| text.strip_suffix(" was sent already"))
+            .is_some_and(|id| {
+                id.len() == 36
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+            });
+        if safe {
+            failure.message = error.message;
+        }
+    }
     Err(failure)
 }
 
@@ -248,6 +272,42 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
     .await
 }
 
+/// Reads sealed outgoing words while unlocked, or saves edits across locking.
+#[tauri::command]
+async fn outgoing(
+    account: u64,
+    phone: State<'_, Phone>,
+    words: Option<String>,
+    sessions: State<'_, sessions::Sessions>,
+) -> Result<Option<String>, Failure> {
+    let words = words.map(Zeroizing::new);
+    if let Some(words) = words.as_ref() {
+        let gate = Arc::clone(&phone.gate);
+        let words = words.clone();
+        return blocking("outgoing", move || {
+            gate.keep_outbox(account, &words)?;
+            Ok(None)
+        })
+        .await;
+    }
+    guarded(&phone, "outgoing", || {
+        let words = phone.gate.outbox(account)?;
+        if let Some(saved) = words.as_ref().and_then(|words| outgoing::metadata(words)) {
+            if let Some(boxes) = saved["boxes"].as_array() {
+                for entry in boxes {
+                    if let (Some(machine), Some(token)) =
+                        (entry["machine"].as_str(), entry["token"].as_str())
+                    {
+                        sessions.watch().remember(machine, token);
+                    }
+                }
+            }
+        }
+        Ok(words)
+    })
+    .await
+}
+
 /// Follows the conversation of `token` on `machine`. Answers the number of
 /// the last item told, after which the conversation's items come in
 /// [`sessions::watch::CONVERSATION_CHANGED`].
@@ -321,12 +381,31 @@ async fn conversation_call(
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
     guarded_blocking(&phone, "conversation_call", move || {
-        app.state::<Pairing>().in_account(account, || {
+        app.state::<Pairing>().conversation_operation(account, || {
             let sessions = app.state::<sessions::Sessions>();
             let of = conversation::Of {
                 device: &machine,
                 token: &token,
             };
+            if [
+                "integrated_send",
+                "sessions_held_resume",
+                "integrated_snapshot",
+                "integrated_history",
+            ]
+            .contains(&method.as_str())
+            {
+                let list = sessions.list();
+                if list.in_account {
+                    conversation::admit_listed(
+                        sessions.watch(),
+                        of,
+                        list.sessions
+                            .iter()
+                            .map(|row| (row.machine.as_str(), row.token.as_str())),
+                    );
+                }
+            }
             let open = sessions.machine(&machine);
             conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
         })
@@ -346,7 +425,7 @@ async fn session_action(
     params: serde_json::Value,
 ) -> Result<serde_json::Value, Failure> {
     guarded_blocking(&phone, "session_action", move || {
-        app.state::<Pairing>().in_account(account, || {
+        app.state::<Pairing>().conversation_operation(account, || {
             let sessions = app.state::<sessions::Sessions>();
             let open = sessions.machine(&machine);
             conversation::listed_call(
@@ -740,6 +819,14 @@ async fn account_sign_out(
 struct ListFollower(tauri::AppHandle);
 
 impl pairing::Follower for ListFollower {
+    fn prepare(&self, generation: u64, account: &chord_link::account_crypto::wire::Id) {
+        let _ = self
+            .0
+            .state::<Phone>()
+            .gate
+            .bind_outgoing(generation, *account);
+    }
+
     fn follow(
         &self,
         client: chord_link::account_signin::Client,
@@ -764,8 +851,9 @@ impl pairing::Follower for ListFollower {
 
     fn stop(&self) -> bool {
         let stopped = self.0.state::<sessions::Sessions>().stop();
+        let cleared = self.0.state::<Phone>().gate.clear_outgoing().is_ok();
         sessions_emitter(self.0.clone())(&sessions::List::signed_out());
-        stopped
+        stopped && cleared
     }
 }
 
@@ -889,6 +977,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        outgoing,
         conversation_follow,
         conversation_unfollow,
         conversation_since,
@@ -916,6 +1005,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        outgoing,
         conversation_follow,
         conversation_unfollow,
         conversation_since,
@@ -1068,6 +1158,37 @@ mod tests {
             assert_eq!(failure.completed, completed);
             assert_eq!(failure.unsure, unsure);
             assert!(!failure.message.contains("private"));
+        }
+    }
+
+    #[test]
+    fn locking_preserves_fixed_delivery_error_kinds_and_duplicate_receipts() {
+        let duplicate = "message 11111111-1111-4111-8111-111111111111 was sent already";
+        for original in [
+            Failure::new(conversation::AWAY),
+            Failure::new(conversation::NOT_RUNNING),
+            Failure::new("That session is no longer on the machine."),
+            Failure::refusal("that message was sent already".into()),
+            Failure::refusal(duplicate.into()),
+            Failure::refusal("private machine refusal".into()),
+            Failure::of_call("the connection closed: private detail".into()),
+        ] {
+            let platform = Arc::new(StandIn::default());
+            let phone = phone(platform.clone());
+            platform.answer(Ok(Prompted::Passed));
+            phone.gate.unlock();
+            let result: Result<(), Failure> =
+                tauri::async_runtime::block_on(guarded(&phone, "conversation_call", || {
+                    platform.set_lock(platform::Lock::Locked);
+                    Err(original.clone())
+                }));
+            let result = result.unwrap_err();
+            assert_eq!(result.refused, original.refused);
+            assert_eq!(result.unsure, original.unsure);
+            assert!(!result.message.contains("private"));
+            if !original.message.contains("private") {
+                assert_eq!(result.message, original.message);
+            }
         }
     }
 

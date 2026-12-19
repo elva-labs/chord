@@ -196,6 +196,11 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   }
 
   @Command
+  fun noBackupFolder(invoke: Invoke) {
+    invoke.resolve(JSObject().put("path", app.noBackupFilesDir.absolutePath))
+  }
+
+  @Command
   fun state(invoke: Invoke) {
     val (online, metered, identity) = online()
     invoke.resolve(
