@@ -176,6 +176,7 @@ import {
   type Carried,
   type Session,
   type Told,
+  onWaitingCheck,
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
@@ -509,6 +510,8 @@ export function waitsOn(session: Session): "question" | "permission" | null {
   const first = waitingRequest(session);
   return first === null ? null : first.asked.type === "questionAsked" ? "question" : "permission";
 }
+
+onWaitingCheck(waitsOn);
 
 /** What an integrated session waits for, in one line, or null where it
     waits on nothing. Null for a terminal, whose hooks say only that it is

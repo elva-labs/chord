@@ -357,6 +357,10 @@ export interface KeptWaiting {
   /** When a run last had the row. A record from before there was one
       reads as seen now. */
   seen?: number;
+  /** Last activity represented by this mark, in milliseconds. */
+  turn?: number;
+  /** Core row version represented by this mark, where known. */
+  version?: number;
 }
 
 /** How many records are kept, the latest last. */
@@ -544,6 +548,7 @@ configureSessionStore({
     sayError(`${where}: ${message}`);
   },
   apply(next) {
+    checkWaitingStore(next);
     const changed: MirrorKey[] = [];
     const nextQuarantined = [...(next.quarantined ?? [])];
     if (JSON.stringify(sessions.quarantined) !== JSON.stringify(nextQuarantined)) {
@@ -3142,11 +3147,13 @@ function marksChanged() {
 
 function isKeptWaiting(value: unknown): value is KeptWaiting {
   if (typeof value !== "object" || value === null) return false;
-  const { unread, note, notice, at, mark, seen } = value as Record<string, unknown>;
+  const { unread, note, notice, at, mark, seen, turn, version } = value as Record<string, unknown>;
   const line = (text: unknown) => text === null || typeof text === "string";
   return (
     typeof unread === "boolean" &&
     (seen === undefined || typeof seen === "number") &&
+    (turn === undefined || (typeof turn === "number" && Number.isFinite(turn))) &&
+    (version === undefined || (typeof version === "number" && Number.isFinite(version))) &&
     line(note) &&
     line(notice) &&
     typeof at === "number" &&
@@ -3164,6 +3171,7 @@ function isKeptWaiting(value: unknown): value is KeptWaiting {
     than what that version did and is not taken. */
 function loadWaiting() {
   waitingBack.clear();
+  restoredWaiting.clear();
   try {
     const open: unknown = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
     if (typeof open !== "object" || open === null || (open as Record<string, unknown>).waiting !== true) return;
@@ -3176,6 +3184,7 @@ function loadWaiting() {
       if (now - seen > WAITING_FOR) continue;
       waitingBack.set(id, { ...kept, seen });
     }
+    if (waitingBack.size > 1) console.info("Restored waiting marks", { source: WAITING_KEY, rows: OPEN_KEY, count: waitingBack.size });
   } catch {
     // Nothing waits, then: the rows come back read.
   }
@@ -3189,6 +3198,7 @@ function backAsItWas(session: Session) {
   const kept = waitingBack.get(session.id);
   if (kept === undefined) return;
   waitingBack.delete(session.id);
+  restoredWaiting.set(session.key, { turn: kept.turn ?? kept.at, at: kept.at, version: kept.version ?? 0, manual: kept.mark !== undefined });
   session.unread = true;
   session.note = kept.note;
   session.notice = kept.notice;
@@ -3197,6 +3207,48 @@ function backAsItWas(session: Session) {
     marks.set(session.key, { ...kept.mark });
     marksChanged();
   }
+}
+
+/** Marks restored from storage, until current core evidence settles them. */
+const restoredWaiting = new Map<string, { turn: number; at: number; version: number; manual: boolean }>();
+const waitingVersions = new Map<string, number>();
+let waitingOn: (session: Session) => string | null = (session) => session.needs;
+
+/** Supplies the questions and permissions held by an integrated run. */
+export function onWaitingCheck(check: typeof waitingOn) { waitingOn = check; }
+
+/** A core tombstone newer than the mark's row version proves that row
+    was archived or put away later. Membership again supersedes it. */
+export function checkWaitingStore(data: SessionStoreData) {
+  for (const [id, version] of Object.entries(data.versions ?? {})) waitingVersions.set(id, version);
+  for (const [project, gone] of Object.entries(data.tombstones ?? {})) {
+    for (const [id, version] of Object.entries(gone)) {
+      if (data.mine[project]?.includes(id)) continue;
+      const kept = waitingBack.get(id);
+      if (kept && version > (kept.version ?? 0)) waitingBack.delete(id);
+      for (const session of sessions.all) {
+        const restored = restoredWaiting.get(session.key);
+        if (session.id !== id || !restored || version <= restored.version || waitingOn(session) !== null) continue;
+        if (session.changedAt === restored.at) markRead(session.key);
+        restoredWaiting.delete(session.key);
+      }
+    }
+  }
+}
+
+/** Compare the activity covered by a saved mark with the core's last turn.
+    A read covering that turn supersedes the mark. An older read cannot
+    clear a later unseen turn, and an unanswered question always waits. */
+export function checkRestoredWaiting(session: Session, turn: number | null, unread: boolean, asking: boolean) {
+  const saved = restoredWaiting.get(session.key);
+  if (saved === undefined || unread || asking || waitingOn(session) !== null) return;
+  // A change since restoration belongs to this run, not the saved mark.
+  if (session.changedAt !== saved.at || turn === null || turn < saved.turn) return;
+  // A manual mark was made after reading this turn. A read of the same
+  // turn predates that choice; a later turn's read supersedes it.
+  if (saved.manual && turn === saved.turn) return;
+  restoredWaiting.delete(session.key);
+  markRead(session.key);
 }
 
 /** Whether a row is one that comes back after a restart: one whose
@@ -3223,6 +3275,8 @@ export function waitingRecord(): Record<string, KeptWaiting> {
       at: session.changedAt,
       ...(mark === undefined ? {} : { mark: { restored: mark.restored, heard: mark.heard } }),
       seen: now,
+      turn: lastActive(session),
+      version: waitingVersions.get(id),
     });
   }
   return Object.fromEntries([...record].slice(-WAITING_KEPT));
@@ -4960,6 +5014,8 @@ export function reset() {
   rested.clear();
   marks.clear();
   waitingBack.clear();
+  restoredWaiting.clear();
+  waitingVersions.clear();
   markedOnScreen = null;
   bulleted.clear();
   sessions.all = [];

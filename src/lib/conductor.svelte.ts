@@ -350,8 +350,8 @@ export function stopStarted(key: string): void {
 /**
  * A session another session started is put away by the workbench once its
  * work is over, so finished rows do not pile up under their starter and no
- * agent has to tidy them. Its work is over when it is running, ended its
- * turn itself with nothing left running and no error, its starter has
+ * agent has to tidy them. Its work is over when its process ended or it
+ * ended its turn with nothing left running and no error, its starter has
  * been told so, and nothing of it is open: the user has read it, has it
  * not on screen and has no words in it, it asks nothing, no message waits
  * for it and none is being typed into it, its starter holds no call that
@@ -363,8 +363,8 @@ export function stopStarted(key: string): void {
  * kept by the window, so a reload counts it again from the start. A row
  * left from before a restart has nothing running: one whose work was over
  * at the quit rests on toward being put away as it did before, and any
- * other stays as it came back until a line starts it in its row, the user
- * closes it or its starter stops it.
+ * other stays until its starter lists its end, a line starts it in its
+ * row, the user closes it or its starter stops it.
  */
 
 /** How long a started session stays at least once its work is over: long
@@ -416,6 +416,10 @@ function openToUser(session: Session): boolean {
     quit until it works again, and a line from its starter is work. */
 const overAtQuit = new SvelteSet<string>();
 
+/** Starts answered without a conversation id. Their starter has heard
+    the failure or timeout, unless a run subsequently comes up. */
+const startReported = new SvelteSet<string>();
+
 /** Marks a row brought back from before a restart as one whose work was
     over at the quit. */
 export function cameBackOver(key: string) {
@@ -423,8 +427,8 @@ export function cameBackOver(key: string) {
 }
 
 /** Whether a started session's work is over as far as it and its starter
-    go, whatever is still the user's of it: it is running, ended its turn
-    itself with nothing left running and no error, its starter has been
+    go, whatever is still the user's of it: its process ended or it ended
+    its turn with nothing left running and no error, its starter has been
     told, it asks nothing, and none of the sessions it started itself is at
     work or has come to rest without its hearing. A row brought back from
     before a restart whose work was over at the quit is over, running or
@@ -432,15 +436,22 @@ export function cameBackOver(key: string) {
     restart puts away only what was on its way out. */
 export function workOver(session: Session): boolean {
   void heard.version;
-  if (session.id === null || startedFor(session.key) === null) return false;
+  if (startedFor(session.key) === null) return false;
   const mark = stops.get(session.key);
   const before = overAtQuit.has(session.key) && mark?.worked !== true;
-  if (session.status === "dormant") {
-    if (!before) return false;
-  } else {
-    if (session.status !== "running" || session.working || session.needs !== null) return false;
+  if (session.working || session.needs !== null) return false;
+  if (session.id === null && startReported.has(session.key) && session.status !== "running") {
+    // The start answer itself reported this row, including a start still
+    // awaiting its machine after the call timed out.
+  } else if (session.status === "dormant") {
+    if (!before && (mark?.rest !== "ended" || mark.told !== "ended")) return false;
+  } else if (session.status === "running") {
     if (!before && (mark === undefined || !mark.worked || mark.rest !== "quiet" || mark.told !== "quiet")) return false;
     if (!before && restWay(session).way !== "done") return false;
+  } else {
+    // Compare the ended rest with the rest reported to the starter. A
+    // failed start needs no completed turn, but still needs that report.
+    if (session.status === "starting" || mark?.rest !== "ended" || mark.told !== "ended") return false;
   }
   // What it started itself reports to it: it stays while one of those is
   // at work or has a rest it has not heard.
@@ -452,8 +463,8 @@ export function workOver(session: Session): boolean {
 function overWith(session: Session): boolean {
   if (!workOver(session)) return false;
   if (reopeningRow(session.key) || openToUser(session)) return false;
-  // A row left from before a restart has nothing running to close.
-  if (session.status === "dormant") return true;
+  // An ended process or a restored row has no run handle to close.
+  if (session.status !== "running") return true;
   return session.kind === "integrated" ? handleOf(session.key) !== null : session.ptyId !== null;
 }
 
@@ -482,6 +493,7 @@ function calledFor(id: string): boolean {
 function planPutAways() {
   void heard.version;
   for (const key of overAtQuit) if (byKey(key) === null) overAtQuit.delete(key);
+  for (const key of startReported) if (byKey(key) === null) startReported.delete(key);
   const due = new Set(sessions.all.filter(overWith).map((session) => session.key));
   for (const [key, timer] of puttingAway)
     if (!due.has(key)) {
@@ -503,7 +515,7 @@ function putAwayDue(key: string) {
   const session = byKey(key);
   if (session === null) return;
   if (!overWith(session)) return;
-  if (calledFor(session.id!)) {
+  if (session.id !== null && calledFor(session.id)) {
     countFromNow(key);
     return;
   }
@@ -524,7 +536,7 @@ function callEnded(request: ConductRequest) {
     for a start: they were on their way out. */
 function makeRoom(rows: Session[]) {
   for (const row of rows)
-    if (overWith(row) && !calledFor(row.id!)) {
+    if (overWith(row) && (row.id === null || !calledFor(row.id))) {
       const timer = puttingAway.get(row.key);
       if (timer !== undefined) clearTimeout(timer);
       puttingAway.delete(row.key);
@@ -2148,8 +2160,8 @@ const unheardMark = (mark: Mark | undefined) =>
 /** Brings the record of a started session's stops up to date with the row. */
 function observe(session: Session) {
   const key = session.key;
-  // A row left from before a restart has not run in this window: nothing
-  // of it is news until it does.
+  if (session.status === "running") startReported.delete(key);
+  // A restored row reports no new stop until it runs again.
   if (startedFor(key) === null || session.status === "dormant") {
     if (stops.delete(key)) moved();
     return;
@@ -2238,6 +2250,9 @@ function untold(session: Session): boolean {
 }
 
 function tell(key: string) {
+  // A listing reports that this restored row has no process. It may now
+  // rest toward being put away without first resuming its conversation.
+  if (byKey(key)?.status === "dormant") cameBackOver(key);
   const mark = stops.get(key);
   if (mark === undefined || mark.told === mark.rest) return;
   mark.told = mark.rest;
@@ -3257,6 +3272,8 @@ async function startFitted(
     // it made.
     if (row === null || FAILED.has(row.status)) {
       await undoStart(session.key, project, startIn);
+    } else if (row.status !== "running") {
+      startReported.add(session.key);
     }
     return refused(reason);
   }
@@ -5822,6 +5839,7 @@ export function resetConductor() {
   seen.clear();
   stops.clear();
   overAtQuit.clear();
+  startReported.clear();
   owed.clear();
   reserved.clear();
   waiting.clear();
