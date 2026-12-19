@@ -5226,7 +5226,9 @@ fn deliver_as(
             }
         };
         let told = Event::Message {
-            sender: Some(sender),
+            // What another client sends is not vouched for here, neither as
+            // the user's nor as anyone else's: the window that sent it knows.
+            sender: crate::caller::current().is_none().then_some(sender),
             message: message.to_string(),
             state: if queued {
                 MessageState::Queued

@@ -341,7 +341,6 @@ impl SessionData {
 
     /// Cleans up empty/duplicate entries while preserving order and unknown fields.
     pub fn sanitize(&mut self) {
-        self.extra.remove("messageSenders");
         if self.version == 0 {
             self.version = VERSION;
         }
@@ -1661,18 +1660,6 @@ mod tests {
         assert_eq!(store.keep_login("codex:one", &second).unwrap(), first);
         assert_eq!(store.get().unwrap().data.revision, 1);
         assert!(sink.take().is_empty());
-    }
-
-    #[test]
-    fn obsolete_message_authors_are_not_kept_in_session_state() {
-        let mut data: SessionData = serde_json::from_value(
-            serde_json::json!({"messageSenders":{"m":{"kind":"chord"}},"futureField":true}),
-        )
-        .unwrap();
-        data.sanitize();
-        let rendered = serde_json::to_value(data).unwrap();
-        assert!(rendered.get("messageSenders").is_none());
-        assert_eq!(rendered["futureField"], true);
     }
 
     #[test]

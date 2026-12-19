@@ -1964,7 +1964,9 @@ this record. A client cannot send under an id whose author is still in
 the cache, including after a persistence failure.
 
 An explicit null author marks a message the core knows is the user's own
-and overrides the desktop's saved sender. A structured core author also
+and overrides the desktop's saved sender. A message another client sent
+carries no author at all, so the window that sent it goes on naming its
+author from what it saved, and others read it as the user's. A structured core author also
 wins over the desktop's storage. When the field is absent, as with an older
 core, a message sent before core authors, or history with no cached author,
 the desktop uses its saved sender by message id. Without either source the

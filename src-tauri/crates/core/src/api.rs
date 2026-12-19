@@ -10624,7 +10624,7 @@ pub(crate) mod tests {
         };
         assert_eq!(sent["id"], id);
         assert_eq!(sent["by"]["client"], "c-phone");
-        assert_eq!(sent.get("sender"), Some(&serde_json::Value::Null));
+        assert_eq!(sent.get("sender"), None);
         crate::integrated::stop(&core.integrated, &id).unwrap();
     }
 
@@ -10698,7 +10698,7 @@ pub(crate) mod tests {
         };
         assert_eq!(sent["id"], id);
         assert_eq!(sent["by"]["client"], "c-phone");
-        assert_eq!(sent.get("sender"), Some(&serde_json::Value::Null));
+        assert_eq!(sent.get("sender"), None);
 
         let again = call(
             "sessions_held_resume",
