@@ -223,3 +223,30 @@ A machine filter leaves matching children visible even when their starter
 is on another machine. A child whose starter is absent stands on its own,
 with the starter's name when known. Cyclic starter relationships leave all
 sessions reachable.
+
+## Composer controls
+
+The composer stays inside the conversation card. Its paperclip picks images;
+its permission pill shows the harness's mode, and its ellipsis opens the
+composer controls. Model, effort and context details are in that sheet.
+Every control has a touch target of at least 48 pixels.
+
+Permission modes use the harness's names and descriptions. Changing one asks
+for confirmation on the phone. A reading-only hold stays on when the
+permission mode changes; its role or team is managed on the desktop.
+
+Commands and skills can be searched by name or description. Picking one
+inserts its slash command before the draft without sending. Send runs it.
+Compact asks the machine to summarise the conversation, after the current
+turn when one runs. The draft stays in the composer. Context shows the latest
+reported token counts; missing counts are labelled as not reported.
+
+A session without a process shows its last known settings and disables
+changes until it starts again. Machines that do not advertise phone composer
+support disable permission changes and compact.
+
+The phone can change a followed run's permission mode in addition to its
+model and effort. It can also request compaction of that run. It cannot
+supply another run's identity, compaction instructions, reading-only changes,
+or harness-specific settings through those requests. Existing restrictions
+on starting sessions, terminal access and reading files remain in effect.

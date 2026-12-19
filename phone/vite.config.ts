@@ -40,7 +40,7 @@ export default defineConfig({
     strictPort: true,
     host: host || false,
     hmr: host ? { protocol: "ws", host, port: port + 1 } : undefined,
-    fs: { allow: [path.join(here, "..")] },
+    fs: { allow: [path.join(here, ".."), path.dirname(path.dirname(fileURLToPath(import.meta.resolve("vite/package.json"))))] },
     watch: { ignored: ["**/src-tauri/**"] },
   },
 });
