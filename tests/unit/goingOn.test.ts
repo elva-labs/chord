@@ -303,7 +303,7 @@ describe("taking a conversation up again", () => {
     expect(wentOnFrom("other")).toBeNull();
   });
 
-  it("goes on with the newest stored conversation of the chain where nothing is stored under the id, and retains its stored ancestry", async () => {
+  it("goes on with the newest stored conversation of the chain where nothing is stored under the id, and drops that id from it", async () => {
     const moved: [string, string][] = [];
     onWentOn((from, to) => moved.push([from, to]));
     // old-id went on as new-id, never spoken to, so nothing is stored
