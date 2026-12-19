@@ -1444,8 +1444,15 @@ impl Engine {
 
     /// What named records' ids are drawn with.
     pub(super) fn ids(&self) -> Result<Ids, Error> {
-        let (_, account_key, keys) = self.credentials()?;
-        Ids::with_account_key(&keys, &account_key, &self.account).ok_or(Error::NoFirstKey)
+        self.device_and_ids().map(|(_, ids)| ids)
+    }
+
+    /// The device and record ids from one reading of the account's credentials.
+    pub(super) fn device_and_ids(&self) -> Result<(Id, Ids), Error> {
+        let (device, account_key, keys) = self.credentials()?;
+        let ids =
+            Ids::with_account_key(&keys, &account_key, &self.account).ok_or(Error::NoFirstKey)?;
+        Ok((device, ids))
     }
 
     /// The `project` record id `identity` goes by: its record's, or the one

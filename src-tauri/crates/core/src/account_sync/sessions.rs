@@ -432,14 +432,19 @@ impl Engine {
     }
 
     pub(super) fn deleting_work_streams_in(&self, state: &State) -> Result<Vec<Id>, Error> {
-        let device = self.this_device()?.to_string();
-        let ids = self.ids()?;
-        let streams = state
+        let mut candidates = state
             .records
             .get(kinds::WORK.kind)
             .into_iter()
             .flatten()
             .filter(|(_, mirror)| mirror.deleting && !mirror.gone)
+            .peekable();
+        if candidates.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let (device, ids) = self.device_and_ids()?;
+        let device = device.to_string();
+        let streams = candidates
             .filter_map(|(key, mirror)| {
                 let item = items::winning(&kinds::WORK, key, &mirror.body, &ids)?;
                 (text(&item, "device").as_deref() == Some(device.as_str()))
