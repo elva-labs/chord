@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import ChordAccountMark from "$lib/components/ChordAccountMark.svelte";
@@ -17,7 +18,7 @@ function told(overview: AccountOverview): AccountOverview {
 
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
-  core: () => ({
+  core: () => withLoginCore({
     // Continuing another machine's session: nothing waits, nothing is elsewhere.
     accountContinueChecks: async () => {
       throw new Error("That session is not on another machine");

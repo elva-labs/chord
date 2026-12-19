@@ -628,7 +628,9 @@ describe("the orchestrator's tools with an integrated session", () => {
         agent was started on and the answer. */
     async function startFrom(session: string, project: string) {
       const request = { ...call("start", { project, prompt: "Fix it" }), session };
+      const before = forProject(project).length;
       const answering = handle(request);
+      await vi.waitFor(() => expect(conductor.asking !== null || forProject(project).length > before).toBe(true));
       const named = conductor.asking?.named ?? null;
       if (conductor.asking !== null) allow();
       await settle();
@@ -636,6 +638,7 @@ describe("the orchestrator's tools with an integrated session", () => {
       await launch(row.key);
       flushSync();
       await answering;
+      expect(answerTo(request)).toMatchObject({error: null});
       const begun = fake.calls.filter((made) => made.method === "start").at(-1);
       return {
         named,

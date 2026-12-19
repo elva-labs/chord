@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import type { HarnessId, SpawnOptions } from "$lib/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -75,7 +76,7 @@ const takenUp = vi.hoisted(() => ({
 }));
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     spawn: async (options: SpawnOptions) => {
       spawned.push(options);
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };

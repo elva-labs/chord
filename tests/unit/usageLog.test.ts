@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { describeMadeUp } from "../madeUpHarness";
 import type { Session } from "$lib/sessions.svelte";
@@ -5,13 +6,14 @@ import type { Session } from "$lib/sessions.svelte";
 const logged: unknown[][] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async usageLog(...args: unknown[]) {
       logged.push(args);
     },
   }),
 }));
-vi.mock("$lib/accounts.svelte", () => ({ dirFor: (account: string | null) => (account === null ? undefined : `/dirs/${account}`) }));
+vi.mock("$lib/accounts.svelte", async (importOriginal) => ({
+  ...await importOriginal<typeof import("$lib/accounts.svelte")>(), dirFor: (account: string | null) => (account === null ? undefined : `/dirs/${account}`) }));
 vi.mock("$lib/remote.svelte", () => ({ hostOf: () => null }));
 
 const { logUsage } = await import("$lib/usageLog");

@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const told = {
@@ -7,7 +8,7 @@ const told = {
   chimes: 0,
 };
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     notify: async (title: string, body: string, name: string) => {
       told.notified.push({ title, body });
       told.names.push(name);

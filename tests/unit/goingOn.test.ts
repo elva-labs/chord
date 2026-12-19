@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoingOn, GoingOnOptions } from "$lib/core";
 import type { Session } from "$lib/sessions.svelte";
@@ -14,7 +15,7 @@ let notes = { brief: true, standing: 1, open: 0, page: null };
 let always: GoingOn | null = null;
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async notesKept() {
       return notes;
     },
@@ -28,7 +29,8 @@ vi.mock("$lib/core", () => ({
 }));
 /** The accounts the window adopted. */
 const adopted = new Set<string>();
-vi.mock("$lib/accounts.svelte", () => ({
+vi.mock("$lib/accounts.svelte", async (importOriginal) => ({
+  ...await importOriginal<typeof import("$lib/accounts.svelte")>(),
   dirFor: () => undefined,
   known: (account: string | null) => account === null || adopted.has(account),
 }));

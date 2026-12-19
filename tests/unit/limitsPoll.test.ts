@@ -149,6 +149,7 @@ describe("asking for the figures", () => {
     sessions.all = [session("a", { account: "Work" })];
     stop = followLimits();
     await settle();
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
     expect(asked).toEqual([
       { project: LOCAL, agent: "claude-code", configDir: "~/.claude-work", read: false, worked: false, state: true },
       { project: LOCAL, agent: "claude-code", configDir: "~/.claude-work", read: true, worked: false, state: true },
@@ -269,7 +270,7 @@ describe("asking for the figures", () => {
       asked.filter((options) => options.read && options.agent === AGY).map((options) => options.turnEnds);
     stop = followLimits();
     await settle();
-    expect(ended()).toEqual([undefined]);
+    await vi.waitFor(() => expect(ended()).toEqual([undefined]));
     // Drawn work, guessed from the screen, comes and goes.
     sessions.all[0].working = true;
     lookAtWork(sessions.all);

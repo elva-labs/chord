@@ -72,6 +72,60 @@ fn schedule_with(
     true
 }
 
+fn login_folder(
+    registry: &crate::adapter::Registry,
+    home: &std::path::Path,
+    harness: &str,
+    directory: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let description = registry.adapter_for(harness)?.describe();
+    Some(crate::account::directory_identity(
+        &crate::account::harness_dir(
+            description,
+            home,
+            directory,
+            &crate::env::environment().vars,
+        ),
+    ))
+}
+
+fn same_login(
+    registry: &crate::adapter::Registry,
+    home: &std::path::Path,
+    harness: &str,
+    first: Option<&str>,
+    second: Option<&str>,
+) -> bool {
+    login_folder(registry, home, harness, first)
+        .is_some_and(|folder| Some(folder) == login_folder(registry, home, harness, second))
+}
+
+fn login_account(
+    registry: &crate::adapter::Registry,
+    home: &std::path::Path,
+    harness: &str,
+    directory: Option<&str>,
+    accounts: &crate::settings::Accounts,
+) -> Option<String> {
+    if same_login(registry, home, harness, directory, None) {
+        return None;
+    }
+    accounts
+        .list
+        .iter()
+        .find(|(_, account)| {
+            account.directories.0.contains_key(harness)
+                && same_login(
+                    registry,
+                    home,
+                    harness,
+                    directory,
+                    account.directories.of(harness),
+                )
+        })
+        .map(|(name, _)| name.clone())
+}
+
 fn register(
     registry: &crate::adapter::Registry,
     store: &crate::settings::Store,
@@ -133,13 +187,13 @@ fn register(
         }
     };
     let account = run.account.clone().unwrap_or_default();
-    let named = settings
-        .settings
-        .accounts
-        .list
-        .iter()
-        .find(|(_, a)| a.directories == account)
-        .map(|(name, _)| name.clone());
+    let named = login_account(
+        registry,
+        home,
+        &run.agent,
+        run.config_dir.as_deref(),
+        &settings.settings.accounts,
+    );
     let signature = Signature {
         harness: run.agent.clone(),
         model: run.model.clone().unwrap_or_default(),
@@ -321,7 +375,13 @@ impl Core {
             || run.agent != a.signature.harness
             || (run.model.as_deref().unwrap_or_default() != a.signature.model
                 && run.model.as_deref() != requested)
-            || run.config_dir != a.signature.directory
+            || !same_login(
+                &self.registry,
+                home,
+                &run.agent,
+                run.config_dir.as_deref(),
+                a.signature.directory.as_deref(),
+            )
             || run.cwd.as_deref().unwrap_or(&run.project) != a.worktree
             || standing.is_none_or(|s| s > cap)
         {
@@ -562,14 +622,32 @@ impl Core {
             {
                 continue;
             }
+            if all.iter().any(|attempt| {
+                attempt.review == old.review
+                    && attempt.signature.harness == choice.harness
+                    && attempt.signature.model == choice.model
+                    && same_login(
+                        &self.registry,
+                        home,
+                        &choice.harness,
+                        dir.as_deref(),
+                        attempt.signature.directory.as_deref(),
+                    )
+                    && attempt.resets_at.map_or(!explicit, |at| {
+                        at > seconds()
+                            || !explicit && attempt.limited_at.is_some_and(|limited| at <= limited)
+                    })
+            }) {
+                continue;
+            }
             let account = choice.account.or_else(|| {
-                stored
-                    .settings
-                    .accounts
-                    .list
-                    .iter()
-                    .find(|(_, a)| a.directories == dirs)
-                    .map(|(name, _)| name.clone())
+                login_account(
+                    &self.registry,
+                    home,
+                    &choice.harness,
+                    dir.as_deref(),
+                    &stored.settings.accounts,
+                )
             });
             let signature = Signature {
                 harness: choice.harness,
@@ -956,174 +1034,213 @@ mod selection_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn review_identity_compares_login_folders_without_rewriting_launch_spelling() {
+        let home = crate::scratch::Scratch::new("review-login-alias");
+        let folder = home.join("login");
+        let alias = home.join("alias");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, &alias).unwrap();
+        let registry = crate::adapter::Registry::default();
+        assert!(same_login(
+            &registry,
+            &home,
+            "claude-code",
+            folder.to_str(),
+            alias.to_str()
+        ));
+        assert!(!same_login(
+            &registry,
+            &home,
+            "claude-code",
+            folder.to_str(),
+            home.join("other").to_str()
+        ));
+    }
+
     #[test]
     fn same_model_on_named_accounts_runs_in_order_and_exhaustion_stays_pending() {
-        let (home, dir) = started(
-            "review-selection",
-            QUICK_FIX,
-            &[("review-a", "Reviewer", true)],
-        );
-        let mut registry = crate::adapter::Registry::default();
-        let mut description = registry
-            .adapter_for("claude-code")
-            .unwrap()
-            .describe()
-            .clone();
-        description.id = "review-fixture".into();
-        registry.register(Arc::new(Available(description))).unwrap();
-        let mut choices = vec![
-            crate::agents::Fallback {
+        for explicit_default in [false, true] {
+            let (home, dir) = started(
+                "review-selection",
+                QUICK_FIX,
+                &[("review-a", "Reviewer", true)],
+            );
+            let mut registry = crate::adapter::Registry::default();
+            let mut description = registry
+                .adapter_for("claude-code")
+                .unwrap()
+                .describe()
+                .clone();
+            description.id = "review-fixture".into();
+            registry.register(Arc::new(Available(description))).unwrap();
+            let mut choices = vec![
+                crate::agents::Fallback {
+                    harness: "review-fixture".into(),
+                    model: "review-model".into(),
+                    effort: Some("high".into()),
+                    account: Some("First".into()),
+                    later: Default::default(),
+                },
+                crate::agents::Fallback {
+                    harness: "review-fixture".into(),
+                    model: "review-model".into(),
+                    effort: Some("low".into()),
+                    account: Some("Second".into()),
+                    later: Default::default(),
+                },
+            ];
+            choices.push(crate::agents::Fallback {
                 harness: "review-fixture".into(),
                 model: "review-model".into(),
-                effort: Some("high".into()),
-                account: Some("First".into()),
+                effort: None,
+                account: Some("First alias".into()),
                 later: Default::default(),
-            },
-            crate::agents::Fallback {
+            });
+            choices.push(crate::agents::Fallback {
                 harness: "review-fixture".into(),
                 model: "review-model".into(),
-                effort: Some("low".into()),
-                account: Some("Second".into()),
+                effort: None,
+                account: explicit_default.then(|| "Own".into()),
                 later: Default::default(),
-            },
-        ];
-        choices.push(crate::agents::Fallback {
-            harness: "review-fixture".into(),
-            model: "review-model".into(),
-            effort: None,
-            account: None,
-            later: Default::default(),
-        });
-        let file = crate::settings::settings_path(&home);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file,serde_json::to_string(&json!({"agents":[{"shipped":"Reviewer","title":"Reviewer","description":"Read it.","readsOnly":true,"fallbacks":choices}],"teams":[{"name":"Quick fix","build":"Developer","members":[{"agent":"Developer"},{"agent":"Reviewer","models":[{"harness":"review-fixture","model":"review-model"}]}],"gates":[{"who":"Reviewer","when":"change"}]}],"accounts":{"list":{"First":{"directories":{"review-fixture":"~/.review-first"}},"Second":{"directories":{"review-fixture":"~/.review-second"}}}}})).unwrap()).unwrap();
-        let state = crate::run::state(&home, "lead").unwrap().unwrap();
-        let scope = Scope {
-            gate: state.gates[0].gate.id,
-            on: state.places[0].change.clone().unwrap(),
-            plan: None,
-            folder: state.places[0].folder.clone(),
-            round: 1,
-        };
-        let primary = Signature {
-            harness: "claude-code".into(),
-            model: "opus".into(),
-            effort: Some("high".into()),
-            account: None,
-            directory: None,
-        };
-        let first = Attempt {
-            token: "review-a".into(),
-            lead: "lead".into(),
-            review: "review".into(),
-            role: "Reviewer".into(),
-            scope,
-            worktree: dir.to_path_buf(),
-            brief: "Read it.".into(),
-            findings: "Evidence.".into(),
-            signature: primary.clone(),
-            choice: 0,
-            state: "active".into(),
-            resets_at: None,
-            limited_at: None,
-            reported_signature: None,
-            reason: None,
-            launch: Some(Launch {
-                primary: Some(primary),
-                choices,
-                ask_every_start: false,
+            });
+            let file = crate::settings::settings_path(&home);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file,serde_json::to_string(&json!({"agents":[{"shipped":"Reviewer","title":"Reviewer","description":"Read it.","readsOnly":true,"fallbacks":choices}],"teams":[{"name":"Quick fix","build":"Developer","members":[{"agent":"Developer"},{"agent":"Reviewer","models":[{"harness":"review-fixture","model":"review-model"}]}],"gates":[{"who":"Reviewer","when":"change"}]}],"accounts":{"list":{"First":{"directories":{"review-fixture":"~/.review-first"}},"Second":{"directories":{"review-fixture":"~/.review-second"}},"First alias":{"directories":{"review-fixture":"~/.review-first"}},"Own":{"directories":{"claude-code":"~/.own-claude"},"own":["review-fixture"]}}}})).unwrap()).unwrap();
+            let state = crate::run::state(&home, "lead").unwrap().unwrap();
+            let scope = Scope {
+                gate: state.gates[0].gate.id,
+                on: state.places[0].change.clone().unwrap(),
+                plan: None,
+                folder: state.places[0].folder.clone(),
+                round: 1,
+            };
+            let primary = Signature {
                 harness: "claude-code".into(),
-                project: dir.to_path_buf(),
-                mode: Some("default".into()),
-                account: Default::default(),
-                instructions: "Read only.".into(),
-            }),
-        };
-        attempts::begin(&home, &first).unwrap();
-        attempts::limited(&home, &first.token, Some(seconds().saturating_sub(1))).unwrap();
-        let sink = Arc::new(Recorder::default());
-        let core = Core::at_home_with_registry(sink.clone(), Some(home.to_path_buf()), registry);
-        let loaded = core.settings().unwrap().load();
-        assert!(!loaded.unreadable, "settings unreadable");
-        assert_eq!(
-            loaded.settings.agents[0].fallbacks().unwrap().len(),
-            3,
-            "{:?}",
-            loaded.settings.unread_entries
-        );
-        assert!(crate::run::state(&home, "lead").unwrap().unwrap().gates[0]
-            .standing
-            .open());
-        let current = crate::run::state(&home, "lead").unwrap().unwrap();
-        assert!(
-            current.places.iter().any(|p| p.folder == first.scope.folder
-                && p.change.as_deref() == Ok(first.scope.on.as_str())),
-            "scope differs: {:?} {:?}",
-            first.scope,
-            current.places
-        );
-        assert!(!current.gates[0].at_limit);
-        assert!(
-            current
-                .run
-                .team
-                .members
-                .iter()
-                .any(|m| m.agent == "Reviewer" && m.models.is_empty()),
-            "{:?}",
-            current.run.team.members
-        );
-        assert!(
-            loaded.settings.accounts.list.contains_key("First"),
-            "{:?}",
-            loaded.settings.unread_entries
-        );
-        assert!(
-            loaded.settings.accounts.list["First"]
-                .directories
-                .0
-                .contains_key("review-fixture"),
-            "{:?}",
-            loaded.settings.accounts.list
-        );
-        assert!(core
-            .registry
-            .adapter_for("review-fixture")
-            .unwrap()
-            .integrated()
-            .is_some());
-        let next = core.review_next(&first.token).unwrap().unwrap();
-        assert_eq!(next.signature.account.as_deref(), Some("First"));
-        assert_eq!(next.scope, first.scope);
-        assert_eq!(next.findings, first.findings);
-        attempts::limited(&home, &next.token, None).unwrap();
-        let last = core.review_next(&next.token).unwrap().unwrap();
-        assert_eq!(last.signature.account.as_deref(), Some("Second"));
-        assert_eq!(last.signature.effort.as_deref(), Some("low"));
-        attempts::limited(&home, &last.token, None).unwrap();
-        let inherited = core.review_next(&last.token).unwrap().unwrap();
-        assert_eq!(inherited.signature.account,None,"An unnamed account choice follows the original inheritance, never the previous fallback account.");
-        assert_eq!(inherited.signature.directory, None);
-        attempts::limited(&home, &inherited.token, None).unwrap();
-        assert!(core.review_next(&inherited.token).unwrap().is_none());
-        assert_eq!(
-            attempts::read(&home, &inherited.token)
+                model: "opus".into(),
+                effort: Some("high".into()),
+                account: None,
+                directory: None,
+            };
+            let first = Attempt {
+                token: "review-a".into(),
+                lead: "lead".into(),
+                review: "review".into(),
+                role: "Reviewer".into(),
+                scope,
+                worktree: dir.to_path_buf(),
+                brief: "Read it.".into(),
+                findings: "Evidence.".into(),
+                signature: primary.clone(),
+                choice: 0,
+                state: "active".into(),
+                resets_at: None,
+                limited_at: None,
+                reported_signature: None,
+                reason: None,
+                launch: Some(Launch {
+                    primary: Some(primary),
+                    choices,
+                    ask_every_start: false,
+                    harness: "claude-code".into(),
+                    project: dir.to_path_buf(),
+                    mode: Some("default".into()),
+                    account: Default::default(),
+                    instructions: "Read only.".into(),
+                }),
+            };
+            attempts::begin(&home, &first).unwrap();
+            attempts::limited(&home, &first.token, Some(seconds().saturating_sub(1))).unwrap();
+            let sink = Arc::new(Recorder::default());
+            let core =
+                Core::at_home_with_registry(sink.clone(), Some(home.to_path_buf()), registry);
+            let loaded = core.settings().unwrap().load();
+            assert!(!loaded.unreadable, "settings unreadable");
+            assert_eq!(
+                loaded.settings.agents[0].fallbacks().unwrap().len(),
+                4,
+                "{:?}",
+                loaded.settings.unread_entries
+            );
+            assert!(crate::run::state(&home, "lead").unwrap().unwrap().gates[0]
+                .standing
+                .open());
+            let current = crate::run::state(&home, "lead").unwrap().unwrap();
+            assert!(
+                current.places.iter().any(|p| p.folder == first.scope.folder
+                    && p.change.as_deref() == Ok(first.scope.on.as_str())),
+                "scope differs: {:?} {:?}",
+                first.scope,
+                current.places
+            );
+            assert!(!current.gates[0].at_limit);
+            assert!(
+                current
+                    .run
+                    .team
+                    .members
+                    .iter()
+                    .any(|m| m.agent == "Reviewer" && m.models.is_empty()),
+                "{:?}",
+                current.run.team.members
+            );
+            assert!(
+                loaded.settings.accounts.list.contains_key("First"),
+                "{:?}",
+                loaded.settings.unread_entries
+            );
+            assert!(
+                loaded.settings.accounts.list["First"]
+                    .directories
+                    .0
+                    .contains_key("review-fixture"),
+                "{:?}",
+                loaded.settings.accounts.list
+            );
+            assert!(core
+                .registry
+                .adapter_for("review-fixture")
                 .unwrap()
-                .unwrap()
-                .state,
-            "limited"
-        );
-        assert!(
-            !sink
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(name, _)| name == crate::show::CONDUCT_REQUEST),
-            "unknown resets schedule no poll"
-        );
-        let retry = core.review_retry(&inherited.token).unwrap().unwrap();
-        assert_eq!(retry.signature.account.as_deref(), Some("First"));
-        assert_eq!(retry.scope.round, 1);
+                .integrated()
+                .is_some());
+            let next = core.review_next(&first.token).unwrap().unwrap();
+            assert_eq!(next.signature.account.as_deref(), Some("First"));
+            assert_eq!(next.scope, first.scope);
+            assert_eq!(next.findings, first.findings);
+            attempts::limited(&home, &next.token, None).unwrap();
+            let last = core.review_next(&next.token).unwrap().unwrap();
+            assert_eq!(last.signature.account.as_deref(), Some("Second"));
+            assert_eq!(last.signature.effort.as_deref(), Some("low"));
+            attempts::limited(&home, &last.token, None).unwrap();
+            let inherited = core.review_next(&last.token).unwrap().unwrap();
+            assert_eq!(
+                inherited.signature.account.as_deref(),
+                explicit_default.then_some("Own"),
+                "An own choice is Default; an unnamed choice follows the original inheritance."
+            );
+            assert_eq!(inherited.signature.directory, None);
+            attempts::limited(&home, &inherited.token, None).unwrap();
+            assert!(core.review_next(&inherited.token).unwrap().is_none());
+            assert_eq!(
+                attempts::read(&home, &inherited.token)
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                "limited"
+            );
+            assert!(
+                !sink
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(name, _)| name == crate::show::CONDUCT_REQUEST),
+                "unknown resets schedule no poll"
+            );
+            let retry = core.review_retry(&inherited.token).unwrap().unwrap();
+            assert_eq!(retry.signature.account.as_deref(), Some("First"));
+            assert_eq!(retry.scope.round, 1);
+        }
     }
 }

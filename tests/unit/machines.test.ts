@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteDaemon } from "$lib/core";
 
@@ -9,7 +10,7 @@ const app: { before: RemoteDaemon[] | Promise<RemoteDaemon[]>; hear: ((seen: Rem
 };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     remoteRetire: async (host: string) => {
       calls.push(`retire ${host}`);
       return true;

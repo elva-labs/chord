@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
@@ -18,7 +19,7 @@ const listening: { state: ((news: never) => void) | null; seed: Promise<unknown[
 /** The machines with a conversation still to take up. */
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     remoteRetry: async (host: string) => void calls.push(`retry ${host}`),
     remoteDisconnect: async (host: string) => void calls.push(`disconnect ${host}`),
     remoteStopSessions: async (host: string) => void calls.push(`stop ${host}`),

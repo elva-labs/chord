@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resetViewers, sessionShown, snapshot, unfoldSessions } from "$lib/viewers.svelte";
 import {
@@ -27,7 +28,7 @@ vi.mock("$lib/sessions.svelte", async (original) => ({
 }));
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async setWindowTitle() {},
     async projectInfo(path: string) {
       return { path, name: path, repository: path, isGit: true };

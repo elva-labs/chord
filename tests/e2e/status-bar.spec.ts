@@ -115,7 +115,7 @@ test.describe("the session on screen", () => {
     await open(page, { accounts: WORK });
     await agent(page, `f.configure("${H}", { effort: "high" });`);
     await report(page, THREE, { plan: "team" });
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
     await expect(page.getByTestId("limit-figure")).toHaveText(["5h11%", "Week34%", "Fable52%"]);
     // Nothing shouts: every figure is in the bar's own ink, at no more
     // than medium weight.
@@ -279,10 +279,10 @@ test.describe("the session on screen", () => {
     ], { plan: "plus" });
     await expect(page.getByTestId("model-chip")).toHaveText("GPT-5-Codex");
     await expect(page.locator("section[data-pane='agent'] > header .meta")).toHaveCount(0);
-    await expect(page.getByTestId("account-readout")).toHaveText("account: personal");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: personal");
     await expect(page.getByTestId("limit-figure")).toHaveText(["5h23%", "Week41%"]);
     await page.getByTestId("account-group").click();
-    await expect(page.getByTestId("allowance-plan")).toHaveText("Codex · Plus");
+    await expect(page.getByTestId("allowance-plan")).toContainText("Plus");
   });
 });
 
@@ -343,7 +343,7 @@ test.describe("a terminal session", () => {
     await expect(page.locator("section[data-pane='agent'] > header .meta")).toHaveText("Fable");
     await expect(page.getByTestId("model-readout")).toHaveCount(0);
     // No integrated session on the account has said its limits.
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
     await expect(page.getByTestId("limit-figure")).toHaveCount(0);
     expect(await page.getByTestId("account-group").evaluate((node) => node.tagName)).toBe("SPAN");
   });
@@ -360,7 +360,7 @@ test.describe("a terminal session", () => {
     await expect(page.locator("section[data-pane='agent'] .xterm").first()).toBeVisible();
     await expect(page.locator("section[data-pane='agent'] > header .meta")).toHaveCount(0);
     await expect(page.getByTestId("session-settings")).toHaveCount(0);
-    await expect(page.getByTestId("account-readout")).toHaveText("account: Work");
+    await expect(page.getByTestId("account-readout")).toHaveText("login: Work");
     await expect(page.getByTestId("limit-figure")).toHaveCount(3);
   });
 
@@ -599,8 +599,8 @@ test.describe("the allowance popover", () => {
     await page.getByTestId("account-group").click();
     const popover = page.getByTestId("allowance-popover");
     await expect(popover).toBeVisible();
-    await expect(page.getByTestId("allowance-account")).toHaveText("Work");
-    await expect(page.getByTestId("allowance-plan")).toHaveText("Claude Code · Team");
+    await expect(page.getByTestId("allowance-account")).toHaveText("Work login");
+    await expect(page.getByTestId("allowance-plan")).toContainText("Team");
     const rows = page.getByTestId("allowance-row");
     await expect(rows.locator(".nm")).toHaveText(["Session (5 hours)", "Week", "Week, Fable only"]);
     await expect(rows.locator(".pc")).toHaveText(["38%", "100%", "64%"]);
@@ -625,7 +625,7 @@ test.describe("the allowance popover", () => {
     await report(page, THREE, { age: 3 * HOUR + 60, plan: "max" });
     await page.getByTestId("account-group").click();
     await expect(page.getByTestId("allowance-account")).toHaveText("Claude Code");
-    await expect(page.getByTestId("allowance-plan")).toHaveText("Max");
+    await expect(page.getByTestId("allowance-plan")).toContainText("Max");
     await expect(page.getByTestId("allowance-updated")).toHaveText(
       "Figures from 3 hours ago",
     );

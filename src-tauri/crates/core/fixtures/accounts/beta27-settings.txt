@@ -1,0 +1,237 @@
+# Beta.27 compatibility round trip, generated 2026-12-18.
+# Full production settings/session_store definitions from local tag v1.0.0-beta.27
+# (021d0ace39a06351b370e94256091bb16298598f), with their test modules excluded,
+# were compiled as test-only modules beside this build's readers and writers.
+# written: current Store::set({}); beta27: released Store::set({wordWrap:true}).
+# Both documents below are the captured on-disk JSON. The frozen modules are removed.
+
+{
+  "beta27": {
+    "accounts": {
+      "everywhere": "Work",
+      "list": {
+        "Personal": {
+          "claude": "~/.claude-personal",
+          "codex": null,
+          "directories": {
+            "claude-code": "~/.claude-personal"
+          },
+          "own": [
+            "codex"
+          ]
+        },
+        "Work": {
+          "claude": "~/.claude-work",
+          "codex": null,
+          "directories": {
+            "claude-code": "~/.claude-work"
+          },
+          "own": [
+            "codex"
+          ]
+        }
+      },
+      "overrides": {}
+    },
+    "agents": [],
+    "agentsOn": true,
+    "appearance": "system",
+    "askEveryStart": false,
+    "autoResume": false,
+    "backgrounds": {},
+    "cards": {},
+    "chime": false,
+    "compact": false,
+    "future": {
+      "kept": true
+    },
+    "hooks": {
+      "everywhere": true,
+      "overrides": {}
+    },
+    "inactiveAfter": "week",
+    "integrated": [],
+    "interfaceFont": "system",
+    "keys": {},
+    "lastChosen": {},
+    "look": "modern",
+    "notesOn": true,
+    "notifications": true,
+    "ownCompactAt": null,
+    "palette": "teal",
+    "pastSessions": "forever",
+    "startedCompactAt": null,
+    "terminalFont": "system",
+    "themes": {},
+    "userStyles": false,
+    "wordWrap": true,
+    "workflows": {
+      "default": null,
+      "list": [
+        {
+          "name": "Build and review",
+          "orchestrator": {
+            "agent": "claude-code",
+            "model": "fable"
+          },
+          "steps": [
+            {
+              "kind": "work",
+              "models": [
+                {
+                  "agent": "claude-code",
+                  "model": "sonnet"
+                }
+              ],
+              "name": "Work",
+              "parallel": 1
+            },
+            {
+              "backTo": "Work",
+              "kind": "review",
+              "limit": 3,
+              "models": [
+                {
+                  "agent": "claude-code",
+                  "model": "opus"
+                }
+              ],
+              "name": "Review",
+              "orchestratorAgrees": true,
+              "reviewerApproves": true
+            }
+          ]
+        },
+        {
+          "name": "Direct",
+          "orchestrator": {
+            "agent": "claude-code",
+            "model": "fable"
+          },
+          "steps": [
+            {
+              "kind": "work",
+              "models": [],
+              "name": "Work",
+              "parallel": 8
+            }
+          ]
+        }
+      ],
+      "overrides": {}
+    }
+  },
+  "written": {
+    "accounts": {
+      "everywhere": "Work",
+      "list": {
+        "Personal": {
+          "claude": "~/.claude-personal",
+          "directories": {
+            "claude-code": "~/.claude-personal"
+          },
+          "own": [
+            "codex"
+          ]
+        },
+        "Work": {
+          "claude": "~/.claude-work",
+          "directories": {
+            "claude-code": "~/.claude-work"
+          },
+          "own": [
+            "codex"
+          ]
+        }
+      },
+      "overrides": {}
+    },
+    "agents": [],
+    "agentsOn": true,
+    "appearance": "system",
+    "askEveryStart": false,
+    "autoResume": false,
+    "backgrounds": {},
+    "cards": {},
+    "chime": false,
+    "compact": false,
+    "future": {
+      "kept": true
+    },
+    "hooks": {
+      "everywhere": true,
+      "overrides": {}
+    },
+    "inactiveAfter": "week",
+    "integrated": [],
+    "interfaceFont": "system",
+    "keys": {},
+    "lastChosen": {},
+    "look": "modern",
+    "notesOn": true,
+    "notifications": true,
+    "ownCompactAt": null,
+    "palette": "teal",
+    "pastSessions": "forever",
+    "startedCompactAt": null,
+    "terminalFont": "system",
+    "themes": {},
+    "userStyles": false,
+    "wordWrap": false,
+    "workflows": {
+      "default": null,
+      "list": [
+        {
+          "name": "Build and review",
+          "orchestrator": {
+            "agent": "claude-code",
+            "model": "fable"
+          },
+          "steps": [
+            {
+              "kind": "work",
+              "models": [
+                {
+                  "agent": "claude-code",
+                  "model": "sonnet"
+                }
+              ],
+              "name": "Work",
+              "parallel": 1
+            },
+            {
+              "backTo": "Work",
+              "kind": "review",
+              "limit": 3,
+              "models": [
+                {
+                  "agent": "claude-code",
+                  "model": "opus"
+                }
+              ],
+              "name": "Review",
+              "orchestratorAgrees": true,
+              "reviewerApproves": true
+            }
+          ]
+        },
+        {
+          "name": "Direct",
+          "orchestrator": {
+            "agent": "claude-code",
+            "model": "fable"
+          },
+          "steps": [
+            {
+              "kind": "work",
+              "models": [],
+              "name": "Work",
+              "parallel": 8
+            }
+          ]
+        }
+      ],
+      "overrides": {}
+    }
+  }
+}

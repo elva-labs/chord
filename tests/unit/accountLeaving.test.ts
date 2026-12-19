@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SIGNED_OUT, type AccountOverview } from "$lib/core";
 import { adoptOverview, chordAccount, reset } from "$lib/chordAccount.svelte";
@@ -47,7 +48,7 @@ const fake = {
 
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
-  core: () => ({
+  core: () => withLoginCore({
     // Continuing another machine's session: nothing waits, nothing is elsewhere.
     accountContinueChecks: async () => {
       throw new Error("That session is not on another machine");

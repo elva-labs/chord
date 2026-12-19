@@ -1,4 +1,3 @@
-import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 /**
  * A conversation the usage limit cut short goes on by itself once the
  * limit resets, where the user chose so on its composer.
@@ -49,7 +48,8 @@ import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
  * the line as it is and goes on with the whole of its conversation.
  */
 
-import { dirFor } from "$lib/accounts.svelte";
+import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
+import { savedLogin, sessionDir } from "$lib/logins.svelte";
 import { core, type Settings } from "$lib/core";
 import { capsOf } from "$lib/harness.svelte";
 import { clock, heardAnswer, limitsOf, readStateOf, toneOf } from "$lib/limits.svelte";
@@ -172,7 +172,7 @@ export function followed(session: Session): Session | null {
 export function offered(session: Session): boolean {
   const caps = capsOf(session.agent);
   if (session.kind !== "integrated" || !caps.goesOnAfterLimit || !(caps.restartsOnGoingBack || caps.goesOnFromNotes)) return false;
-  const report = limitsOf(hostOf(session.project), session.agent, session.account);
+  const report = limitsOf(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined);
   return report !== null && report.windows.some((window) => window.kind === "session");
 }
 
@@ -310,7 +310,7 @@ export function runOver(key: string) {
 /** Whether figures read since the reset show the session window open,
     used up until a later time, or neither yet. */
 function standing(session: Session, stopped: Stopped, now: number): "open" | "none" | "unread" | number | "shut" {
-  const report = limitsOf(hostOf(session.project), session.agent, session.account);
+  const report = limitsOf(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined);
   if (report === null || (report.readAt ?? 0) * 1000 < stopped.resetsAt) return "unread";
   const window = report.windows.find((one) => one.kind === "session");
   if (window === undefined) return "none";
@@ -322,9 +322,9 @@ function standing(session: Session, stopped: Stopped, now: number): "open" | "no
 /** Why the last read of a session's account failed, as a sentence to
     follow another, or nothing where its machine did not say. */
 function whyUnread(session: Session): string {
-  const failure = readStateOf(hostOf(session.project), session.agent, session.account)?.failure ?? null;
+  const failure = readStateOf(hostOf(session.project), session.agent, session.account, savedLogin(session)?.folder || undefined)?.failure ?? null;
   if (failure === null) return "";
-  const dir = dirFor(session.account, session.agent) ?? null;
+  const dir = sessionDir(session) ?? null;
   return ` ${failureWords(session.agent, namesOf(session.agent), failure, dir)}`;
 }
 
@@ -338,13 +338,13 @@ async function goOn(session: Session, stopped: Stopped, now: number) {
     const answer = await core().accountLimits({
       project: session.project,
       agent: session.agent,
-      configDir: dirFor(session.account, session.agent),
+      configDir: sessionDir(session),
       read: true,
       worked: true,
       since: Math.ceil(stopped.resetsAt / 1000),
       state: true,
     });
-    heardAnswer(hostOf(session.project), session.agent, session.account, answer);
+    heardAnswer(hostOf(session.project), session.agent, session.account, answer, savedLogin(session)?.folder || undefined);
   } catch {
     // Read as figures that did not come.
   }

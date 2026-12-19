@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SIGNED_OUT, type AccountMachine, type AccountOverview } from "$lib/core";
 
@@ -22,7 +23,7 @@ function machines(): AccountMachine[] {
 
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
-  core: () => ({
+  core: () => withLoginCore({
     accountMachineRename: async (name: string, id?: string) => {
       fake.calls.push(id === undefined ? name : `${id}: ${name}`);
       if (fake.wait !== null) await fake.wait;

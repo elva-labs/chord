@@ -1,5 +1,6 @@
 import { flushSync } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
@@ -13,7 +14,7 @@ let startedListener: (entry: ReturnType<typeof started>) => void = () => {};
 const running: unknown[] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     remoteClient: async () => ({ client: "c-laptop", label: "laptop" }),
     onClients: async () => () => {},
     onPtySized: async () => () => {},

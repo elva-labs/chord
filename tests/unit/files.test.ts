@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -98,7 +99,7 @@ const fake = {
 };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     get gitTree() {
       return fake.tree;
     },

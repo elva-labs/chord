@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostingState } from "$lib/core";
 
@@ -9,7 +10,7 @@ const fake = {
 };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     hostingState: async () => structuredClone(fake.state),
     hostingSet: async (open: boolean) => {
       fake.calls.push(`open ${open}`);

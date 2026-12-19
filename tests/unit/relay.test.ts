@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountOverview, RelayMachine, RelayMachines } from "$lib/core";
 
@@ -9,7 +10,7 @@ const fake = {
 };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     relayMachines: async () => fake.read,
     relayLook: async () => {
       fake.looks += 1;

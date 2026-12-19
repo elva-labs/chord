@@ -619,8 +619,7 @@ code of their own. The rest of this page is what each does within it.
 
 Claude Code and Codex keep their login, their settings and their record of
 past sessions in one directory, `~/.claude` and `~/.codex` by default, and
-read another from the variable named above. An account in the settings names
-a directory for either or both, and a session under it is started with the
+read another from the variable named above. An account in the settings chooses a directory or Default for each harness. Shared choices use equal directory values rather than account references, and a session under it is started with the
 harness's variable set to the account's directory for that harness, so the
 harness logs in, reads its settings and files its transcript there. An
 account with no directory for the harness leaves the variable as it is, and

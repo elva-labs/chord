@@ -181,12 +181,10 @@ fn a_save_goes_through_with_the_file_open_elsewhere() {
 }
 
 #[test]
-fn a_window_is_not_sent_the_keys_kept_inside_the_tables() {
+fn a_window_gets_account_metadata_for_renames_and_keeps_other_unknowns_local() {
     let (_home, store) = store_with("sent", &from_a_newer_version());
     let sent = serde_json::to_string(&store.set(&json!({ "chime": true })).unwrap()).unwrap();
-    for key in [
-        "quiet", "colour", "groups", "pinned", "side", "hold", "when", "speed",
-    ] {
+    for key in ["quiet", "groups", "pinned", "side", "hold", "when", "speed"] {
         assert!(!sent.contains(&format!("\"{key}\"")), "{key} in {sent}");
     }
 }
@@ -298,4 +296,54 @@ fn a_file_the_last_releases_wrote_reads_and_writes_as_it_did_there() {
     assert!(read.unread_entries.is_empty(), "{:?}", read.unread_entries);
     store.set(&json!({})).unwrap();
     assert_eq!(std::fs::read_to_string(store.path()).unwrap(), text);
+}
+
+#[test]
+fn beta27_round_trip_keeps_the_same_accounts_and_global_choice() {
+    let fixture: Value = serde_json::from_str(
+        include_str!("../../fixtures/accounts/beta27-settings.txt")
+            .split_once("\n\n")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let mut previous = None;
+    for key in ["written", "beta27"] {
+        let (_home, store) = store_with("beta27-own", &fixture[key]);
+        let read = store.load().settings.accounts;
+        assert_eq!(read.everywhere.as_deref(), Some("Work"));
+        assert!(read.list["Work"].directories.0.contains_key("codex"));
+        assert_eq!(read.list["Work"].directories.of("codex"), None);
+        if let Some(previous) = &previous {
+            assert_eq!(&read, previous);
+        }
+        previous = Some(read);
+        store.set(&json!({})).unwrap();
+        let rewritten = file_of(&store);
+        assert_eq!(rewritten["accounts"], fixture["written"]["accounts"]);
+        assert_eq!(rewritten["future"], fixture["written"]["future"]);
+    }
+}
+
+#[test]
+fn a_saved_account_needs_a_nondefault_login_and_keeps_unknown_metadata() {
+    let (_home, store) = store_with("own-validation", &json!({}));
+    assert!(store
+        .set(&json!({"accounts":{"list":{"Work":{"directories":{},"own":["codex"]}}}}))
+        .unwrap_err()
+        .contains("at least one login"));
+    store.set(&json!({"accounts":{"list":{"Work":{"directories":{"claude-code":"~/.claude-work"},"own":["codex"],"future":{"keep":true}}},"everywhere":"Work"}})).unwrap();
+    let mut renamed = serde_json::to_value(store.load().settings.accounts).unwrap();
+    renamed["list"]["Team"] = renamed["list"]["Work"].clone();
+    renamed["list"].as_object_mut().unwrap().remove("Work");
+    renamed["everywhere"] = json!("Team");
+    store.set(&json!({"accounts":renamed})).unwrap();
+    assert_eq!(
+        file_of(&store)["accounts"]["list"]["Team"]["future"],
+        json!({"keep":true})
+    );
+    assert_eq!(
+        store.load().settings.accounts.everywhere.as_deref(),
+        Some("Team")
+    );
 }

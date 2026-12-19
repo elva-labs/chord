@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import Resume from "$lib/components/Resume.svelte";
@@ -29,7 +30,7 @@ const fake = {
 };
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     transcripts: async (_project: string, agent: string) =>
       agent === "claude-code" ? fake.transcripts : [],
     transcriptsMany: async (projects: string[], agent: string) =>

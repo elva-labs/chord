@@ -1,9 +1,10 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/svelte";
 import Sent from "$lib/components/conversation/Sent.svelte";
 
 const openUrl = vi.fn((_url: string) => Promise.resolve());
-vi.mock("$lib/core", () => ({ core: () => ({ openUrl }) }));
+vi.mock("$lib/core", () => ({ core: () => withLoginCore({ openUrl }) }));
 
 afterEach(() => {
   cleanup();

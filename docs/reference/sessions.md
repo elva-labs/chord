@@ -703,17 +703,9 @@ kept for the project only, and between runs. A session another session starts ru
 the account the start names, else under the starter's when that was
 chosen for the starter, else under its project's, as the
 [orchestrator](../orchestrator.md#the-tools) describes; its row under the
-starter names the account when it is not its project's. A session resumed
-runs under the account it ran under. The status bar names the account the
-active session runs under, Default included, as long as there are
-accounts to tell apart, and beside it the account's allowance, as the
-[status bar](layout.md#the-status-bar) describes. An account of the same
-name on another machine is another login, with figures of its own.
+starter names the account when it is not its project's. A resumed session uses the resolved login folder it started on, including after its account changes or is removed. A missing folder that was recorded as existing stops resume. Where saved accounts exist, the status bar names the login, Default included, and shows its allowance. Without saved accounts it keeps the harness’s usual readout. Equal resolved folders for the same harness on the same machine share one set of figures, even when several accounts use them. The details name those accounts and the folder. An unreferenced retained login is labelled by its folder. Different folders may still share a provider allowance, which Chord cannot detect reliably.
 
-The past sessions under a project are read from every account's
-directory, so a session started under another account is listed under its
-project like the rest, with the account's name as a tag, and resumes under
-that account.
+Past sessions are read once per distinct login folder and listed under their project without saving a login for each listed conversation. Listing keeps the source login in memory. Taking up a conversation saves it. With saved accounts, a past row names its login only when it is not Default. Project headers keep the bundle name; their tooltip lists its harness logins. With saved accounts, a new session’s line names its account, harness and login. Aliases of the same login are marked same login. Profile inheritance and cross-login approvals compare the resolved harness login, keeping the other approval rules.
 
 ## Codex profiles
 

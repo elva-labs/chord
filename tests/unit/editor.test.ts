@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import {
@@ -96,7 +97,7 @@ vi.mock("@codemirror/lang-java", async (actual) => {
 });
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     async setWindowTitle() {},
     async gitStatus() {
       return [{ path: "docs/a.md", status: "M", add: 1, del: 0, binary: false }];

@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isProfileName,
@@ -20,7 +21,7 @@ const listed = vi.hoisted(() => ({
 }));
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     harnessProfiles: (_agent: string, _project: string, dir?: string) => {
       listed.asked.push(dir);
       return listed.answer(dir);
@@ -80,7 +81,7 @@ describe("the Codex profiles an account has", () => {
     expect(profilesKnown(A, null)).toBe(false);
     const first = readProfiles(A, null);
     const second = readProfiles(A, null);
-    expect(listed.asked).toHaveLength(1);
+    await vi.waitFor(() => expect(listed.asked).toHaveLength(1));
     expect(profilesKnown(A, null)).toBe(false);
     const heard = profileToStartHeard(A, null);
     answer([fast]);
@@ -169,4 +170,17 @@ it("keeps profile lists and picks separate for each described harness", async ()
   loadPickedProfiles();
   await readProfiles(A, null, other);
   expect(profileToStart(A, null, other)).toBe("other");
+});
+
+it("uses one profile list for accounts sharing a resolved home", async () => {
+  const { adoptAccounts, reset } = await import("$lib/accounts.svelte");
+  adoptAccounts({ list: { Work: { directories: { codex: "/scratch/shared" } }, Personal: { directories: { codex: "/scratch/shared" } } }, everywhere: null, overrides: {} });
+  try {
+    listed.answer = async () => [fast];
+    const first = readProfiles(A, "Work");
+    const other = readProfiles(A, "Personal");
+    await Promise.all([first, other]);
+    expect(listed.asked).toHaveLength(1);
+    expect(profileOf(A, "Work", "fast")).toEqual(profileOf(A, "Personal", "fast"));
+  } finally { reset(); }
 });

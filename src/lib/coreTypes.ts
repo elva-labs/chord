@@ -407,6 +407,7 @@ export type AccountDirs = Partial<Record<HarnessId, string>>;
 /** One account as the settings hold it. */
 export interface StoredAccount {
   directories: AccountDirs;
+  own?: HarnessId[];
 }
 
 /** An agent and the name of one of its models. */
@@ -3998,6 +3999,24 @@ export interface StoredSettings {
   settings: Settings;
 }
 
+export interface SessionLogin {
+  existed?: boolean;
+  harness: HarnessId;
+  directory: string | null;
+  folder: string;
+  defaultFolder: string;
+  account: string | null;
+}
+
+export interface SessionLoginRequest {
+  harness: HarnessId;
+  id?: string | null;
+  token?: string | null;
+  directory?: string;
+  account?: string | null;
+  resume?: boolean;
+}
+
 /** A session's token entry in the core's session store, keyed by conversation id. */
 export interface SessionStoreToken {
   token: string;
@@ -4007,6 +4026,7 @@ export interface SessionStoreToken {
 
 /** The session store contents kept by a core (`sessions.json`). */
 export interface SessionStoreData {
+  sessionLogins?: Record<string, SessionLogin>;
   version?: number;
   revision?: number;
   mine: Record<string, string[]>;
@@ -4859,6 +4879,8 @@ export interface Core {
   onSettingsMissing?(handler: () => void): Promise<() => void>;
   /** Reads the session store of the core owning `project` (empty string for
       the local machine, `chord://<machine>/...` for a remote machine). */
+  sessionLogin(project: string, request: SessionLoginRequest): Promise<SessionLogin>;
+  sessionLoginsCapture(project: string, accounts: Record<string, AccountDirs>): Promise<void>;
   sessionStoreGet(project: string): Promise<StoredSessionStore>;
   /** One-time handover of legacy window storage to the core owning `project`.
       Creates the file when missing or merges per conversation without

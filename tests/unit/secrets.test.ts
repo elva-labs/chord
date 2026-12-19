@@ -1,3 +1,4 @@
+import { withLoginCore } from "../fakeLogins";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SecretRequest } from "$lib/core";
 
@@ -11,7 +12,7 @@ let swap: { throws?: unknown; never?: boolean } = {};
 const lines: { name: string; agent: string }[] = [];
 
 vi.mock("$lib/core", () => ({
-  core: () => ({
+  core: () => withLoginCore({
     secretGive: async (id: string, cwd: string, value: string | null) => {
       if (refuse !== null) throw new Error(refuse);
       gives.push({ id, cwd, value });

@@ -1,11 +1,10 @@
 //! The account a session runs under.
 //!
-//! An account is a login kept apart from the others: for each harness, a
-//! directory of its own, which the harness is pointed at through its
+//! An account chooses a login for each harness. Accounts sharing a login
+//! hold the same directory value. Each directory holds the harness's login,
+//! settings and past sessions, and the harness receives it through its
 //! directory variable (`CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for
-//! Codex). Each directory holds that harness's login, its settings and its
-//! record of past sessions, so the sessions an account has had are read from
-//! the same place the harness is pointed at.
+//! Codex). Sessions retain their resolved directory when an account changes.
 //!
 //! A harness that only the home moves (Antigravity CLI, `HOME`) is given a
 //! home of its own instead: the account's directory is that home, and the
@@ -15,8 +14,8 @@
 //! The window keeps the accounts, by name, in the settings of the machine
 //! it runs on, and gives the core directories rather than names: a session
 //! on a remote machine runs under directories on that machine, spelled with
-//! `~` for its home. A harness the account names no directory for runs on
-//! its own, its default directory under the home.
+//! `~` for its home. An explicit Default choice uses the harness’s own
+//! directory. A missing choice is refused when a start names that account.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -68,6 +67,15 @@ pub fn expand(home: &Path, text: &str) -> PathBuf {
         return home.join(rest);
     }
     PathBuf::from(text)
+}
+
+/// A directory's identity on this machine, following symlinks where the
+/// directory exists. Windows compares directory names without case.
+pub fn directory_identity(path: &Path) -> PathBuf {
+    let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    let resolved = PathBuf::from(resolved.to_string_lossy().to_lowercase());
+    resolved
 }
 
 /// A path as the user would write it: under the home, with `~` standing
@@ -155,7 +163,10 @@ pub fn run_homes(harness: &Description, home: &Path, accounts: &[Dirs]) -> Vec<P
     let mut homes = vec![home.to_path_buf()];
     for account in accounts {
         let dir = run_home(harness, home, account.of(&harness.id));
-        if !homes.contains(&dir) {
+        if !homes
+            .iter()
+            .any(|known| directory_identity(known) == directory_identity(&dir))
+        {
             homes.push(dir);
         }
     }
@@ -173,7 +184,10 @@ pub fn harness_dirs(
     let mut dirs = vec![harness_dir(harness, home, None, env)];
     for account in accounts {
         let dir = harness_dir(harness, home, account.of(&harness.id), env);
-        if !dirs.contains(&dir) {
+        if !dirs
+            .iter()
+            .any(|known| directory_identity(known) == directory_identity(&dir))
+        {
             dirs.push(dir);
         }
     }
@@ -198,6 +212,27 @@ mod tests {
 
     fn codex_homes(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
         harness_dirs(&CODEX_HARNESS, home, accounts, env)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_directories_include_symlinks_and_the_launch_default() {
+        let home = crate::scratch::Scratch::new("shared-login-directories");
+        let login = home.join("login");
+        let alias = home.join("alias");
+        std::fs::create_dir_all(&login).unwrap();
+        std::os::unix::fs::symlink(&login, &alias).unwrap();
+        let env = HashMap::from([(
+            CODEX_HOME_VAR.to_string(),
+            login.to_string_lossy().into_owned(),
+        )]);
+        let accounts = [
+            Dirs::one("codex", &login.to_string_lossy()),
+            Dirs::one("codex", &alias.to_string_lossy()),
+            Dirs::one("codex", ""),
+        ];
+        assert_eq!(codex_homes(&home, &accounts, &env), vec![login]);
+        assert!(alias.is_dir());
     }
 
     #[test]
