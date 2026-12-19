@@ -5,10 +5,11 @@
 // the background, refuses to pair while locked or with no account service,
 // and leaves everything out of backups.
 //
-// It runs a debug build already installed, with no screen lock set, and
-// takes the device from adb. With CHORD_SCREENSHOTS set to a folder it
-// saves the lock screen there, light and dark, and on a failure what the
-// device and the page showed and what the app logged.
+// It runs a debug build already installed, built with no account service,
+// with no screen lock set, and takes the device from adb. With
+// CHORD_SCREENSHOTS set to a folder it saves the lock screen there, light
+// and dark, and on a failure what the device and the page showed and what
+// the app logged.
 //
 //   node phone/tests/device/check.mjs
 
@@ -47,6 +48,20 @@ function focus() {
 /** The keyguard's window, and the system's prompt for the phone's code. */
 const KEYGUARD = /\bNotificationShade\b/;
 const PROMPT = /\b(BiometricPrompt|ConfirmDeviceCredential)/;
+
+/** The state SystemUI's prompt reaches once it has finished coming in. A
+    code entered before then is taken by the phone, but SystemUI then closes
+    the prompt without saying it was passed, and the app hears a cancel. */
+const PROMPT_SHOWN = "3";
+
+/** Whether the system's prompt has finished coming in, as SystemUI's dump
+    of the prompt it shows says. */
+function promptShown() {
+  const dump = shell("dumpsys activity service com.android.systemui/.SystemUIService AuthController");
+  const state = dump.match(/^ *containerState=(\d+)/m)?.[1];
+  if (state === undefined && !/\bcurrentDialog=null\b/.test(dump)) throw new Error("SystemUI's dump names no state for its prompt");
+  return state === PROMPT_SHOWN;
+}
 
 /** Whether the window with the focus is one of `windows`. */
 function inFront(windows) {
@@ -87,8 +102,20 @@ async function unlockPhone() {
   await typePin("the keyguard", KEYGUARD, () => shell("wm dismiss-keyguard"));
 }
 
-/** Enters the PIN in the prompt. */
+/** Whether the phone counts as unlocked, as the app asks it when the prompt
+    is passed. It can still count as locked a moment after the keyguard has
+    gone, and the app stays locked if it does. */
+function phoneUnlocked() {
+  const locked = shell("dumpsys trust").match(/\bdeviceLocked=([01])\b/)?.[1];
+  if (locked === undefined) throw new Error("the trust manager says nothing of the phone's lock");
+  return locked === "0";
+}
+
+/** Enters the PIN in the prompt once it has come in and the phone counts
+    as unlocked. */
 async function enterPin() {
+  await until("the prompt for the phone's code shown", promptShown);
+  await until("the phone counted as unlocked", phoneUnlocked);
   await typePin("the prompt for the phone's code", PROMPT);
 }
 
@@ -205,6 +232,8 @@ async function leaveTrace(folder) {
 
 async function main() {
   shell(`pm clear ${APP}`);
+  // The font size its step changes starts where that step expects it.
+  shell("settings put system font_scale 1.0");
   // Room for the whole check, so the trace of a failure starts with it.
   adb("logcat", "-G", "16M");
   adb("logcat", "-c");
