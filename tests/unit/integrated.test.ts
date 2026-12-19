@@ -835,3 +835,11 @@ describe("the scripted integrated session", () => {
     expect(heard.at(-3)).toMatchObject({ message: M2, state: "dropped" });
   });
 });
+
+it("carries an explicit message sender through the desktop seam", async () => {
+  const seam = await tauri();
+  invoke.mockResolvedValue(null);
+  const sender = { kind: "plugin" as const, name: "Calendar" };
+  await seam.integratedSend("int-1", M1, "same words", [], [], sender);
+  expect(invoke).toHaveBeenLastCalledWith("integrated_send", { id: "int-1", message: M1, text: "same words", images: [], answering: [], sender });
+});

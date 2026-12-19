@@ -1,3 +1,5 @@
+import { setup } from "$lib/setup.svelte";
+import { hostOf } from "$lib/remotePath";
 import { SvelteMap } from "svelte/reactivity";
 import { core, type HarnessId, type DetectReport, type HarnessCaps, type HarnessDescriptor } from "$lib/core";
 
@@ -15,6 +17,17 @@ export const HARNESSES: HarnessId[] = $state([]);
 
 const described = new SvelteMap<string, HarnessDescriptor>();
 
+const remoteCatalogs = new SvelteMap<string, { list: HarnessDescriptor[]; installed: HarnessId[] }>();
+
+/** The installed harnesses on the machine that owns a project. */
+export function installedAt(path: string | null): HarnessId[] {
+  const host = path === null ? null : hostOf(path);
+  const there = host === null ? undefined : remoteCatalogs.get(host)?.installed;
+  // Where the machine's checks found none, what runs here is offered, and
+  // the start says when it is not there.
+  return there === undefined || there.length === 0 ? installed() : there;
+}
+
 /** Why the core could not describe its harnesses, or null. */
 export const harnessLoad = $state({ error: null as string | null });
 
@@ -28,16 +41,84 @@ export function describeHarnesses(list: HarnessDescriptor[]) {
   }
 }
 
+/** Replaces this machine's descriptions after the core reconciles its files. */
+export function replaceHarnesses(list: HarnessDescriptor[]) {
+  if (!Array.isArray(list)) throw new Error("The core did not return a harness list");
+  described.clear();
+  HARNESSES.splice(0, HARNESSES.length);
+  describeHarnesses(list);
+  const known = new Set(HARNESSES);
+  if (setup.found) setup.found = { ...setup.found, checks: setup.found.checks.filter(check => !check.agent || known.has(check.id)) };
+  harnesses.installed = harnesses.installed.filter((id) => known.has(id));
+  harnesses.asked = harnesses.asked.filter((id) => known.has(id));
+  harnesses.integrable = harnesses.integrable.filter((id) => known.has(id));
+  for (const id of Object.keys(harnesses.paths)) if (!known.has(id)) delete harnesses.paths[id];
+}
+
+/** Reads only the remote registry, with a bounded wait and no setup probes. */
+export async function loadRemoteHarnesses(path: string): Promise<void> {
+  const host = hostOf(path);
+  if (host === null) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const list = await Promise.race([core().harnesses(path), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The remote machine did not answer with its harnesses. Try again.")), 5000);
+    })]);
+    // What was found missing there stays so: this read looks for no
+    // program. One not looked for yet counts until it has been.
+    const before = remoteCatalogs.get(host);
+    const looked = new Set(before?.list.map(h => h.id));
+    const ids = list.map(h => h.id);
+    remoteCatalogs.set(host, { list, installed: ids.filter(id => !looked.has(id) || before?.installed.includes(id)) });
+  } finally { clearTimeout(timer); }
+}
+
+export function offeredAt(path: string): HarnessId[] {
+  const host = hostOf(path);
+  return host === null ? installed() : remoteCatalogs.get(host)?.installed ?? [];
+}
+
+/** Refreshes the list and detection after a manifest or its switch changes. */
+export async function refreshHarnesses(path?: string): Promise<void> {
+  const hasCore = typeof window !== "undefined" && Boolean(window.__CHORD_CORE__ || window.__TAURI_INTERNALS__);
+  if (!hasCore) return;
+  const host = path === undefined ? null : hostOf(path);
+  if (host !== null) {
+    try {
+      const list = await core().harnesses(path);
+      const setup = await core().setupChecks(false, path);
+      const found = new Set(setup.checks.filter(check => check.agent && check.path !== null).map(check => check.id));
+      remoteCatalogs.set(host, { list, installed: list.filter(h => found.has(h.id)).map(h => h.id) });
+    } catch (error) {
+      console.error("could not refresh the remote harnesses", error);
+    }
+    return;
+  }
+  const previous = new Map(HARNESSES.map(id => [id, JSON.stringify(harnessDescriptor(id))]));
+  await loadHarnesses();
+  if (harnessLoad.error !== null) return;
+  await Promise.all(HARNESSES.filter(id => previous.get(id) !== JSON.stringify(harnessDescriptor(id))).map(async (id) => {
+    try { applyDetect(await core().detect(id), hasCore); }
+    catch (error) { detectFailed(String(error)); }
+  }));
+}
+
+let localRead = 0;
+
 /** Learns the harnesses this machine's core describes. Asks twice; a core
     that still cannot say is logged and recorded in `harnessLoad`, which the
     window shows. */
 export async function loadHarnesses(): Promise<void> {
+  const generation = ++localRead;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      describeHarnesses(await core().harnesses());
+      const list = await core().harnesses();
+      if (generation !== localRead) return;
+      replaceHarnesses(list);
       harnessLoad.error = null;
       return;
     } catch (error) {
+      if (generation !== localRead) return;
       if (attempt === 2) {
         console.error("could not learn which harnesses the core describes", error);
         harnessLoad.error = `Could not learn which agents there are to run: ${String(error)}`;
@@ -48,18 +129,18 @@ export async function loadHarnesses(): Promise<void> {
 
 /** Whether `id` names a harness a core described. */
 export function isHarness(id: unknown): id is HarnessId {
-  return typeof id === "string" && described.has(id);
+  return typeof id === "string" && harnessDescriptor(id) !== undefined;
 }
 
 /** Whether a harness id read from stored state may be kept: it names a
     harness the core described, or no harness is known at all, when every
     record is kept as it is rather than judged against an empty list. */
 export function isStoredHarness(id: unknown): id is HarnessId {
-  return typeof id === "string" && (HARNESSES.length === 0 || described.has(id));
+  return typeof id === "string" && (HARNESSES.length === 0 || harnessDescriptor(id) !== undefined);
 }
 
 export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined {
-  return described.get(id);
+  return described.get(id) ?? [...remoteCatalogs.values()].flatMap(catalog => catalog.list).find(h => h.id === id);
 }
 
 /** What the window says of a harness, in one place: what it is called as a
@@ -140,7 +221,7 @@ const UNDESCRIBED: HarnessCaps = {
 /** What a harness can do, as the core describes it, which is what the
     window decides a session's behaviour by. */
 export function capsOf(id: string): HarnessCaps {
-  return described.get(id)?.caps ?? UNDESCRIBED;
+  return harnessDescriptor(id)?.caps ?? UNDESCRIBED;
 }
 
 /** Whether a terminal session of `id` has no id until its first prompt:
@@ -170,31 +251,31 @@ export function unheardReason(id: HarnessId): string {
 
 /** A harness's name as a product, such as Claude Code. */
 export function harnessLabel(id: HarnessId): string {
-  return described.get(id)?.product ?? id;
+  return harnessDescriptor(id)?.product ?? id;
 }
 
 /** A harness's short name, such as Claude, beside a model. */
 export function harnessName(id: HarnessId): string {
-  return described.get(id)?.name ?? id;
+  return harnessDescriptor(id)?.name ?? id;
 }
 
 /** What one of a harness's profiles is called, such as Codex profile:
     "profile" for a harness that does not say. */
 export function profileNoun(id: HarnessId): string {
-  return described.get(id)?.profiles.noun || "profile";
+  return harnessDescriptor(id)?.profiles.noun || "profile";
 }
 
 /** The file a harness keeps its profile `name` in, or the name alone for
     a harness that does not say. */
 export function profileFile(id: HarnessId, name: string): string {
-  const file = described.get(id)?.profiles.file ?? "";
+  const file = harnessDescriptor(id)?.profiles.file ?? "";
   return file === "" ? name : file.replaceAll("{name}", name);
 }
 
 /** The file a session of a harness with no profile runs on, or empty for
     a harness that does not say. */
 export function profileBase(id: HarnessId): string {
-  return described.get(id)?.profiles.base ?? "";
+  return harnessDescriptor(id)?.profiles.base ?? "";
 }
 
 /** The short form for a tag beside a row. */
@@ -313,6 +394,7 @@ export function unavailableReason(): string | null {
 
 /** Test seam: no harness is described, as before the core answers. */
 export function forgetHarnesses() {
+  remoteCatalogs.clear();
   HARNESSES.splice(0);
   described.clear();
   harnessLoad.error = null;

@@ -163,6 +163,7 @@ export const noopCore = (): Core => {
     settingsGet: nothing,
     settingsSet: nothing,
     settingsHandOver: nothing,
+    onHarnessesChanged: async () => () => {},
     onSettingsChanged: listening,
     onSettingsMissing: listening,
     sessionLogin: nothing,

@@ -57,7 +57,7 @@ new = []
 A manifest names a program Chord runs with your rights, so every file is
 off until you turn it on. Settings lists the files under Added harnesses
 in the Setup tab, which reads the folder each time the tab opens and again
-on Check again.
+on Check again. Only changes approved through Chord update its running registry.
 
 A file that reads shows the product's name and program, what it can do in
 one line, and every thing its switch approves that runs or is written.
@@ -100,34 +100,34 @@ gives that hash back: if the file changed between the listing and the
 click, the switch is refused with "the file changed; check it again", and
 the list is read afresh to show what the file holds now.
 
-Turning a file on or off takes effect when Chord next starts, since the
-harnesses a core offers are built once as it starts and the file is read
-then. Until then the row says "On when Chord starts again" or "Off when
-Chord starts again".
+Turning a file on through Chord makes it available at once, with the same
+version and sign-in checks as at startup. Settings, New session and the
+start tool use the updated list. Running sessions keep their adapters.
+An approved change, switch off or removal applies at once when no session
+uses the harness. Otherwise it applies automatically when its sessions end,
+and the card says so. Taking back a save restores its previous version at
+once only when that exact version was already approved in the running
+Chord. Otherwise the restored file waits until Chord starts again.
+
+Changing a manifest or its switches file outside Chord waits until Chord
+starts again. A file arriving through account sync is off and has no
+approval question; it needs the owner's explicit approval in Settings.
+Sync changes and removals also leave the running registry alone.
 
 ### Changing the file
 
-A switch holds the file's bytes, not its name, so any change to a file
-that is on turns it off.
+A switch holds the file's bytes. Editing an approved file makes its stored
+approval invalid. The loaded version remains available until Chord starts
+again or the owner approves a change through Chord. When the file differs
+from the loaded version, the card labels the running commands separately
+from the outside file's commands.
 
-- The running core keeps the version that was read as it started. The
-  row says the file changed since you turned it on, that Chord keeps
-  running that version until it starts again, and to check the commands
-  shown first.
-- At the next start the harness is not offered until you turn it on again,
-  which approves the file as it now reads.
-- A file that is on and then stops reading, from a typing slip say, shows
-  its error, and is not loaded at the next start. While the running core
-  still offers the version it read as it started, the row also says "On
-  until Chord starts again"; otherwise it says "Not loaded".
-- A file deleted by hand adds nothing at the next start. Its switch stays
-  in the switches file, and turns the same bytes on again if the file
-  comes back unchanged. Remove, below, drops the switch as well. Where
-  the files sync, deleting one by hand removes it on your other machines
-  as Remove does; deleting the whole folder removes nothing anywhere.
+A file that does not read shows its filename and error. It leaves that
+file's loaded entry alone. It never blocks an approved change to another
+file, including switching it off or removing it.
 
-Copying a newer version of a manifest over the old one is a change like
-any other: turn it on again after checking the commands it shows.
+Copying a newer manifest over an old one is an external change. Check its
+commands in Settings and turn it on to approve it for the running Chord.
 
 ### Removing a file
 
@@ -136,8 +136,7 @@ what goes. It deletes the file from this machine's harnesses folder and
 drops its switch, so the same bytes put back later are off. Like a switch,
 it takes the file as it was listed: a file that changed since is left as
 it is, with "the file changed; check it again", and the list is read
-afresh. A link in the folder is left alone. A harness the running core
-offers from the file stays until Chord starts again. Where the files
+afresh. A link in the folder is left alone. A harness in use keeps its loaded adapter until its sessions end. Where the files
 sync, Remove removes the file everywhere, and its ask says on how many
 other machines.
 
@@ -160,8 +159,8 @@ syncs. Only the files sync, never the switches:
   when its bytes are ones you turned on here before.
 - Removing a file, with Remove or by hand, removes it on every machine and
   drops its switch on each, so the same bytes coming back later are off.
-  A harness a running core offers from it stays until that core starts
-  again, and its row says where it was removed. A removal acts only when
+  A harness in use keeps its loaded adapter until its sessions end, and
+  its row says where it was removed. A removal acts only when
   it opens with the account's key and is later than everything the machine
   holds of the file; any other disappearance keeps the file, as for any
   [synced thing](reference/settings.md#chord-account).
@@ -207,13 +206,16 @@ from a machine holding the account's key runs what it says once on.
 
 ### On another machine
 
-A remote machine's core offers the manifests turned on in that machine's
-own Chord folder, read as it starts. The account syncs only the folder of
+A remote machine's core offers the manifests approved on that machine.
+Changes approved through Chord's daemon apply at once, or when their
+sessions end. The account syncs only the folder of
 the machine Chord runs on, not a remote's. The Setup tab lists and switches only
 this machine's files, so a remote's manifest is turned on by editing that
 machine's `harness-switches.json` by hand: its `on` table maps the
 harness's id to the lowercase hex SHA-256 of the file's bytes, as
-`shasum -a 256` prints it. Restart that machine's core afterwards.
+`shasum -a 256` prints it. A switch edited by hand waits until that
+machine's Chord starts again. An older daemon that does not support live
+changes also keeps approved changes pending until it restarts.
 
 ```json
 {

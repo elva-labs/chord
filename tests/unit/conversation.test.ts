@@ -1657,3 +1657,18 @@ describe("late message confirmation", () => {
     expect(reload.entries.filter((entry) => entry.kind === "note")).toEqual([]);
   });
 });
+
+it("keeps the author and computer through live events and snapshot restore", () => {
+  const conversation = new Conversation();
+  const event = { type: "message" as const, message: M1, state: "queued" as const, error: null, text: "same words", images: [], sender: { kind: "plugin" as const, name: "Calendar" }, by: { client: "desk", label: "Desk" } };
+  conversation.apply(event);
+  expect(conversation.messages[M1].sender).toEqual(event.sender);
+  const restored = new Conversation();
+  const fake = fakeIntegrated();
+  fake.start({ agent: "claude-code", project: "/repo" });
+  const id = "int-1";
+  // Use the fixture snapshot's full shape, replacing only waiting messages.
+  restored.restore({ ...fake.snapshot(id), messages: [event] });
+  expect(restored.messages[M1].sender).toEqual(event.sender);
+  expect(restored.messages[M1].by).toEqual(event.by);
+});

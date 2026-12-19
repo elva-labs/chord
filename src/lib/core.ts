@@ -177,10 +177,10 @@ export function toBytes(payload: unknown): Uint8Array {
 const tauriCore: Core = {
   harnesses: (path) => invoke<HarnessDescriptor[]>("agent_harnesses", { path: path ?? null }),
   detect: (agent) => invoke<DetectReport>("agent_detect", { id: agent }),
-  setupChecks: (fresh) => invoke<Setup>("setup_checks", { fresh: fresh ?? false }),
-  manifestHarnesses: () => invoke<ManifestHarness[]>("manifest_harnesses"),
-  manifestHarnessSet: (file, on, hash) => invoke<void>("manifest_harness_set", { file, on, hash }),
-  manifestHarnessRemove: (file, hash) => invoke<void>("manifest_harness_remove", { file, hash }),
+  setupChecks: (fresh, path) => invoke<Setup>("setup_checks", { fresh: fresh ?? false, path: path ?? null }),
+  manifestHarnesses: (path) => invoke<ManifestHarness[]>("manifest_harnesses", { path: path ?? null }),
+  manifestHarnessSet: (file, on, hash, path) => invoke<void>("manifest_harness_set", { file, on, hash, path: path ?? null }),
+  manifestHarnessRemove: (file, hash, path) => invoke<void>("manifest_harness_remove", { file, hash, path: path ?? null }),
   manifestFolder: () => invoke<string>("manifest_folder"),
   manifestCheck: (fields, replaces, today) =>
     invoke<ManifestChecked>("manifest_check", { fields, replaces, today }),
@@ -287,8 +287,8 @@ const tauriCore: Core = {
   integratedTrust: (options) => invoke<void>("integrated_trust", { ...options }),
   signIn: (options) => invoke<SignInOutcome>("sign_in", { ...options }),
   signInCancel: (id) => invoke<boolean>("sign_in_cancel", { id }),
-  integratedSend: (id, message, text, images, answering) =>
-    invoke<void>("integrated_send", { id, message, text, images: images ?? [], answering: answering ?? [] }),
+  integratedSend: (id, message, text, images, answering, sender) =>
+    invoke<void>("integrated_send", { id, message, text, images: images ?? [], answering: answering ?? [], ...(sender === undefined ? {} : { sender }) }),
   integratedInterrupt: (id) => invoke<void>("integrated_interrupt", { id }),
   integratedSendNow: (id) => invoke<IntegratedSentNow>("integrated_send_now", { id }),
   integratedWithdraw: (id, message) => invoke<void>("integrated_withdraw", { id, message }),
@@ -602,6 +602,9 @@ const tauriCore: Core = {
   settingsGet: () => invoke<StoredSettings>("settings_get"),
   settingsSet: (change) => invoke<Settings>("settings_set", { change }),
   settingsHandOver: (held) => invoke<StoredSettings>("settings_hand_over", { held }),
+  async onHarnessesChanged(handler) {
+    return listen("harnesses_changed", () => handler());
+  },
   async onSettingsChanged(handler) {
     return listen<Settings>("settings_changed", (event) =>
       handler(event.payload),
@@ -1333,6 +1336,7 @@ const detachedCore: Core = {
   async settingsHandOver() {
     throw new Error("no core");
   },
+  async onHarnessesChanged() { return () => {}; },
   async onSettingsChanged() {
     return () => {};
   },

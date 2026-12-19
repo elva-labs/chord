@@ -13,8 +13,11 @@
   import TerminalView from "$lib/components/TerminalView.svelte";
   import ConversationView from "$lib/components/conversation/ConversationView.svelte";
   import { core } from "$lib/core";
+  import { manifests, readManifests } from "$lib/manifests.svelte";
+  import { checkSetup } from "$lib/setup.svelte";
   import {
     HARNESSES,
+    refreshHarnesses,
     harnesses,
     harnessLabel,
     capsOf,
@@ -120,6 +123,15 @@
   );
 
   onMount(detect);
+  onMount(() => {
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void core().onHarnessesChanged?.(() => {
+      if (manifests.list !== null) void readManifests();
+      else void refreshHarnesses().then(() => checkSetup());
+    }).then(off => { if (stopped) off(); else unlisten = off; });
+    return () => { stopped = true; unlisten?.(); };
+  });
 
   /** Asks the machine which agents there are to run. Asked once on open,
       and again on request: installing one should not need a restart. */

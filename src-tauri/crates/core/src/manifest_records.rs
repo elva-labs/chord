@@ -373,6 +373,7 @@ impl Told {
         self.count += 1;
         let id = format!("replayed-{}", self.count);
         self.push(Event::Message {
+            sender: None,
             message: id.clone(),
             state: MessageState::Sent,
             error: None,

@@ -266,13 +266,14 @@ fn dispatched(home: &std::path::Path, token: &str, claim: bool) -> bool {
 
 impl Core {
     pub(super) fn review_register(&self, run: &Run) -> Result<(), String> {
+        let registry = self.registry.snapshot();
         let Some(home) = self.home.as_deref() else {
             return Ok(());
         };
         if run.session.is_some() {
             return Ok(());
         }
-        register(&self.registry, self.settings()?, home, run)
+        register(&registry, self.settings()?, home, run)
     }
 
     pub(super) fn review_start_context(&self, run: &mut Run) -> Result<(), String> {
@@ -323,6 +324,7 @@ impl Core {
     }
 
     pub(super) fn review_start_check(&self, run: &Run) -> Result<(), String> {
+        let registry = self.registry.snapshot();
         let (Some(home), Some(token)) = (self.home.as_deref(), run.token.as_deref()) else {
             return Ok(());
         };
@@ -339,18 +341,13 @@ impl Core {
         let cap = launch
             .mode
             .as_deref()
-            .and_then(|mode| {
-                self.registry
-                    .adapter_for(&launch.harness)?
-                    .describe()
-                    .mode(mode)
-            })
+            .and_then(|mode| registry.adapter_for(&launch.harness)?.describe().mode(mode))
             .map(|mode| mode.standing)
             .unwrap_or(0);
         let standing = run
             .mode
             .as_deref()
-            .and_then(|mode| self.registry.adapter_for(&run.agent)?.describe().mode(mode))
+            .and_then(|mode| registry.adapter_for(&run.agent)?.describe().mode(mode))
             .map(|mode| mode.standing);
         let live_ids: Vec<String> = self
             .runs
@@ -376,7 +373,7 @@ impl Core {
             || (run.model.as_deref().unwrap_or_default() != a.signature.model
                 && run.model.as_deref() != requested)
             || !same_login(
-                &self.registry,
+                &registry,
                 home,
                 &run.agent,
                 run.config_dir.as_deref(),
@@ -393,13 +390,14 @@ impl Core {
     }
 
     pub(super) fn review_tap(&self, sink: Arc<dyn Sink>, run: &Run) -> Arc<dyn Sink> {
+        let registry = self.registry.snapshot();
         match (self.home.as_ref(), run.token.as_deref()) {
             (Some(home), Some(token)) => Arc::new(Tap {
                 sink,
                 home: home.clone(),
                 token: token.into(),
                 register: self.settings.clone().map(|settings| {
-                    let registry = self.registry.clone();
+                    let registry = (*registry).clone();
                     let home = home.clone();
                     let running = Mutex::new(run.clone());
                     Arc::new(move |event: &Value| {
@@ -477,6 +475,7 @@ impl Core {
         self.review_advance(token, true)
     }
     fn review_advance(&self, token: &str, explicit: bool) -> Result<Option<Attempt>, String> {
+        let registry = self.registry.snapshot();
         let home = self.home.as_deref().ok_or("No home directory.")?;
         let Some(old) = attempts::read(home, token)? else {
             return Ok(None);
@@ -506,11 +505,10 @@ impl Core {
         if stored.unreadable || !stored.settings.agents_on {
             return Ok(None);
         }
-        let Some(_role) = crate::agents::find(&self.registry, &stored.settings.agents, &old.role)
-        else {
+        let Some(_role) = crate::agents::find(&registry, &stored.settings.agents, &old.role) else {
             return Ok(None);
         };
-        crate::run::refresh(&self.registry, home, &old.lead)?;
+        crate::run::refresh(&registry, home, &old.lead)?;
         let Some(state) = crate::run::state(home, &old.lead)? else {
             return Ok(None);
         };
@@ -569,7 +567,7 @@ impl Core {
             {
                 continue;
             }
-            let Some(harness) = self.registry.adapter_for(&choice.harness) else {
+            let Some(harness) = registry.adapter_for(&choice.harness) else {
                 continue;
             };
             if harness.integrated().is_none() {
@@ -627,7 +625,7 @@ impl Core {
                     && attempt.signature.harness == choice.harness
                     && attempt.signature.model == choice.model
                     && same_login(
-                        &self.registry,
+                        &registry,
                         home,
                         &choice.harness,
                         dir.as_deref(),
@@ -642,7 +640,7 @@ impl Core {
             }
             let account = choice.account.or_else(|| {
                 login_account(
-                    &self.registry,
+                    &registry,
                     home,
                     &choice.harness,
                     dir.as_deref(),
@@ -1199,7 +1197,7 @@ mod selection_tests {
                 loaded.settings.accounts.list
             );
             assert!(core
-                .registry
+                .registry()
                 .adapter_for("review-fixture")
                 .unwrap()
                 .integrated()

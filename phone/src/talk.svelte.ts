@@ -644,7 +644,7 @@ export class Talk {
       if (!completed(error)) throw error;
     });
     this.#outbox.settle(message.id);
-    this.#outbox.draft(text, images);
+    if (message.sender == null) this.#outbox.draft(text, images);
   }
 
   /** Switches the model or the effort. */

@@ -22,7 +22,7 @@ pub(super) struct CoreSeat {
     pub(super) lanes: Arc<Lanes>,
     pub(super) integrated: Arc<crate::integrated::Sessions>,
     pub(super) runs: Arc<Mutex<HashMap<String, Run>>>,
-    pub(super) registry: crate::adapter::Registry,
+    pub(super) registry: crate::adapter::SharedRegistry,
     pub(super) home: Option<PathBuf>,
     pub(super) limits: Arc<crate::limits::Limits>,
     /// What judges in a test in place of a harness's judge.
@@ -119,6 +119,7 @@ impl Seat for CoreSeat {
     }
 
     fn waits(&self, session: &str, conversation: &str) -> Option<Wait> {
+        let registry = self.registry.snapshot();
         let Ok((state, _)) = crate::integrated::standing(&self.integrated, session) else {
             return Some(Wait::Busy("the session is not running".into()));
         };
@@ -133,7 +134,7 @@ impl Seat for CoreSeat {
             self.home.as_deref(),
             run.as_ref().and_then(|run| run.token.as_deref()),
         ) {
-            match past_its_gates(&self.registry, home, token) {
+            match past_its_gates(&registry, home, token) {
                 Ok(found) => members = found,
                 Err(wait) => return Some(wait),
             }
@@ -164,6 +165,7 @@ impl Seat for CoreSeat {
     }
 
     fn judge(&self, session: &str, turn: &Turn) -> Result<Answer, String> {
+        let registry = self.registry.snapshot();
         #[cfg(all(test, unix))]
         if let Some(judge) = self
             .judging
@@ -200,7 +202,7 @@ impl Seat for CoreSeat {
             config_dir: config_dir.as_deref(),
             dirs: run.account.as_ref(),
         };
-        let chosen = crate::judge::choose(&self.registry, &vars, &account, home, &signed_in)?;
+        let chosen = crate::judge::choose(&registry, &vars, &account, home, &signed_in)?;
         let folder = crate::home::dir(home).join(JUDGE_FOLDER);
         std::fs::create_dir_all(&folder)
             .map_err(|e| format!("{} could not be made: {e}", folder.display()))?;

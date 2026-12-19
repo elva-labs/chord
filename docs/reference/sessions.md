@@ -1453,7 +1453,7 @@ an agent elsewhere, by the palette, another session or a plugin, terminals
 included, starts as it, and so does every later run of the session.
 The agent each session works as is kept for the 500 sessions last given
 one; a session past that works as none, and reads only no more unless the
-user turned it on, once the app starts again. An agent and a workflow are not both
+user turned it on. An added harness becomes available at once; an approved change to one in use waits until its sessions end. External file changes wait for Chord to start again. An agent and a workflow are not both
 chosen: either one takes the other off the plus. The chip waits while the
 session is not ready.
 
@@ -1945,6 +1945,41 @@ a moment later, even before the window has the setting again. A
 session that has ended stays as it ended, and a harness that runs only in a
 terminal has nothing to move. A session on another machine moves as one
 here does.
+
+## Message authors
+
+Messages may carry an optional structured author: a plugin's name, Chord,
+or a session's token and display name. The session computer's own window
+may supply it. The core drops authors supplied by other clients, including
+phones and windows on other computers. This is separate from the computer
+recorded as `by`. Names are plain text, at most 100 characters, with control
+and invisible formatting characters removed.
+
+The first message event and waiting snapshots carry the author. The core
+loads a separate author file in Chord's folder once and holds the newest
+2,000 authored messages in memory. It keeps no entry for the user's own
+messages. A background writer coalesces changes and replaces the file
+atomically. Author-file I/O never holds a send;
+failures are logged and delivery continues. Author names read from disk
+are cleaned by the same rules as names supplied by a window, including
+removal of invisible formatting characters. Unknown or malformed sender
+metadata is ignored, including when a newer window adds a sender kind.
+
+History reads look up authors in memory by message id where the harness
+preserves that id. Claude Code and Codex preserve message ids; Antigravity
+and generic ACP history use generated ids and cannot recover authors from
+this record. A client cannot send under an id whose author is still in
+the cache, including after a persistence failure.
+
+An explicit null author marks a message the core knows is the user's own
+and overrides the desktop's saved sender. A message another client sent
+carries no author at all, so the window that sent it goes on naming its
+author from what it saved, and others read it as the user's. A structured core author also
+wins over the desktop's storage. When the field is absent, as with an older
+core, a message sent before core authors, or history with no cached author,
+the desktop uses its saved sender by message id. Without either source the
+message is the user's. The phone has no legacy sender storage. Older peers
+ignore the optional field. Authors are never inferred from message text.
 
 ## Dropping files
 

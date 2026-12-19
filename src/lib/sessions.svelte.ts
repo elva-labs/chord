@@ -57,6 +57,7 @@ import {
   harnessProfile,
   idComesWithPrompt,
   installed,
+  installedAt,
   isStoredHarness,
   profileNoun,
 } from "$lib/harness.svelte";
@@ -911,9 +912,9 @@ function stopHistoryClock() {
     there, else the first one installed, else the first described. */
 export function defaultAgent(project: string): HarnessId {
   const preferred = sessions.preferred[project];
-  if (preferred !== undefined && installed().includes(preferred))
+  if (preferred !== undefined && installedAt(project).includes(preferred))
     return preferred;
-  return installed()[0] ?? HARNESSES[0] ?? "";
+  return installedAt(project)[0] ?? HARNESSES[0] ?? "";
 }
 
 /** How New session in the project runs: the way the setting of the agent
@@ -2438,7 +2439,7 @@ export function create(
   // that is when it starts, once the window has the workflows.
   const resolving = workflow === undefined && resumedFrom !== null;
   const missing =
-    following !== null && resumedFrom === null && !installed().includes(runs)
+    following !== null && resumedFrom === null && !installedAt(project).includes(runs)
       ? `The workflow "${following.name}" runs its orchestrator on ${harnessLabel(runs)}, which is not installed here. Pick a harness to start one alone, or choose another workflow for this project in the settings.`
       : null;
   if (missing === null) prefer(project, runs);

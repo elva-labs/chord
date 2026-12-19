@@ -167,17 +167,40 @@ where
 /// What the app found on the machine: the agents, git, and how to install
 /// each that is missing. `fresh` reads the login shell again first.
 #[tauri::command]
-async fn setup_checks(core: State<'_, Arc<Core>>, fresh: Option<bool>) -> Result<Value, String> {
+async fn setup_checks(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    fresh: Option<bool>,
+    path: Option<String>,
+) -> Result<Value, String> {
     let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
     let fresh = fresh.unwrap_or(false);
-    blocking(move || core.setup_checks(fresh).and_then(value)).await
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => core.setup_checks(fresh).and_then(value),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call("setup_checks", json!({"fresh": fresh})),
+    })
+    .await
 }
 
 /// The manifest files on this machine, as the Setup tab lists them.
 #[tauri::command]
-async fn manifest_harnesses(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+async fn manifest_harnesses(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    path: Option<String>,
+) -> Result<Value, String> {
     let core = Arc::clone(&core);
-    blocking(move || core.manifest_harnesses().and_then(value)).await
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => core.manifest_harnesses().and_then(value),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call("manifest_harnesses", Value::Null),
+    })
+    .await
 }
 
 /// Turns the manifest in `file` on or off for the next start. Turning it
@@ -185,12 +208,25 @@ async fn manifest_harnesses(core: State<'_, Arc<Core>>) -> Result<Value, String>
 #[tauri::command]
 async fn manifest_harness_set(
     core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    path: Option<String>,
     file: String,
     on: bool,
     hash: Option<String>,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
-    blocking(move || core.manifest_harness_set(&file, on, hash.as_deref())).await
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => core.manifest_harness_set(&file, on, hash.as_deref()),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call(
+                "manifest_harness_set",
+                json!({"file": file, "on": on, "hash": hash}),
+            )
+            .map(|_| ()),
+    })
+    .await
 }
 
 /// Removes the manifest in `file` from this machine, where it still has
@@ -198,11 +234,24 @@ async fn manifest_harness_set(
 #[tauri::command]
 async fn manifest_harness_remove(
     core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    path: Option<String>,
     file: String,
     hash: String,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
-    blocking(move || core.manifest_harness_remove(&file, &hash)).await
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => core.manifest_harness_remove(&file, &hash),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call(
+                "manifest_harness_remove",
+                json!({"file": file, "hash": hash}),
+            )
+            .map(|_| ()),
+    })
+    .await
 }
 
 /// Checks a manifest an agent asked to save: the file it would be written
@@ -538,6 +587,7 @@ fn sign_in_cancel(core: State<'_, Arc<Core>>, id: String) -> bool {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn integrated_send(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -546,9 +596,12 @@ async fn integrated_send(
     text: String,
     images: Option<Vec<chord_core::integrated::Image>>,
     answering: Option<Vec<String>>,
+    sender: Option<Value>,
 ) -> Result<Value, String> {
     let images = images.unwrap_or_default();
     let answering = answering.unwrap_or_default();
+    let sender = chord_core::integrated::MessageSender::read(sender);
+    let author = sender.clone();
     let (named, sent, typed, replying) = (
         message.clone(),
         images.clone(),
@@ -561,9 +614,9 @@ async fn integrated_send(
         route(&id),
         "integrated_send",
         move |rest| {
-            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying })
+            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying, "sender": author })
         },
-        move |core, id| core.integrated_send(id, &message, &text, &images, &answering),
+        move |core, id| core.integrated_send_as(id, &message, &text, &images, &answering, sender),
     )
     .await
 }
@@ -5358,6 +5411,52 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn integrated_send_command_accepts_unknown_and_malformed_authors() {
+        struct Silent;
+        impl chord_core::events::Sink for Silent {
+            fn emit(&self, _: &str, _: Value) {}
+        }
+        let home = chord_core::scratch::Scratch::new("command-author-lenient");
+        let core = Arc::new(Core::in_home(Arc::new(Silent), home.to_path_buf()));
+        let message = "00000000-0000-4000-8000-000000000001";
+        let expected = core
+            .integrated_send_as("missing", message, "go", &[], &[], None)
+            .unwrap_err();
+        let app = tauri::test::mock_builder()
+            .manage(core)
+            .manage(Remotes::for_test())
+            .invoke_handler(tauri::generate_handler![integrated_send])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        for sender in [
+            json!({"kind":"future"}),
+            json!({"kind":"plugin","name":false}),
+            json!(["bad"]),
+            json!(42),
+            Value::Null,
+        ] {
+            tauri::test::assert_ipc_response(
+                &webview,
+                tauri::webview::InvokeRequest {
+                    cmd: "integrated_send".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(
+                        json!({"id":"missing","message":message,"text":"go","sender":sender}),
+                    ),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                },
+                Err::<Value, Value>(json!(expected)),
+            );
+        }
+    }
 
     #[test]
     fn a_cancel_reaches_only_its_own_attempt() {

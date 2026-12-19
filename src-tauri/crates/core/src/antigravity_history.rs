@@ -426,6 +426,7 @@ impl Reader {
         let id = format!("step-{index}");
         self.end();
         self.push_content(Event::Message {
+            sender: None,
             message: id.clone(),
             state: MessageState::Sent,
             error: None,
