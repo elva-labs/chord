@@ -1,3 +1,4 @@
+import { onContinuationWrite } from "$lib/continuationStore";
 import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoingOn, GoingOnOptions } from "$lib/core";
@@ -54,8 +55,10 @@ const {
   replacedBy,
   resetGoingOn,
   spoke,
-  superseded,
   takeUp,
+  takeStoredContinuations,
+  goOnAtFigure,
+  goOnFromElsewhere,
   tokensText,
   wentOn,
   wentOnFrom,
@@ -80,6 +83,7 @@ const COLD: GoingOn = { context: 967_000, idle: 10_800, goesOn: true, briefing: 
 
 beforeEach(() => {
   resetGoingOn();
+  onContinuationWrite(() => {});
   localStorage.clear();
   asked.length = 0;
   failing.clear();
@@ -89,6 +93,89 @@ beforeEach(() => {
   notes = { brief: true, standing: 1, open: 0, page: null };
   always = null;
   onWentOn(null);
+});
+
+describe("core lineage", () => {
+  it("keeps more than 500 links in memory while bounding only the legacy copy", async () => {
+    for (let i = 0; i < 700; i++) going.lineage[`new-${i}`] = `old-${i}`;
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "new-id");
+    expect(Object.keys(lineage())).toHaveLength(701);
+    expect(Object.keys(JSON.parse(localStorage.getItem("chord.wentOn")!))).toHaveLength(500);
+  });
+
+  it("imports the legacy record once and sends explicit changes for going back and undo", () => {
+    localStorage.setItem("chord.wentOn", JSON.stringify({ new: "old" }));
+    const writes: unknown[] = [];
+    onContinuationWrite((_project, change) => writes.push(change));
+    const snapshot = { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} };
+    takeStoredContinuations(null, snapshot);
+    expect(lineageOf("new", "/p")).toEqual(["old", "new"]);
+    takeStoredContinuations(null, snapshot);
+    expect(lineageOf("new", "/p")).toEqual(["old", "new"]);
+    expect(writes).toEqual([{ op: "continuation", id: "new", from: "old", back: null, took: null, legacy: true }]);
+    expect(localStorage.getItem("chord.wentOn")).not.toBeNull();
+    replacedBy("row-1", "new", "replacement");
+    expect(writes).toContainEqual({ op: "continuation", id: "new", from: null, back: null, took: null, also: { replacement: { from: "old", back: "new", took: "new" } } });
+    replacedBy("row-1", "replacement", "new");
+    expect(lineageOf("new")).toEqual(["old", "new"]);
+  });
+
+  it("persists a live conversation going on at its compaction figure before its membership snapshot arrives", () => {
+    const writes: unknown[] = [];
+    onContinuationWrite((project, change) => writes.push({ project, change }));
+    takeStoredContinuations(null, { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} });
+    goOnAtFigure(row({ resumedFrom: null }), "live-id", COLD);
+    identified("row-1", "fresh-id");
+    expect(writes).toEqual([{ project: "/p", change: { op: "continuation", id: "fresh-id", from: "live-id", back: null, took: "live-id" } }]);
+  });
+
+  it("writes a source link when a notes-only conversation from another machine starts locally", async () => {
+    const writes: unknown[] = [];
+    onContinuationWrite((_project, change) => writes.push(change));
+    takeStoredContinuations(null, { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} });
+    const session = row({ resumedFrom: null });
+    goOnFromElsewhere(session, "source-on-other-machine", "SOURCE BRIEFING");
+    expect(await takeUp(session)).toBeNull();
+    identified(session.key, "fresh-local-id");
+    expect(writes).toEqual([{ op: "continuation", id: "fresh-local-id", from: "source-on-other-machine", back: null, took: "source-on-other-machine" }]);
+    expect(briefingFor(session.key)).toBeNull();
+    replacedBy(session.key, "fresh-local-id", "back-id");
+    expect(wentOn(session.key)?.briefing).toBe("SOURCE BRIEFING");
+    replacedBy(session.key, "back-id", "fresh-local-id");
+    expect(briefingFor(session.key)).toBeNull();
+  });
+
+  it("routes a continuation on another machine to that machine's store", async () => {
+    const writes: { project: string; change: unknown }[] = [];
+    onContinuationWrite((project, change) => writes.push({ project, change }));
+    const project = "chord://lab/p";
+    takeStoredContinuations("chord://lab", { mine: { [project]: ["old-id"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: {} });
+    answer = COLD;
+    await takeUp(row({ project }));
+    identified("row-1", "fresh-id");
+    expect(writes).toEqual([{ project, change: { op: "continuation", id: "fresh-id", from: "old-id", back: null, took: "old-id" } }]);
+  });
+
+  it("keeps the window fallback for an older daemon without sending an unknown op", async () => {
+    const writes: unknown[] = [];
+    onContinuationWrite((_project, change) => writes.push(change));
+    takeStoredContinuations(null, { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {} });
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "new-id");
+    expect(writes).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("chord.wentOn")!)["new-id"]).toBe("old-id");
+  });
+
+  it("restores ancestry and undo state from another window without its localStorage", () => {
+    takeStoredContinuations(null, { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
+      continuations: { new: { from: "old", back: null, took: "old" } } });
+    expect(lineageOf("new")).toEqual(["old", "new"]);
+    takeStoredContinuations(null, { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
+      continuations: { new: { from: null, back: null, took: "old" }, old: { from: null, back: "new", took: "new" } } });
+  });
 });
 
 describe("a started conversation taken up at its figure", () => {
@@ -260,6 +347,18 @@ describe("taking a conversation up again", () => {
     expect(lineage()).toEqual({});
     expect(lineageOf("fresh-id")).toEqual(["fresh-id"]);
     expect(moved).toEqual([["new-id", "fresh-id"]]);
+  });
+
+  it("keeps ancestry when transcript lookup says missing but the earlier conversation is listed", async () => {
+    going.lineage["new-id"] = "old-id";
+    takeStoredContinuations(null, { mine: { "/p": ["old-id", "new-id"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {} });
+    const nothing = { context: null, idle: null, goesOn: false, briefing: "NOTES", missing: true };
+    answers["new-id"] = nothing;
+    answers["old-id"] = nothing;
+    await takeUp(row({ resumedFrom: "new-id" }));
+    expect(lineage()["new-id"]).toBe("old-id");
+    identified("row-1", "fresh-id");
+    expect(lineage()["fresh-id"]).toBe("new-id");
   });
 
   it("walks a chain of several ids that hold nothing back to the stored one", async () => {
@@ -530,9 +629,6 @@ describe("a conversation replaced by going back to before its first message", ()
     expect(lineage()).toEqual({ "back-id": "old-id" });
     // The row's earlier messages are old-id's alone, not what was cut.
     expect(lineageOf("back-id")).toEqual(["old-id", "back-id"]);
-    expect(superseded("new-id")).toBe(true);
-    expect(superseded("old-id")).toBe(true);
-    expect(superseded("back-id")).toBe(false);
     expect(moved).toEqual([["new-id", "back-id"]]);
     expect(wentOnFrom("old-id")).toBe("back-id");
     expect(wentOnFrom("new-id")).toBe("back-id");
@@ -547,12 +643,10 @@ describe("a conversation replaced by going back to before its first message", ()
     replacedBy("row-1", "first-id", "back-id");
     identified("row-1", "back-id");
     expect(lineage()).toEqual({});
-    expect(superseded("first-id")).toBe(true);
     expect(lineageOf("back-id")).toEqual(["back-id"]);
     expect(moved).toEqual([["first-id", "back-id"]]);
     // Read again after a restart.
     resetGoingOn();
-    expect(superseded("first-id")).toBe(true);
   });
 
   it("replaces the conversation whether or not the row's run is still known", async () => {
@@ -562,7 +656,6 @@ describe("a conversation replaced by going back to before its first message", ()
     replacedBy("row-1", "new-id", "back-id");
     identified("row-1", "back-id");
     expect(lineage()).toEqual({ "back-id": "old-id" });
-    expect(superseded("new-id")).toBe(true);
   });
 
   it("gives the briefing back with what was cut, and takes it again on undo", async () => {
@@ -584,9 +677,6 @@ describe("a conversation replaced by going back to before its first message", ()
     identified("row-1", "new-id");
     expect(lineage()).toEqual({ "new-id": "old-id" });
     expect(JSON.parse(localStorage.getItem("chord.goneBack") ?? "{}")).toEqual({});
-    expect(superseded("old-id")).toBe(true);
-    expect(superseded("new-id")).toBe(false);
-    expect(superseded("back-id")).toBe(false);
     expect(lineageOf("new-id")).toEqual(["old-id", "new-id"]);
     expect(moved).toEqual([
       ["new-id", "back-id"],
@@ -643,10 +733,74 @@ describe("resuming whole", () => {
     moved.length = 0;
     askWhole("row-1");
     expect(lineage()).toEqual({});
-    expect(superseded("new-id")).toBe(true);
-    expect(superseded("old-id")).toBe(false);
     expect(wentOnFrom("old-id")).toBeNull();
     expect(wentOnFrom("new-id")).toBe("old-id");
     expect(moved).toEqual([["new-id", "old-id"]]);
   });
+});
+
+describe("safe machine-local visibility", () => {
+  it("does not hide behind missing transcripts, another machine, or a mixed back cycle", async () => {
+    const { hiddenConversations } = await import("$lib/goingOn.svelte");
+    const data = { mine: {}, names: {}, ownNames: [], placeholderNames: [], tokens: {}, continuations: { new: { from: "old", back: null, took: null } } };
+    takeStoredContinuations(null, data);
+    expect(hiddenConversations("/p", new Set(["old"]))).toEqual(new Set());
+    expect(hiddenConversations("chord://lab/p", new Set(["old", "new"]))).toEqual(new Set());
+    expect(hiddenConversations("/p", new Set(["old", "new"]))).toEqual(new Set(["old"]));
+    takeStoredContinuations(null, { ...data, continuations: { ...data.continuations, old: { from: null, back: "new", took: null } } });
+    expect(hiddenConversations("/p", new Set(["old", "new"]))).toEqual(new Set());
+  });
+});
+
+it("hands missed links to a daemon upgraded while the window remains open", async () => {
+  const writes: unknown[] = [];
+  onContinuationWrite((_project, change) => writes.push(change));
+  const data = { mine: { "/p": ["old-id"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {} };
+  takeStoredContinuations(null, { ...data, continuations: {} });
+  answer = COLD;
+  await takeUp(row()); identified("row-1", "new-id");
+  writes.length = 0;
+  takeStoredContinuations(null, data);
+  takeStoredContinuations(null, { ...data, continuations: {} });
+  expect(writes).toContainEqual({ op: "continuation", id: "new-id", from: "old-id", back: null, took: "old-id", legacy: true });
+});
+
+it("keeps the newest dated 500 conversations in the compatibility copy", async () => {
+  const { takeListedTranscripts } = await import("$lib/goingOn.svelte");
+  const ids = Array.from({length: 700}, (_, i) => `new-${i}`);
+  for (const id of [...ids].reverse()) going.lineage[id] = `old-${id}`;
+  takeListedTranscripts("/p", ids, Object.fromEntries(ids.map((id, i) => [id, i + 1])));
+  answer = COLD; await takeUp(row()); identified("row-1", "fresh");
+  const copy = JSON.parse(localStorage.getItem("chord.wentOn")!);
+  expect(copy["new-699"]).toBeDefined();
+  expect(copy["new-0"]).toBeUndefined();
+});
+
+
+it("imports 500 legacy links as one change and leaves identical snapshots alone", () => {
+ resetGoingOn();
+ const links=Object.fromEntries(Array.from({length:500},(_,i)=>[`child-${i}`,`parent-${i}`]));
+ localStorage.setItem("chord.wentOn",JSON.stringify(links));
+ const writes:unknown[]=[];onContinuationWrite((_project,change)=>writes.push(change));
+ const data={mine:{"/p":Object.keys(links)},names:{},ownNames:[],placeholderNames:[],tokens:{},continuations:{}};
+ takeStoredContinuations(null,data);
+ expect(writes).toHaveLength(1);
+ expect(Object.keys((writes[0] as {also:object}).also)).toHaveLength(499);
+});
+
+it("does not invalidate visibility or rewrite mirrors for unchanged links", async () => {
+ const {render}=await import("@testing-library/svelte");
+ const {flushSync}=await import("svelte");
+ const {default:Probe}=await import("./VisibilityProbe.svelte");
+ const {takeListedTranscripts}=await import("$lib/goingOn.svelte");
+ const data={mine:{"/p":["parent","child"]},names:{},ownNames:[],placeholderNames:[],tokens:{},continuations:{child:{from:"parent",back:null,took:"parent"}}};
+ takeStoredContinuations(null,data);
+ const read=vi.fn();const view=render(Probe,{read});flushSync();
+ const count=read.mock.calls.length;
+ const write=vi.spyOn(Storage.prototype,"setItem");
+ try {
+  takeStoredContinuations(null,{...data,names:{child:"renamed"}});
+  takeListedTranscripts("/p",["parent","child"],{parent:1,child:2});flushSync();
+  expect(read).toHaveBeenCalledTimes(count);expect(write).not.toHaveBeenCalled();
+ } finally {write.mockRestore();view.unmount();}
 });

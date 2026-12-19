@@ -13,6 +13,7 @@ fn one(running: bool, state_at: Option<u64>) -> Elsewhere {
         title: Some("Storage meter".into()),
         harness: Some("claude".into()),
         harness_account: None,
+        conversation: Some("source-conversation".into()),
         started: None,
         last_turn: None,
         home: id(3),
@@ -159,6 +160,8 @@ fn the_briefing_names_the_machine_and_lists_what_reached_the_account() {
     };
     let notes = briefing_notes(&held).unwrap();
     let text = crate::going_on::elsewhere_briefing("Mac\nmini", &notes);
+    let text = crate::going_on::text_with_source(&text, "source-conversation");
+    assert!(text.contains("Earlier conversation id: \"source-conversation\"."));
     assert!(text.contains("ran on Mac mini"), "{text}");
     assert!(text.contains(crate::going_on::OWED_ELSEWHERE), "{text}");
     assert!(!text.contains("close them by number"), "{text}");

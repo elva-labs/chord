@@ -18,7 +18,10 @@
  * restart too, and what the window keeps by the old id follows it.
  */
 import { dirFor, known } from "$lib/accounts.svelte";
-import { core, type GoingOn } from "$lib/core";
+import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
+import { hiddenAncestors } from "$lib/continuationVisibility";
+import { hostOf } from "$lib/remotePath";
+import { core, type SessionContinuation, type SessionStoreData, type GoingOn } from "$lib/core";
 import { logUsage } from "$lib/usageLog";
 import type { Session } from "$lib/sessions.svelte";
 
@@ -28,8 +31,8 @@ import type { Session } from "$lib/sessions.svelte";
     anything has been said to the fresh run beyond the briefing. `heard`
     marks a run that did something for a command, which stays spoken to
     whatever becomes of the briefing. `lost` marks a run whose `from` holds
-    nothing stored: there is nothing to resume whole, and the fresh run is
-    not kept as going on from it. `alone` marks one whose row went on from
+    nothing stored: there is nothing to resume whole. Its ancestry stays
+    where the core still lists an earlier conversation. `alone` marks one whose row went on from
     nothing before it, so nothing kept by `from` moves to the fresh run.
     `id` is the fresh run's own, once known. `given` is the briefing
     once it went, which a going back to before it gives back. `sending`
@@ -63,7 +66,7 @@ const HELD_MOST = 100;
 /** How long a briefing is kept from when it was last written, in
     milliseconds. One kept without a time is kept until it goes. */
 const HELD_FOR = 30 * 86_400_000;
-/** The most ids kept as going on from another. */
+/** The most ids kept in each legacy window copy. */
 const LINEAGE_MOST = 500;
 /** The most conversations one row's earlier messages are read from. */
 const CHAIN_MOST = 8;
@@ -96,6 +99,84 @@ const whole = new Set<string>();
 let held: Record<string, Went> | null = null;
 /** When each briefing kept was last written, where that is known. */
 const heldAt: Record<string, number> = {};
+
+const externalStarts = new Map<string, { from: string; briefing?: string }>();
+const graphEpoch = $state({ value: 0 });
+const hostLinks = new Map<string | null, Record<string, SessionContinuation>>();
+const projects = new Map<string, string>();
+const listedByHost = new Map<string | null, Set<string>>();
+const listedByProject = new Map<string, Set<string>>();
+
+/** Takes the conversations the project currently lists on disk. */
+export function takeListedTranscripts(project: string, ids: string[], times: Record<string, number> = {}) {
+  load();
+  for (const [id, at] of Object.entries(times)) modified.set(id, at);
+  listedByProject.set(project, new Set(ids));
+  for (const id of ids) projects.set(id, project);
+}
+const supported = new Set<string | null>();
+const persisted = new Map<string, SessionContinuation>();
+const importing = new Set<string>();
+const modified = new Map<string, number>();
+
+/** Whether the core still lists the conversation, independent of transcript lookup. */
+function listed(id: string): boolean {
+  return [...listedByHost.values(), ...listedByProject.values()].some((ids) => ids.has(id));
+}
+
+/** Takes one machine's core-owned lineage and imports legacy entries only
+    where the core has never recorded that conversation. */
+export function takeStoredContinuations(host: string | null, data: SessionStoreData) {
+  load();
+  listedByHost.set(host, new Set(Object.values(data.mine).flat()));
+  for (const [project, ids] of Object.entries(data.mine))
+    for (const id of ids) projects.set(id, project);
+  for (const [id, token] of Object.entries(data.tokens)) projects.set(id, token.project);
+  if (data.continuations === undefined) {
+    for (const key of importing) if (key.startsWith(`${host ?? ""}\n`)) importing.delete(key);
+    supported.delete(host);
+    if (hostLinks.delete(host)) graphEpoch.value++;
+    return;
+  }
+  const previous = hostLinks.get(host);
+  supported.add(host);
+  const knownEntries = Object.fromEntries(Object.entries(data.continuations).filter(([, entry]) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && [entry.from, entry.back, entry.took].every((value) => value === null || typeof value === "string")));
+
+  for (const [id, entry] of Object.entries(knownEntries)) {
+    for (const [record, value] of [[going.lineage, entry.from], [going.back, entry.back], [going.took, entry.took]] as const) {
+      if (value === null) delete record[id];
+      else record[id] = value;
+    }
+    persisted.set(id, { ...entry });
+    importing.delete(`${host ?? ""}\n${id}`);
+  }
+  const batch: Record<string, SessionContinuation> = {};
+  let destination: string | undefined;
+  for (const id of new Set([...Object.keys(going.lineage), ...Object.keys(going.back), ...Object.keys(going.took)])) {
+    const project = projects.get(id) ?? projects.get(going.lineage[id]);
+    if (project !== undefined && hostOf(project) === host && data.continuations[id] === undefined && importing.has(`${host ?? ""}\n${id}`)) knownEntries[id] = entryOf(id);
+    if (project === undefined || hostOf(project) !== host || data.continuations[id] !== undefined || importing.has(`${host ?? ""}\n${id}`)) continue;
+    importing.add(`${host ?? ""}\n${id}`);
+    projects.set(id, project);
+    const entry = entryOf(id);
+    persisted.set(id, entry);
+    knownEntries[id] = entry;
+    batch[id] = entry;
+    destination ??= project;
+  }
+  const changed = previous === undefined || Object.keys(previous).length !== Object.keys(knownEntries).length || Object.entries(knownEntries).some(([id, entry]) => previous[id]?.from !== entry.from || previous[id]?.back !== entry.back || previous[id]?.took !== entry.took);
+  hostLinks.set(host, knownEntries);
+  if (changed) graphEpoch.value++;
+  if (destination !== undefined) {
+    const [[id, entry], ...rest] = Object.entries(batch);
+    writeContinuation(destination, { op: "continuation", id, ...entry, legacy: true, ...(rest.length ? { also: Object.fromEntries(rest) } : {}) });
+  }
+  if (changed || destination !== undefined) saveLegacy();
+}
+
+function entryOf(id: string): SessionContinuation {
+  return { from: going.lineage[id] ?? null, back: going.back[id] ?? null, took: going.took[id] ?? null };
+}
 
 let loaded = false;
 
@@ -198,15 +279,39 @@ function letGo(went: Went | undefined) {
 }
 
 function save() {
+  graphEpoch.value++;
+  const changes = new Map<string, Record<string, SessionContinuation>>();
+  for (const id of new Set([...persisted.keys(), ...Object.keys(going.lineage), ...Object.keys(going.back), ...Object.keys(going.took)])) {
+    const project = projects.get(id);
+    if (project === undefined || !supported.has(hostOf(project))) continue;
+    const entry = entryOf(id);
+    const previous = persisted.get(id);
+    if (previous?.from === entry.from && previous.back === entry.back && previous.took === entry.took) continue;
+    persisted.set(id, entry);
+    const graph = hostLinks.get(hostOf(project));
+    if (graph) graph[id] = entry;
+    const entries = changes.get(project) ?? {};
+    entries[id] = entry;
+    changes.set(project, entries);
+  }
+  for (const [project, entries] of changes) {
+    const [[id, entry], ...rest] = Object.entries(entries);
+    writeContinuation(project, { op: "continuation", id, ...entry, ...(rest.length ? { also: Object.fromEntries(rest) } : {}) });
+  }
+  saveLegacy();
+}
+
+function saveLegacy() {
   for (const [key, kept] of [
     [LINEAGE_KEY, going.lineage],
     [BACK_KEY, going.back],
     [TOOK_KEY, going.took],
   ] as const) {
-    const ids = Object.keys(kept);
-    for (const id of ids.slice(0, Math.max(0, ids.length - LINEAGE_MOST))) delete kept[id];
+    const ids = Object.keys(kept).sort((a, b) => (modified.get(a) ?? 0) - (modified.get(b) ?? 0));
+    const copy = Object.fromEntries(ids.slice(-LINEAGE_MOST).map((id) => [id, kept[id]]));
     try {
-      localStorage.setItem(key, JSON.stringify(kept));
+      const text = JSON.stringify(copy);
+      if (localStorage.getItem(key) !== text) localStorage.setItem(key, text);
     } catch {
       // Kept for this run of the window only.
     }
@@ -281,10 +386,15 @@ export interface TakingUp {
  */
 export async function takeUp(session: Session, how: TakingUp = {}): Promise<string | null> {
   const from = session.resumedFrom;
+  if (from !== null) projects.set(from, session.project);
   const always = how.always === true;
   delete going.runs[session.key];
   delete lost[session.key];
-  if (from === null) return null;
+  if (from === null) {
+    const earlier = externalStarts.get(session.key);
+    if (earlier !== undefined) goOnFromElsewhere(session, earlier.from, earlier.briefing);
+    return null;
+  }
   const never = unanswered.get(session.key) === from && how.running !== true;
   if (!always && whole.delete(session.key) && !never) {
     logUsage(session, "resume", { from, whole: true, asked: true });
@@ -369,7 +479,16 @@ export async function judgeAtFigure(session: Session, id: string): Promise<{ jud
 /** The row's run goes on from its notes now, from the conversation `from`
     whose context reached its figure, with what the core judged of it. */
 export function goOnAtFigure(session: Session, from: string, judged: GoingOn) {
+  projects.set(from, session.project);
   going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
+}
+
+/** A fresh local session goes on from another machine's known conversation.
+    Its first prompt already carries the briefing. */
+export function goOnFromElsewhere(session: Session, from: string, briefing?: string) {
+  externalStarts.set(session.key, { from, briefing });
+  projects.set(from, session.project);
+  going.runs[session.key] = { from, context: null, briefing: null, spoken: true, ...(briefing === undefined ? {} : { given: briefing }) };
 }
 
 /** The fresh run the row went on with at its figure is up: the usage log
@@ -390,7 +509,7 @@ async function takeUpStored(
   always: boolean,
   never = false,
 ) {
-  const chain = lineageOf(missing);
+  const chain = lineageOf(missing, session.project);
   const dead = [missing];
   for (const id of chain.slice(0, -1).reverse()) {
     let earlier: GoingOn | null;
@@ -406,9 +525,7 @@ async function takeUpStored(
       }
       earlier = null;
     }
-    // The ids that held nothing leave the chain, so the stored one is
-    // what went on, once, and what is kept by the id follows it back.
-    for (const gone of dead) delete going.lineage[gone];
+    for (const gone of dead) { projects.set(gone, session.project); delete going.lineage[gone]; }
     save();
     movedOn(missing, id, session.key);
     if (!never || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
@@ -419,9 +536,8 @@ async function takeUpStored(
     }
     return took(session, id, earlier, always, { lost: missing });
   }
-  // None of the chain holds anything: none of it stays in the lineage, so
-  // dead ids never stack up behind the row.
-  for (const gone of dead) if (dead.includes(going.lineage[gone] ?? "")) delete going.lineage[gone];
+  // Missing transcripts can still belong to conversations the core lists.
+  for (const gone of dead) if (dead.includes(going.lineage[gone] ?? "") && !listed(going.lineage[gone])) delete going.lineage[gone];
   save();
   const notes = judged.briefing !== null;
   const earlier = chain.length > 1;
@@ -549,19 +665,37 @@ export function identified(key: string, id: string) {
   const went = going.runs[key];
   if (went === undefined || id === went.from || id === went.id) return;
   went.id = id;
+  modified.set(id, Date.now() / 1000);
+  externalStarts.delete(key);
+  const project = projects.get(went.from);
+  if (project !== undefined) projects.set(id, project);
   load();
-  if (went.lost !== true && !lineageOf(went.from).includes(id)) going.lineage[id] = went.from;
+  if ((went.lost !== true || lineageOf(went.from).some(listed)) && !lineageOf(went.from).includes(id)) going.lineage[id] = went.from;
   going.took[id] = went.from;
   save();
   if (went.alone !== true) movedOn(went.from, id, key);
   hold(went);
 }
 
-/** Whether another conversation went on from this one, or took its
-    place by going back. */
-export function superseded(id: string): boolean {
+/** The shared visibility rule for closed conversations and saved open rows. */
+export function hiddenConversations(project: string, visible: ReadonlySet<string>, protectedIds: ReadonlySet<string> = new Set(), anchors: ReadonlySet<string> = visible): Set<string> {
   load();
-  return Object.values(going.lineage).includes(id) || Object.values(going.back).includes(id);
+  void graphEpoch.value;
+  const host = hostOf(project);
+  const entries = hostLinks.get(host);
+  const links = new Map<string, string[]>();
+  if (entries) {
+    for (const [id, entry] of Object.entries(entries)) links.set(id, [entry.from, entry.back].filter((value): value is string => value !== null));
+  } else {
+    for (const id of visible) {
+      const hosts = new Set<string | null>([host]);
+      for (const [project, ids] of listedByProject) if (ids.has(id)) hosts.add(hostOf(project));
+      for (const [machine, ids] of listedByHost) if (ids.has(id)) hosts.add(machine);
+      for (const [machine, entries] of hostLinks) if (entries[id] !== undefined) hosts.add(machine);
+      if (hosts.size === 1) links.set(id, [going.lineage[id], going.back[id]].filter((value): value is string => value !== undefined));
+    }
+  }
+  return hiddenAncestors(links, visible, protectedIds, anchors);
 }
 
 /** Every step from a conversation to the one that went on from it or took
@@ -585,6 +719,8 @@ function steps(): [string, string][] {
  */
 export function replacedBy(key: string, from: string, to: string) {
   if (from === to) return;
+  const project = projects.get(from);
+  if (project !== undefined) projects.set(to, project);
   load();
   const undoing = going.back[from] === to;
   const before = going.lineage[from];
@@ -683,13 +819,15 @@ export function takesOverFrom(key: string | null, id: string | null): string | n
 
 /** The conversations a row's messages are read from, oldest first, ending
     with `id`. */
-export function lineageOf(id: string): string[] {
+export function lineageOf(id: string, project?: string, limit = CHAIN_MOST): string[] {
   load();
   const chain = [id];
-  let at = going.lineage[id];
-  while (at !== undefined && chain.length < CHAIN_MOST && !chain.includes(at)) {
+  const graph = project === undefined ? undefined : hostLinks.get(hostOf(project));
+  const before = (key: string) => graph === undefined ? going.lineage[key] : graph[key]?.from ?? undefined;
+  let at = before(id);
+  while (at !== undefined && chain.length < limit && !chain.includes(at)) {
     chain.unshift(at);
-    at = going.lineage[at];
+    at = before(at);
   }
   return chain;
 }
@@ -697,27 +835,30 @@ export function lineageOf(id: string): string[] {
 /** Every conversation a row went on from or that one took the place of,
     oldest first, ending with `id`, however long the chain: what belongs to
     a session for as long as it exists, as media does. */
-export function wholeLineageOf(id: string): string[] {
+export function wholeLineageOf(id: string, project?: string): string[] {
   load();
+  const graph = project === undefined ? undefined : hostLinks.get(hostOf(project));
+  const from = (id: string) => graph === undefined ? going.lineage[id] : graph[id]?.from ?? undefined;
+  const back = (id: string) => graph === undefined ? going.back[id] : graph[id]?.back ?? undefined;
   const chain: string[] = [];
   const seen = new Set<string>();
-  let at: string | undefined = id;
-  while (at !== undefined && !seen.has(at)) {
-    chain.unshift(at);
-    seen.add(at);
-    let gone: string | undefined = going.back[at];
-    while (gone !== undefined && !seen.has(gone)) {
-      chain.unshift(gone);
-      seen.add(gone);
-      gone = going.back[gone];
-    }
-    at = going.lineage[at];
+  const stack: {id:string; after:boolean}[] = [{id,after:false}];
+  while(stack.length) {
+    const next=stack.pop()!;
+    if(next.after) { chain.push(next.id); continue; }
+    if(seen.has(next.id)) continue;
+    seen.add(next.id);
+    stack.push({id:next.id,after:true});
+    const replaced=back(next.id), earlier=from(next.id);
+    if(replaced!==undefined)stack.push({id:replaced,after:false});
+    if(earlier!==undefined)stack.push({id:earlier,after:false});
   }
   return chain;
 }
 
 /** The row's run no longer counts as one that went on. */
 export function forgetWent(key: string) {
+  externalStarts.delete(key);
   letGo(going.runs[key]);
   delete going.runs[key];
 }
@@ -746,6 +887,8 @@ export function tokensText(context: number): string {
   return `${Math.round(context / 1000)}k tokens`;
 }
 
+onContinuationSnapshot(takeStoredContinuations);
+
 // Read once as the window starts, so nothing read inside a derived value
 // writes to the state.
 load();
@@ -757,6 +900,16 @@ export function resetGoingOn() {
   for (const id of Object.keys(going.back)) delete going.back[id];
   for (const id of Object.keys(going.took)) delete going.took[id];
   for (const key of Object.keys(beforeBack)) delete beforeBack[key];
+  externalStarts.clear();
+  importing.clear();
+  modified.clear();
+  graphEpoch.value++;
+  hostLinks.clear();
+  projects.clear();
+  listedByHost.clear();
+  listedByProject.clear();
+  supported.clear();
+  persisted.clear();
   whole.clear();
   unanswered.clear();
   for (const key of Object.keys(lost)) delete lost[key];

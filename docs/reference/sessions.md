@@ -2302,6 +2302,28 @@ are switched off compact where their figure says. Where a fresh run fails
 to start, the row fails, and a wait of its starter's says why and that
 the line sent meanwhile did not reach it.
 
+Which conversation went on from which is kept by the core with the session
+record. A past conversation is hidden only when a readable successor on
+the same machine leads back to it. Missing successors and real cycles stay
+visible. Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
+cut turn, live handle or pty, draft, question, unread mark or later activity
+keeps its own row.
+When a row falls back from an unstored successor to its earlier conversation,
+the successor's link is dropped. The thread first reads the last eight
+conversations. The quiet Show earlier messages line at the top reads the
+next eight and prepends them without reading the newer conversations again. The whole chain remains with the row.
+
+The window imports its earlier record without removing it and keeps a copy
+of the newest 500 dated conversations for older versions. An older daemon
+uses the window record. When a daemon gains support, missing entries are
+handed over. Stored removals are kept and cannot be undone by this import.
+
+Transcript text is not used to recover missing links. A user can paste a
+whole briefing, including its markers and source id, into a first message.
+Such text cannot prove ancestry. Older missing links stay absent; those
+conversations can be closed by hand. Listing conversations and reopening
+rows perform no recovery reads or writes.
+
 Going on, the row starts a fresh conversation of the harness's, with the
 same row, name and token, on the same model and effort, so the notes and everything Chord
 keeps of the session follow it. The core writes a briefing, a few

@@ -125,6 +125,14 @@ reading it and writes it as absent. A list or a table in such a file is read one
 entry at a time, so an entry of a later shape costs that entry and not the
 file. A test holds the settings file as the last releases wrote it, with
 content made up for it, and a change to the shape of a file adds one.
+The session store's optional continuation table keeps ancestry and reversible
+replacements independently of row and token versions. Empty entries record
+intentional removals. Each entry is read separately; an entry of an unknown
+shape is preserved without preventing other entries from being read. Unknown
+fields within known entries survive updates. Older versions preserve the table
+as an unknown top-level value. Recovery cache fields are preserved but unused.
+Legacy records fill missing entries and cannot undo a stored removal.
+
 [The databases](#the-databases) have rules of their own.
 A version that reads past what it does not know, as the account sync
 reads the account's changes past kinds of record it does not know, notes

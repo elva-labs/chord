@@ -180,6 +180,32 @@ fn without_unanswered(text: &str) -> &str {
     text[taken..].trim_start_matches('\n')
 }
 
+/// Gives a fresh conversation an explicit, machine-readable origin.
+pub fn with_source(mut going: GoingOn, id: &str) -> GoingOn {
+    if let Some(text) = &mut going.briefing {
+        *text = text_with_source(text, id);
+    }
+    going
+}
+
+/// Adds an origin to a local or another machine's Chord briefing.
+pub fn text_with_source(text: &str, id: &str) -> String {
+    match text.split_once('\n') {
+        Some((head, rest)) if briefing_head(head) => format!(
+            "{head}\n\nEarlier conversation id: {}.\n{rest}",
+            serde_json::to_string(id).unwrap()
+        ),
+        _ => text.to_string(),
+    }
+}
+
+fn briefing_head(head: &str) -> bool {
+    head == HEAD
+        || (head.starts_with(
+            "From Chord, not the user: this conversation goes on from one of yours that ran on ",
+        ) && head.ends_with("What you need to go on is below."))
+}
+
 /// The briefing a fresh conversation goes on with. `notes` is the brief
 /// and list as the notes module gives them, each line of a record already
 /// quoted; the quoted messages are quoted here. The transcript is named

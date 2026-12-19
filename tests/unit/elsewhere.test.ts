@@ -1,3 +1,4 @@
+import { wentOn, resetGoingOn } from "$lib/goingOn.svelte";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AccountOverview, ContinueWaitingRun, ElsewhereSession, ProjectInfo, WorkState } from "$lib/core";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -6,6 +7,7 @@ import {
   agoWords,
   awayWords,
   goOnOff,
+  goOnFromNotes,
   stillRunningWords,
   closeElsewhereIfMoved,
   composerWords,
@@ -608,6 +610,22 @@ describe("which of another machine's sessions this window holds", () => {
     };
     workspace.open = [{ path: CHORD, name: "chord", repository: CHORD, isGit: true, identity: IDENTITY } as ProjectInfo];
   }
+
+  it("records a notes-only fresh start's source id when the account supplies one", async () => {
+    signedIn();
+    const w = window as unknown as { __CHORD_CORE__?: unknown };
+    const previous = w.__CHORD_CORE__;
+    w.__CHORD_CORE__ = { accountElsewhereBriefing: async () => "Briefing from notes." };
+    chordAccount.overview.elsewhere = [one({ token: "a", conversation: "source-id", notes: { brief: { text: "Continue this work", at: 1 }, notes: [], items: [] } })];
+    try {
+      const fresh = await goOnFromNotes("a", CHORD);
+      expect(fresh).not.toBeNull();
+      expect(wentOn(fresh!.key)).toMatchObject({ from: "source-id", briefing: null, spoken: true });
+    } finally {
+      w.__CHORD_CORE__ = previous;
+      resetGoingOn();
+    }
+  });
 
   it("keeps listing the other machine's sessions while that machine's project is open here but not live", () => {
     signedIn();

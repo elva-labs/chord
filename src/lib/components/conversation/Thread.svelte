@@ -1131,6 +1131,24 @@
     return find();
   }
 
+  /** Reads the messages before the first ones drawn and lays them above,
+      with what was on screen where it stood. */
+  async function showEarlier() {
+    const key = rows[0]?.key;
+    const find = () => box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(key ?? "")}"]`) ?? null;
+    // Its foot, since a date drawn over the first row goes to the new first.
+    const was = find()?.getBoundingClientRect().bottom;
+    const count = rows.length;
+    await conversation.earlierMore?.();
+    await tick();
+    if (key === undefined || was === undefined || rows.length === count) return;
+    const row = await reveal(key, "start");
+    if (row === null || scroller === null) return;
+    scroller.scrollTop += row.getBoundingClientRect().bottom - was;
+    ownTop = scroller.scrollTop;
+    look();
+  }
+
   // Room at the top comes and goes without moving what is in view: only a
   // thread at its top shows it.
   let roomWas = 0;
@@ -1341,6 +1359,12 @@
   tabindex="0"
 >
   <div class="col" bind:this={col}>
+    {#if conversation.earlierMore}
+      <p class="note"><button class="more-earlier" data-testid="show-earlier-messages" disabled={conversation.earlierMoreLoading} onclick={showEarlier}>Show earlier messages</button></p>
+      {#if conversation.earlierMoreWhy !== null}
+        <p class="note" data-testid="earlier-more-why">These messages {notRead(conversation.earlierMoreWhy)}</p>
+      {/if}
+    {/if}
     {#if conversation.earlierCut}
       <p class="intro" data-testid="earlier-cut">The start of this conversation is too long to show here.</p>
     {/if}
@@ -2420,6 +2444,9 @@
     color: var(--ink-2);
     text-align: center;
   }
+
+  .more-earlier { border: 0; background: none; padding: 4px; font: inherit; color: inherit; cursor: pointer; }
+  .more-earlier:hover { color: var(--ink); text-decoration: underline; }
 
   .note.warning {
     color: var(--ink-2);

@@ -11,6 +11,7 @@
  * from its notes: a fresh session of the same harness in this project,
  * briefed with what its notes said as they reached the account.
  */
+import { goOnFromElsewhere } from "$lib/goingOn.svelte";
 import { apart } from "$lib/relay.svelte";
 import {
   ACCOUNT_SHOWN,
@@ -654,6 +655,7 @@ export async function goOnFromNotes(token: string, project: string): Promise<Ses
     const briefing = await core().accountElsewhereBriefing(token);
     const agent = one.harness !== null && installed().includes(one.harness) ? one.harness : undefined;
     const session = create(project, null, agent, null, `${briefing}\n\n${GOING_ON_WAIT}`);
+    if (one.conversation) goOnFromElsewhere(session, one.conversation, briefing);
     if (one.title !== null && one.title.trim() !== "") named(session.key, one.title.trim());
     closeElsewhere();
     return session;

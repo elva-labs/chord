@@ -102,6 +102,57 @@ pub struct Forked {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// The earlier conversation of a row and its reversible replacements.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Continuation {
+    pub from: Option<String>,
+    pub back: Option<String>,
+    pub took: Option<String>,
+    pub extra: BTreeMap<String, Value>,
+    raw: Option<Value>,
+}
+
+impl Serialize for Continuation {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(raw) = &self.raw {
+            return raw.serialize(serializer);
+        }
+        let mut fields = self.extra.clone();
+        fields.insert("from".into(), serde_json::json!(self.from));
+        fields.insert("back".into(), serde_json::json!(self.back));
+        fields.insert("took".into(), serde_json::json!(self.took));
+        fields.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for Continuation {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        let parsed = (|| {
+            let object = raw.as_object()?;
+            let read = |key| match object.get(key) {
+                None | Some(Value::Null) => Some(None),
+                Some(Value::String(value)) => Some(Some(value.clone())),
+                _ => None,
+            };
+            let mut extra: BTreeMap<_, _> = object.clone().into_iter().collect();
+            for key in ["from", "back", "took"] {
+                extra.remove(key);
+            }
+            Some(Self {
+                from: read("from")?,
+                back: read("back")?,
+                took: read("took")?,
+                extra,
+                raw: None,
+            })
+        })();
+        Ok(parsed.unwrap_or_else(|| Self {
+            raw: Some(raw),
+            ..Self::default()
+        }))
+    }
+}
+
 /// The full contents of `sessions.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +209,9 @@ pub struct SessionData {
     /// Where each conversation forked in Chord was forked from, by its id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forks: BTreeMap<String, Forked>,
+    /// Row lineage, including explicit empty entries after undo or removal.
+    #[serde(default)]
+    pub continuations: BTreeMap<String, Continuation>,
     /// Whether each conversation's session reads only, as the core last
     /// ran it, by conversation id: kept by the core, so a session that
     /// ended where no window holds it starts again as it ran.
@@ -196,6 +250,7 @@ impl Default for SessionData {
             gone_goals: BTreeMap::new(),
             goal_checks: BTreeMap::new(),
             forks: BTreeMap::new(),
+            continuations: BTreeMap::new(),
             reads_only: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
@@ -654,6 +709,78 @@ impl SessionData {
                 self.bump_version(id);
                 true
             }
+            Change::Continuation {
+                id,
+                from,
+                back,
+                took,
+                legacy,
+                also,
+            } => {
+                let mut entries = also.clone();
+                entries.insert(
+                    id.clone(),
+                    Continuation {
+                        from: from.clone(),
+                        back: back.clone(),
+                        took: took.clone(),
+                        ..Continuation::default()
+                    },
+                );
+                let targets: Vec<_> = entries.keys().cloned().collect();
+                let mut next = self.continuations.clone();
+                for (id, entry) in entries {
+                    if entry.raw.is_some()
+                        || id.is_empty()
+                        || [&entry.from, &entry.back, &entry.took]
+                            .into_iter()
+                            .flatten()
+                            .any(|other| other.is_empty() || other == &id)
+                    {
+                        continue;
+                    }
+                    if *legacy && next.contains_key(&id) {
+                        continue;
+                    }
+                    let mut kept = next.get(&id).cloned().unwrap_or_default();
+                    kept.raw = None;
+                    kept.from = entry.from;
+                    kept.back = entry.back;
+                    kept.took = entry.took;
+                    next.insert(id, kept);
+                }
+                for id in &targets {
+                    let mut seen = BTreeSet::new();
+                    let mut pending = Vec::new();
+                    if let Some(entry) = next.get(id) {
+                        pending.extend(entry.from.iter().chain(entry.back.iter()).cloned());
+                    }
+                    let mut cycle = false;
+                    while let Some(here) = pending.pop() {
+                        if &here == id {
+                            cycle = true;
+                            break;
+                        }
+                        if !seen.insert(here.clone()) {
+                            continue;
+                        }
+                        if let Some(entry) = next.get(&here) {
+                            pending.extend(entry.from.iter().chain(entry.back.iter()).cloned());
+                        }
+                    }
+                    if cycle {
+                        if let Some(entry) = next.get_mut(id) {
+                            entry.from = None;
+                            entry.back = None;
+                        }
+                    }
+                }
+                if next == self.continuations {
+                    return false;
+                }
+                self.continuations = next;
+                true
+            }
             Change::ReadsOnly { id, on } => {
                 if id.is_empty() || self.reads_only.get(id) == Some(on) {
                     return false;
@@ -731,6 +858,19 @@ pub enum Change {
     /// Records whether a conversation's session reads only, as the core
     /// runs it.
     ReadsOnly { id: String, on: bool },
+    /// Sets a row's ancestry and reversible replacements atomically. Legacy
+    /// imports fill only entries this store has never recorded.
+    Continuation {
+        id: String,
+        from: Option<String>,
+        back: Option<String>,
+        took: Option<String>,
+        #[serde(default)]
+        legacy: bool,
+        /// Other entries changed by the same reversible row transition.
+        #[serde(default)]
+        also: BTreeMap<String, Continuation>,
+    },
 }
 
 impl Change {
@@ -744,6 +884,7 @@ impl Change {
             | Change::Rebind { id, .. }
             | Change::Quarantine { id }
             | Change::Fork { id, .. }
+            | Change::Continuation { id, .. }
             | Change::ReadsOnly { id, .. } => vec![id.as_str()],
             Change::RemoveTokens { ids } => ids.iter().map(String::as_str).collect(),
         }
@@ -1235,7 +1376,10 @@ impl SessionStore {
                     });
                 }
             }
-            Change::Quarantine { .. } | Change::Fork { .. } | Change::ReadsOnly { .. } => {}
+            Change::Quarantine { .. }
+            | Change::Fork { .. }
+            | Change::ReadsOnly { .. }
+            | Change::Continuation { .. } => {}
             Change::Rebind { id, .. } => {
                 // Another writer bound the id first and wins; the resumed run's token stays unsaved.
                 if !data.quarantined.contains(id) || base_version != Some(data.token_version_of(id))
@@ -1725,6 +1869,181 @@ mod tests {
         assert!(!store.get().unwrap().data.forks.contains_key("x"));
         let read: SessionData = serde_json::from_str(r#"{"version":1}"#).unwrap();
         assert!(read.forks.is_empty());
+    }
+
+    #[test]
+    fn continuations_survive_reload_and_legacy_import_cannot_undo_removal() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let change = |from: Option<&str>, legacy| Change::Continuation {
+            id: "new".into(),
+            from: from.map(str::to_string),
+            back: None,
+            took: Some("old".into()),
+            legacy,
+            also: BTreeMap::new(),
+        };
+        store.update(&change(Some("old"), true), None).unwrap();
+        assert_eq!(
+            store.get().unwrap().data.continuations["new"]
+                .from
+                .as_deref(),
+            Some("old")
+        );
+        store.update(&change(None, false), None).unwrap();
+        store.update(&change(Some("old"), true), None).unwrap();
+        assert_eq!(store.get().unwrap().data.continuations["new"].from, None);
+        let old: SessionData = serde_json::from_str(r#"{"version":1}"#).unwrap();
+        assert!(old.continuations.is_empty());
+    }
+
+    #[test]
+    fn continuations_are_not_evicted_and_preserve_unknown_entry_fields() {
+        let mut data = SessionData::default();
+        for i in 0..1001 {
+            data.apply(&Change::Continuation {
+                id: format!("new-{i}"),
+                from: Some(format!("old-{i}")),
+                back: None,
+                took: None,
+                legacy: false,
+                also: BTreeMap::new(),
+            });
+        }
+        data.continuations
+            .get_mut("new-0")
+            .unwrap()
+            .extra
+            .insert("future".into(), serde_json::json!({"value": 7}));
+        data.apply(&Change::Continuation {
+            id: "new-0".into(),
+            from: None,
+            back: Some("replacement".into()),
+            took: None,
+            legacy: false,
+            also: BTreeMap::new(),
+        });
+        let read: SessionData =
+            serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(read.continuations.len(), 1001);
+        assert_eq!(read.continuations["new-0"].extra["future"]["value"], 7);
+    }
+
+    #[test]
+    fn a_reversible_transition_is_atomic_and_refuses_ancestry_cycles() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let change = |from: &str| Change::Continuation {
+            id: "new".into(),
+            from: Some(from.into()),
+            back: None,
+            took: None,
+            legacy: false,
+            also: BTreeMap::new(),
+        };
+        store.update(&change("old"), None).unwrap();
+        let replace = Change::Continuation {
+            id: "new".into(),
+            from: None,
+            back: None,
+            took: None,
+            legacy: false,
+            also: BTreeMap::from([(
+                "replacement".into(),
+                Continuation {
+                    from: Some("old".into()),
+                    back: Some("new".into()),
+                    took: Some("new".into()),
+                    ..Continuation::default()
+                },
+            )]),
+        };
+        let before = store.get().unwrap().data.revision;
+        store.update(&replace, None).unwrap();
+        let data = store.get().unwrap().data;
+        assert_eq!(data.revision, before + 1);
+        assert_eq!(data.continuations["new"].from, None);
+        assert_eq!(
+            data.continuations["replacement"].back.as_deref(),
+            Some("new")
+        );
+        store.update(&change("new"), None).unwrap();
+        assert_eq!(store.get().unwrap().data.revision, data.revision);
+        let cycle = Change::Continuation {
+            id: "old".into(),
+            from: Some("replacement".into()),
+            back: None,
+            took: None,
+            legacy: false,
+            also: BTreeMap::new(),
+        };
+        store.update(&cycle, None).unwrap();
+        assert_eq!(store.get().unwrap().data.continuations["old"].from, None);
+    }
+
+    #[test]
+    fn review_mixed_cycle_is_settled() {
+        let mut data = SessionData::default();
+        data.apply(&Change::Continuation {
+            id: "new".into(),
+            from: Some("old".into()),
+            back: None,
+            took: None,
+            legacy: true,
+            also: BTreeMap::from([(
+                "old".into(),
+                Continuation {
+                    back: Some("new".into()),
+                    ..Continuation::default()
+                },
+            )]),
+        });
+        assert!(
+            !(data
+                .continuations
+                .get("new")
+                .and_then(|e| e.from.as_deref())
+                == Some("old")
+                && data
+                    .continuations
+                    .get("old")
+                    .and_then(|e| e.back.as_deref())
+                    == Some("new"))
+        );
+    }
+
+    #[test]
+    fn review_invalid_batch_entry_does_not_discard_valid_entries() {
+        let mut data = SessionData::default();
+        data.apply(&Change::Continuation {
+            id: "a-bad".into(),
+            from: Some("a-bad".into()),
+            back: None,
+            took: None,
+            legacy: false,
+            also: BTreeMap::from([(
+                "good".into(),
+                Continuation {
+                    from: Some("parent".into()),
+                    ..Continuation::default()
+                },
+            )]),
+        });
+        assert_eq!(data.continuations["good"].from.as_deref(), Some("parent"));
+    }
+
+    #[test]
+    fn review_future_entries_are_preserved_without_losing_the_table() {
+        let raw = serde_json::json!({"continuations": {"future": [1,2], "other": null, "good": {"from": "parent"}}, "continuationChecked": [1, "old"], "continuationDeferred": {"future": {"shape": 2}}});
+        let data: SessionData = serde_json::from_value(raw.clone()).unwrap();
+        let written = serde_json::to_value(data).unwrap();
+        assert_eq!(
+            written["continuations"]["future"],
+            raw["continuations"]["future"]
+        );
+        assert_eq!(written["continuations"]["other"], Value::Null);
+        assert_eq!(written["continuations"]["good"]["from"], "parent");
+        assert_eq!(written["continuationDeferred"], raw["continuationDeferred"]);
     }
 
     #[test]

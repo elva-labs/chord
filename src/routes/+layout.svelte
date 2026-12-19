@@ -146,7 +146,7 @@
       );
     const restored = Promise.all([restore(), listening, sessionStoreReady]).then(([arriving]) => {
       arrivals = arriving;
-      if (!closed) stopReopen = reopen(arriving, dirKnown, chatsKnown);
+      if (!closed) stopReopen = reopen(arrivals, dirKnown, chatsKnown);
     });
     const startHooks = () => startChecks(open, arrivals);
     void restored.then(startHooks, startHooks);

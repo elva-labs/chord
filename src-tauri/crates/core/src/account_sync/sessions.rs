@@ -160,6 +160,7 @@ pub struct Elsewhere {
     pub title: Option<String>,
     pub harness: Option<String>,
     pub harness_account: Option<String>,
+    pub conversation: Option<String>,
     pub started: Option<u64>,
     pub last_turn: Option<u64>,
     /// The machine the session lives on.
@@ -789,6 +790,7 @@ fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<S
         title: read.title,
         harness: read.harness,
         harness_account: read.harness_account,
+        conversation: read.conversation,
         started: read.started,
         last_turn: read.last_turn,
         home: read.home,

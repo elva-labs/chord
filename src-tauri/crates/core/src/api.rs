@@ -4411,7 +4411,10 @@ impl Core {
             now: crate::notes::now() as u64 * 1000,
             always,
         };
-        Ok(records.going_on(&ctx, project, cwd, session, &take))
+        Ok(crate::going_on::with_source(
+            records.going_on(&ctx, project, cwd, session, &take),
+            session,
+        ))
     }
 
     /// How an integrated session that runs was started.
@@ -6563,6 +6566,107 @@ pub(crate) mod tests {
 
     fn core_at(home: &Path) -> Core {
         core_at_with_registry(home, adapter::Registry::default())
+    }
+
+    #[test]
+    fn review_listing_has_no_recovery_writes_at_start_scale() {
+        struct ManyRecords(usize);
+        impl crate::records::Records for ManyRecords {
+            fn list_many(
+                &self,
+                _: &crate::records::RecordsCtx,
+                projects: &[PathBuf],
+            ) -> Vec<Vec<transcripts::Transcript>> {
+                projects
+                    .iter()
+                    .map(|_| {
+                        (0..self.0)
+                            .map(|i| transcripts::Transcript {
+                                id: format!("conversation-{i}"),
+                                modified: 1,
+                                active: None,
+                                size: 10,
+                                title: None,
+                                cwd: None,
+                            })
+                            .collect()
+                    })
+                    .collect()
+            }
+            fn going_on(
+                &self,
+                _: &crate::records::RecordsCtx,
+                _: &Path,
+                _: Option<&Path>,
+                _: &str,
+                _: &crate::records::TakeUp,
+            ) -> crate::going_on::GoingOn {
+                crate::going_on::GoingOn {
+                    briefing: Some(crate::going_on::briefing(None, None, &[], None)),
+                    ..crate::going_on::whole()
+                }
+            }
+            fn title(&self, _: &crate::records::RecordsCtx, _: &str) -> Option<String> {
+                None
+            }
+            fn history(
+                &self,
+                _: &crate::records::RecordsCtx,
+                _: &Path,
+                _: Option<&Path>,
+                _: &str,
+            ) -> Result<crate::integrated::History, String> {
+                panic!("listing must not read conversation bodies")
+            }
+        }
+        struct Many(ManyRecords);
+        impl adapter::Harness for Many {
+            fn describe(&self) -> &adapter::Description {
+                &FIXED_HARNESS
+            }
+            fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("not started".into())
+            }
+            fn resume(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("not started".into())
+            }
+            fn records(&self) -> Option<&dyn crate::records::Records> {
+                Some(&self.0)
+            }
+        }
+        for count in [1500, 5000] {
+            let home = Scratch::new("listing-cost");
+            let mut registry = adapter::Registry::default();
+            registry
+                .register(Arc::new(Many(ManyRecords(count))))
+                .unwrap();
+            let core = core_at_with_registry(&home, registry);
+            let before = core
+                .session_store_hand_over(crate::session_store::SessionData::default())
+                .unwrap()
+                .data;
+            let began = std::time::Instant::now();
+            assert_eq!(core.sessions_list(&home, "fixed", None).len(), count);
+            println!("listing {count}: {:?}; recovery writes: 0", began.elapsed());
+            assert_eq!(core.session_store_get().unwrap().data, before);
+            let briefing = core
+                .taken_up(
+                    "fixed",
+                    &home,
+                    None,
+                    "explicit-origin",
+                    None,
+                    "made-up-token",
+                    true,
+                )
+                .unwrap()
+                .briefing
+                .unwrap();
+            assert!(briefing.contains("Earlier conversation id: \"explicit-origin\"."));
+        }
     }
 
     #[test]

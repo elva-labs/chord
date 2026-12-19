@@ -680,3 +680,18 @@ fn unanswered_markers_accept_both_names() {
         assert_eq!(without_briefing(&text), "Go on.");
     }
 }
+
+#[test]
+fn new_briefings_include_an_explicit_origin() {
+    let going = with_source(
+        GoingOn {
+            briefing: Some(briefing(None, None, &[], None)),
+            ..whole()
+        },
+        "made-up-origin",
+    );
+    assert!(going
+        .briefing
+        .unwrap()
+        .contains("Earlier conversation id: \"made-up-origin\"."));
+}
