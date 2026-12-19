@@ -45,7 +45,11 @@ impl Records for AntigravityRecords {
                     crate::account::shown(ctx.home, &ctx.dir)
                 )
             })?;
-        Ok(crate::antigravity_history::read(ctx.registry, &path))
+        Ok(crate::history_read_cache::read(
+            &path,
+            "antigravity".into(),
+            || crate::antigravity_history::read(ctx.registry, &path),
+        ))
     }
 
     /// Judged from the conversation's stored state and readable record.

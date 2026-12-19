@@ -452,6 +452,12 @@ pub fn read_until(path: &Path, until: Option<&str>) -> History {
 /// image's data left out as it is read and a ref in its place that
 /// [`images_in`] reads it by.
 pub fn read_from(path: &Path, until: Option<&str>, images_apart: bool) -> History {
+    crate::history_read_cache::read(path, format!("{until:?}:{images_apart}"), || {
+        read_uncached(path, until, images_apart)
+    })
+}
+
+fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> History {
     let found = survey(path);
     let Some(span) = found.span else {
         return History::default();
@@ -1175,6 +1181,8 @@ impl Reader {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        let next_at = self.at;
+        self.at = self.items.last().map_or(self.at, |item| item.at);
         for call in turn.open {
             self.push(failed(call, None));
         }
@@ -1198,6 +1206,7 @@ impl Reader {
             usage: None,
             activity: None,
         });
+        self.at = next_at;
     }
 
     /// A message of the user's starts a turn, or joins the one it opened

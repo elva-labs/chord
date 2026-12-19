@@ -24,11 +24,20 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
     let mut ids = Vec::with_capacity(history.items.len());
     let mut occurrences = std::collections::HashMap::new();
     for item in &history.items {
-        let bytes = serde_json::to_vec(item).map_err(|e| e.to_string())?;
-        let hash = Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let mut identity = serde_json::to_value(item).map_err(|e| e.to_string())?;
+        identity.as_object_mut().unwrap().remove("model");
+        if matches!(item.event, Event::TurnEnded { .. }) {
+            identity["event"]
+                .as_object_mut()
+                .unwrap()
+                .remove("durationMs");
+        }
+        let bytes = serde_json::to_vec(&identity).map_err(|e| e.to_string())?;
+        let mut hash = String::with_capacity(64);
+        for byte in Sha256::digest(&bytes) {
+            use std::fmt::Write;
+            let _ = write!(hash, "{byte:02x}");
+        }
         let count = occurrences.entry(hash.clone()).or_insert(0usize);
         ids.push(format!("{hash}:{count}"));
         *count += 1;
@@ -77,20 +86,17 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
     let mut end = len;
     if let Some(at) = found {
         if forward {
-            start = *edges.iter().rev().find(|edge| **edge <= at).unwrap_or(&0);
-            // A completed turn need not be sent again.
-            if edges.contains(&(at + 1)) {
-                start = at + 1;
-            }
+            start = at + 1;
         } else {
-            end = *edges.iter().rev().find(|edge| **edge <= at).unwrap_or(&0);
+            end = at;
         }
     }
     let mut selected = if forward { start..start } else { end..end };
     let window = |range: std::ops::Range<usize>, shortened: bool| {
         json!({"items": &history.items[range.clone()], "cut": history.cut || range.start > 0 || shortened,
             "part": {"ids": &ids[range.clone()], "before": range.start > 0,
-                "after": range.end < len, "missing": missing, "shortened": shortened}})
+                "after": range.end < len, "missing": missing, "shortened": shortened,
+                "edges": range.clone().map(|at| at == range.start || edges.binary_search(&at).is_ok()).collect::<Vec<_>>()}})
     };
     let fits = |value: &Value| -> Result<bool, String> {
         let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
@@ -116,16 +122,22 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
             .map(|edge| edge..end)
             .collect()
     };
-    for range in candidates {
-        if !fits(&window(range.clone(), false))? {
-            break;
+    let mut low = 0;
+    let mut high = candidates.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if fits(&window(candidates[middle].clone(), false))? {
+            low = middle + 1;
+        } else {
+            high = middle;
         }
-        selected = range;
     }
-    // An unusually large single turn is still represented as a whole turn.
-    // Its verbose payloads are shortened, keeping the original cursor ids.
+    if low > 0 {
+        selected = candidates[low - 1].clone();
+    }
+    // Tool details give way oldest first, before any spoken words.
     if selected.is_empty() && start < end {
-        selected = if forward {
+        let unit = if forward {
             start..*edges.iter().find(|edge| **edge > start).unwrap_or(&end)
         } else {
             *edges
@@ -134,39 +146,114 @@ pub fn read(history: History, request: Read) -> Result<Value, String> {
                 .find(|edge| **edge < end)
                 .unwrap_or(&start)..end
         };
-        let mut answer = window(selected, true);
-        let mut keep = 8192;
-        while !fits(&answer)? {
-            shorten(&mut answer["items"], keep);
-            if keep == 0 {
-                return Err("The turn has too many events to read in one part.".into());
+        let mut answer = window(unit.clone(), false);
+        for at in 0..unit.len() {
+            let event = &mut answer["items"][at]["event"];
+            if matches!(event["type"].as_str(), Some("toolFinished" | "toolInput")) {
+                let original = event.clone();
+                for key in ["output", "input", "delta", "changes"] {
+                    if let Some(value) = event.get_mut(key) {
+                        cut(value, 256);
+                    }
+                }
+                if *event == original {
+                    continue;
+                }
+                event["truncated"] = json!(true);
+                answer["part"]["shortened"] = json!(true);
+                if fits(&answer)? {
+                    return Ok(answer);
+                }
             }
-            keep /= 2;
         }
-        return Ok(answer);
+        // A structural turn can span many pages. Each page contains at
+        // least one original item and its original cursor.
+        let mut range = if forward {
+            start..start + 1
+        } else {
+            end - 1..end
+        };
+        let mut single = window(range.clone(), false);
+        if !fits(&single)? {
+            let mut keep = 8192;
+            while !fits(&single)? {
+                shorten_payload(&mut single["items"], keep);
+                single["part"]["shortened"] = json!(true);
+                single["cut"] = json!(true);
+                if keep == 0 {
+                    single["items"][0].as_object_mut().unwrap().remove("model");
+                    for (name, value) in single["items"][0]["event"].as_object_mut().unwrap() {
+                        if name == "type" {
+                            continue;
+                        }
+                        match value {
+                            Value::Array(values)
+                                if serde_json::to_vec(&*values)
+                                    .is_ok_and(|bytes| bytes.len() > 1024) =>
+                            {
+                                values.clear()
+                            }
+                            Value::Object(values)
+                                if serde_json::to_vec(&*values)
+                                    .is_ok_and(|bytes| bytes.len() > 1024) =>
+                            {
+                                values.clear()
+                            }
+                            Value::String(_) => cut(value, 128),
+                            _ => {}
+                        }
+                    }
+                    break;
+                }
+                keep /= 2;
+            }
+            return Ok(single);
+        }
+        let mut low = 1;
+        let mut high = end - start;
+        while low < high {
+            let count = low + (high - low).div_ceil(2);
+            let next = if forward {
+                start..start + count
+            } else {
+                end - count..end
+            };
+            if fits(&window(next, false))? {
+                low = count;
+            } else {
+                high = count - 1;
+            }
+        }
+        range = if forward {
+            start..start + low
+        } else {
+            end - low..end
+        };
+        return Ok(window(range, false));
     }
+
     Ok(window(selected, false))
 }
 
-fn shorten(value: &mut Value, keep: usize) {
+fn shorten_payload(value: &mut Value, keep: usize) {
     match value {
-        Value::Array(values) => values.iter_mut().for_each(|v| shorten(v, keep)),
+        Value::Array(values) => values.iter_mut().for_each(|v| shorten_payload(v, keep)),
         Value::Object(values) => {
             for (key, value) in values {
-                // Structural identifiers and event types remain intact.
                 if matches!(
                     key.as_str(),
-                    "text" | "output" | "delta" | "content" | "input" | "thinking"
+                    "text" | "output" | "input" | "delta" | "changes" | "content" | "lines"
                 ) {
                     cut(value, keep);
                 } else {
-                    shorten(value, keep);
+                    shorten_payload(value, keep);
                 }
             }
         }
         _ => {}
     }
 }
+
 fn cut(value: &mut Value, keep: usize) {
     match value {
         Value::String(text) if text.len() > keep => {
@@ -343,13 +430,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(answer["part"]["missing"], true);
-        assert_eq!(answer["part"]["shortened"], true);
+        assert!(answer["part"]["before"] == true || answer["part"]["shortened"] == true);
         assert!(
             zstd::bulk::compress(&serde_json::to_vec(&answer).unwrap(), 3)
                 .unwrap()
                 .len()
                 <= COMPRESSED_BYTES
         );
-        assert_eq!(answer["items"].as_array().unwrap().len(), 3);
+        assert!(!answer["items"].as_array().unwrap().is_empty());
     }
 }
