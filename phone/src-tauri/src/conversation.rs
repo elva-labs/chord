@@ -3,7 +3,8 @@
 //! The page follows one session at a time, by its machine and token, and
 //! names that session with every call. A call that names another is
 //! refused, except a message and the start it needs to a session the page
-//! followed before, and the snapshot and history used to check delivery:
+//! followed before or whose destination the phone’s own list names, and
+//! the snapshot and history used to check delivery:
 //! a message goes to the session it was written to, also
 //! once the page has left it. Besides the session, the page names a method
 //! and what is its own to give, such as the text of a message; the
@@ -65,8 +66,8 @@ pub const NOT_OPEN: &str = "That conversation is not open.";
 /// a history is kept under: it would look in the wrong folder.
 pub const UPDATE: &str = "The Chord there is too old to say what was said before in a session that runs under an account of its own. Update it there.";
 
-/// What is asked of a session the page followed before, besides of the one
-/// it follows.
+/// Delivery methods admitted by a prior follow, restored words, or the
+/// phone’s own sessions list, without taking the visible follow.
 const WRITES: &[&str] = &[
     "integrated_send",
     "sessions_held_resume",
@@ -148,6 +149,21 @@ fn check_instance(instance: Option<&str>, given: &Value) -> Result<(), Failure> 
         return Err(Failure::new(ANOTHER_RUN));
     }
     Ok(())
+}
+
+/// Admits delivery to a destination named by the phone's own sessions list.
+/// Admission does not change the conversation followed on screen.
+pub fn admit_listed<'a>(
+    watch: &Watch,
+    of: Of<'_>,
+    listed: impl Iterator<Item = (&'a str, &'a str)>,
+) {
+    if listed
+        .into_iter()
+        .any(|(machine, token)| machine == of.device && token == of.token)
+    {
+        watch.remember(of.device, of.token);
+    }
 }
 
 /// Asks `machine`, the one `of` names, `method` of the session `of` names.
@@ -586,10 +602,42 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_offline_destination_is_admitted_without_taking_the_visible_follow() {
+        let (machine, far) = machine(None);
+        let watch = Watch::default();
+        admit_listed(&watch, STUDIO, [("studio", "t-1")].into_iter());
+        watch.follow("studio", "t-2", Some("int-9".into()));
+        let ask = |method: &str, given: Value| call(&watch, Some(&machine), STUDIO, method, &given);
+        assert_eq!(
+            ask("integrated_send", json!({ "text": "for t-1" })),
+            Err(Failure::new(NOT_RUNNING)),
+            "the run of the session followed is not its run"
+        );
+        ask("sessions_held_resume", json!({})).unwrap();
+        ask("integrated_send", json!({ "text": "for t-1" })).unwrap();
+        assert_eq!(
+            asked(&far),
+            [
+                ("sessions_held_resume".into(), json!({ "token": "t-1" })),
+                (
+                    "integrated_send".into(),
+                    json!({ "id": "int-2", "text": "for t-1" })
+                ),
+            ]
+        );
+        assert_eq!(watch.followed().unwrap().run.as_deref(), Some("int-9"));
+    }
+
+    #[test]
     fn a_call_that_names_a_session_not_followed_is_refused() {
         let (machine, far) = machine(Some("int-1"));
         let watch = Watch::default();
         let ask = |method: &str| call(&watch, Some(&machine), STUDIO, method, &json!({}));
+        admit_listed(
+            &watch,
+            STUDIO,
+            [("lab", "t-1"), ("studio", "another")].into_iter(),
+        );
         assert_eq!(ask("integrated_send"), Err(Failure::new(NOT_OPEN)));
         watch.follow("studio", "t-1", Some("int-1".into()));
         watch.follow("lab", "t-1", Some("int-1".into()));

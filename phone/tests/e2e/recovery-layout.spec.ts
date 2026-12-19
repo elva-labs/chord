@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { relayDone, relaySnapshot } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { installFakePhone, setSessions } from "./fake";
+import { heard, installFakePhone, setSessions } from "./fake";
 import type { SessionsList } from "../../src/phone";
 
 const list = (away = false): SessionsList => ({ inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio", away ? { state: "asleep", follows: "synced" } : {})], sessions: [session("relay", "Bound the relay's frame queue", { projectName: "chord", harness: "claude-code", running: true, lastTurn: NOW - 72000, ...(away ? { held: false, live: false } : {}) })] });
@@ -100,4 +100,21 @@ test("waiting words stay reachable when their session disappears from the list",
   await expect(page.getByText("Keep these missing-session words", { exact: true })).toBeVisible();
   await page.getByTestId("take-back").click();
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep these missing-session words");
+});
+
+
+test("words queued on an unopened sleeping session send after leaving its page", async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await installFakePhone(page, { sessions: list(true), conversations: { relay: { snapshot: relaySnapshot(false), history: relayDone() } } });
+  await page.goto("/"); await page.locator('[data-testid="session-row"][data-token="relay"]').click();
+  await page.getByTestId("composer-field").fill("Send after I leave");
+  await page.getByTestId("send").click();
+  await expect(page.getByTestId("message-waiting")).toBeVisible();
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  expect((await heard(page)).followed).toBeNull();
+  await setSessions(page, list());
+  await page.clock.runFor(2500);
+  await expect.poll(async () => (await heard(page)).calls.filter((call) => call.method === "integrated_send").map((call) => call.params.text)).toEqual(["Send after I leave"]);
+  expect((await heard(page)).followed).toBeNull();
 });
