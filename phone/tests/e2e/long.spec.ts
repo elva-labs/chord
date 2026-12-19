@@ -87,15 +87,18 @@ for (const turns of [8, TURNS]) {
     });
     await tellEvent(page, { type: "text", block: "momentum", parent: null, text: "Writing during the fling", done: false });
     await expect(page.getByTestId("jump-latest")).toBeVisible();
-    await page.getByTestId("thread").evaluate((el, turns) => {
+    // The finger leaves, and momentum reaches the foot 1.8 s later.
+    await page.getByTestId("thread").evaluate(el => {
       const now = performance.now.bind(performance);
+      let later = 0;
+      performance.now = () => now() + later;
       el.dispatchEvent(new Event("touchmove", { bubbles: true }));
-      performance.now = () => now() + 1500;
-      el.scrollTop = el.scrollHeight;
-      // The final scroll notification can still be queued when a tap
-      // stops inertia or the browser reports that scrolling has ended.
-      el.dispatchEvent(new Event(turns === 8 ? "touchstart" : "scrollend", { bubbles: true }));
-    }, turns);
+      for (const left of [200, 100, 0]) {
+        later += 600;
+        el.scrollTop = el.scrollHeight - el.clientHeight - left;
+        el.dispatchEvent(new Event("scroll"));
+      }
+    });
     await foot();
     await field.fill(Array(7).fill("draft line").join("\n"));
     await expect.poll(async () => {
@@ -144,11 +147,8 @@ for (const turns of [8, TURNS]) {
     await thread.evaluate(el => {
       el.dispatchEvent(new Event("scroll"));
       el.dispatchEvent(new Event("touchmove", { bubbles: true }));
-      const now = performance.now.bind(performance);
-      performance.now = () => now() + 1500;
       el.scrollTop -= 250;
       el.dispatchEvent(new Event("scroll"));
-      el.dispatchEvent(new Event("scrollend"));
     });
     const place = await thread.evaluate(el => el.scrollTop);
     for (const keyboard of [320, 360, 0]) {
