@@ -154,11 +154,10 @@
     // never waits on it for good.
     void settleWhen(restored);
     const stopOpening = followOpenRequests(restored);
-    // What another computer started on a machine comes once this window's
-    // own rows are back, those of each machine's projects among them.
+    // Local rows come first. The client follower waits separately for
+    // each remote machine's rows while offline machines hold nothing up.
     let stopClients = () => {};
-    const ownBack = restored.then(() => Promise.allSettled(arrivals.values()));
-    void followClients(ownBack).then((stop) => {
+    void followClients(restored, () => arrivals).then((stop) => {
       if (closed) stop();
       else stopClients = stop;
     });

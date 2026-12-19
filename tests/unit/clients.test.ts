@@ -1,3 +1,5 @@
+import { flushSync } from "svelte";
+import { SvelteSet } from "svelte/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
@@ -5,11 +7,20 @@ const handles: Record<string, string> = {};
 type Row = { key: string; id: string | null; token: string; project: string; status: string; unread: boolean; ptyId: string | null };
 const rows: Row[] = [];
 const shells: { key: string; ptyId: string | null; project: string; session: string | null }[] = [];
-const open = new Set<string>();
+const open = new SvelteSet<string>();
+const offline = new SvelteSet<string>();
+let startedListener: (entry: ReturnType<typeof started>) => void = () => {};
 const running: unknown[] = [];
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    remoteClient: async () => ({ client: "c-laptop", label: "laptop" }),
+    onClients: async () => () => {},
+    onPtySized: async () => () => {},
+    onStarted: async (listener: typeof startedListener) => {
+      startedListener = listener;
+      return () => {};
+    },
     remoteRunning: async (host: string) => {
       calls.push(`running ${host}`);
       return running;
@@ -63,11 +74,14 @@ vi.mock("$lib/terminals.svelte", () => ({
 }));
 
 vi.mock("$lib/workspace.svelte", () => ({
-  isOpen: (path: string) => open.has(path),
-  workspace: { open: [] },
+  isOpen: (path: string) => open.has(path) && !offline.has(path),
+  workspace: {
+    get open() { return [...open].map((path) => ({ path })); },
+    get offline() { return [...offline]; },
+  },
 }));
 
-import { adopt, adoptFrom, elsewhere, heardClients, othersNamed, resetClients } from "$lib/clients.svelte";
+import { followClients, adopt, adoptFrom, elsewhere, heardClients, othersNamed, resetClients } from "$lib/clients.svelte";
 
 const PROJECT = "chord://box/srv/api";
 const me = { client: "c-laptop", label: "laptop" };
@@ -91,6 +105,7 @@ beforeEach(() => {
   running.length = 0;
   for (const key of Object.keys(handles)) delete handles[key];
   open.clear();
+  offline.clear();
   open.add(PROJECT);
   resetClients(me, true);
 });
@@ -111,6 +126,7 @@ describe("another computer's starts", () => {
 
   it("are left alone in a project not open here", () => {
     open.clear();
+  offline.clear();
     expect(adopt(started())).toBeNull();
     expect(rows).toHaveLength(0);
   });
@@ -169,6 +185,40 @@ describe("another computer's starts", () => {
     resetClients(me, true);
     await adoptFrom("chord://box");
     expect(calls).toContain("reattach k0 chord://box#int-4");
+  });
+});
+
+describe("following clients during restore", () => {
+  it("follows ready machines while one is asleep and waits for each machine's own rows", async () => {
+    const asleep = "chord://sleep/repo";
+    open.add(asleep);
+    offline.add(asleep);
+    open.add("/local");
+    let releaseBox!: () => void;
+    let releaseSleep!: () => void;
+    const boxBack = new Promise<void>((resolve) => (releaseBox = resolve));
+    const sleepBack = new Promise<void>((resolve) => (releaseSleep = resolve));
+    void boxBack.then(() => calls.push("own box"));
+    void sleepBack.then(() => calls.push("own sleep"));
+    const arrivals = new Map([[PROJECT, boxBack], [asleep, sleepBack]]);
+    const stop = await followClients(Promise.resolve(), () => arrivals);
+    flushSync();
+    expect(calls).not.toContain("running chord://box");
+    startedListener(started({ id: "local-handle" }, { project: "/local" }));
+    expect(rows.some((row) => row.project === "/local")).toBe(true);
+    releaseBox();
+    await boxBack;
+    flushSync();
+    await vi.waitFor(() => expect(calls).toContain("running chord://box"));
+    expect(calls.indexOf("own box")).toBeLessThan(calls.indexOf("running chord://box"));
+    expect(calls).not.toContain("running chord://sleep");
+    offline.delete(asleep);
+    releaseSleep();
+    await sleepBack;
+    flushSync();
+    await vi.waitFor(() => expect(calls).toContain("running chord://sleep"));
+    expect(calls.indexOf("own sleep")).toBeLessThan(calls.indexOf("running chord://sleep"));
+    stop();
   });
 });
 

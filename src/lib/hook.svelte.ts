@@ -45,9 +45,8 @@ const batching = new Set<string>();
 /** The last bringing of each project to the answer: the next one of the
     same project runs after it, and so reads what it left on disk. */
 const bringing = new Map<string, Promise<void>>();
-/** Projects on other machines still on their way, by host: they are asked
-    about together with the rest of their machine once all have arrived or
-    been given up, and ask for nothing themselves meanwhile. */
+/** Projects on other machines still on their way, by host. Their arrival
+    asks about them; pane effects ask for nothing meanwhile. */
 const waiting = new Map<string, Set<string>>();
 
 function isWaiting(project: string): boolean {
@@ -259,20 +258,20 @@ export function ensure(project: string) {
     never waiting on a remote one. `open` lists the paths of the projects
     open now. `arriving` names the projects on other machines still on their
     way, each with a promise that settles once it is open or given up; the
-    projects of such a machine are asked about in one request once all of
-    its arrivals have settled. Each project is then brought to the answer.
+    projects that arrive together are asked about together. A project that
+    answers never waits for another project still away.
     Projects opened from here on ask for themselves. */
 export function startChecks(
   open: () => string[],
   arriving: ReadonlyMap<string, Promise<void>> = new Map(),
 ) {
-  const late = new Map<string, Promise<unknown>[]>();
-  for (const [project, arrived] of arriving) {
+  const late = new Set<string>();
+  for (const project of arriving.keys()) {
     const host = hostOf(project);
     if (host === null || applied.has(project)) continue;
     if (!waiting.has(host)) waiting.set(host, new Set());
     waiting.get(host)!.add(project);
-    late.set(host, [...(late.get(host) ?? []), arrived]);
+    late.add(host);
   }
 
   const groups = new Map<string | null, string[]>();
@@ -285,15 +284,31 @@ export function startChecks(
   hook.starting = false;
   for (const group of groups.values()) void applyMany(group);
 
-  for (const [host, arrivals] of late) {
-    void Promise.allSettled(arrivals).then(() => {
-      waiting.delete(host);
-      const group = open().filter(
-        (project) => hostOf(project) === host && !applied.has(project),
-      );
-      for (const project of group) applied.add(project);
-      if (group.length > 0) void applyMany(group);
-    });
+  const ready = new Set<string>();
+  let scheduled = false;
+  const flush = () => {
+    scheduled = false;
+    const groups = new Map<string | null, string[]>();
+    for (const project of open()) {
+      if (!ready.has(project) || applied.has(project)) continue;
+      applied.add(project);
+      const host = hostOf(project);
+      groups.set(host, [...(groups.get(host) ?? []), project]);
+    }
+    ready.clear();
+    for (const group of groups.values()) void applyMany(group);
+  };
+  for (const [project, arrived] of arriving) {
+    const host = hostOf(project);
+    const settled = () => {
+      if (host !== null) waiting.get(host)?.delete(project);
+      ready.add(project);
+      if (!scheduled) {
+        scheduled = true;
+        queueMicrotask(flush);
+      }
+    };
+    void arrived.then(settled, settled);
   }
 }
 

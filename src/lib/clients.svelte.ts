@@ -15,6 +15,7 @@
  * that needs a restart does, is followed by the row that holds its token.
  */
 
+import { SvelteSet } from "svelte/reactivity";
 import { core, type About, type By, type ClientsNews, type RunningEntry } from "$lib/core";
 import { clients, heardSized, here, resetSizes } from "$lib/computers.svelte";
 import { followElsewhere, handleOf, reattach } from "$lib/integrated.svelte";
@@ -40,6 +41,7 @@ export function adopt(entry: RunningEntry): "adopted" | "relinked" | null {
   const about = entry.about;
   if (about === null || here(entry.startedBy)) return null;
   const project = about.project;
+  if (!machineReady(project === undefined ? null : hostOf(project))) return null;
   if (project === undefined || !isOpen(project)) return null;
   const runOn = hostOf(entry.id);
   if (runOn !== null && runOn !== hostOf(project)) return null;
@@ -125,14 +127,15 @@ function adoptShell(ptyId: string, project: string, about: About): "adopted" | n
   return "adopted";
 }
 
-/** Whether the window follows the other computers yet: it does once it
-    knows itself and has brought back its own rows. */
+/** Whether the window knows itself and has brought back its local rows.
+    Each remote machine is gated separately while its own rows return. */
 let following = false;
+let machineReady = (_host: string | null) => true;
 
 /** Asks a machine what runs there and takes up what another computer
     started in the projects open here. */
 export async function adoptFrom(host: string) {
-  if (!following) return;
+  if (!following || !machineReady(host)) return;
   const running = await core()
     .remoteRunning(host)
     .catch(() => []);
@@ -142,13 +145,25 @@ export async function adoptFrom(host: string) {
 /** Follows the other computers for as long as the window is open: who is
     connected, whose window each terminal is sized for, what they start,
     and each machine a project here is on as
-    it is reached or opened. `ready` settles once the window has brought
-    back its own rows, which come first. */
-export async function followClients(ready: Promise<unknown>): Promise<() => void> {
+    it is reached or opened. `ready` settles once local rows are back.
+    Each machine waits for its own project arrivals and rows; projects
+    found offline hold nothing else up. */
+export async function followClients(
+  ready: Promise<unknown>,
+  arrivals: () => ReadonlyMap<string, Promise<void>> = () => new Map(),
+): Promise<() => void> {
   clients.me = await core()
     .remoteClient()
     .catch(() => null);
   await ready.catch(() => {});
+  const pending = new SvelteSet(arrivals().keys());
+  machineReady = (host) => ![...pending].some(
+    (path) => hostOf(path) === host && !workspace.offline.includes(path),
+  );
+  for (const [path, arrived] of arrivals()) {
+    const settled = () => { pending.delete(path); };
+    void arrived.then(settled, settled);
+  }
   const offs = await Promise.all([
     core().onClients(heardClients),
     core().onPtySized(heardSized),
@@ -164,7 +179,8 @@ export async function followClients(ready: Promise<unknown>): Promise<() => void
     $effect(() => {
       for (const project of workspace.open) {
         const host = hostOf(project.path);
-        if (host === null || asked.has(project.path)) continue;
+        if (host === null || asked.has(project.path) ||
+            !isOpen(project.path) || !machineReady(host)) continue;
         asked.add(project.path);
         void adoptFrom(host);
       }
@@ -184,4 +200,5 @@ export function resetClients(me: By | null = null, follow = false) {
   clients.byHost = {};
   resetSizes();
   following = follow;
+  machineReady = () => true;
 }

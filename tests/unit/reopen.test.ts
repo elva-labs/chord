@@ -1056,8 +1056,9 @@ describe("a project on another machine", () => {
     host.release(true);
     await arrived();
     flushSync();
-    expect(workspace.active).toBe(R);
-    expect(activeSession()?.id).toBe("there");
+    expect(workspace.active).toBe(A);
+    expect(activeSession()).toBeNull();
+    expect(record().active).toBe("there");
   });
 
   it("opens no session when the one on screen cannot come back", async () => {

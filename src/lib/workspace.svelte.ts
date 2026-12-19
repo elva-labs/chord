@@ -47,6 +47,8 @@ const KEY = "chord.workspace";
 export const workspace = $state({
   open: [] as ProjectInfo[],
   offline: [] as string[],
+  /** Projects whose machine was found away during this start. */
+  away: [] as string[],
   /** Projects kept from when Chord reached machines over ssh, by path.
       Nothing reaches them: they are listed for the user to see and remove,
       and the core is never asked about them. */
@@ -186,7 +188,8 @@ export function projectLabel(path: string): string {
 }
 
 export function isOpen(path: string): boolean {
-  return !workspace.offline.includes(path) && workspace.open.some((project) => project.path === path);
+  return !workspace.offline.includes(path) &&
+    workspace.open.some((project) => project.path === path);
 }
 
 function sameIdentity(
@@ -242,7 +245,7 @@ export async function openProject(path: string): Promise<string | null> {
   if (isChatsFolder(path)) return showChats(path) ? path : null;
 
   const already = workspace.open.find((project) => project.path === path);
-  if (already !== undefined) {
+  if (already !== undefined && !workspace.offline.includes(path)) {
     bringForward(already.path);
     return already.path;
   }
@@ -252,7 +255,9 @@ export async function openProject(path: string): Promise<string | null> {
     if (isOrchestratorFolder(info.path)) return showFolder(info.path) ? info.path : null;
     if (isChatsFolder(info.path)) return showChats(info.path) ? info.path : null;
     if (isRemote(info.path)) await ensureSessionStore(info.path);
-    if (!isOpen(info.path)) workspace.open.push(info);
+    const accept = openedProjects.get(path);
+    if (accept !== undefined) await accept(info);
+    else if (!isOpen(info.path)) workspace.open.push(info);
     bringForward(info.path);
     return info.path;
   } catch (error) {
@@ -501,10 +506,16 @@ export function close(path: string) {
   // session's busy shells are stopped here before the read its closing
   // starts can hand them on to the project.
   waitingProjects.delete(path);
+  openedProjects.delete(path);
   cancelledProjects.get(path)?.();
   cancelledProjects.delete(path);
   workspace.offline = workspace.offline.filter((kept) => kept !== path);
   restoring?.pending.delete(path);
+  if (choice?.wanted === path) {
+    choice = null;
+    unwatch();
+  }
+  finishRestore();
   closeProject(path);
   ownerGone(`project:${path}`);
   closeShells(path);
@@ -538,6 +549,13 @@ export function makeInactive(path: string) {
   if (shown) leaveFront(path);
 }
 
+function refusedProject(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    "kind" in error && error.kind === "projectInfo";
+}
+
+const openedProjects = new Map<string, (info: ProjectInfo) => Promise<void>>();
+let finishRestore = () => {};
 const waitingProjects = new Map<string, () => void>();
 const cancelledProjects = new Map<string, () => void>();
 
@@ -557,10 +575,11 @@ function save() {
       if (restoring.pending.has(path) && !open.includes(path))
         open.splice(placeAmong(open, path, restoring.paths), 0, path);
     }
-    const wanted = restoring.wanted;
-    if (wanted !== null && restoring.pending.has(wanted) && untouched())
-      active = wanted;
   }
+  const wanted = choice?.wanted ?? null;
+  if (wanted !== null && remembersFront(wanted) &&
+      (restoring?.pending.has(wanted) || workspace.away.includes(wanted)))
+    active = wanted;
   try {
     localStorage.setItem(KEY, JSON.stringify({ open: [...open, ...workspace.leftover], active }));
   } catch {
@@ -573,12 +592,14 @@ function save() {
  * described, the one stored in front, and what the window last put in front
  * by itself.
  */
-let restoring: {
+type Restore = {
   paths: string[];
   pending: Set<string>;
   wanted: string | null;
   placed: { project: string | null; session: string | null };
-} | null = null;
+};
+let restoring: Restore | null = null;
+let choice: Restore | null = null;
 
 /** Counts restores, so the answers of one that was reset are ignored. */
 let restores = 0;
@@ -599,10 +620,10 @@ function watchChoice() {
     $effect(() => {
       const project = workspace.active;
       const session = sessions.active;
-      if (restoring === null || untrack(() => chosen)) return;
+      if (choice === null || untrack(() => chosen)) return;
       if (
-        restoring.placed.project !== project ||
-        restoring.placed.session !== session
+        choice.placed.project !== project ||
+        choice.placed.session !== session
       ) {
         chosen = true;
         save();
@@ -625,18 +646,20 @@ function placeAmong(open: string[], path: string, paths: string[]): number {
 /** Whether the project and session in front are still the ones a restore
     put there, with nothing chosen since. False once no restore is waiting. */
 export function untouched(): boolean {
-  return (
-    restoring !== null &&
-    !chosen &&
-    restoring.placed.project === workspace.active &&
-    restoring.placed.session === sessions.active
-  );
+  return restoring !== null && remembersFront(restoring.wanted);
+}
+
+/** Whether the saved front still belongs to the restore, even when away. */
+export function remembersFront(path: string | null): boolean {
+  return choice !== null && choice.wanted === path && !chosen &&
+    choice.placed.project === workspace.active &&
+    choice.placed.session === sessions.active;
 }
 
 /** Takes what is in front now as put there by the restore, not chosen. */
 export function restoredInFront() {
-  if (restoring === null) return;
-  restoring.placed = { project: workspace.active, session: sessions.active };
+  if (choice === null) return;
+  choice.placed = { project: workspace.active, session: sessions.active };
 }
 
 /**
@@ -658,7 +681,8 @@ export function restoredInFront() {
  * The project stored in front is put in front. While it is on a machine that
  * has not answered, the first project open is put in front instead, and the
  * stored one replaces it on arrival unless a project or session has been
- * chosen since.
+ * chosen since. Once its machine is found away, a late return only fills
+ * the list. The stored front stays for the next start until a choice is made.
  */
 export async function restore(): Promise<Map<string, Promise<void>>> {
   const arriving = new Map<string, Promise<void>>();
@@ -693,13 +717,13 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
     placed: { project: workspace.active, session: sessions.active },
   };
   restoring = state;
+  choice = state;
   watchChoice();
   const mine = (restores += 1);
   let localIn = false;
-  const finish = () => {
+  const finish = finishRestore = () => {
     if (localIn && state.pending.size === 0 && restoring === state) {
       restoring = null;
-      unwatch();
     }
   };
 
@@ -708,7 +732,7 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
     info: core()
       .projectInfo(path)
       .catch((error: unknown) => {
-        if (remote(path) && !(typeof error === "object" && error !== null && "kind" in error && error.kind === "projectInfo")) return undefined;
+        if (remote(path) && !refusedProject(error)) return undefined;
         return null;
       }),
   }));
@@ -721,10 +745,13 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
   const front = () => {
     if (!untouched()) return;
     let target: string | null = null;
-    if (wanted !== null && (isOpen(wanted) || isChatsFolder(wanted))) {
+    if (wanted !== null && !workspace.away.includes(wanted) &&
+        (isOpen(wanted) || isChatsFolder(wanted))) {
       if (workspace.active !== wanted) target = wanted;
     } else if (localIn && workspace.active === null) {
-      target = workspace.open.find((project) => !workspace.offline.includes(project.path))?.path ?? null;
+      target = workspace.open.find(
+        (project) => !workspace.offline.includes(project.path),
+      )?.path ?? null;
     }
     if (target === null) return;
     activate(target);
@@ -740,10 +767,16 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
     const accept = async (info: ProjectInfo | null | undefined) => {
       if (restores !== mine || !state.pending.has(entry.path)) return;
       if (info === undefined) {
+        if (!workspace.away.includes(entry.path)) workspace.away.push(entry.path);
         if (!workspace.open.some((project) => project.path === entry.path)) {
           workspace.offline.push(entry.path);
-          workspace.open.splice(placeAmong(workspace.open.map((project) => project.path), entry.path, paths), 0,
-            { path: entry.path, name: lastSegment(entry.path), repository: null, isGit: false });
+          const open = workspace.open.map((project) => project.path);
+          workspace.open.splice(placeAmong(open, entry.path, paths), 0, {
+            path: entry.path,
+            name: lastSegment(entry.path),
+            repository: null,
+            isGit: false,
+          });
         }
         save();
         return;
@@ -755,8 +788,13 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
       workspace.open = workspace.open.filter((project) => project.path !== entry.path);
       workspace.offline = workspace.offline.filter((path) => path !== entry.path);
       if (info !== null) insert(info);
+      else {
+        workspace.away = workspace.away.filter((path) => path !== entry.path);
+        if (choice?.wanted === entry.path) choice.wanted = null;
+      }
       waitingProjects.delete(entry.path);
       cancelledProjects.delete(entry.path);
+      openedProjects.delete(entry.path);
       state.pending.delete(entry.path);
       front();
       save();
@@ -766,10 +804,12 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
     waitingProjects.set(entry.path, () => {
       if (busy) return;
       busy = true;
-      void core().projectInfo(entry.path).then(accept, (error: unknown) =>
-        accept(typeof error === "object" && error !== null && "kind" in error && error.kind === "projectInfo" ? null : undefined))
+      void core().projectInfo(entry.path)
+        .then(accept, (error: unknown) =>
+          accept(refusedProject(error) ? null : undefined))
         .finally(() => (busy = false));
     });
+    openedProjects.set(entry.path, accept);
     void entry.info.then(accept);
     arriving.set(entry.path, arrived);
   }
@@ -792,6 +832,10 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
 /** Test seam. */
 export function reset() {
   restoring = null;
+  choice = null;
+  finishRestore = () => {};
+  openedProjects.clear();
+  workspace.away = [];
   waitingProjects.clear();
   cancelledProjects.clear();
   workspace.offline = [];

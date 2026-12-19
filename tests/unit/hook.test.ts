@@ -359,7 +359,7 @@ describe("starting", () => {
     await vi.waitFor(() => expect(isKnown("chord://box/srv/b")).toBe(true));
   });
 
-  it("asks once for a machine whose projects arrive after the local batch", async () => {
+  it("checks arrived projects without waiting for another pending project", async () => {
     hook.starting = true;
     hook.everywhere = false;
     const box = (name: string) => `chord://box/srv/${name}`;
@@ -384,10 +384,9 @@ describe("starting", () => {
     ensure(box("a"));
     arrive.b();
     ensure(box("b"));
-    await Promise.resolve();
-    expect(state.calls).toEqual([`many:${A},${B}`]);
+    await vi.waitFor(() => expect(isKnown(box("b"))).toBe(true));
 
-    // The last one is given up; the machine is then asked once.
+    // The last project remains pending while the others are checked.
     arrive.c();
     await vi.waitFor(() => expect(isKnown(box("b"))).toBe(true));
     expect(state.calls).toEqual([
@@ -419,16 +418,16 @@ describe("starting", () => {
     ensure(box("a"));
     state.calls = [];
 
-    // The core's answer is on, while box/a waits for box/b.
+    // The core's answer is on while box/b is still away.
     adoptHooks({ everywhere: true, overrides: {} }, [A, box("a")]);
-    await vi.waitFor(() => expect(state.calls).toEqual([`install:${A}`]));
+    await vi.waitFor(() => expect(state.calls).toEqual([`install:${A}`, `install:${box("a")}`]));
 
     arriveB();
     await vi.waitFor(() => expect(isInstalled(box("b"))).toBe(true));
     expect(state.calls).toEqual([
       `install:${A}`,
-      `many:${box("a")},${box("b")}`,
       `install:${box("a")}`,
+      `many:${box("b")}`,
       `install:${box("b")}`,
     ]);
   });
