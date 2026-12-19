@@ -944,7 +944,8 @@ impl Core {
         let folder = crate::manifest::folder(&home);
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
         let folder = std::fs::canonicalize(&folder).map_err(|error| error.to_string())?;
-        let parent = std::fs::canonicalize(crate::home::dir(&home)).map_err(|error| error.to_string())?;
+        let parent =
+            std::fs::canonicalize(crate::home::dir(&home)).map_err(|error| error.to_string())?;
         let mut kept = self.manifest_watcher.lock().expect("manifest watcher lock");
         if kept.is_some() {
             return Ok(());
@@ -991,10 +992,7 @@ impl Core {
             .watch(&folder, notify::RecursiveMode::NonRecursive)
             .map_err(|error| error.to_string())?;
         watcher
-            .watch(
-                &parent,
-                notify::RecursiveMode::NonRecursive,
-            )
+            .watch(&parent, notify::RecursiveMode::NonRecursive)
             .map_err(|error| error.to_string())?;
         *kept = Some(watcher);
         Ok(())
@@ -6198,7 +6196,7 @@ pub(crate) mod tests {
         let text =
             std::fs::read_to_string(crate::home::dir(&home).join("harness-tools.json")).unwrap();
         let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(schema["enum"], json!(core.registry().heard_ids()));
+        assert_eq!(schema["start"]["enum"], json!(core.registry().heard_ids()));
         std::fs::write(
             crate::manifest::folder(&home).join("kestrel.toml"),
             "not = [",

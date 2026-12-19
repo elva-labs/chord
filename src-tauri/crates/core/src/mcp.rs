@@ -544,14 +544,45 @@ pub(crate) fn publish_harnesses(
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let target = folder.join("harness-tools.json");
     let temporary = folder.join(format!("harness-tools-{}.tmp", uuid::Uuid::new_v4()));
-    let text = serde_json::to_vec(&harness_schema(&registry.heard_harnesses()))
-        .map_err(|error| error.to_string())?;
+    let text = serde_json::to_vec(&json!({
+        "start": harness_schema(&registry.heard_harnesses()),
+        "settingsChange": settings_change_tool(registry),
+    }))
+    .map_err(|error| error.to_string())?;
+    if std::fs::read(&target).is_ok_and(|previous| previous == text) {
+        return Ok(());
+    }
     std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
     if let Err(error) = std::fs::rename(&temporary, &target) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error.to_string());
     }
     Ok(())
+}
+
+/// Watches the published schemas for tool servers in another process.
+fn watch_harness_tools(
+    home: &Path,
+    changed: impl Fn() + Send + 'static,
+) -> Result<notify::RecommendedWatcher, String> {
+    use notify::Watcher;
+    let folder = dunce::canonicalize(crate::home::dir(home)).map_err(|error| error.to_string())?;
+    let target = folder.join("harness-tools.json");
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else { return };
+        if !matches!(
+            event.kind,
+            notify::EventKind::Access(_) | notify::EventKind::Other
+        ) && event.paths.iter().any(|path| path == &target)
+        {
+            changed();
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    watcher
+        .watch(&folder, notify::RecursiveMode::NonRecursive)
+        .map_err(|error| error.to_string())?;
+    Ok(watcher)
 }
 
 /// Every tool the agent may call: the app's own first, the conductor's
@@ -572,12 +603,23 @@ fn all_tools(
     let settings = crate::settings::read_from(registry, home);
     let mut listed = tools(registry);
     listed.extend(conductor_tools(registry));
-    if let Some(schema) = std::fs::read(crate::home::dir(home).join("harness-tools.json"))
+    if let Some(schemas) = std::fs::read(crate::home::dir(home).join("harness-tools.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
     {
-        if let Some(start) = listed.iter_mut().find(|tool| tool["name"] == "start") {
-            start["inputSchema"]["properties"]["harness"] = schema;
+        if let (Some(schema), Some(start)) = (
+            schemas.get("start"),
+            listed.iter_mut().find(|tool| tool["name"] == "start"),
+        ) {
+            start["inputSchema"]["properties"]["harness"] = schema.clone();
+        }
+        if let (Some(schema), Some(tool)) = (
+            schemas.get("settingsChange"),
+            listed
+                .iter_mut()
+                .find(|tool| tool["name"] == "settings_change"),
+        ) {
+            *tool = schema.clone();
         }
     }
     if settings.agents_on {
@@ -1396,11 +1438,33 @@ pub fn serve(registry: &crate::adapter::Registry, home: &Path) {
         .ok()
         .filter(|id| !id.trim().is_empty());
     let home = home.to_path_buf();
+    let initialized = std::sync::Arc::new(AtomicBool::new(false));
+    let _changes = watch_harness_tools(&home, {
+        let out = std::sync::Arc::clone(&out);
+        let initialized = std::sync::Arc::clone(&initialized);
+        move || {
+            if !initialized.load(Ordering::Acquire) {
+                return;
+            }
+            if let Ok(mut out) = out.lock() {
+                let notice =
+                    json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+                let _ = writeln!(out, "{notice}");
+                let _ = out.flush();
+            }
+        }
+    })
+    .ok();
     let mut answering = Vec::new();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
+        }
+        if serde_json::from_str::<Value>(&line)
+            .is_ok_and(|request| request["method"] == "notifications/initialized")
+        {
+            initialized.store(true, Ordering::Release);
         }
         let (home, cwd, session, out) = (
             home.clone(),
@@ -1548,7 +1612,7 @@ pub fn handle_with(
     let result = match method {
         "initialize" => Ok(json!({
             "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": "chord", "version": env!("CARGO_PKG_VERSION") },
             "instructions": instructions(registry, home, &params),
         })),
@@ -3732,6 +3796,55 @@ mod tests {
         let result = body();
         AMBIENT.with(|held| *held.borrow_mut() = before);
         result
+    }
+
+    #[test]
+    fn published_harness_schemas_refresh_tool_servers_and_announce_a_change() {
+        let home = Scratch::new("mcp-harness-schemas");
+        let mut registry = crate::adapter::Registry::default();
+        publish_harnesses(&home, &registry).unwrap();
+        let changed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&changed);
+        let _watcher = watch_harness_tools(&home, move || {
+            flag.store(true, Ordering::Release);
+        })
+        .unwrap();
+        let manifest = crate::manifest::parse(crate::manifest::tests::FULL, "kestrel").unwrap();
+        registry
+            .register(Arc::new(crate::manifest_harness::ManifestHarness::new(
+                "kestrel.toml",
+                manifest,
+            )))
+            .unwrap();
+        publish_harnesses(&home, &registry).unwrap();
+        crate::events::testing::Waits::default().until(
+            || vec![json!({"changed": changed.load(Ordering::Acquire)})],
+            |state| state["changed"] == true,
+        );
+        let tools = test_all_tools(&home, None);
+        assert_eq!(
+            tools
+                .iter()
+                .find(|tool| tool["name"] == "settings_change")
+                .unwrap(),
+            &settings_change_tool(&registry)
+        );
+        assert_eq!(
+            tools.iter().find(|tool| tool["name"] == "start").unwrap()["inputSchema"]["properties"]
+                ["harness"],
+            harness_schema(&registry.heard_harnesses())
+        );
+        let initialized = test_handle(
+            &home,
+            &home,
+            None,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            initialized["result"]["capabilities"]["tools"]["listChanged"],
+            true
+        );
     }
 
     fn home(name: &str) -> Scratch {
