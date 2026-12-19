@@ -513,7 +513,8 @@
   }
 
   /** When the user last scrolled the thread themselves: the wheel, a
-      touch, a key that scrolls, or the scrollbar. */
+      touch, a key that scrolls, or the scrollbar, and the momentum that
+      goes on from it, scroll by scroll, after a finger has left. */
   let scrolledBy = Number.NEGATIVE_INFINITY;
   /** The scroll bar is held down, for as long as it is. */
   let dragging = false;
@@ -556,6 +557,7 @@
     // was put.
     if (performance.now() - scrolledBy > 1000) return;
     if (Math.abs(top - ownTop) < 2) return;
+    scrolledBy = performance.now();
     if (scroller.scrollHeight - top - scroller.clientHeight < 32) {
       pinned = true;
       behind = false;

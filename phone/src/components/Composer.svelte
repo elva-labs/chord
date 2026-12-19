@@ -76,8 +76,30 @@
   /** The field grows with what is written, up to a few lines. */
   function grow() {
     if (field === null) return;
-    field.style.height = "auto";
-    field.style.height = `${Math.min(field.scrollHeight, 168)}px`;
+    // Measure outside the flex layout so the thread never gains temporary
+    // room that would clamp its scroll position.
+    const measure = field.cloneNode() as HTMLTextAreaElement;
+    measure.removeAttribute("id");
+    measure.removeAttribute("data-testid");
+    measure.setAttribute("aria-hidden", "true");
+    measure.tabIndex = -1;
+    Object.assign(measure.style, {
+      position: "absolute", visibility: "hidden", pointerEvents: "none",
+      width: `${field.clientWidth}px`, height: "0", minHeight: "0",
+    });
+    measure.value = field.value;
+    field.parentElement!.append(measure);
+    const line = parseFloat(getComputedStyle(field).lineHeight);
+    field.style.height = `${Math.min(7, Math.max(1, Math.round(measure.scrollHeight / line))) * line}px`;
+    const caret = field.selectionDirection === "backward" ? field.selectionStart : field.selectionEnd;
+    measure.value = field.value.slice(0, caret) + "\u200b";
+    const caretTop = (Math.max(1, Math.round(measure.scrollHeight / line)) - 1) * line;
+    measure.remove();
+    if (document.activeElement === field) {
+      if (caretTop < field.scrollTop) field.scrollTop = caretTop;
+      else if (caretTop + line > field.scrollTop + field.clientHeight)
+        field.scrollTop = caretTop + line - field.clientHeight;
+    }
   }
 
   $effect(() => {
@@ -211,7 +233,7 @@
     color: var(--ink);
     font: inherit;
     font-size: 15.5px;
-    line-height: 1.45;
+    line-height: 1.5 !important;
   }
 
   textarea::placeholder {
