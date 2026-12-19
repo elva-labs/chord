@@ -722,3 +722,17 @@ test("a failed refresh keeps a draft and recovers when the connection returns", 
   await expect(page.getByTestId("conversation-catching-up")).toHaveCount(0);
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep while catching up");
 });
+
+test("waiting messages name their authors and only user and plugin messages offer take back", async ({ page }) => {
+  const authors = [{ kind: "plugin" as const, name: "Calendar" }, { kind: "session" as const, token: "builder", name: "Builder" }, { kind: "chord" as const }, undefined];
+  const snapshot = relaySnapshot();
+  snapshot.messages = authors.map((sender, index) => ({ type: "message", message: `author-${index}`, state: "queued", error: null, text: `Waiting words ${index}`, images: [], ...(sender ? { sender } : {}) }));
+  await openConversation(page, { snapshot, history: relayHistory() });
+  for (const [index, name] of ["the Calendar plugin", "Builder", "Chord", "You"].entries()) {
+    const words = page.getByText(`Waiting words ${index}`, { exact: true });
+    const message = page.getByTestId("user-message").filter({ has: words });
+    await expect(words).toBeVisible();
+    await expect(message.getByText(name, { exact: true })).toBeVisible();
+    await expect(message.getByTestId("take-back")).toHaveCount(index === 0 || index === 3 ? 1 : 0);
+  }
+});

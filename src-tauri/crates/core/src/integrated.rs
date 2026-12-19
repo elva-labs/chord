@@ -224,6 +224,9 @@ pub enum Event {
     /// message, `sent` or `queued`, carries its `text` and `images` as they
     /// were sent, so that any window can draw it; the others carry neither.
     Message {
+        /// Absent for older records, null for a known user message, or its author.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<Option<MessageSender>>,
         message: String,
         state: MessageState,
         error: Option<String>,
@@ -1155,11 +1158,43 @@ pub struct Compaction {
     pub compacts_as_set: bool,
 }
 
+/// Who authored a message, independently of the computer that sent it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MessageSender {
+    Plugin { name: String },
+    Chord,
+    Session { token: String, name: String },
+}
+
+impl MessageSender {
+    /// Remote clients cannot claim an author on the session's computer.
+    pub fn trusted(self) -> Option<Self> {
+        if crate::caller::current().is_some() {
+            return None;
+        }
+        let plain = |text: String| {
+            text.chars()
+            .filter(|c| !c.is_control() && !matches!(*c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            .take(100).collect::<String>()
+        };
+        Some(match self {
+            Self::Plugin { name } => Self::Plugin { name: plain(name) },
+            Self::Session { token, name } => Self::Session {
+                token: plain(token),
+                name: plain(name),
+            },
+            Self::Chord => Self::Chord,
+        })
+    }
+}
+
 impl Event {
     /// Where a message stands after it was sent, with nothing of what it
     /// said.
     pub fn message(message: &str, state: MessageState, error: Option<String>) -> Self {
         Event::Message {
+            sender: None,
             message: message.to_string(),
             state,
             error,
@@ -4816,7 +4851,29 @@ pub fn send(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, &[], None)?;
+    send_as(sessions, id, message, text, images, &[], None)
+}
+
+/// Sends a message with an optional sender supplied by the session machine.
+pub fn send_as(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    answering: &[String],
+    sender: Option<MessageSender>,
+) -> Result<(), String> {
+    deliver_as(
+        sessions,
+        id,
+        message,
+        text,
+        images,
+        answering,
+        None,
+        sender.and_then(MessageSender::trusted),
+    )?;
     moved_on(sessions, id, message);
     Ok(())
 }
@@ -5027,6 +5084,20 @@ fn deliver(
     replying: &[String],
     idle_in: Option<(&str, u64)>,
 ) -> Result<(), String> {
+    deliver_as(sessions, id, message, text, images, replying, idle_in, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver_as(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    replying: &[String],
+    idle_in: Option<(&str, u64)>,
+    sender: Option<MessageSender>,
+) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() && images.is_empty() {
         return Err("there is nothing to send".into());
@@ -5113,6 +5184,7 @@ fn deliver(
             }
         };
         let told = Event::Message {
+            sender: Some(sender),
             message: message.to_string(),
             state: if queued {
                 MessageState::Queued
@@ -7449,6 +7521,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn message_authors_reach_live_events_and_waiting_snapshots() {
+        let bench = Bench::new(fake());
+        bench.live.take("ready c1");
+        bench.send(M1, "start");
+        bench.live.take(&format!("start {M1}"));
+        let sender = MessageSender::Plugin {
+            name: "Calendar".into(),
+        };
+        send_as(
+            &bench.sessions,
+            "int-bench",
+            M2,
+            "same words",
+            &[],
+            &[],
+            Some(sender.clone()),
+        )
+        .unwrap();
+        let events = bench.events();
+        assert!(events
+            .iter()
+            .any(|e| e["message"] == M2 && e["sender"]["name"] == "Calendar"));
+        let snapshot = snapshot(&bench.sessions, "int-bench").unwrap();
+        assert!(snapshot.messages.iter().any(|event| matches!(event, Event::Message { sender: Some(Some(author)), .. } if author == &sender)));
+    }
+
+    #[test]
+    fn message_authors_are_optional_and_remote_claims_are_dropped() {
+        let event = Event::message("m", MessageState::Sent, None);
+        assert!(serde_json::to_value(event).unwrap().get("sender").is_none());
+        let author = MessageSender::Session {
+            token: "token".into(),
+            name: "a\n\u{202e}b".into(),
+        };
+        assert_eq!(
+            author.clone().trusted(),
+            Some(MessageSender::Session {
+                token: "token".into(),
+                name: "ab".into()
+            })
+        );
+        assert_eq!(
+            crate::caller::acting(Some(By::default()), || author.trusted()),
+            None
+        );
+    }
+
+    #[test]
     fn direct_messages_without_receipts_are_dropped_once_and_keep_their_words() {
         let mut driver = fake();
         driver.busy = true;
@@ -8182,7 +8302,7 @@ pub(crate) mod tests {
             json["messages"],
             serde_json::json!([{
                 "type": "message", "message": M2, "state": "queued",
-                "error": null, "text": "two", "images": [],
+                "error": null, "text": "two", "images": [], "sender": null,
             }]),
             "only what no turn has taken yet"
         );

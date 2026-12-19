@@ -413,6 +413,8 @@ struct IntegratedTrustParams {
 
 #[derive(Deserialize)]
 struct IntegratedSendParams {
+    #[serde(default)]
+    sender: Option<crate::integrated::MessageSender>,
     id: String,
     message: String,
     #[serde(default)]
@@ -1233,7 +1235,14 @@ fn run(
         }
         "integrated_send" => {
             let p: IntegratedSendParams = parse(params)?;
-            core.integrated_send(&p.id, &p.message, &p.text, &p.images, &p.answering)?;
+            core.integrated_send_as(
+                &p.id,
+                &p.message,
+                &p.text,
+                &p.images,
+                &p.answering,
+                p.sender,
+            )?;
             Ok(Value::Null)
         }
         "integrated_interrupt" => {
@@ -1918,6 +1927,30 @@ fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn message_authors_are_compatible_with_older_senders_and_readers() {
+        let old = serde_json::json!({"id":"run","message":"m","text":"words"});
+        let params: IntegratedSendParams = serde_json::from_value(old).unwrap();
+        assert_eq!(params.sender, None);
+        #[derive(serde::Deserialize)]
+        struct OlderMessage {
+            message: String,
+        }
+        let newer = serde_json::json!({"message":"m","sender":{"kind":"plugin","name":"Calendar"}});
+        let read: OlderMessage = serde_json::from_value(newer.clone()).unwrap();
+        assert_eq!(read.message, "m");
+        let params: IntegratedSendParams = serde_json::from_value(
+            serde_json::json!({"id":"run","message":"m","sender":newer["sender"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            params.sender,
+            Some(crate::integrated::MessageSender::Plugin {
+                name: "Calendar".into()
+            })
+        );
+    }
+
     use super::*;
     use crate::events::testing::Recorder;
     use crate::scratch::Scratch;

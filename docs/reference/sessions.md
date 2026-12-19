@@ -1938,6 +1938,27 @@ session that has ended stays as it ended, and a harness that runs only in a
 terminal has nothing to move. A session on another machine moves as one
 here does.
 
+## Message authors
+
+Messages may carry an optional structured author: a plugin's name, Chord,
+or a session's token and display name. The session computer's own window
+may supply it. The core drops authors supplied by other clients, including
+phones and windows on other computers. This is separate from the computer
+recorded as `by`. Names are plain text, at most 100 characters, with control
+and bidirectional formatting characters removed.
+
+The first message event and waiting snapshots carry the author. The core
+keeps it by message id in its session store and adds it to history read
+after a restart where the harness preserves that id. Claude Code and Codex
+preserve message ids; Antigravity and generic ACP history currently use
+generated ids, so their history cannot recover authors from this record.
+An explicit null author marks a message the core knows is the user's own.
+The core reserves message ids on disk and refuses their reuse, so a client
+cannot borrow a previous message's author. Missing authors also mean the
+user's own message. Older peers
+ignore the optional field; the desktop's remembered senders remain the
+fallback for older messages. Authors are never inferred from message text.
+
 ## Dropping files
 
 A file dropped on a terminal is its path, typed there with spaces and shell

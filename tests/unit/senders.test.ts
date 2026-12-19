@@ -38,3 +38,12 @@ describe("who sent a message", () => {
     expect(senderOf({ id: "m-plugin" })).toMatchObject({ plugin: true });
   });
 });
+
+it("uses the core's sender ahead of the legacy local mark", () => {
+  sentBy("m", WORKBENCH);
+  expect(senderOf({ id: "m", sender: { kind: "plugin", name: "Calendar" } })).toMatchObject({ name: "the Calendar plugin", plugin: true });
+  expect(senderOf({ id: "remote", sender: { kind: "session", token: "token", name: "Builder" } })).toMatchObject({ name: "Builder" });
+  expect(senderOf({ id: "m", sender: null })).toBeNull();
+  expect(senderOf({ id: "m" })).toMatchObject({ workbench: true });
+  expect(senderOf({ id: "own" })).toBeNull();
+});

@@ -51,7 +51,7 @@ import { unsent, type Sent } from "$lib/mention";
 import { mentionedIn, mentionsOf } from "$lib/mentioned.svelte";
 import { reservedName, shown } from "$lib/unseen";
 import { failureOf } from "$lib/turnFailure";
-import { leftOut, leftOutOf, senderOf, sentAt, sentBy, sentFrom, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
+import { leftOut, leftOutOf, senderFor, senderOf, sentAt, sentBy, sentFrom, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
 import { keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
@@ -2612,11 +2612,11 @@ export function send(
     // whole: it is read from there first, and what is sent after it waits.
     const ahead = readingBefore.get(handle);
     let going: Promise<unknown>;
-    if (ahead === undefined && !sent.some(apart)) going = core().integratedSend(handle, id, text, sent, answering);
+    if (ahead === undefined && !sent.some(apart)) going = core().integratedSend(handle, id, text, sent, answering, senderFor(id));
     else {
       const issued = (ahead ?? Promise.resolve())
         .then(() => allWhole(sent))
-        .then((images) => ({ sending: core().integratedSend(handle, id, text, images, answering) }));
+        .then((images) => ({ sending: core().integratedSend(handle, id, text, images, answering, senderFor(id)) }));
       const turn = issued.then(
         () => undefined,
         () => undefined,

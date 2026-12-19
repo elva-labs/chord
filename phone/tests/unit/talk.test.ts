@@ -1226,3 +1226,15 @@ test.each([false, true])("a late receipt reconciles the phone after put-back=%s"
   expect(words(again)).not.toContain("late words");
   expect(outboxOf(MACHINE, TOKEN).unsent).toHaveLength(0);
 });
+
+test.each([undefined, null, { kind: "plugin" as const, name: "Calendar" }])("take back preserves the composer for a plugin: %j", async (sender) => {
+  const fake = machine(snapshot({ messages: [{ ...said("authored", "same words", "queued"), ...(sender === undefined ? {} : { sender }) }] }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    const box = outboxOf(MACHINE, TOKEN);
+    box.draft("draft already here", []);
+    await talk.takeBack(talk.conversation.messages.authored);
+    expect(box.text).toBe(sender ? "draft already here" : "same words\ndraft already here");
+  } finally { talk.close(); }
+});

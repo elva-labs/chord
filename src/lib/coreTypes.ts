@@ -959,6 +959,12 @@ export type IntegratedCommandState =
   | "withdrawn"
   | "dropped";
 
+/** The author of a message, independently of the computer that sent it. */
+export type MessageSender =
+  | { kind: "plugin"; name: string }
+  | { kind: "chord" }
+  | { kind: "session"; token: string; name: string };
+
 /** A session's news, by `type`. Text, thinking, tool calls, plans and
     requests carry `parent`: the tool call that started the subagent they
     belong to, or null in the main conversation. */
@@ -1026,6 +1032,7 @@ export type IntegratedEventBody =
       window can draw it; the others carry neither. */
   | {
       type: "message";
+      sender?: MessageSender | null;
       message: string;
       state: "sent" | "queued" | "taken" | "dropped" | "withdrawn";
       error: string | null;
@@ -4369,6 +4376,7 @@ export interface Core {
     text: string,
     images?: IntegratedImage[],
     answering?: string[],
+    sender?: MessageSender | null,
   ): Promise<void>;
   /** Stops the running turn. Queued messages stay queued. The turn's end
       arrives as an event afterwards. */

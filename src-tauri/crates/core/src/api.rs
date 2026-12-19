@@ -3611,6 +3611,44 @@ impl Core {
     /// chose for it, which the turn that answers it names. With questions
     /// in `answering`, the message is the user's reply to those of them
     /// still open, in place of an answer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn integrated_send_as(
+        &self,
+        id: &str,
+        message: &str,
+        text: &str,
+        images: &[crate::integrated::Image],
+        answering: &[String],
+        sender: Option<crate::integrated::MessageSender>,
+    ) -> Result<(), String> {
+        let sender = sender.and_then(crate::integrated::MessageSender::trusted);
+        if crate::integrated::given(&self.integrated, id, message) {
+            return Err("that message was sent already".into());
+        }
+        if let Some(store) = &self.session_store {
+            store.keep_message_sender(message, Some(&sender))?;
+        }
+        if let Err(error) = crate::integrated::send_as(
+            &self.integrated,
+            id,
+            message,
+            text,
+            images,
+            answering,
+            sender,
+        ) {
+            if !crate::integrated::given(&self.integrated, id, message) {
+                if let Some(store) = &self.session_store {
+                    let _ = store.keep_message_sender(message, None);
+                }
+            }
+            return Err(error);
+        }
+        self.fork_said(id);
+        Ok(())
+    }
+
+    /// Sends the user's message without an explicit author.
     pub fn integrated_send(
         &self,
         id: &str,
@@ -3922,11 +3960,26 @@ impl Core {
         }
     }
 
-    /// What a conversation said and did before, read from where its agent
-    /// keeps it under the account whose configuration directory is given,
-    /// or the agent's own, through the harness's records. None for an
-    /// agent whose history is not read here; an error where the agent could
-    /// not read it.
+    /// Adds the authors kept by this machine to the harness's history.
+    fn history_senders(&self, history: &mut crate::integrated::History) {
+        let Some(data) = self
+            .session_store
+            .as_ref()
+            .and_then(|store| store.get().ok())
+        else {
+            return;
+        };
+        for said in &mut history.items {
+            if let crate::integrated::Event::Message {
+                message, sender, ..
+            } = &mut said.event
+            {
+                *sender = data.data.message_senders.get(message).cloned();
+            }
+        }
+    }
+
+    /// Reads the harness's conversation with its kept authors.
     pub fn integrated_history(
         &self,
         agent: &str,
@@ -3938,7 +3991,9 @@ impl Core {
         let Some((records, ctx)) = self.records(agent, config_dir) else {
             return Ok(None);
         };
-        records.history(&ctx, project, cwd, session).map(Some)
+        let mut history = records.history(&ctx, project, cwd, session)?;
+        self.history_senders(&mut history);
+        Ok(Some(history))
     }
 
     /// The history [`Core::integrated_history`] reads, with its images
@@ -3957,6 +4012,7 @@ impl Core {
         };
         ctx.images_apart = true;
         let mut history = records.history(&ctx, project, cwd, session)?;
+        self.history_senders(&mut history);
         history.images_apart();
         Ok(Some(history))
     }
@@ -5879,6 +5935,66 @@ fn size(cols: u16, rows: u16) -> PtySize {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn a_phone_cannot_reuse_a_kept_authors_message_id() {
+        let home = Scratch::new("api-message-author-reuse");
+        let core = core_at(&home);
+        let author = Some(crate::integrated::MessageSender::Chord);
+        core.session_store()
+            .unwrap()
+            .keep_message_sender("m", Some(&author))
+            .unwrap();
+        let answer = crate::caller::acting(Some(crate::caller::By::default()), || {
+            core.integrated_send_as("other-run", "m", "different words", &[], &[], None)
+        });
+        assert_eq!(answer.unwrap_err(), "that message was sent already");
+        assert_eq!(
+            core.session_store()
+                .unwrap()
+                .get()
+                .unwrap()
+                .data
+                .message_senders
+                .get("m"),
+            Some(&author)
+        );
+    }
+
+    #[test]
+    fn message_authors_are_read_from_history_after_a_core_restart() {
+        let home = Scratch::new("api-message-author-history");
+        let claude = home.join("claude");
+        let project = std::path::Path::new("/projects/demo");
+        let dir = crate::claude_records::directory_for(&claude, project);
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
+        std::fs::write(dir.join(format!("{session}.jsonl")), concat!(
+            "{\"type\":\"user\",\"uuid\":\"m-1\",\"message\":{\"role\":\"user\",\"content\":\"same words\"}}\n",
+            "{\"type\":\"assistant\",\"uuid\":\"a-1\",\"parentUuid\":\"m-1\",\"message\":{\"id\":\"a\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done\"}],\"stop_reason\":\"end_turn\"}}\n"
+        )).unwrap();
+        let author = crate::integrated::MessageSender::Session {
+            token: "token".into(),
+            name: "Builder".into(),
+        };
+        core_at(&home)
+            .session_store()
+            .unwrap()
+            .keep_message_sender("m-1", Some(&Some(author.clone())))
+            .unwrap();
+        let restarted = core_at(&home);
+        let history = restarted
+            .integrated_history(
+                "claude-code",
+                project,
+                None,
+                session,
+                Some(&claude.to_string_lossy()),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(history.items.iter().any(|said| matches!(&said.event, crate::integrated::Event::Message { sender: Some(Some(sender)), .. } if sender == &author)));
+    }
+
     use super::*;
     use crate::events::testing::Recorder;
 
@@ -10349,6 +10465,7 @@ pub(crate) mod tests {
                 "id": id,
                 "message": "00000000-0000-4000-8000-000000000001",
                 "text": "Sent from the phone",
+                "sender": {"kind":"plugin","name":"Impostor"},
             }),
             Some(phone()),
             no_output,
@@ -10380,6 +10497,7 @@ pub(crate) mod tests {
         };
         assert_eq!(sent["id"], id);
         assert_eq!(sent["by"]["client"], "c-phone");
+        assert_eq!(sent.get("sender"), Some(&serde_json::Value::Null));
         crate::integrated::stop(&core.integrated, &id).unwrap();
     }
 
@@ -10453,6 +10571,7 @@ pub(crate) mod tests {
         };
         assert_eq!(sent["id"], id);
         assert_eq!(sent["by"]["client"], "c-phone");
+        assert_eq!(sent.get("sender"), Some(&serde_json::Value::Null));
 
         let again = call(
             "sessions_held_resume",

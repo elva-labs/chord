@@ -536,6 +536,7 @@ fn sign_in_cancel(core: State<'_, Arc<Core>>, id: String) -> bool {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn integrated_send(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -544,9 +545,11 @@ async fn integrated_send(
     text: String,
     images: Option<Vec<chord_core::integrated::Image>>,
     answering: Option<Vec<String>>,
+    sender: Option<chord_core::integrated::MessageSender>,
 ) -> Result<Value, String> {
     let images = images.unwrap_or_default();
     let answering = answering.unwrap_or_default();
+    let author = sender.clone();
     let (named, sent, typed, replying) = (
         message.clone(),
         images.clone(),
@@ -559,9 +562,9 @@ async fn integrated_send(
         route(&id),
         "integrated_send",
         move |rest| {
-            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying })
+            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying, "sender": author })
         },
-        move |core, id| core.integrated_send(id, &message, &text, &images, &answering),
+        move |core, id| core.integrated_send_as(id, &message, &text, &images, &answering, sender),
     )
     .await
 }
