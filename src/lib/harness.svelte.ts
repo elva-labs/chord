@@ -61,7 +61,12 @@ export async function loadRemoteHarnesses(path: string): Promise<void> {
     const list = await Promise.race([core().harnesses(path), new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("The remote machine did not answer with its harnesses. Try again.")), 5000);
     })]);
-    remoteCatalogs.set(host, { list, installed: list.map(h => h.id) });
+    // What was found missing there stays so: this read looks for no
+    // program. One not looked for yet counts until it has been.
+    const before = remoteCatalogs.get(host);
+    const looked = new Set(before?.list.map(h => h.id));
+    const ids = list.map(h => h.id);
+    remoteCatalogs.set(host, { list, installed: ids.filter(id => !looked.has(id) || before?.installed.includes(id)) });
   } finally { clearTimeout(timer); }
 }
 

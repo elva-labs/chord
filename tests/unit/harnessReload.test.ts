@@ -139,3 +139,20 @@ it("uses the remote list for a workflow orchestrator's availability", async () =
   expect(missing.error).toContain("not installed here");
   resetSessions();
 });
+
+it("keeps what was found missing on the remote machine when its list is read for a start", async () => {
+  const project = "chord://kept-missing/work";
+  const there = madeUp("there");
+  const missing = madeUp("missing");
+  window.__CHORD_CORE__ = {
+    harnesses: async () => [there, missing],
+    setupChecks: async () => ({ fromLoginShell: true, checks: [
+      { id: there.id, agent: true, path: "/bin/there" },
+      { id: missing.id, agent: true, path: null },
+    ] }),
+  } as unknown as Core;
+  await refreshHarnesses(project);
+  expect(installedAt(project)).toEqual(["there"]);
+  await loadRemoteHarnesses(project);
+  expect(installedAt(project)).toEqual(["there"]);
+});
