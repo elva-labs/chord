@@ -302,10 +302,18 @@ again is left out. A session another session started comes back under its
 starter, where it stood among the others, with the starter folded or
 open as it was at the quit, and a line sent to it, by the user or by its
 starter, starts it in its row. One Chord had put away before the
-quit stays put away, one whose work was over at the quit is put away by
-the same rest as before it, and one the quit cut off at work stays until
-it is woken, closed or stopped; see
+quit stays put away, one whose work was over at the quit is put away after
+the same five minutes as before it, once its starter has heard the result.
+One the quit cut off at work stays until its starter lists its end, it is
+woken, closed or stopped; see
 [orchestrator](../orchestrator.md#when-the-work-is-over).
+
+Restored unread marks are checked against the core's account of the last
+turn and whether it was read, and against newer records of rows put away.
+A read of an older turn does not clear a newer unseen turn. A mark made by
+hand also stays when the core reports only the same turn read. An unanswered
+question keeps its mark. Restoring several marks together logs their
+storage source and count.
 
 A question or a permission request an in-Chord session waited on when the
 app quit, updated or stopped unexpectedly comes back on its card when the
@@ -1371,7 +1379,21 @@ is shown in plain words and comes back only in a new session once another
 is chosen. It shows how much of the context window the conversation takes. While
 the agent works its Send button is a Stop button, and a message sent
 meanwhile stands under the thread, marked as waiting, until the turn that
-takes it. The line under the last of them offers Send now, which sends
+takes it. Stopping stays visible until the turn ends. If the turn has not
+ended ten seconds after the stop was asked for, or the request fails, the
+Stop button becomes usable again. The composer explains that
+Stop in the session menu ends the agent's process and that the same
+conversation can be resumed. Ending the process can lose background work
+and requires the user's choice. The notice goes away when the turn ends
+or another starts.
+
+A message queued by the agent is marked as not confirmed only after two
+minutes with no turn, compaction or output from the agent. Work or output
+starts that interval again. The message stays visible and can be put back
+in the composer. It may still arrive. A later receipt marks the original
+message as delivered, including after a reload and on the phone.
+
+The line under the last of them offers Send now, which sends
 every waiting message at once, in the order sent: Claude Code takes them
 into its running turn, or stops the turn for them, which is then drawn as
 interrupted, and they start the next turn straight away; Codex is given

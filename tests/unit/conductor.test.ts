@@ -8273,6 +8273,54 @@ describe("a session whose work is over", () => {
     return row;
   }
 
+  it("keeps a row when a restarted starter has lost the report it heard", async () => {
+    const row = await told();
+    resetConductor();
+    loadStarted();
+    flushSync();
+    expect(workOver(row)).toBe(false);
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER * 2);
+    expect(byKey(row.key)).not.toBeNull();
+  });
+
+  it("puts a restored row away after its starter lists its end without resuming it", async () => {
+    const row = await rested();
+    row.status = "dormant";
+    row.ptyId = null;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(row.key)).not.toBeNull();
+    await handle(call("sessions"));
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(row.key)).toBeNull();
+  });
+
+  it.each([A, "chord://box/srv/api"])("puts away a failed start in %s only after reporting it", async (project) => {
+    const row = own(project, "pty-1", "sid-1", "caller-1");
+    row.status = "failed";
+    row.ptyId = null;
+    row.error = "no answer to integrated_start in time";
+    sessions.active = null;
+    flushSync();
+    expect(workOver(row)).toBe(false);
+    await handle(call("sessions", {}, { session: "caller-1" }));
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(row.key)).toBeNull();
+  });
+
+  it.each(["exited", "crashed", "failed"] as const)("puts away a %s row only after reporting its end", async (status) => {
+    const row = await rested();
+    row.status = status;
+    row.ptyId = null;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER * 2);
+    expect(byKey(row.key)).not.toBeNull();
+    await handle(call("sessions"));
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(row.key)).toBeNull();
+    expect(Object.values(conductor.started).flat()).toContainEqual(expect.objectContaining({ id: "sid-1", left: "done" }));
+  });
+
   it("is put away once it has rested with nothing open, and stays on its starter's list", async () => {
     const row = await told();
     await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER - 1000);

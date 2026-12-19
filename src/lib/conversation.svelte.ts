@@ -1583,6 +1583,13 @@ export class Conversation {
     for (const told of snapshot.commands ?? []) this.#command(told, now, null);
     for (const told of snapshot.messages) {
       const known = this.messages[told.message];
+      // One the agent took stands in the transcript, where it was said:
+      // it is drawn from there, and only a message shown here is settled.
+      if (told.state === "taken" && known === undefined) continue;
+      if (told.state === "dropped" || told.state === "taken") {
+        this.#message(told, now);
+        continue;
+      }
       if (known === undefined) {
         this.messages[told.message] = {
           id: told.message,
@@ -1677,6 +1684,7 @@ export class Conversation {
         if (message.state === "sending") message.state = "queued";
         break;
       case "taken":
+        message.error = null;
         message.state = "taken";
         if (!message.placed) {
           this.#place(message);
@@ -1809,6 +1817,7 @@ export class Conversation {
         message = this.messages[id];
       }
       message.state = "taken";
+      message.error = null;
       this.#place(message);
     }
     const id = ++this.#turnCount;
