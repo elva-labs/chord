@@ -2305,13 +2305,13 @@ the line sent meanwhile did not reach it.
 Which conversation went on from which is kept by the core with the session
 record. A past conversation is hidden only when a readable successor on
 the same machine leads back to it. Missing successors and real cycles stay
-visible. Back replacements fold
-under the conversation that replaced them. Clean saved rows fold too; a run,
+visible. Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
 cut turn, live handle or pty, draft, question, unread mark or later activity
 keeps its own row.
 When a row falls back from an unstored successor to its earlier conversation,
-the successor's link is dropped. Earlier messages have no conversation-count
-limit.
+the successor's link is dropped. The thread first reads the last eight
+conversations. The quiet Show earlier messages line at the top reads the
+next eight and prepends them without reading the newer conversations again. The whole chain remains with the row.
 
 The window imports its earlier record without removing it and keeps a copy
 of the newest 500 dated conversations for older versions. An older daemon

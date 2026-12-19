@@ -1341,6 +1341,9 @@
   tabindex="0"
 >
   <div class="col" bind:this={col}>
+    {#if conversation.earlierMore}
+      <p class="note"><button class="more-earlier" data-testid="show-earlier-messages" disabled={conversation.earlierMoreLoading} onclick={() => conversation.earlierMore?.()}>Show earlier messages</button></p>
+    {/if}
     {#if conversation.earlierCut}
       <p class="intro" data-testid="earlier-cut">The start of this conversation is too long to show here.</p>
     {/if}
@@ -2420,6 +2423,9 @@
     color: var(--ink-2);
     text-align: center;
   }
+
+  .more-earlier { border: 0; background: none; padding: 4px; font: inherit; color: inherit; cursor: pointer; }
+  .more-earlier:hover { color: var(--ink); text-decoration: underline; }
 
   .note.warning {
     color: var(--ink-2);

@@ -819,7 +819,7 @@ export function takesOverFrom(key: string | null, id: string | null): string | n
 
 /** The conversations a row's messages are read from, oldest first, ending
     with `id`. */
-export function lineageOf(id: string, project?: string, limit = Infinity): string[] {
+export function lineageOf(id: string, project?: string, limit = CHAIN_MOST): string[] {
   load();
   const chain = [id];
   const graph = project === undefined ? undefined : hostLinks.get(hostOf(project));

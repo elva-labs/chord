@@ -56,11 +56,15 @@ export function layEarlier(
   const id = session.resumedFrom ?? session.id;
   // The chain is read as the start finds it, before taking it up can
   // drop an id that held nothing from it.
-  const chain = id === null ? [] : lineageOf(id, session.project);
+  const whole = id === null ? [] : lineageOf(id, session.project, Infinity);
+  const chain = whole.slice(-8);
+  let remaining = whole.slice(0, -8);
+  conversation.earlierMore = null;
   conversation.earlier = "loading";
   const laid = (async () => {
     let history: Earlier | null = null;
     let why: string | null = null;
+    let showMore: (() => Promise<void>) | null = null;
     try {
       // The account's directory comes from the settings, which the window
       // has by the time it has their workflows. A resumed start waits for
@@ -81,6 +85,18 @@ export function layEarlier(
           .integratedHistory({ ...of, imagesApart: true })
           .then((found) => found && { ...found, items: found.items.map((item) => ({ ...withImagesOf(item, of), conversationId: one })) });
       };
+      const more = async () => {
+        if (conversation.earlierMoreLoading) return;
+        conversation.earlierMoreLoading = true;
+        try {
+          const batch = remaining.slice(-8);
+          const histories = await Promise.all(batch.map(one => read(one).catch(() => null)));
+          remaining = remaining.slice(0, -batch.length);
+          conversation.lay({ items: histories.flatMap(one => one?.items ?? []), cut: histories[0]?.cut ?? false }, null);
+          conversation.earlierMore = remaining.length ? more : null;
+        } finally { conversation.earlierMoreLoading = false; }
+      };
+      showMore = remaining.length ? more : null;
       if (id !== null) {
         // A conversation that went on from notes draws the ones it went on
         // from above its own, each read on its own; one that cannot be
@@ -114,6 +130,7 @@ export function layEarlier(
     else if (history === null) conversation.unread(why);
     else if (history.items.length === 0) conversation.unread(nothingKept(session.agent));
     else conversation.lay(history, began);
+    conversation.earlierMore = showMore;
   })();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const waited = new Promise<void>((resolve) => {

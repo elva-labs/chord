@@ -422,6 +422,8 @@ export class Conversation {
   /** What was read leaves out the start of the conversation, it being
       too long to hold. */
   earlierCut = $state(false);
+  earlierMore = $state<(() => Promise<void>) | null>(null);
+  earlierMoreLoading = $state(false);
   /** Where this run of a conversation it resumed began: after the entry
       with this key, or at the top while nothing before it is drawn, at
       this time. */
