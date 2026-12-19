@@ -132,6 +132,9 @@ const record = (page: Page, id: string) =>
 const recorded = (page: Page) =>
   page.evaluate(() => (window as unknown as { __heights: number[] }).__heights);
 
+/** Time for `settled`: a slow machine takes seconds to draw its frames. */
+const SETTLING = { timeout: 15_000 };
+
 /** The frame's height once it has held for twenty frames drawn. */
 const settled = (page: Page, id: string, at = 0) =>
   page
@@ -169,13 +172,13 @@ for (const [host, { frame, show, inner }] of Object.entries(HOSTS)) {
         await show(page, name);
         await expect(inner(page).locator("#first")).toBeVisible();
         const room = await roomIn(page);
-        await expect.poll(() => settled(page, frame)).toBe(room);
+        await expect.poll(() => settled(page, frame), SETTLING).toBe(room);
         expect(Math.max(...(await recorded(page)))).toBeLessThanOrEqual(room);
 
         for (const height of [700, 860]) {
           await page.setViewportSize({ width: 1440, height });
           await expect
-            .poll(async () => (await settled(page, frame)) - (await roomIn(page)))
+            .poll(async () => (await settled(page, frame)) - (await roomIn(page)), SETTLING)
             .toBe(0);
         }
         expect(await roomIn(page)).not.toBe(room);
@@ -187,7 +190,7 @@ for (const [host, { frame, show, inner }] of Object.entries(HOSTS)) {
       const after = inner(page).locator("#after");
       await expect(after).toBeAttached();
       const room = await roomIn(page);
-      await expect.poll(() => settled(page, frame)).toBe(room);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(room);
       await expect(after).not.toBeInViewport();
       await inner(page).locator("html").evaluate(() => scrollTo(0, document.body.scrollHeight));
       await expect(after).toBeInViewport();
@@ -199,7 +202,7 @@ for (const [host, { frame, show, inner }] of Object.entries(HOSTS)) {
     test("fits a short page exactly", async ({ page }) => {
       await show(page, "short");
       // Its block, the 16 px kept under a page's last block, and 2 px more.
-      await expect.poll(() => settled(page, frame)).toBe(240 + 16 + 2);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(240 + 16 + 2);
       expect(
         await inner(page)
           .locator("html")
@@ -209,12 +212,12 @@ for (const [host, { frame, show, inner }] of Object.entries(HOSTS)) {
 
     test("never shrinks while a script adds rows", async ({ page }) => {
       await show(page, "rows");
-      await expect.poll(() => settled(page, frame)).toBe(120);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(120);
       await record(page, frame);
       await inner(page).locator("#go").click();
       await expect(inner(page).locator("body[data-done]")).toBeAttached();
       const room = await roomIn(page);
-      await expect.poll(() => settled(page, frame)).toBe(room);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(room);
       const heights = await recorded(page);
       expect(heights.length).toBeGreaterThan(3);
       expect(rising(heights), heights.join(", ")).toBe(true);
@@ -223,20 +226,20 @@ for (const [host, { frame, show, inner }] of Object.entries(HOSTS)) {
 
     test("grows and shrinks one way with a page's transition", async ({ page }) => {
       await show(page, "transition");
-      await expect.poll(() => settled(page, frame)).toBe(318);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(318);
       const room = await roomIn(page);
 
       await record(page, frame);
       await inner(page).locator("#first").click({ position: { x: 5, y: 5 } });
       await expect(inner(page).locator("body[data-done='tall']")).toBeAttached();
-      await expect.poll(() => settled(page, frame)).toBe(room);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(room);
       const up = await recorded(page);
       expect(rising(up), up.join(", ")).toBe(true);
 
       await record(page, frame);
       await inner(page).locator("#first").click({ position: { x: 5, y: 5 } });
       await expect(inner(page).locator("body[data-done='']")).toBeAttached();
-      await expect.poll(() => settled(page, frame)).toBe(318);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(318);
       const down = await recorded(page);
       expect(rising([...down].reverse()), down.join(", ")).toBe(true);
     });
@@ -246,12 +249,12 @@ for (const [host, { frame, show, inner }] of Object.entries(HOSTS)) {
       const block = inner(page).locator("#first");
       await expect(block).toBeVisible();
       const room = await roomIn(page);
-      await expect.poll(() => settled(page, frame)).toBe(room);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(room);
       // Just short of the window, which leaves the frame as it is.
       await block.click({ position: { x: 5, y: 5 } });
       expect(await settled(page, frame)).toBe(room);
       await block.click({ position: { x: 5, y: 5 } });
-      await expect.poll(() => settled(page, frame)).toBe(318);
+      await expect.poll(() => settled(page, frame), SETTLING).toBe(318);
     });
 
     test("goes with a pulsing box, and nowhere else", async ({ page }) => {
@@ -293,7 +296,7 @@ test("a card as tall as the viewport fills the frame, with what follows it scrol
   const { inner, frame } = HOSTS.presented;
   await expect(inner(page).locator("#first")).toBeVisible();
   const room = await roomIn(page);
-  await expect.poll(() => settled(page, frame)).toBe(room);
+  await expect.poll(() => settled(page, frame), SETTLING).toBe(room);
   // The frame's border is drawn around the page.
   expect((await inner(page).locator("#first").boundingBox())!.height).toBe(room - 2);
   const after = inner(page).locator("#after");
@@ -307,13 +310,13 @@ test("several pages presented at once are each held to the pane", async ({ page 
   await expect(page.getByTestId("media-page")).toHaveCount(3);
   const room = await roomIn(page);
   for (const [at, tall] of [room, 258, room].entries())
-    await expect.poll(() => settled(page, "media-page", at)).toBe(tall);
+    await expect.poll(() => settled(page, "media-page", at), SETTLING).toBe(tall);
 });
 
 test("a plugin's page as tall as the pane leaves the pane nothing to scroll", async ({ page }) => {
   await HOSTS.plugin.show(page, "stage");
   await expect(HOSTS.plugin.inner(page).locator("#first")).toBeVisible();
-  await expect.poll(() => settled(page, "plugin-page")).toBe(await roomIn(page));
+  await expect.poll(() => settled(page, "plugin-page"), SETTLING).toBe(await roomIn(page));
   expect(
     await page.getByTestId("viewer").evaluate((pane) => pane.scrollHeight - pane.clientHeight),
   ).toBe(0);
