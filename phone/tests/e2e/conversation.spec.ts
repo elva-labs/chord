@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { SessionsList } from "../../src/phone";
 import { ASKS_TO_RUN, relayDone, relayHistory, relaySnapshot } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { endStarts, heard, installFakePhone, moveInsets, setSessions, setPairing, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
+import { endStarts, heard, installFakePhone, setConversation, moveInsets, setSessions, setPairing, tellAgain, tellEvent, tellGate, type FakeConversation } from "./fake";
 
 /** Where the screenshots go when CHORD_PHONE_SHOTS names a folder. */
 async function shoot(page: Page, name: string) {
@@ -747,4 +747,65 @@ test("opening a conversation while disconnected waits and reads it on return", a
   await setSessions(page, list());
   await expect(page.getByText("Doing the host side now")).toBeVisible();
   await expect(page.getByTestId("conversation-reading")).toBeHidden();
+});
+
+
+for (const identity of ["same", "run", "instance"] as const) {
+  for (const empty of [false, true]) {
+    test(`a visible conversation survives ${empty ? "empty" : "missing"} history on ${identity} identity until a complete read`, async ({ page }) => {
+      await openConversation(page, { snapshot: { ...relaySnapshot(false), instance: "boot-a", run: "run-a" }, history: relayDone() });
+      await expect(page.getByText("Both sides are capped")).toBeVisible();
+      await setConversation(page, RELAY, { snapshot: { ...relaySnapshot(false), instance: identity === "instance" ? "boot-b" : "boot-a", run: identity === "run" ? "run-b" : "run-a" }, history: empty ? { items: [], cut: false } : null });
+      const calls = (await heard(page)).calls.length;
+      await tellAgain(page);
+      await expect.poll(async () => (await heard(page)).calls.length).toBeGreaterThan(calls);
+      await expect(page.getByText("Both sides are capped")).toBeVisible();
+      await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: relayHistory() });
+      await tellAgain(page);
+      await expect(page.getByText("Doing the host side now")).toBeVisible();
+      await expect(page.getByText("Both sides are capped")).toBeHidden();
+    });
+  }
+}
+
+test("locking and remounting offline keeps the visible thread when unlocked", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Keep my draft");
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("locked")).toBeVisible();
+  await setSessions(page, list({}, { follows: "synced" }));
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await expect(page.getByTestId("conversation-away")).toBeHidden();
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep my draft");
+  await setSessions(page, list());
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+});
+
+test("a returning session after its omission expired retains the thread through a failed follow", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await setSessions(page, { ...list(), sessions: [] });
+  await page.clock.runFor(5000);
+  await expect(page.getByTestId("conversation-gone")).toBeVisible();
+  await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: null, historyError: "connection closed" });
+  await setSessions(page, list());
+  await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: relayHistory() });
+  await page.clock.runFor(1000);
+  await expect(page.getByText("Doing the host side now")).toBeVisible();
+  await expect(page.getByText("Both sides are capped")).toBeHidden();
+});
+
+test("a rebuilt webview starts afresh and reads the conversation from the desktop", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  // Reload creates a new JavaScript realm and reinstalls the native test double.
+  await page.reload();
+  await expect(page.getByTestId("session-row")).toBeVisible();
+  await expect(page.getByTestId("conversation")).toBeHidden();
+  await page.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
 });

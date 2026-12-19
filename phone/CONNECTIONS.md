@@ -39,3 +39,25 @@ A large history still cannot be displayed in full over this protocol. A bounded 
 ## Verification
 
 The new retry and first-read unit regressions failed before their fixes. The oversized-reply bridge regression also failed before the reply guard. Final checks passed: 92 phone store/component tests, all 63 conversation browser tests, desktop and phone type checks, workspace formatting, link Clippy with warnings denied, and the complete link crate suite (633 passed, one ignored, plus doc tests). The link suite's network doubles require localhost socket permission. No native phone Rust crate changed. No emulator, production account, production relay, real Chord data or real WebKit data was used. The real-app driver tier was not run on this macOS host.
+
+
+## Visible conversation replacement audit
+
+The owner reports the open thread clearing while it is being viewed, with its session still listed. A relay break alone does not establish why a thread disappeared. The following cases exercise the displayed content separately from session discovery.
+
+| Path | Result and regression coverage |
+| --- | --- |
+| A populated thread receives an empty history | Fixed. An empty result no longer creates a blank replacement. Store and browser matrices cover unchanged identity, new run and new instance, followed by a nonempty replacement. An initially empty session still opens without retrying. |
+| Snapshot without history | Kept. Null history and the explicit no-conversation response preserve the existing thread while restoring live snapshot state. Existing store tests cover both forms, including a session with no process. The browser matrix verifies visible text. |
+| New run or desktop instance | Kept. Identity updates do not clear the thread while history is missing or empty. Store and browser matrices verify preservation and subsequent replacement. Existing request tests keep answer drafts scoped to their run and instance. |
+| Machine goes offline or is omitted from a list | Kept while mounted. A remounted page now attaches its retained Talk before checking reachability, so it displays the thread offline. Component tests cover both a synced machine and an omitted machine; the lock/unlock browser test exercises a real component remount while offline. |
+| Follow starts over | Fixed. Replacement follows wait for outstanding unfollows, so a delayed unfollow cannot cancel a new follow of the same session. A unit regression holds the old unfollow pending and verifies ordering. A recreated follow for the same machine and session inherits its displayed conversation, with run and instance initially unknown so old requests cannot be armed. A unit regression fails the replacement history; a browser regression expires the row, restores it, fails the history and then supplies a complete replacement. |
+| Session temporarily omitted from the list | Kept during the five-second grace and after expiry as a readable, closed thread. Existing component/browser tests cover short omissions and expiry. The closed state is now reactive: a returning row restarts following instead of leaving a closed Talk on screen indefinitely. Its thread survives a failed read. |
+| Lock and unlock | Kept within the same WebView. The page is destroyed while locked, but its Talk and draft remain in memory. The browser test unlocks while offline and verifies both displayed history and draft. Loss of the account or screen lock still deliberately clears private content. |
+| Full WebView destruction | A JavaScript realm restart loses the Talk, route and draft. The reload browser test proves a fresh page lists sessions and can read the thread from the desktop again. It does not claim that pixels survive destruction or that Android lifecycle behavior was exercised. Native-memory retention would require a separate native/page handoff design; no conversation persistence was added. |
+| Partial or failed replacement read | Kept. The atomic-read unit test delays the snapshot after history succeeds and verifies the old thread until both finish. Existing failed-history and failed-snapshot tests preserve it. Nonempty shorter and cut histories continue to replace it once the combined read succeeds. |
+
+The empty-read, closed-follow recreation, delayed-unfollow and offline-remount regressions failed before their respective fixes. The expired-follow browser regression also exposed the nonreactive closed state before it was fixed. These tests establish clearing paths in the code, not which one occurred on the owner's phone. The relay limits and native recovery issues above remain separate findings.
+
+
+The visible-thread changes pass all 225 phone unit/component tests and all 72 conversation browser tests. Both type checks and workspace formatting pass. The link code and native Rust crates are unchanged by this follow-up; their preceding link suite and Clippy results above still apply. The actual-app driver tier remains unrun on macOS, and no Android emulator or real-device lifecycle run was used.

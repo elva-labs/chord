@@ -145,9 +145,17 @@ or a lost connection. A failed history or snapshot read leaves the thread,
 unsent message and pending answer in place. The phone retries with growing
 pauses, up to a minute, and tries immediately when it catches up after
 reconnecting. Retries pause while the app is locked or hidden or the machine
-is disconnected. A successful history replaces the old one even when it
-is shorter or cut. A missing transcript with a live snapshot keeps the
-messages already shown and is checked three more times in the background.
+is disconnected. A nonempty history replaces the old one once its snapshot has also been
+read, even when the history is shorter or cut. An empty or missing history
+keeps messages already shown, including across a new run or instance, and
+is checked three more times in the background. A snapshot alone updates
+live state without replacing the thread.
+
+The displayed conversation is kept in memory when the page is remounted,
+as through a lock or while its machine is offline. Restarting its follow
+also keeps the thread until the replacement read succeeds. Leaving the
+account or removing the screen lock still clears it. Destroying the
+WebView destroys this memory; a new WebView reads from the desktop again.
 
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone

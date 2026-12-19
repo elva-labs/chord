@@ -1300,3 +1300,88 @@ test("opening while the known machine is away waits for it without a failed call
     await vi.waitFor(() => expect(talk.phase).toBe("open"));
   } finally { talk.close(); following.list = null; }
 });
+
+for (const changed of ["same", "run", "instance"] as const) {
+  for (const history of ["empty", "missing"] as const) {
+    test(`${history} history after ${changed} identity keeps the displayed conversation until a full read`, async () => {
+      vi.useFakeTimers();
+      const fake = machine(snapshot({ instance: "boot-a", run: "run-a" }));
+      const talk = new Talk(fake.phone, MACHINE, TOKEN);
+      try {
+        await talk.open();
+        const shown = talk.conversation;
+        fake.setRun(snapshot({ instance: changed === "instance" ? "boot-b" : "boot-a", run: changed === "run" ? "run-b" : "run-a" }));
+        fake.answerCall("integrated_history", () => history === "empty" ? { items: [], cut: false } : null);
+        await talk.retry();
+        expect(talk.conversation).toBe(shown);
+        expect(words(talk)).toContain("Three files.");
+        fake.answerCall("integrated_history", () => ({ items: [{ at: 2000, event: said("full", "A complete replacement") }], cut: false }));
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(words(talk)).toEqual(["A complete replacement"]);
+      } finally { talk.close(); vi.useRealTimers(); }
+    });
+  }
+}
+
+test("recreating a closed follow of the same session keeps its displayed thread until history returns", async () => {
+  const fake = machine();
+  const talk = talkFor(fake.phone, MACHINE, TOKEN);
+  await vi.waitFor(() => expect(talk.phase).toBe("open"));
+  talk.close();
+  fake.answerCall("integrated_history", () => { throw { message: "connection closed" }; });
+  const next = talkFor(fake.phone, MACHINE, TOKEN);
+  await vi.waitFor(() => expect(next.catchingUp).toBe(true));
+  expect(words(next)).toContain("Three files.");
+  expect(next.phase).toBe("open");
+});
+
+test("a complete history waits for its snapshot before replacing the thread", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    const shown = talk.conversation;
+    let release!: (value: IntegratedSnapshot) => void;
+    fake.answerCall("integrated_snapshot", () => new Promise<IntegratedSnapshot>((resolve) => { release = resolve; }));
+    fake.answerCall("integrated_history", () => ({ cut: false, items: [{ at: 2, event: said("full", "Complete read") }] }));
+    const reading = talk.retry();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    expect(talk.conversation).toBe(shown);
+    expect(words(talk)).toContain("Three files.");
+    release(snapshot());
+    await reading;
+    expect(words(talk)).toEqual(["Complete read"]);
+  } finally { talk.close(); }
+});
+
+test("a first empty conversation can still open without retries", async () => {
+  vi.useFakeTimers();
+  const fake = machine();
+  fake.answerCall("integrated_history", () => ({ items: [], cut: false }));
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  try {
+    await talk.open();
+    expect(talk.phase).toBe("open");
+    expect(words(talk)).toEqual([]);
+    const calls = fake.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fake.calls).toHaveLength(calls);
+  } finally { talk.close(); vi.useRealTimers(); }
+});
+
+test("a replacement follow waits for the old unfollow before following the same session", async () => {
+  const fake = machine();
+  const first = talkFor(fake.phone, MACHINE, TOKEN);
+  await vi.waitFor(() => expect(first.phase).toBe("open"));
+  let release!: () => void;
+  vi.mocked(fake.phone.conversationUnfollow).mockImplementationOnce(() => new Promise<void>((done) => { release = done; }));
+  first.close();
+  const calls = vi.mocked(fake.phone.conversationFollow).mock.calls.length;
+  const next = talkFor(fake.phone, MACHINE, TOKEN);
+  await settle();
+  try {
+    expect(fake.phone.conversationFollow).toHaveBeenCalledTimes(calls);
+  } finally { release(); }
+  await vi.waitFor(() => expect(fake.phone.conversationFollow).toHaveBeenCalledTimes(calls + 1));
+  expect(words(next)).toContain("Three files.");
+});

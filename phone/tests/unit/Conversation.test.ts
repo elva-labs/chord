@@ -71,3 +71,24 @@ for (const props of [{ machine: STUDIO, token: "two" }, { machine: "another", to
     expect(screen.queryByTestId("composer-field")).toBeNull();
   });
 }
+
+test("remounting the conversation page while its machine is offline keeps the thread", async () => {
+  const view = await open();
+  expect(screen.getByText("Readable history")).toBeInTheDocument();
+  following.list = { ...following.list!, machines: [machine(STUDIO, "Studio", { follows: "synced" })] };
+  flushSync();
+  view.unmount();
+  render(ConversationPage, { props: { machine: STUDIO, token: "one" } });
+  flushSync();
+  expect(screen.getByText("Readable history")).toBeInTheDocument();
+});
+
+test("a machine omitted from one list leaves the displayed thread in place", async () => {
+  await open();
+  following.list = { ...following.list!, machines: [] };
+  flushSync();
+  expect(screen.getByText("Readable history")).toBeInTheDocument();
+  following.list = { ...following.list!, machines: [machine(STUDIO, "Studio")] };
+  flushSync();
+  expect(screen.getByText("Readable history")).toBeInTheDocument();
+});

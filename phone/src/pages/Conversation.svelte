@@ -26,7 +26,7 @@
   import { phone } from "../phone";
   import { back } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
-  import { onlyOnTheMachine, talkFor, type Talk } from "../talk.svelte";
+  import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
 
   let { machine, token }: { machine: string; token: string } = $props();
 
@@ -62,6 +62,7 @@
   // The conversation is followed once its machine can tell it, and kept
   // through a drop of the connection.
   $effect(() => {
+    if (talk === null || talk.machine !== machine || talk.token !== token) talk = shownTalk(machine, token);
     if ((talk === null || talk.closed || talk.machine !== machine || talk.token !== token) && reachable && !terminal) talk = talkFor(phone(), machine, token);
   });
 
