@@ -317,7 +317,7 @@ describe("taking a conversation up again", () => {
     expect(wentOn("row-1")).toBeNull();
     expect(lostAt("row-1")).toEqual({ id: "new-id", to: "old-id", earlier: true, notes: false });
     expect(lostAt("row-1")).toBeNull();
-    expect(lineage()).toEqual({ "new-id": "old-id" });
+    expect(lineage()).toEqual({});
     expect(moved).toEqual([["new-id", "old-id"]]);
     // Cold and large, the stored one goes on from its notes as its own would.
     answer = COLD;
@@ -327,8 +327,8 @@ describe("taking a conversation up again", () => {
     expect(await takeUp(row({ resumedFrom: "new-id" }))).toBeNull();
     expect(wentOn("row-1")).toMatchObject({ from: "old-id", briefing: "BRIEFING" });
     identified("row-1", "newer-id");
-    expect(lineage()).toEqual({ "new-id": "old-id", "newer-id": "old-id" });
-    expect(wentOnFrom("old-id")).toBeNull();
+    expect(lineage()).toEqual({ "newer-id": "old-id" });
+    expect(wentOnFrom("old-id")).toBe("newer-id");
   });
 
   it("goes on fresh from the notes alone where nothing of the chain is stored, and drops the chain", async () => {
@@ -378,7 +378,7 @@ describe("taking a conversation up again", () => {
     answers["a"] = nothing;
     expect(await takeUp(row({ resumedFrom: "c" }))).toBe("stored");
     expect(asked.map((one) => one.session)).toEqual(["c", "b", "a", "stored"]);
-    expect(lineage()).toEqual({ a: "stored" });
+    expect(lineage()).toEqual({});
     expect(lostAt("row-1")).toEqual({ id: "c", to: "stored", earlier: true, notes: false });
   });
 
@@ -390,7 +390,7 @@ describe("taking a conversation up again", () => {
     failing.add("old-id");
     expect(await takeUp(row({ resumedFrom: "new-id" }))).toBe("old-id");
     expect(wentOn("row-1")).toBeNull();
-    expect(lineage()).toEqual({ "new-id": "old-id" });
+    expect(lineage()).toEqual({});
     expect(moved).toEqual([["new-id", "old-id"]]);
     expect(lostAt("row-1")).toEqual({ id: "new-id", to: "old-id", earlier: true, notes: false });
   });

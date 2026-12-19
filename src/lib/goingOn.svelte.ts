@@ -491,10 +491,7 @@ async function takeUpStored(
       }
       earlier = null;
     }
-    // A link leaves only when its earlier conversation is confirmed
-    // missing and no longer listed.
-    for (const gone of dead)
-      if (dead.includes(going.lineage[gone] ?? "") && !listed(going.lineage[gone])) delete going.lineage[gone];
+    for (const gone of dead) delete going.lineage[gone];
     save();
     movedOn(missing, id, session.key);
     if (!never || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
