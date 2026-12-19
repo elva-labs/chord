@@ -24,74 +24,22 @@ import { workflowGist, workflows } from "$lib/workflows.svelte";
 /** Claude Code's entry for its own default model. */
 const DEFAULT_MODEL = "default";
 
-/** A mode as the chip and the menu name it: by the agent's own name for a
-    mode it offers, and in plain words for one it runs in from its own
-    settings, such as `bypassPermissions`, Bypass permissions. */
-export function modeName(conversation: Conversation, mode: string): string {
-  const offered = conversation.ready?.modes.find((known) => known.value === mode);
-  if (offered !== undefined) return offered.name;
-  const words = mode
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/[-_]+/g, " ")
-    .toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
+export { modeName, modeWord } from "$lib/permissionChoices";
+import { modeName, modeWord, modeChoices as permissionChoices, permissionIcon } from "$lib/permissionChoices";
 
 /** The icon that says how far a mode goes: a lock where it changes
     nothing, a warning where it runs anything unasked, and a shield where it
     asks or keeps to some bound. A mode the harness does not describe, such
     as a Codex approval policy and sandbox, goes by its sandbox. */
 export function modeIcon(harness: HarnessId, mode: string): "lock" | "shield" | "warn" {
-  const at = standing(harness, mode);
-  if (unguarded(harness, mode)) return "warn";
-  return at === 0 || /\bread-only$/.test(mode) ? "lock" : "shield";
+  return permissionIcon(standing(harness, mode), mode);
 }
 
-/** The word or two the chip has for a mode whose own name is long. */
-const SHORT_MODES: Record<string, string> = {
-  acceptEdits: "Edits",
-  "accept-edits": "Edits",
-  bypassPermissions: "Bypass",
-  "untrusted, workspace-write": "Ask first",
-};
-
-/** A mode as the chip says it; the menu and the chip's title have its
-    whole name. */
-export function modeWord(conversation: Conversation, mode: string): string {
-  return SHORT_MODES[mode] ?? modeName(conversation, mode);
-}
-
-/** The modes the agent offers, from the one that may do least to the one
-    that may do most, each with its icon. One the session runs in from the
-    agent's own configuration, which the agent does not offer and which is
-    not to be come back to once left, is at its place among them, or first
-    where nothing says how far it goes. */
+/** The harness's modes, including the sandbox's reading-only description. */
 export function modeChoices(conversation: Conversation, harness: HarnessId): Choice[] {
-  const modes = conversation.ready?.modes ?? [];
-  const mode = conversation.settings.mode;
-  const listed = modes.map((known) => ({
-    value: known.value,
-    name: known.name,
-    about: known.description,
-    on: known.value === mode,
-  }));
-  if (mode !== null && !modes.some((known) => known.value === mode)) {
-    const does = modeAbout(harness, mode);
-    listed.unshift({
-      value: mode,
-      name: modeName(conversation, mode),
-      about: `${does === null ? "" : `${does}. `}From the agent's own settings. Once another is chosen, it comes back only in a new session.`,
-      on: true,
-    });
-  }
-  return listed
-    .map((choice) => {
-      if (conversation.readsOnly && harnessDescriptor(harness)?.readsOnly?.by === "sandbox" && choice.value === "full-access")
-        return { ...choice, about: readsOnlySwitch(conversation, harness, choice.value, true).about, icon: "lock" as const };
-      const icon = modeIcon(harness, choice.value);
-      return { ...choice, icon, ...(icon === "warn" ? { warns: true } : {}) };
-    })
-    .sort((one, other) => (standing(harness, one.value) ?? -1) - (standing(harness, other.value) ?? -1));
+  const about = conversation.readsOnly && harnessDescriptor(harness)?.readsOnly?.by === "sandbox"
+    ? readsOnlySwitch(conversation, harness, "full-access", true).about : null;
+  return permissionChoices(conversation, (mode) => ({ about: modeAbout(harness, mode), standing: standing(harness, mode) ?? -1, icon: modeIcon(harness, mode) }), about);
 }
 
 /** The mode the session works in while it reads only, where its harness
