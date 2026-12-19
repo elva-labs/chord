@@ -408,6 +408,25 @@ async fn conversation_call(
                 device: &machine,
                 token: &token,
             };
+            if [
+                "integrated_send",
+                "sessions_held_resume",
+                "integrated_snapshot",
+                "integrated_history",
+            ]
+            .contains(&method.as_str())
+            {
+                let list = sessions.list();
+                if list.in_account {
+                    conversation::admit_listed(
+                        sessions.watch(),
+                        of,
+                        list.sessions
+                            .iter()
+                            .map(|row| (row.machine.as_str(), row.token.as_str())),
+                    );
+                }
+            }
             let open = sessions.machine(&machine);
             conversation::call(sessions.watch(), open.as_deref(), of, &method, &params)
         })

@@ -112,9 +112,12 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       heard.refused += 1;
       throw { message: "Chord is locked." };
     };
+    const admitted = new Set<string>();
     const answer = async (device: string, of: string, method: string, params: Record<string, unknown>, listed = false): Promise<unknown> => {
       const writes = ["integrated_send", "sessions_held_resume", "integrated_snapshot", "integrated_history"].includes(method);
-      if (!listed && !writes && (device !== machine || of !== token)) throw { message: "That conversation is not open." };
+      const destination = JSON.stringify([device, of]);
+      if (writes && sessions.inAccount && sessions.sessions.some((row) => row.machine === device && row.token === of)) admitted.add(destination);
+      if (!listed && !(writes && admitted.has(destination)) && (device !== machine || of !== token)) throw { message: "That conversation is not open." };
       const followed = conversations[of];
       if (followed === undefined) throw { message: "The machine is not reachable." };
       const told = device === machine && of === token;
@@ -281,6 +284,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       },
       async conversationFollow(device, followed) {
         requireOpen();
+        admitted.add(JSON.stringify([device, followed]));
         machine = device;
         token = followed;
         heard.followed = `${device}/${followed}`;

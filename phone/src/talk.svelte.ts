@@ -120,13 +120,13 @@ export class Talk {
   readingEarlier = $state(false);
 
   #earlierState() {
-    this.conversation.earlierMore = this.hasEarlier ? () => this.earlier() : null;
+    this.conversation.earlierMore = this.hasEarlier ? (beforeLay) => this.earlier(beforeLay) : null;
     this.conversation.earlierMoreLoading = this.readingEarlier;
     this.conversation.earlierCut = !this.hasEarlier && (this.#history?.cut ?? false);
   }
 
   /** Prepends complete turns; the thread keeps its visible entry anchored. */
-  async earlier() {
+  async earlier(beforeLay?: () => void) {
     const kept = this.#history;
     if (!kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
     this.readingEarlier = true;
@@ -137,6 +137,7 @@ export class Talk {
       if (!read.part || read.part.missing) { this.#history = null; await this.#readAgain(); return; }
       this.#history = joinHistory(kept, read, "before");
       const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
+      beforeLay?.();
       this.conversation.lay({ items: read.items.map((item) => withImagesOf(item, of)), cut: read.cut }, null);
       this.hasEarlier = read.part.before;
       this.#keepHistory();
@@ -256,15 +257,6 @@ export class Talk {
     document.addEventListener("visibilitychange", visibility);
     this.#stop = () => { stop(); gate(); sessions(); document.removeEventListener("visibilitychange", visibility); };
     if (this.#closed) { this.#stop(); return; }
-    // Following is local admission, also while the machine is away.
-    if (!this.#active) {
-      try {
-        const followed = await onceOpen(() => this.#closed ? Promise.resolve(this.#last) : this.#phone.conversationFollow(this.machine, this.token));
-        if (this.#closed) return;
-        this.#last = Math.max(this.#last, followed);
-        this.#following = true;
-      } catch { /* The active read retries admission when the machine returns. */ }
-    }
     await this.#readAgain();
   }
 

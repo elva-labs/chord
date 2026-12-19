@@ -15,8 +15,9 @@
 //! the machine can be asked over it.
 //!
 //! Every call the page makes names its session. The followed one takes
-//! every method. One the page followed before takes a message and the
-//! start a message needs, with snapshot and history reads to check delivery.
+//! every method. One admitted by a prior follow, restored words or the
+//! phone’s list takes a message and the start it needs, with snapshot and
+//! history reads to check delivery.
 //! A message still goes to the session it was
 //! written to once the page has left it. Any other is refused.
 //!
@@ -200,8 +201,8 @@ impl Watch {
             .filter(|followed| followed.is(machine, token))
     }
 
-    /// The session `token` of `machine`, followed now or before, to write
-    /// to. `row` is its row's run.
+    /// The session `token` of `machine`, followed or admitted for delivery,
+    /// to write to. `row` is its row's run.
     pub fn writing(&self, machine: &str, token: &str, row: Option<&str>) -> Option<Followed> {
         let state = self.state();
         if let Some(followed) = &state.followed {

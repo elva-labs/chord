@@ -290,7 +290,11 @@ until unlock. A key without its file, or a file without its key, is an
 empty outbox. The record envelope binds the file to its purpose and account.
 
 A failed read is retried before any save is allowed. A failed key query
-leaves the file in place.
+leaves the file in place. Words written while loading is retried stay in
+the composer alongside the saved draft. Saved messages precede newer
+queued messages, with one entry per message id. Delivery waits for loading
+to finish. A listed destination is admitted for delivery without taking
+the conversation follow from the session on screen.
 
 Saving runs off the app thread, uses no account lock and releases the app
 lock before writing. It never rewrites the account’s keys. A save

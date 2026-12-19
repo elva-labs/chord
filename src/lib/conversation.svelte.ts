@@ -422,7 +422,7 @@ export class Conversation {
   /** What was read leaves out the start of the conversation, it being
       too long to hold. */
   earlierCut = $state(false);
-  earlierMore = $state<(() => Promise<void>) | null>(null);
+  earlierMore = $state<((beforeLay?: () => void) => Promise<void>) | null>(null);
   earlierMoreLoading = $state(false);
   /** Why the messages asked for last could not be read. */
   earlierMoreWhy = $state<string | null>(null);

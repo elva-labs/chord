@@ -35,6 +35,9 @@
  * request: what is picked, and the words written. Where the request is
  * settled without it, the words go into the composer.
  *
+ * A delayed restore merges saved words with edits already made. Delivery
+ * waits for the read and sends saved messages before newer queued ones.
+ *
  * Drafts and untaken words are sealed in an account-bound no-backup file.
  * Its independent random key is held by the platform keychain. Request
  * answers remain in memory. An ordinary lock of the phone leaves it as it
@@ -177,7 +180,6 @@ export class Outbox {
   /** The delivery of the last message written. */
   #last: Promise<void> = Promise.resolve();
   #cleared = false;
-  #settled = new Set<string>();
   notice = $state<string | null>(null);
   #draftImagesMissing = false;
 
@@ -247,7 +249,6 @@ export class Outbox {
 
   /** The agent took the message, or the user took it back. */
   settle(id: string) {
-    this.#settled.add(id);
     this.#unsent = this.#unsent.filter((message) => message.id !== id);
     this.#wake?.(id);
   }
@@ -357,6 +358,7 @@ export class Outbox {
     if (behind) this.shown?.waiting?.(id);
     const scoped = accountPhone(phone);
     const last = this.#last.then(async () => {
+      await loadingWords;
       if (prepare) {
         try { await prepare(); } catch (error) { this.#fail(message, words(error)); return; }
       }
@@ -379,6 +381,8 @@ export class Outbox {
     }
     for (;;) {
       if (!waits()) return;
+      const earlier = this.#unsent.slice(0, this.#unsent.indexOf(message)).find((item) => item.state === "sending" || item.state === "waiting");
+      if (earlier) { await this.#deliver(phone, earlier); continue; }
       try {
         if (await this.#gotThere(phone, message)) {
           if (waits()) this.#held(message);
@@ -611,29 +615,25 @@ export class Outbox {
 
   /** Restores words and checks uncertain deliveries before any retry. */
   restore(phone: Phone, saved: ReturnType<Outbox["saved"]>) {
-    const local = this.#unsent;
-    const known = new Set([...local, ...this.#doubts].map((message) => message.id));
-    const restored = saved.unsent.filter((message) => !known.has(message.id) && !this.#settled.has(message.id));
-    if (this.text === "" && this.images.length === 0) {
-      this.text = saved.text;
-      this.#draftImagesMissing = saved.missingImages || saved.images.length > 0;
-      this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
-    } else if (saved.text !== "" && saved.text !== this.text) {
-      this.text = `${saved.text}\n${this.text}`;
-    }
-    this.#doubts = [...saved.doubts.filter((message) => !known.has(message.id) && !this.#settled.has(message.id)), ...this.#doubts];
-    const messages = restored.map((message) => {
+    this.text = [saved.text, this.text].filter((text) => text !== "").join("\n");
+    const pending = [...this.#unsent];
+    this.#draftImagesMissing ||= saved.missingImages || saved.images.length > 0;
+    this.notice = this.#draftImagesMissing ? "Attach the images again. Their words were kept." : null;
+    this.#doubts = [...saved.doubts.filter((saved) => !this.#doubts.some((live) => live.id === saved.id)), ...this.#doubts];
+    const restored = saved.unsent.filter((saved) => !pending.some((live) => live.id === saved.id)).map((message) => {
       if ((message.missingImages || message.images.length > 0) && message.state !== "held") return { ...message, images: [], missingImages: true, state: "dropped" as const, error: "Attach the images again. Their words were kept.", doubtful: true };
       if (message.state === "sending" || message.state === "waiting" || message.state === "held") {
         return { ...message, state: "waiting" as const, doubtful: message.doubtful || message.state === "held", heldBefore: message.state === "held" || message.heldBefore };
       }
       return message;
     });
-    this.#unsent = [...messages, ...local];
-    const restoredIds = new Set(messages.map((message) => message.id));
+    const merged = new Map([...restored, ...pending].map((message) => [message.id, message]));
+    const order = new Set([...saved.unsent, ...pending].map((message) => message.id));
+    this.#unsent = [...order].map((id) => merged.get(id)!);
+    this.#wake?.();
     const scoped = accountPhone(phone);
-    for (const message of this.#unsent) {
-      if (!restoredIds.has(message.id) || message.state !== "waiting") continue;
+    for (const message of this.#unsent.filter((message) => restored.some((saved) => saved.id === message.id))) {
+      if (message.state !== "waiting") continue;
       if (message.doubtful) this.#doubts.push(message);
       this.#last = this.#last.then(() => this.#deliver(scoped, message));
     }
@@ -642,7 +642,6 @@ export class Outbox {
   /** Forgets all of it. A message on its way is sent no more. */
   clear() {
     this.#cleared = true;
-    this.#settled.clear();
     this.#wake?.();
     this.#unsent = [];
     this.#doubts = [];
@@ -674,6 +673,9 @@ export function clearOutboxes() {
   for (const box of boxes.values()) box.clear();
   boxes.clear();
   loaded = false;
+  finishLoading?.();
+  finishLoading = null;
+  loadingWords = null;
   outgoing.ready = false;
   outgoing.error = null;
   revision = untrack(() => revision + 1);
@@ -681,6 +683,8 @@ export function clearOutboxes() {
 
 export const outgoing = $state({ ready: false, error: null as string | null });
 let loaded = false;
+let loadingWords: Promise<void> | null = null;
+let finishLoading: (() => void) | null = null;
 let persistNow: (() => Promise<void>) | null = null;
 
 export function savedOutboxes() {
@@ -692,6 +696,7 @@ export function savedOutboxes() {
 export function followOutgoing(phone: Phone): () => void {
   const scoped = accountPhone(phone);
   let stopped = false;
+  if (!loaded && loadingWords === null) loadingWords = new Promise<void>((resolve) => { finishLoading = resolve; });
   let dispose = () => {};
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writes = Promise.resolve();
@@ -729,6 +734,9 @@ export function followOutgoing(phone: Phone): () => void {
     }
     if (stopped) return;
     loaded = true;
+    finishLoading?.();
+    finishLoading = null;
+    loadingWords = null;
     persistNow = flush;
     outgoing.ready = true;
     dispose = $effect.root(() => {

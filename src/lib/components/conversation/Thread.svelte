@@ -1148,7 +1148,7 @@
     // Scrolling while the request is in flight changes the place to keep.
     const moved = () => { was = find()?.getBoundingClientRect().bottom ?? was; };
     host?.addEventListener("scroll", moved);
-    try { await conversation.earlierMore?.(); }
+    try { await conversation.earlierMore?.(moved); }
     finally { host?.removeEventListener("scroll", moved); }
     await tick();
     if (key === undefined || was === undefined || rows.length === count) return;
