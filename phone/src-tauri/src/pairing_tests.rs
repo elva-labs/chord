@@ -1141,7 +1141,7 @@ fn an_app_ended_before_add_starts_over() {
     phone.digits();
     phone.pairing.cancel().unwrap();
     let phone = phone.restarted(&desk);
-    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    assert_eq!(phone.unpaired(), None);
     assert!(phone.keeps_nothing());
 }
 
