@@ -74,6 +74,8 @@ pub struct Account {
 /// Called with the phone's account once it is paired, and told when the
 /// phone leaves it.
 pub trait Follower: Send + Sync {
+    /// Installs local account state before the paired view can reach the page.
+    fn prepare(&self, _generation: u64, _account: &chord_link::account_crypto::wire::Id) {}
     /// Follows the account `client` is in, saying hello to each machine as
     /// `label`. `gone` is called when the phone finds itself removed.
     fn follow(&self, client: Client, label: String, gone: Gone);
@@ -1046,7 +1048,19 @@ impl Shared {
     }
 
     fn follow(self: &Arc<Self>, run: u64, account: &Arc<Account>, login: Option<String>) {
-        let name = lock(&self.state).name.clone();
+        let record = account.store.load().ok().flatten();
+        let name = {
+            let state = lock(&self.state);
+            if state.run != run {
+                return;
+            }
+            if !state.cancelled {
+                if let Some(record) = record {
+                    self.follower.prepare(run, record.id());
+                }
+            }
+            state.name.clone()
+        };
         if !self.set_view(Some(run), View::Paired { login }) {
             if self.cancelled() {
                 self.undo(run, account);

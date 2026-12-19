@@ -133,6 +133,10 @@ pub trait Platform: Send + Sync {
     /// Opens the keystore and the trust store. Nothing that needs either
     /// is called before this has answered `Ok`.
     fn open(&self) -> Result<(), PlatformError>;
+    /// App-private storage excluded from backup and device transfer.
+    fn no_backup_folder(&self) -> Result<std::path::PathBuf, PlatformError> {
+        Err(PlatformError::Unavailable)
+    }
     /// Wraps a device key with the keystore's key.
     fn wrap(&self, key: &Zeroizing<Vec<u8>>) -> Result<Wrapped, PlatformError>;
     /// The device key inside a wrapped one.
@@ -280,6 +284,7 @@ mod stand_in {
         state: Mutex<State>,
         scanned: Condvar,
         keychain: MemoryKeychain,
+        folder: chord_link::scratch::Scratch,
     }
 
     struct State {
@@ -349,6 +354,7 @@ mod stand_in {
                 }),
                 scanned: Condvar::new(),
                 keychain: MemoryKeychain::default(),
+                folder: chord_link::scratch::Scratch::new("phone-no-backup"),
             }
         }
     }
@@ -544,6 +550,10 @@ mod stand_in {
                 .get(&wrapped.0)
                 .cloned()
                 .ok_or(PlatformError::KeyGone)
+        }
+
+        fn no_backup_folder(&self) -> Result<std::path::PathBuf, PlatformError> {
+            Ok(self.folder.path().to_path_buf())
         }
 
         fn lock(&self) -> Lock {

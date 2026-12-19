@@ -106,9 +106,10 @@ not receive biometric data or the phone's PIN.
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
 Conversation contents and request answers are held in memory while the app
-is running. Drafts and untaken messages are stored in the app’s sealed
-Android Keystore-backed keychain, alongside its account secrets. The app
-clears its conversation and outgoing messages when it no longer follows the account or the phone has no screen lock.
+is running. Drafts and untaken words are sealed in an app-private file
+excluded from backup. An independent random key lives in Android’s
+Keystore-backed keychain. The app clears its conversation and outgoing
+words when it leaves the account or the phone has no screen lock.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -248,11 +249,23 @@ reply triggers a fresh read to find whether the agent took the message.
 
 Drafts and untaken messages survive process death. Writes follow a
 300-millisecond typing pause, flush when the page goes into the background,
-and run alongside delivery. A failed save does not prevent sending. Account generation checks prevent a
-late write from entering another account. Removing the screen lock erases
+and run alongside delivery. A failed save does not prevent sending.
+Account generation checks prevent a late write from entering another account. Removing the screen lock erases
 these words, including when removal is discovered at startup; leaving the
-account clears them with its keychain namespace. Ordinary locking keeps
-them sealed and refuses reads until unlock.
+account deletes the independent key first, then the current, temporary and
+set-aside files. Ordinary locking keeps them sealed and refuses reads
+until unlock. A key without its file, or a file without its key, is an
+empty outbox. The record envelope binds the file to its purpose and account.
+Earlier keychain copies move to sealed files and are synced before their
+entries are removed.
+
+Saving uses no account lock and never rewrites the account’s keys. A save
+writes a temporary file, syncs it, renames it over the current file, and
+syncs the containing directory. An error is reported as an unconfirmed
+save, while sending remains available. Unreadable files are renamed beside
+the current file, with at most one set-aside copy. A second unreadable
+current file is retained in place; saving reports an error rather than
+overwriting either copy.
 
 The saved envelope contains session destinations, draft text, untaken
 message text, ids, delivery state and receipt evidence. Conversation

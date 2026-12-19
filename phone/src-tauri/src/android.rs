@@ -220,6 +220,18 @@ impl Platform for Android {
         open_trust_store()
     }
 
+    fn no_backup_folder(&self) -> Result<std::path::PathBuf, PlatformError> {
+        #[derive(Deserialize)]
+        struct Folder {
+            path: String,
+        }
+        let folder: Folder = self
+            .system
+            .run_mobile_plugin("noBackupFolder", ())
+            .map_err(|e| PlatformError::Refused(e.to_string()))?;
+        Ok(folder.path.into())
+    }
+
     fn wrap(&self, key: &Zeroizing<Vec<u8>>) -> Result<Wrapped, PlatformError> {
         let mut name = [0u8; 16];
         getrandom::fill(&mut name).map_err(|_| PlatformError::Refused("no random bytes".into()))?;

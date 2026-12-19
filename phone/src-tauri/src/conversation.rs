@@ -273,6 +273,15 @@ mod tests {
     }
 
     #[test]
+    fn restarting_a_missing_session_is_a_refusal_distinct_from_an_away_machine() {
+        assert_eq!(
+            shape("sessions_held_resume", &json!({}), &followed(None), None),
+            Err(Failure::new("That session is no longer on the machine."))
+        );
+        assert_ne!("That session is no longer on the machine.", AWAY);
+    }
+
+    #[test]
     fn a_method_on_the_run_takes_the_followed_run_and_only_what_is_the_page_s() {
         let given = json!({ "id": "int-9", "message": "m-1", "text": "hi", "images": [], "answering": ["q"] });
         assert_eq!(

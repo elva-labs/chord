@@ -91,6 +91,7 @@ struct Inner {
     /// Counts the phone's locks and screen lock removals, so a prompt
     /// passed across one does not open the app.
     locks: u64,
+    outgoing: Option<crate::outgoing::Words>,
 }
 
 impl Gate {
@@ -103,6 +104,7 @@ impl Gate {
             inner: Mutex::new(Inner {
                 state: State::Starting,
                 locks: 0,
+                outgoing: None,
             }),
             open: AtomicBool::new(false),
             moved: OnceLock::new(),
@@ -112,28 +114,43 @@ impl Gate {
         })
     }
 
-    /// Reads the outgoing words from the platform's sealed keychain while open.
-    pub fn outbox(&self) -> Result<Option<String>, Failure> {
-        let inner = self.inner();
-        if inner.state != State::Open {
-            return Err(Failure::new("Chord is locked."));
-        }
+    /// Binds file access to the account generation without an account lock.
+    pub fn bind_outgoing(
+        &self,
+        generation: u64,
+        account: chord_link::account_crypto::wire::Id,
+    ) -> Result<(), Failure> {
+        let mut inner = self.inner();
+        let folder = self
+            .platform
+            .no_backup_folder()
+            .map_err(|e| Failure::new(e.to_string()))?;
         let chain = self
             .platform
             .keychain()
             .map_err(|e| Failure::new(e.to_string()))?;
-        chain
-            .get("phone-outbox-v1")
-            .map_err(|e| Failure::new(e.to_string()))?
-            .map(|bytes| {
-                String::from_utf8(bytes.to_vec())
-                    .map_err(|_| Failure::new("The saved words could not be read."))
-            })
-            .transpose()
+        inner.outgoing = Some(crate::outgoing::Words::new(
+            generation, account, folder, chain,
+        ));
+        Ok(())
     }
 
-    /// Saves edits across ordinary locking, serialized against screen lock removal.
-    pub fn keep_outbox(&self, words: &str) -> Result<(), Failure> {
+    /// Reads the outgoing words while unlocked and bound to this generation.
+    pub fn outbox(&self, generation: u64) -> Result<Option<String>, Failure> {
+        let inner = self.inner();
+        if inner.state != State::Open {
+            return Err(Failure::new("Chord is locked."));
+        }
+        let words = inner
+            .outgoing
+            .as_ref()
+            .filter(|words| words.generation == generation)
+            .ok_or_else(|| Failure::new("The account changed."))?;
+        words.read().map_err(Failure::new)
+    }
+
+    /// Saves across ordinary locking, serialized with key-first deletion.
+    pub fn keep_outbox(&self, generation: u64, text: &str) -> Result<(), Failure> {
         if self.platform.known_secured() != Some(true) {
             if self.platform.known_secured() == Some(false) {
                 self.heard(Change::Secured(false));
@@ -144,31 +161,31 @@ impl Gate {
         if !matches!(inner.state, State::Open | State::Locked) {
             return Err(Failure::new("Chord is locked."));
         }
-        let chain = self
-            .platform
-            .keychain()
-            .map_err(|e| Failure::new(e.to_string()))?;
-        if let Some(previous) = chain
-            .get("phone-outbox-v1")
-            .map_err(|e| Failure::new(e.to_string()))?
-        {
-            let readable = serde_json::from_slice::<serde_json::Value>(&previous)
-                .is_ok_and(|value| value["version"] == 1 && value["boxes"].is_array());
-            if !readable {
-                let aside = chain
-                    .get("phone-outbox-aside-v1")
-                    .map_err(|e| Failure::new(e.to_string()))?;
-                if aside.as_ref().is_some_and(|aside| **aside != *previous) {
-                    return Err(Failure::new("Earlier saved words are still kept aside."));
-                }
-                chain
-                    .set("phone-outbox-aside-v1", &previous)
-                    .map_err(|e| Failure::new(e.to_string()))?;
-            }
-        }
+        let words = inner
+            .outgoing
+            .as_ref()
+            .filter(|words| words.generation == generation)
+            .ok_or_else(|| Failure::new("The account changed."))?;
+        words.write(text).map_err(Failure::new)
+    }
+
+    /// Revokes access before deleting the key and both saved copies.
+    pub fn clear_outgoing(&self) -> Result<(), Failure> {
+        let mut inner = self.inner();
+        inner.outgoing = None;
+        self.erase_outgoing().map_err(Failure::new)
+    }
+
+    fn erase_outgoing(&self) -> Result<(), String> {
+        let chain = self.platform.keychain().map_err(|e| e.to_string())?;
         chain
-            .set("phone-outbox-v1", words.as_bytes())
-            .map_err(|e| Failure::new(e.to_string()))
+            .delete(crate::outgoing::KEY)
+            .map_err(|e| e.to_string())?;
+        let folder = self
+            .platform
+            .no_backup_folder()
+            .map_err(|e| e.to_string())?;
+        crate::outgoing::clear(chain.as_ref(), &folder)
     }
 
     /// Calls `moved` with each network the platform reports, whether the
@@ -219,17 +236,10 @@ impl Gate {
                 eprintln!("chord-phone: {why}");
                 State::Unavailable
             }
-            Ok(()) if self.platform.known_secured() == Some(false) => {
-                match self.platform.keychain().and_then(|chain| {
-                    chain
-                        .delete("phone-outbox-v1")
-                        .and_then(|()| chain.delete("phone-outbox-aside-v1"))
-                        .map_err(|e| crate::platform::PlatformError::Refused(e.to_string()))
-                }) {
-                    Ok(()) => State::NoScreenLock,
-                    Err(_) => State::Unavailable,
-                }
-            }
+            Ok(()) if self.platform.known_secured() == Some(false) => match self.erase_outgoing() {
+                Ok(()) => State::NoScreenLock,
+                Err(_) => State::Unavailable,
+            },
             Ok(()) => State::Locked,
         };
         let view = {
@@ -351,16 +361,7 @@ impl Gate {
                     if !matches!(state, State::Locked | State::Open) {
                         return;
                     }
-                    let erased = self
-                        .platform
-                        .keychain()
-                        .and_then(|chain| {
-                            chain
-                                .delete("phone-outbox-v1")
-                                .and_then(|()| chain.delete("phone-outbox-aside-v1"))
-                                .map_err(|e| crate::platform::PlatformError::Refused(e.to_string()))
-                        })
-                        .is_ok();
+                    let erased = self.erase_outgoing().is_ok();
                     self.set(
                         &mut inner,
                         if erased {
@@ -416,91 +417,100 @@ mod tests {
     use crate::platform::{PlatformError, StandIn};
 
     #[test]
-    fn an_unknown_security_query_keeps_sealed_words() {
+    fn startup_without_a_screen_lock_deletes_key_and_files_without_a_bound_account() {
         let first = started(StandIn::default());
         first.platform.answer(Ok(Prompted::Passed));
         first.gate.unlock();
         first
             .gate
-            .keep_outbox(r#"{"version":1,"boxes":[]}"#)
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
             .unwrap();
-        first.platform.security_known(false);
-        assert!(first.gate.keep_outbox("later words").is_err());
+        first.platform.set_secured_unheard(false);
+        let restarted = Gate::new(first.platform.clone(), Arc::new(|_| {}));
+        restarted.start();
+        assert_eq!(restarted.view().state, State::NoScreenLock);
         assert!(first
             .platform
             .keychain()
             .unwrap()
-            .get("phone-outbox-v1")
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        assert!(!first
+            .platform
+            .no_backup_folder()
+            .unwrap()
+            .join(crate::outgoing::FILE)
+            .exists());
+        assert!(first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .is_err());
+    }
+
+    #[test]
+    fn locking_allows_a_last_save_but_account_clear_rejects_late_generations() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        first.platform.set_lock(Lock::Locked);
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+        assert!(first.gate.outbox(1).is_err());
+        first.platform.set_lock(Lock::Unlocked);
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        assert!(first.gate.outbox(1).unwrap().is_some());
+        first.gate.clear_outgoing().unwrap();
+        first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([2; 16]))
+            .unwrap();
+        assert!(first.gate.outbox(2).unwrap().is_none());
+        assert!(first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .is_err());
+        first
+            .gate
+            .keep_outbox(2, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+    }
+
+    #[test]
+    fn unknown_security_retains_words_and_removal_revokes_generation() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        let text = r#"{"version":1,"boxes":[]}"#;
+        first.gate.keep_outbox(1, text).unwrap();
+        first.platform.security_known(false);
+        assert!(first.gate.keep_outbox(1, text).is_err());
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
             .unwrap()
             .is_some());
-    }
-
-    #[test]
-    fn unreadable_words_are_sealed_aside_before_replacement() {
-        let first = started(StandIn::default());
-        first.platform.answer(Ok(Prompted::Passed));
-        first.gate.unlock();
-        let chain = first.platform.keychain().unwrap();
-        chain
-            .set("phone-outbox-v1", br#"{"version":2,"boxes":[]}"#)
-            .unwrap();
-        first
-            .gate
-            .keep_outbox(r#"{"version":1,"boxes":[]}"#)
-            .unwrap();
-        assert_eq!(
-            &**chain
-                .get("phone-outbox-aside-v1")
-                .unwrap()
-                .as_ref()
-                .unwrap(),
-            br#"{"version":2,"boxes":[]}"#
-        );
+        first.platform.security_known(true);
         first.platform.set_secured(false);
-        assert!(chain.get("phone-outbox-aside-v1").unwrap().is_none());
-    }
-
-    #[test]
-    fn startup_erases_outgoing_words_when_the_screen_lock_was_removed_while_closed() {
-        let first = started(StandIn::default());
-        first.platform.answer(Ok(Prompted::Passed));
-        first.gate.unlock();
-        first.gate.keep_outbox("saved words").unwrap();
-        first.platform.set_secured_unheard(false);
-        let second = Gate::new(first.platform.clone(), Arc::new(|_| {}));
-        second.start();
-        assert_eq!(second.view().state, State::NoScreenLock);
         assert!(first
             .platform
             .keychain()
             .unwrap()
-            .get("phone-outbox-v1")
+            .get(crate::outgoing::KEY)
             .unwrap()
             .is_none());
-        assert!(second.keep_outbox("late write").is_err());
-    }
-
-    #[test]
-    fn outgoing_words_survive_a_gate_restart_and_are_erased_with_the_screen_lock() {
-        let first = started(StandIn::default());
-        first.platform.answer(Ok(Prompted::Passed));
-        first.gate.unlock();
-        first.gate.keep_outbox("private words").unwrap();
-        let second = Gate::new(first.platform.clone(), Arc::new(|_| {}));
-        second.start();
-        assert!(second.outbox().is_err());
-        first.platform.answer(Ok(Prompted::Passed));
-        second.unlock();
-        assert_eq!(second.outbox().unwrap().as_deref(), Some("private words"));
-        first.platform.set_secured(false);
-        assert!(second.keep_outbox("late write").is_err());
-        assert!(first
+        assert!(!first
             .platform
-            .keychain()
+            .no_backup_folder()
             .unwrap()
-            .get("phone-outbox-v1")
-            .unwrap()
-            .is_none());
+            .join(crate::outgoing::FILE)
+            .exists());
+        assert!(first.gate.keep_outbox(1, text).is_err());
     }
 
     #[test]
@@ -561,6 +571,10 @@ mod tests {
             Arc::new(move |view| kept.lock().unwrap().push(view)),
         );
         gate.start();
+        if gate.view().state == State::Locked {
+            gate.bind_outgoing(1, chord_link::account_crypto::wire::Id::from([1; 16]))
+                .unwrap();
+        }
         Started {
             platform,
             gate,
