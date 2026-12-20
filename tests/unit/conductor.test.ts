@@ -4195,6 +4195,27 @@ describe("waiting", () => {
     expect(last().content).toContain("stopped working");
   });
 
+  it.each([
+    { route: "local", cwd: A, margin: 300 },
+    { route: "remote", cwd: "chord://box/project", margin: 10 * 60_000 },
+  ])("answers a held wait when a $route stop receipt expires", async ({ cwd, margin }) => {
+    const row = own(A, "pty-1", "sid-1");
+    row.working = true;
+    flushSync();
+    exact("sid-1", "permission");
+    flushSync();
+    const deadline = Date.now() + 1000;
+    await handle(call("sessions", { receipt: true, deadline }, { cwd }));
+    const next = call("wait", { session: "sid-1", seconds: 1800 }, { cwd });
+    const waiting = handle(next);
+    await vi.advanceTimersByTimeAsync(deadline + margin - Date.now() - 1);
+    expect(answers.some(({ id }) => id === next.id)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(last().id).toBe(next.id);
+    expect(last().content).toContain("asking for permission");
+    await waiting;
+  });
+
   it("tells a permission request once in a listing, and again when it ends instead", async () => {
     const row = own(A, "pty-1", "sid-1");
     row.working = true;
@@ -8160,6 +8181,40 @@ describe("a call that waits on the user", () => {
     await writing;
     expect(answerTo(again)?.error).toContain("no sessions to wait for");
     await next;
+  });
+
+  it("counts a successful local write as read after the missing receipt's grace", async () => {
+    caller();
+    exact("caller-1", "prompt");
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const deadline = Date.now() + 1000;
+    await handle(call("wait", { receipt: true, deadline }, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+    await vi.advanceTimersByTimeAsync(1299);
+    expect(conductor.later).not.toEqual({});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(conductor.later).toEqual({});
+  });
+
+  it.each([false, true])("releases news after the remote receipt log expires (write rejected: %s)", async (rejected) => {
+    caller();
+    exact("caller-1", "prompt");
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const remote = { session: "caller-1", cwd: "chord://box/project" };
+    const listing = call("sessions", { receipt: true, deadline: Date.now() + 1000 }, remote);
+    if (rejected) answerRefused = listing.id;
+    await handle(listing);
+    await vi.advanceTimersByTimeAsync(1000 + 10 * 60_000 - 1);
+    await handle(call("sessions", {}, remote));
+    expect(last().content).not.toContain("did not go ahead");
+    await vi.advanceTimersByTimeAsync(1);
+    await handle(call("wait", {}, remote));
+    expect(last().content).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
   });
 
   it("settles only the starts the reader took even if the remote write reply is lost", async () => {

@@ -143,8 +143,14 @@ time a moment before the tool server stops reading; the core leaves no
 answer past it. The tool server reports whether it read the answer to
 a wait or listing. A stop, a change to the team or the outcome of an
 earlier call counts as told when the answer is read. An unread answer
-leaves the news for the next wait, listing, note or wake. The window
-answers that nothing happened two seconds early, or
+leaves the news for the next wait, listing, note or wake.
+
+When no receipt arrives, Chord counts a successful local write as read
+300 milliseconds after the deadline, when the reader stops polling.
+For a remote call, Chord makes the news available again ten minutes
+after the deadline, when the hub can no longer replay the receipt.
+
+The window answers that nothing happened two seconds early, or
 halfway through a wait of four seconds or less, so that answer is in time
 as well. A stop is told once: the wait that
 answers with it, a listing that shows it, a note and a wake each count, so

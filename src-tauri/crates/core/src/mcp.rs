@@ -1727,7 +1727,9 @@ fn waiting_for(arguments: &Value, waits: &Waits) -> Duration {
 /// The window can lose the reply to its write, and a caller can give up
 /// after the write. The reader reports what it took before returning.
 fn conduct_receipt(home: &Path, id: String, read: bool) {
-    let _ = show::append(home, &Request::ConductReceipt { id, read });
+    if let Err(error) = show::append(home, &Request::ConductReceipt { id, read }) {
+        eprintln!("could not append conductor receipt: {error}");
+    }
 }
 
 /// One of the conductor's tools: the sessions are the app's, so the call

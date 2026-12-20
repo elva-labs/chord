@@ -1371,8 +1371,11 @@ export function waitedOn(key: string): boolean {
 
 /** Calls given up on by the agent: their answer is not written. */
 const given = new Set<string>();
-/** A caller can stop reading while the core is writing the answer. */
-const writing = new Map<string, Answered>();
+/** The reader polls until the deadline plus its grace. A remote receipt
+    can be replayed for the lifetime of the hub's event log. */
+const READER_GRACE = 300;
+const HUB_LOG_AGE = 10 * 60_000;
+const writing = new Map<string, { answer: Answered; timer?: ReturnType<typeof setTimeout> }>();
 
 /** Calls this window began on that the machine has handed to another
     computer since: nothing they asked the user does anything. */
@@ -1686,8 +1689,8 @@ const cut = new Set<string>();
 /** The reader can finish before the reply to conductAnswer, or when that
     reply is lost. Only the first result for this answer can settle it. */
 export function receipt({ id, read }: { id: string; read: boolean }) {
-  const answer = writing.get(id);
-  if (answer === undefined) {
+  const pending = writing.get(id);
+  if (pending === undefined) {
     // The reader's deadline can run out before the window's timer.
     if (!read && calling.has(id)) {
       given.add(id);
@@ -1696,6 +1699,8 @@ export function receipt({ id, read }: { id: string; read: boolean }) {
     return;
   }
   writing.delete(id);
+  const { answer, timer } = pending;
+  clearTimeout(timer);
   try {
     if (read) answer.delivered?.();
   } finally {
@@ -1849,12 +1854,22 @@ export async function handle(request: ConductRequest): Promise<void> {
   }
   const expectsReceipt = request.arguments.receipt === true &&
     (request.tool === "wait" || request.tool === "sessions" || request.tool === "prompt");
-  writing.set(request.id, answered);
+  const local = hostOf(request.cwd) === null;
+  const { deadline } = request.arguments;
+  let written = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (expectsReceipt && typeof deadline === "number") {
+    // Without a receipt only a confirmed local write is evidence of a read.
+    const expires = deadline + (local ? READER_GRACE : HUB_LOG_AGE);
+    timer = setTimeout(() => receipt({ id: request.id, read: local && written }), Math.max(0, expires - Date.now()));
+  }
+  writing.set(request.id, { answer: answered, timer });
   try {
     await core().conductAnswer(request.id, request.cwd, answered.content, answered.error);
+    written = true;
   } catch {
     // A remote write may have succeeded before the connection failed.
-    if (!expectsReceipt || hostOf(request.cwd) === null) receipt({ id: request.id, read: false });
+    if (!expectsReceipt || local) receipt({ id: request.id, read: false });
     return;
   }
   // Older tool servers acknowledge delivery only by the write.
@@ -5913,6 +5928,7 @@ export function resetConductor() {
   reserved.clear();
   waiting.clear();
   given.clear();
+  for (const { timer } of writing.values()) clearTimeout(timer);
   writing.clear();
   holding.clear();
   reporting.clear();
