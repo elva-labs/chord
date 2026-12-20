@@ -145,13 +145,13 @@ impl Recovery {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sessions::follow::tests::{following, machine, serving, FakeRelay};
     use crate::sessions::machine::tests::until;
     use std::sync::{Arc, Mutex};
 
-    pub(super) fn live() -> List {
+    pub(crate) fn live() -> List {
         let relay = FakeRelay::new();
         relay.set(vec![machine("studio", "online")]);
         relay

@@ -6,6 +6,8 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
     rows: HashMap<String, Vec<SessionView>>,
+    #[serde(default)]
+    seen: HashMap<String, u64>,
 }
 
 pub struct LastRead {
@@ -23,13 +25,26 @@ impl LastRead {
     }
 
     pub fn apply(&mut self, list: &mut List) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.apply_at(list, now);
+    }
+
+    fn apply_at(&mut self, list: &mut List, now: u64) {
         if !list.in_account {
             return;
         }
         let before = serde_json::to_value(&self.kept).ok();
         // An absent machine may still be being discovered. Only an authoritative
         // live listing removes rows that were last read.
-        for machine in &list.machines {
+        for machine in &mut list.machines {
+            let seen = self.kept.seen.entry(machine.device.clone()).or_default();
+            if machine.state == "online" {
+                *seen = (*seen).max(now);
+            }
+            machine.last_seen = machine.last_seen.max(*seen);
             if machine.follows == Follows::Held {
                 let rows = list
                     .sessions
@@ -72,4 +87,43 @@ fn as_last_read(mut row: SessionView) -> SessionView {
     row.waits = None;
     row.waits_for = None;
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        history_cache::tests::{cache, flush},
+        sessions::recovery::tests::live,
+    };
+    use chord_link::scratch::Scratch;
+
+    #[test]
+    fn last_seen_uses_the_latest_live_observation_also_after_restart() {
+        let folder = Scratch::new("last-seen");
+        let cache = cache(&folder, 1);
+        let mut remembered = LastRead::new(cache.clone());
+        let mut list = live();
+        list.machines[0].last_seen = 100;
+        remembered.apply_at(&mut list, 1000);
+        remembered.apply_at(&mut list, 2000);
+        let device = list.machines[0].device.clone();
+        list.machines[0].state = "offline";
+        list.machines[0].follows = Follows::Synced;
+        list.machines[0].last_seen = 100;
+        remembered.apply_at(&mut list, 2100);
+        assert_eq!(list.machines[0].last_seen, 2000);
+        flush(&cache);
+        let mut reopened = LastRead::new(crate::history_cache::tests::cache(&folder, 1));
+        list.machines[0].last_seen = 100;
+        reopened.apply_at(&mut list, 3000);
+        assert_eq!(
+            list.machines
+                .iter()
+                .find(|m| m.device == device)
+                .unwrap()
+                .last_seen,
+            2000
+        );
+    }
 }
