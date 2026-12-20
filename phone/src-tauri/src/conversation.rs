@@ -3,7 +3,9 @@
 //! The page follows one session at a time, by its machine and token, and
 //! names that session with every call. A call that names another is
 //! refused, except a message and the start it needs to a session the page
-//! followed before: a message goes to the session it was written to, also
+//! followed before or whose destination the phone’s own list names, and
+//! the snapshot and history used to check delivery:
+//! a message goes to the session it was written to, also
 //! once the page has left it. Besides the session, the page names a method
 //! and what is its own to give, such as the text of a message; the
 //! session's run and where its history is kept come from the session's row
@@ -64,9 +66,14 @@ pub const NOT_OPEN: &str = "That conversation is not open.";
 /// a history is kept under: it would look in the wrong folder.
 pub const UPDATE: &str = "The Chord there is too old to say what was said before in a session that runs under an account of its own. Update it there.";
 
-/// What is asked of a session the page followed before, besides of the one
-/// it follows.
-const WRITES: &[&str] = &["integrated_send", "sessions_held_resume"];
+/// Delivery methods admitted by a prior follow, restored words, or the
+/// phone’s own sessions list, without taking the visible follow.
+const WRITES: &[&str] = &[
+    "integrated_send",
+    "sessions_held_resume",
+    "integrated_snapshot",
+    "integrated_history",
+];
 
 /// The params of `method` for the session followed, from the page's
 /// `given`, the session's `row` and the run followed.
@@ -93,7 +100,7 @@ pub fn shape(
         params.insert("id".into(), json!(run));
         return Ok(Value::Object(params));
     }
-    let row = row.ok_or_else(|| Failure::new(AWAY))?;
+    let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
         "integrated_history" | "history_images" => {
             let conversation = row
@@ -109,6 +116,9 @@ pub fn shape(
             });
             if method == "integrated_history" {
                 params["imagesApart"] = json!(true);
+                if let Some(part) = given.get("part") {
+                    params["part"] = part.clone();
+                }
             } else {
                 let refs = given["refs"]
                     .as_array()
@@ -144,6 +154,21 @@ fn check_instance(instance: Option<&str>, given: &Value) -> Result<(), Failure> 
     Ok(())
 }
 
+/// Admits delivery to a destination named by the phone's own sessions list.
+/// Admission does not change the conversation followed on screen.
+pub fn admit_listed<'a>(
+    watch: &Watch,
+    of: Of<'_>,
+    listed: impl Iterator<Item = (&'a str, &'a str)>,
+) {
+    if listed
+        .into_iter()
+        .any(|(machine, token)| machine == of.device && token == of.token)
+    {
+        watch.remember(of.device, of.token);
+    }
+}
+
 /// Asks `machine`, the one `of` names, `method` of the session `of` names.
 pub fn call(
     watch: &Watch,
@@ -173,9 +198,7 @@ pub fn call(
         return Err(Failure::new(UPDATE));
     }
     if method != "sessions_held_resume" {
-        let mut answer = machine
-            .call_on(*opening, method, params)
-            .map_err(Failure::of_call)?;
+        let mut answer = machine.call_for_phone(*opening, method, params)?;
         // The run the snapshot is of, for what acts on it to name.
         if method == "integrated_snapshot" && answer.is_object() {
             answer["phoneHarness"] =
@@ -192,13 +215,13 @@ pub fn call(
     if !watch.resuming(&followed.machine, &followed.token) {
         return Err(Failure::new("The session is being started already."));
     }
-    let started = machine.call_on(*opening, method, params);
+    let started = machine.call_for_phone(*opening, method, params);
     let run = started
         .as_ref()
         .ok()
         .and_then(|started| started["id"].as_str());
     watch.resumed(of.device, of.token, run);
-    let mut started = started.map_err(Failure::of_call)?;
+    let mut started = started?;
     // Whose start it is goes with the answer, for the page to hold against
     // the session it started.
     started["machine"] = json!(of.device);
@@ -245,9 +268,7 @@ pub fn listed_call(
     } else {
         json!({ "token": row.token })
     };
-    machine
-        .call_on(opening, method, params)
-        .map_err(Failure::of_call)
+    machine.call_for_phone(opening, method, params)
 }
 
 #[cfg(test)]
@@ -272,6 +293,15 @@ mod tests {
             token: "t-1".into(),
             run: run.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn restarting_a_missing_session_is_a_refusal_distinct_from_an_away_machine() {
+        assert_eq!(
+            shape("sessions_held_resume", &json!({}), &followed(None), None),
+            Err(Failure::new("That session is no longer on the machine."))
+        );
+        assert_ne!("That session is no longer on the machine.", AWAY);
     }
 
     #[test]
@@ -498,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_names_its_run_and_an_answer_lost_on_the_way_is_not_said_refused() {
+    fn a_snapshot_names_its_run_and_peer_refusals_are_not_transport_loss() {
         let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
             "hello" => hello_ok(),
             "sessions_held" => Ok(json!({ "rows": [
@@ -522,7 +552,9 @@ mod tests {
                 json!({ "state": "asking", "run": "int-1", "instance": null, "phoneComposer": false, "phoneHarness": null })
             )
         );
-        assert!(ask("integrated_answer").unwrap_err().unsure);
+        let refusal = ask("integrated_answer").unwrap_err();
+        assert!(!refusal.unsure);
+        assert!(refusal.refused);
         assert!(!ask("integrated_reply").unwrap_err().unsure);
         drop(far);
     }
@@ -573,16 +605,46 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_offline_destination_is_admitted_without_taking_the_visible_follow() {
+        let (machine, far) = machine(None);
+        let watch = Watch::default();
+        admit_listed(&watch, STUDIO, [("studio", "t-1")].into_iter());
+        watch.follow("studio", "t-2", Some("int-9".into()));
+        let ask = |method: &str, given: Value| call(&watch, Some(&machine), STUDIO, method, &given);
+        assert_eq!(
+            ask("integrated_send", json!({ "text": "for t-1" })),
+            Err(Failure::new(NOT_RUNNING)),
+            "the run of the session followed is not its run"
+        );
+        ask("sessions_held_resume", json!({})).unwrap();
+        ask("integrated_send", json!({ "text": "for t-1" })).unwrap();
+        assert_eq!(
+            asked(&far),
+            [
+                ("sessions_held_resume".into(), json!({ "token": "t-1" })),
+                (
+                    "integrated_send".into(),
+                    json!({ "id": "int-2", "text": "for t-1" })
+                ),
+            ]
+        );
+        assert_eq!(watch.followed().unwrap().run.as_deref(), Some("int-9"));
+    }
+
+    #[test]
     fn a_call_that_names_a_session_not_followed_is_refused() {
         let (machine, far) = machine(Some("int-1"));
         let watch = Watch::default();
         let ask = |method: &str| call(&watch, Some(&machine), STUDIO, method, &json!({}));
+        admit_listed(
+            &watch,
+            STUDIO,
+            [("lab", "t-1"), ("studio", "another")].into_iter(),
+        );
         assert_eq!(ask("integrated_send"), Err(Failure::new(NOT_OPEN)));
         watch.follow("studio", "t-1", Some("int-1".into()));
         watch.follow("lab", "t-1", Some("int-1".into()));
         for method in [
-            "integrated_snapshot",
-            "integrated_history",
             "integrated_configure",
             "integrated_answer",
             "integrated_reply",

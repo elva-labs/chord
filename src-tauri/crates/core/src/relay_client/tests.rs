@@ -193,15 +193,210 @@ mod through_the_broker {
     use crate::scratch::Scratch;
     use crate::Core;
 
+    mod review906 {
+        use super::*;
+
+        /// The doc says a foreground check waits at most 30 seconds altogether.
+        /// The uplink dies under an image of 1.3 MB, as after picking a screenshot.
+        #[test]
+        fn a_dead_uplink_under_a_large_image_is_replaced_within_the_hard_bound() {
+            use base64::Engine;
+            let (world, connection) = opened_world();
+            while world._broker.connected.try_recv().is_ok() {}
+            let pause = world._broker.pause_upload(world.desktop.id);
+            pause.wait();
+            let before = world.client.published().len();
+            let image =
+                base64::engine::general_purpose::STANDARD.encode(incompressible(1_000_000, 906));
+            let _sending = std::thread::spawn({
+                let connection = Arc::clone(&connection);
+                move || connection.call("ping", json!({"image": image}))
+            });
+            until("image frames go out", || {
+                world.client.published().len() > before + 5
+            });
+            world.client.check();
+            let start = Instant::now();
+            let desktop = world.desktop.id.to_string();
+            let reconnected = loop {
+                match world._broker.connected.recv_timeout(Duration::from_secs(1)) {
+                    Ok(up) if up.client_id == desktop => break true,
+                    _ if start.elapsed() > Duration::from_secs(60) => break false,
+                    _ => {}
+                }
+            };
+            eprintln!("reconnected={reconnected} after {:?}", start.elapsed());
+            // The runner would not stop either while it is stuck in a publish.
+            drop(pause);
+            assert!(reconnected, "still on the dead connection after 60 s");
+        }
+
+        /// The computer vanished without a word (lid closed, its network lost) while
+        /// the app was away for a few seconds; the broker has not noticed yet.
+        #[test]
+        fn a_return_finds_a_computer_gone_without_a_word() {
+            let (world, connection) = opened_world();
+            world._broker.deafen(world.host.id);
+            world.client.check();
+            world.client.look();
+            let start = Instant::now();
+            while connection.is_alive() && start.elapsed() < Duration::from_secs(25) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            eprintln!(
+                "alive={} after {:?}",
+                connection.is_alive(),
+                start.elapsed()
+            );
+            assert!(
+                !connection.is_alive(),
+                "25 s after the return the session still stands"
+            );
+        }
+
+        /// A dead uplink with nothing large on its way: what the app writes by
+        /// itself goes into the kernel's buffer.
+        #[test]
+        fn small_writes_do_not_keep_a_dead_connection() {
+            let (world, connection) = opened_world();
+            while world._broker.connected.try_recv().is_ok() {}
+            let _pause = world._broker.pause_upload(world.desktop.id);
+            _pause.wait();
+            world.client.check();
+            let start = Instant::now();
+            let desktop = world.desktop.id.to_string();
+            let after = loop {
+                // As the app asks on its own after a return: presence and lists.
+                world.client.look();
+                match world._broker.connected.recv_timeout(Duration::from_secs(1)) {
+                    Ok(up) if up.client_id == desktop => break start.elapsed(),
+                    _ if start.elapsed() > Duration::from_secs(40) => break start.elapsed(),
+                    _ => {}
+                }
+            };
+            eprintln!("replaced after {after:?}");
+            drop(connection);
+            assert!(
+                after < Duration::from_secs(8),
+                "replaced only after {after:?}"
+            );
+        }
+
+        /// The hosting desktop's one thread waits on the account (a slow reread of
+        /// the device list) while a phone uploads, with more than 64 small event
+        /// frames waiting for the pace, as when agents stream.
+        #[test]
+        fn a_hosting_desktop_survives_a_slow_account_read_under_two_way_traffic() {
+            use crate::events::Sink;
+            let world = desktops();
+            world.host();
+            let (connection, _) = world.open();
+            let big = noise(8_000_000);
+            let small = |n: usize| {
+                for n in 0..n {
+                    world.sink.emit("review-event", json!({"n": n}));
+                }
+            };
+            let before = world.hosting.published().len();
+            small(400);
+            until("event frames are published", || {
+                world.hosting.published().len() > before
+            });
+            eprintln!(
+                "published in 0.4 s: {}",
+                world.hosting.published().len() - before
+            );
+            let held = world.account_gate.hold();
+            world.hosting.look();
+            until("the account read reaches its gate", || {
+                world.account_gate.entered()
+            });
+            small(1);
+            let uploading: usize = world.opening.published().len();
+            let _sending = std::thread::spawn({
+                let connection = Arc::clone(&connection);
+                move || {
+                    connection.call_within("ping", json!({"image": big}), Duration::from_secs(120))
+                }
+            });
+            let bytes = || {
+                world.opening.published()[uploading..]
+                    .iter()
+                    .map(|p| p.1)
+                    .sum::<usize>()
+            };
+            let start = Instant::now();
+            while bytes() < 5_000_000 && start.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            eprintln!("{} bytes sent in {:?}", bytes(), start.elapsed());
+            drop(held);
+            let start = Instant::now();
+            let mut alive = false;
+            while start.elapsed() < Duration::from_secs(60) {
+                let opened = world.opening.open(world.here.id);
+                if opened.is_ok() {
+                    alive = true;
+                    break;
+                }
+                eprintln!(
+                    "{:?}: {:?}; hosting published {}",
+                    start.elapsed(),
+                    opened.err(),
+                    world.hosting.published().len()
+                );
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            eprintln!("hosting answers: {alive}");
+            if !alive {
+                std::process::exit(101);
+            } // its threads never end
+        }
+    }
     const MACHINE: &str = "machine-through-the-relay";
 
     /// An account as one device of it reads it: signed in as `device`, the
     /// relay in the state the test sets, at the broker's port.
+    #[derive(Default)]
+    struct AccountReadGate {
+        state: Mutex<(bool, bool)>,
+        room: std::sync::Condvar,
+    }
+
+    struct AccountReadHold<'a>(&'a AccountReadGate);
+
+    impl AccountReadGate {
+        fn hold(&self) -> AccountReadHold<'_> {
+            *self.state.lock().unwrap() = (true, false);
+            AccountReadHold(self)
+        }
+
+        fn entered(&self) -> bool {
+            self.state.lock().unwrap().1
+        }
+
+        fn pass(&self) {
+            let mut state = self.state.lock().unwrap();
+            while state.0 {
+                state.1 = true;
+                state = self.room.wait(state).unwrap();
+            }
+        }
+    }
+
+    impl Drop for AccountReadHold<'_> {
+        fn drop(&mut self) {
+            self.0.state.lock().unwrap().0 = false;
+            self.0.room.notify_all();
+        }
+    }
+
     struct FakeAccount {
         device: Id,
         keys: DeviceKeys,
         aspk: SigningPublicKey,
         token: String,
+        account_gate: Arc<AccountReadGate>,
         port: u16,
         state: Mutex<RelayState>,
         devices: Mutex<DeviceList>,
@@ -249,6 +444,7 @@ mod through_the_broker {
         }
 
         fn devices(&self) -> Result<DeviceList, Unready> {
+            self.account_gate.pass();
             Ok(self.devices.lock().unwrap().clone())
         }
 
@@ -277,6 +473,7 @@ mod through_the_broker {
         devices: DeviceList,
     ) -> FakeAccount {
         FakeAccount {
+            account_gate: Arc::new(AccountReadGate::default()),
             device: of.id,
             keys: DeviceKeys::from_secrets(&of.keys.secrets()),
             aspk: ask(1).public(),
@@ -904,6 +1101,79 @@ mod through_the_broker {
         assert!(connection.is_alive());
     }
 
+    #[test]
+    fn a_foreground_check_behind_a_slow_image_upload_keeps_the_session() {
+        use base64::Engine;
+        let (world, connection) = opened_world();
+        while world._broker.connected.try_recv().is_ok() {}
+        world.client.pace_for_test(5);
+        let pause = world._broker.pause_upload(world.desktop.id);
+        pause.wait();
+        let before = world.client.published().len();
+        // The paced upload keeps frames waiting before they reach MQTT.
+        let image =
+            base64::engine::general_purpose::STANDARD.encode(incompressible(1_000_000, 906));
+        let sending = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || connection.call("ping", json!({"image": image}))
+        });
+        until("image frames are queued", || {
+            world.client.published().len() > before
+        });
+        let journal = world._scratch.path().join("remote/relay-events.log");
+        world.client.check();
+        until("the foreground check is queued", || {
+            std::fs::read_to_string(&journal).is_ok_and(|text| text.contains("check-queued"))
+        });
+        // The modeled uplink holds its bytes longer than a broker-response window.
+        // A reconnect here is the failure, rather than a timing assumption
+        // about when another thread has completed its work.
+        assert!(matches!(
+            world._broker.connected.recv_timeout(Duration::from_secs(4)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(!std::fs::read_to_string(&journal)
+            .unwrap()
+            .contains("check-sent"));
+        drop(pause);
+        assert!(sending.join().unwrap().is_ok());
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn a_slow_four_mb_answer_survives_check_probe_renewal_and_a_waiting_call() {
+        let world = desktops();
+        world.host();
+        let (connection, _) = world.open();
+        world.hosting.pace_for_test(1);
+        let before = world.hosting.published().len();
+        let reading = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            move || {
+                connection.call_within("relay_test_history", Value::Null, Duration::from_secs(120))
+            }
+        });
+        until("the history is being sent", || {
+            world.hosting.published().len() >= before + 2
+        });
+        world.opening.check();
+        world.hosting.reannounce();
+        let journal = world._scratch.path().join("there/remote/relay-events.log");
+        until("the history session is probed", || {
+            std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("probe-queued"))
+        });
+        world.hosting.woke();
+        let pong = connection.call_within("ping", Value::Null, Duration::from_secs(120));
+        let history = reading.join().unwrap().unwrap();
+        assert_eq!(history["items"].as_array().unwrap().len(), 2975);
+        assert!(history.to_string().len() > 4_000_000);
+        assert!(pong.is_ok(), "a call queued behind history: {pong:?}");
+        assert!(connection.is_alive());
+        let log = std::fs::read_to_string(journal).unwrap();
+        assert!(log.contains("check-queued") && log.contains("check-answered"));
+        assert!(log.contains("probe-answered"));
+    }
+
     /// `bytes` that do not compress, the same for a seed.
     fn incompressible(bytes: usize, seed: u64) -> Vec<u8> {
         let mut state = seed | 1;
@@ -1028,6 +1298,7 @@ mod through_the_broker {
     /// A desktop that may host, and another desktop opening it, both
     /// through the broker.
     struct Desktops {
+        account_gate: Arc<AccountReadGate>,
         _broker: Broker,
         _scratch: Scratch,
         here: Machine,
@@ -1091,15 +1362,14 @@ mod through_the_broker {
             window.clone(),
         );
         let served = Served::desktop(core, hub);
+        let account_gate = Arc::new(AccountReadGate::default());
         let start = |of: &Machine, token: &str, folder: &str| {
+            let mut account = fake(of, token, broker.port, RelayState::On, devices.clone());
+            if folder == "here" {
+                account.account_gate = Arc::clone(&account_gate);
+            }
             RelayClient::start(
-                Arc::new(fake(
-                    of,
-                    token,
-                    broker.port,
-                    RelayState::On,
-                    devices.clone(),
-                )),
+                Arc::new(account),
                 vec![Carrier::PlainTcp],
                 map_path(&scratch.path().join(folder)),
                 super::removals_path(&scratch.path().join(folder)),
@@ -1115,6 +1385,7 @@ mod through_the_broker {
         });
         let opening = start(&there, "there-token", "there");
         Desktops {
+            account_gate,
             _broker: broker,
             _scratch: scratch,
             here,
@@ -1397,6 +1668,59 @@ mod through_the_broker {
         meanwhile(&world);
         let answer = sending.join().unwrap();
         assert!(answer.is_ok(), "{answer:?}");
+        assert!(connection.is_alive());
+    }
+
+    #[test]
+    fn an_image_crossing_a_connection_renewal_arrives_whole_once() {
+        use crate::events::Sink;
+        let world = desktops();
+        world.host();
+        let (connection, events) = world.open();
+        let image = noise(1_000_000);
+        while world._broker.connected.try_recv().is_ok() {}
+        let pause = world._broker.pause_upload(world.there.id);
+        pause.wait();
+        let before = world.opening.published().len();
+        let sending = std::thread::spawn({
+            let connection = Arc::clone(&connection);
+            let image = image.clone();
+            move || connection.call("ping", json!({"image": image}))
+        });
+        world.sink.emit(
+            crate::show::CONDUCT_REQUEST,
+            json!({
+                "id": "image-renewal", "tool": "show", "arguments": {"image": image},
+                "cwd": "/scratch", "session": "test"
+            }),
+        );
+        until("image frames are queued", || {
+            world.opening.published().len() > before
+        });
+        world.opening.woke();
+        while world._broker.next_connected().client_id != world.there.id.to_string() {}
+        let journal = world._scratch.path().join("there/remote/relay-events.log");
+        until("the upload connection is renewed", || {
+            std::fs::read_to_string(&journal).is_ok_and(|text| text.contains("renewed"))
+        });
+        drop(pause);
+        assert!(sending.join().unwrap().is_ok());
+        // The reply follows the image on the same ordered session stream.
+        connection.call("ping", Value::Null).unwrap();
+        until("the complete image", || {
+            events.lock().unwrap().iter().any(|(event, body)| {
+                event == crate::show::CONDUCT_REQUEST && body["arguments"]["image"] == image
+            })
+        });
+        let copies = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, body)| {
+                event == crate::show::CONDUCT_REQUEST && body["id"] == "image-renewal"
+            })
+            .count();
+        assert_eq!(copies, 1);
         assert!(connection.is_alive());
     }
 

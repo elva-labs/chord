@@ -14,6 +14,11 @@ follow the children, or use search to find one directly. The
 [sessions list reference](reference/phone.md#sessions-started-by-sessions)
 explains attention requests, filters and nested folds.
 
+A conversation opens on its last turns and reads earlier messages as you
+scroll up. Previously read text is kept sealed on the phone and appears as
+last read while the computer is away. The [conversation reference](reference/phone.md#catching-up-an-open-conversation)
+explains recovery, storage bounds and older desktops.
+
 ## Account settings
 
 Settings shows the account, its computers and this phone's registration.

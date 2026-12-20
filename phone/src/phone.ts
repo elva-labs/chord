@@ -138,7 +138,8 @@ export const CONVERSATION_CHANGED = "chord-conversation";
 /** What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
     session it follows takes every method, one it followed before only a
-    message and the start a message needs, and any other is refused. */
+    message, the start it needs and reads that check its delivery. Any
+    other is refused. */
 export type ConversationMethod =
   | "integrated_snapshot"
   | "integrated_history"
@@ -175,8 +176,9 @@ export function unsure(error: unknown): boolean {
 /** Whether a call failed because the machine is out of reach, so that
     nothing was sent. */
 export function outOfReach(error: unknown): boolean {
+  if (error !== null && typeof error === "object" && "refused" in error && error.refused === true) return false;
   const why = words(error);
-  return why === AWAY || why.startsWith("not connected");
+  return why === AWAY || why.startsWith("not connected") || why.startsWith("The command answered after Chord locked.");
 }
 
 /** What it answers when the session has said nothing yet, and so has no
@@ -267,6 +269,9 @@ export interface AccountSettings {
 }
 
 export interface Phone {
+  historyCache?(machine: string, token: string, history?: import("./historyParts").ReadHistory): Promise<import("./historyParts").ReadHistory | null>;
+  /** Sealed outgoing words, scoped to the current account. */
+  outgoing?(words?: string): Promise<string | null>;
   forAccount?(): Phone;
   signOut(): Promise<void>;
   settings(): Promise<AccountSettings>;
@@ -385,6 +390,8 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),
+    outgoing: (words) => ask<string | null>("outgoing", { words: words ?? null }),
     forAccount: () => scopedPhone(account),
     onAppearance: (heard) => listen<number>("chord-appearance", (event) => {
       if (event.payload === account && account === accountGeneration) heard();
@@ -402,6 +409,8 @@ function scopedPhone(account: number | null): Phone {
 }
 
 const tauriPhone: Phone = {
+  historyCache: (machine, token, history) => scopedPhone(accountGeneration).historyCache!(machine, token, history),
+  outgoing: (words) => scopedPhone(accountGeneration).outgoing!(words),
   forAccount: () => scopedPhone(accountGeneration),
   onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
   appearance: () => scopedPhone(accountGeneration).appearance(),

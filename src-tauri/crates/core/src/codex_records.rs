@@ -39,7 +39,14 @@ impl Records for CodexRecords {
         cwd: Option<&Path>,
         session: &str,
     ) -> Result<History, String> {
-        crate::codex_history::read_thread(ctx.vars, ctx.given.as_deref(), project, cwd, session)
+        let load = || {
+            crate::codex_history::read_thread(ctx.vars, ctx.given.as_deref(), project, cwd, session)
+        };
+        if let Some(path) = crate::codex::rollout_path(&ctx.dir, session) {
+            crate::history_read_cache::try_read(&path, "codex".into(), load)
+        } else {
+            load()
+        }
     }
 
     /// Missing where the index has no such thread, whole with notes off or

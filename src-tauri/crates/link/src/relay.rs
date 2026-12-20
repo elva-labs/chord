@@ -16,6 +16,7 @@ pub mod connect;
     target_os = "android",
     target_os = "ios"
 ))]
+pub mod journal;
 pub mod mqtt;
 pub mod order;
 pub mod pace;
@@ -55,3 +56,10 @@ mod mqtt_tests;
 ))]
 #[path = "relay/fake_broker.rs"]
 pub mod fake_broker;
+
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+#[path = "relay/large_tests.rs"]
+mod large_tests;

@@ -1,7 +1,7 @@
 //! What the session hooks say, as it lands.
 //!
 //! Every harness's hooks append their stdin to one log, a JSON object per
-//! line, and this tails it: a watcher on the file, a remembered offset, and
+//! line, and this tails it: a watch on its directory, a remembered offset, and
 //! one event to the window per line that is one of the transitions a row
 //! shows. The log is the agents' format, quarantined here like the
 //! transcripts: a line that does not parse is skipped, never fatal, and
@@ -460,9 +460,11 @@ fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not create {parent:?}: {e}"))?;
     }
-    if !path.exists() {
-        std::fs::write(&path, "").map_err(|e| format!("could not create {path:?}: {e}"))?;
-    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("could not create {path:?}: {e}"))?;
     let tail = Arc::new(tail);
     let (sender, receiver) = channel::<notify::Result<notify::Event>>();
     let mut watcher = notify::recommended_watcher(move |event| {
@@ -470,16 +472,23 @@ fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
     })
     .map_err(|e| format!("could not watch the session log: {e}"))?;
     watcher
-        .watch(&path, RecursiveMode::NonRecursive)
+        .watch(path.parent().unwrap_or(&path), RecursiveMode::NonRecursive)
         .map_err(|e| format!("could not watch {}: {e}", path.display()))?;
 
+    // The offset predates watch registration. Anything appended in that
+    // interval is read with the watch listening, even without a notification.
+    tail.drain(&sink);
     std::thread::spawn(move || {
         // The watcher lives on this thread; dropping it would end the watch.
         let _watcher = watcher;
-        while receiver.recv().is_ok() {
-            // Coalesce a burst: whatever arrived is read in one go.
-            while receiver.try_recv().is_ok() {}
-            tail.drain(&sink);
+        while let Ok(event) = receiver.recv() {
+            let mut touched = crate::watch::concerns(&event, &path);
+            while let Ok(event) = receiver.try_recv() {
+                touched |= crate::watch::concerns(&event, &path);
+            }
+            if touched {
+                tail.drain(&sink);
+            }
         }
     });
     Ok(())
@@ -489,6 +498,23 @@ fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn a_line_appended_before_registration_finishes_is_not_lost() {
+        let home = Scratch::new("log-watch-registration");
+        let path = home.join("log");
+        std::fs::write(&path, "old\n").unwrap();
+        let recorder = Arc::new(crate::events::testing::Recorder::default());
+        let tail = Tail::reading(path.clone(), u64::MAX, |line| {
+            Some(("line".into(), serde_json::json!(line)))
+        });
+        std::fs::write(&path, "old\nnew\n").unwrap();
+        watch_tail(recorder.clone(), tail).unwrap();
+        assert_eq!(
+            *recorder.events.lock().unwrap(),
+            vec![("line".into(), serde_json::json!("new"))]
+        );
+    }
 
     #[test]
     fn reads_a_shell_command_off_its_tool_hook_and_nothing_else() {

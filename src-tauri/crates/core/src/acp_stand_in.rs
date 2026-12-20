@@ -2342,6 +2342,111 @@ fn reading_only_the_agent_cannot_be_put_back_in_stops_the_turn_and_holds_message
     h.stop();
 }
 
+/// Waits on the stdin journal independently of the session event cursor.
+fn wait_for_answer(lines: impl Fn() -> Vec<Value>, id: &str) -> Vec<Value> {
+    Waits::default().until(lines, |line| {
+        line.get("method").is_none() && acp_id(&line["id"]) == id
+    })
+}
+
+#[test]
+fn a_load_request_is_not_the_answer_to_a_question_with_the_same_id() {
+    let load = json!({"id": 2, "method": "session/load", "params": {"sessionId": SESSION}});
+    let answer = json!({"id": "2", "result": {"action": "cancel"}});
+    let reads = std::cell::Cell::new(0);
+    let lines = wait_for_answer(
+        || {
+            let read = reads.get();
+            reads.set(read + 1);
+            if read == 0 {
+                vec![load.clone()]
+            } else {
+                vec![load.clone(), answer.clone()]
+            }
+        },
+        "2",
+    );
+    assert_eq!(lines.last(), Some(&answer));
+    assert_eq!(reads.get(), 2);
+}
+
+#[test]
+fn a_message_immediately_after_load_and_requests_crossing_stop_end_the_turn() {
+    for request_first in [false, true] {
+        let env = HashMap::new();
+        let mut launch = super::tests::launch(&env);
+        launch.resume = true;
+        launch.session = Some(SESSION);
+        let mut driver = AcpDriver::new(&crate::antigravity_acp::ANTIGRAVITY, &launch);
+        driver.opening();
+        driver.read(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{LOAD_ONLY_CAPS}}}}}"#
+        ));
+        let ready = driver.read(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{SESSION}"}}}}"#
+        ));
+        assert!(ready
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Ready { .. })));
+        driver.message("m1", "Sleep", &[]).unwrap();
+        let request = permission("crossing", RUN_SLEEP, AGY_OPTIONS);
+        if request_first {
+            let out = driver.read(request.trim_start_matches("say "));
+            assert_eq!(
+                out.events
+                    .iter()
+                    .filter(|e| matches!(e, Event::PermissionAsked { .. }))
+                    .count(),
+                1
+            );
+        }
+        let cancel = driver.interrupt();
+        assert!(cancel[0].contains("session/cancel"));
+        if request_first {
+            assert!(cancel.iter().any(|line| line.contains("cancelled")));
+        } else {
+            let out = driver.read(request.trim_start_matches("say "));
+            assert!(out.writes.iter().any(|line| line.contains("cancelled")));
+            assert!(!out
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::PermissionAsked { .. })));
+        }
+        let out = driver.read(stopped(PROMPT, "cancelled").trim_start_matches("say "));
+        assert_eq!(
+            out.events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::TurnEnded {
+                        outcome: Outcome::Interrupted,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        assert!(driver.turn.is_none());
+        driver.message("m2", "Again", &[]).unwrap();
+        let out = driver.read(stopped(SECOND_PROMPT, "end_turn").trim_start_matches("say "));
+        assert_eq!(
+            out.events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::TurnEnded {
+                        outcome: Outcome::Done,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        assert!(driver.turn.is_none());
+    }
+}
+
 #[test]
 fn a_request_with_no_turn_to_ask_in_or_in_one_being_stopped_is_answered_cancelled() {
     let scenario = [
@@ -2376,7 +2481,7 @@ fn a_request_with_no_turn_to_ask_in_or_in_one_being_stopped_is_answered_cancelle
     );
     h.until_type("ready");
     // The question between turns is answered before a turn begins.
-    Waits::default().until(|| h.stdin(), |line| acp_id(&line["id"]) == "2");
+    wait_for_answer(|| h.stdin(), "2");
     h.send("Sleep");
     h.asked("permissionAsked", 1);
     control(&h.sessions, &h.id, &Control::Interrupt).unwrap();

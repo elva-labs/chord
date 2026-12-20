@@ -143,6 +143,9 @@ pub const PHONE_COMPOSER: &str = "phoneComposer";
 /// Says a history and its images are read by the name of their account.
 pub const HISTORY_BY_ACCOUNT: &str = "historyByAccount";
 
+/// The core answers bounded, turn-aligned history parts with item cursors.
+pub const HISTORY_PARTS: &str = "historyParts";
+
 /// Whether the answer to a hello names `what` among what its core can do.
 pub fn can(answer: &Value, what: &str) -> bool {
     answer["can"]

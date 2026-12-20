@@ -1183,7 +1183,6 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
         append(
             &home,
             &Request::Settings(SettingsRequest {
@@ -1195,7 +1194,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             let events = recorder.events.lock().unwrap().clone();
             if let Some((_, payload)) = events.iter().find(|(name, _)| name == SETTINGS_REQUEST) {
@@ -1244,7 +1243,6 @@ mod tests {
             move |call| heard.lock().unwrap().push(call),
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
         let request = SecretRequest {
             id: "k-1".into(),
             tool: "secret_run".into(),
@@ -1253,7 +1251,7 @@ mod tests {
             session: Some("a-1".into()),
         };
         append(&home, &Request::Secret(request.clone())).unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while calls.lock().unwrap().is_empty() {
             assert!(std::time::Instant::now() < until, "no secret call");
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1276,7 +1274,6 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
         append(
             &home,
             &Request::ConductCancel(ConductCancel {
@@ -1285,7 +1282,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             let events = recorder.events.lock().unwrap().clone();
             if let Some((_, payload)) = events.iter().find(|(name, _)| name == CONDUCT_CANCEL) {

@@ -729,7 +729,7 @@ fn a_host_ends_a_session_rather_than_hold_more_than_its_limit() {
 }
 
 #[test]
-fn frames_heard_wait_up_to_a_limit_and_a_flood_past_it_is_dropped() {
+fn frame_reservations_enforce_both_queue_bounds() {
     // A burst of a reorder's worth of one-unit frames all waits.
     let waiting = Waiting::new(BEHIND_FRAMES, BEHIND_BYTES);
     let burst: Vec<_> = (0..HOLD_FRAMES)
@@ -738,17 +738,17 @@ fn frames_heard_wait_up_to_a_limit_and_a_flood_past_it_is_dropped() {
     drop(burst);
 
     // A flood of the largest frames, none read, waits only up to the
-    // bytes limit; the rest are dropped rather than held.
+    // bytes limit; further reservations are refused.
     let mut held = Vec::new();
-    let mut dropped = 0;
+    let mut refused = 0;
     for _ in 0..BEHIND_FRAMES {
         match waiting.take(vec![0; MAX_FRAME_BYTES]) {
             Some(frame) => held.push(frame),
-            None => dropped += 1,
+            None => refused += 1,
         }
     }
     assert_eq!(held.len(), BEHIND_BYTES / MAX_FRAME_BYTES);
-    assert_eq!(dropped, BEHIND_FRAMES - held.len());
+    assert_eq!(refused, BEHIND_FRAMES - held.len());
 
     // Once one is read, another may wait.
     held.pop();

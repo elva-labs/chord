@@ -13,7 +13,7 @@ use super::mqtt::{
     gone_frame, Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got,
 };
 
-fn options(
+pub(super) fn options(
     broker: &Broker,
     carrier: Carrier,
     account: Id,
@@ -36,12 +36,12 @@ fn options(
 
 /// What a connection heard, with a frame's bytes copied out of it.
 #[derive(Debug, PartialEq, Eq)]
-enum Heard {
+pub(super) enum Heard {
     Frame { topic: Topic, frame: Vec<u8> },
     Ended(Ending),
 }
 
-fn heard(connection: &Connection) -> Heard {
+pub(super) fn heard(connection: &Connection) -> Heard {
     match connection
         .heard()
         .recv_timeout(PATIENCE)
@@ -52,7 +52,7 @@ fn heard(connection: &Connection) -> Heard {
             frame: frame.to_vec(),
         },
         Got::Ended(ending) => Heard::Ended(ending),
-        Got::Checked => heard(connection),
+        Got::Checked | Got::CheckSent => heard(connection),
     }
 }
 
@@ -293,8 +293,11 @@ fn a_broker_check_keeps_the_connection() {
     let connection =
         Connection::connect(&options(&broker, Carrier::PlainTcp, id(1), id(2), "check")).unwrap();
     connection.check();
-    assert_eq!(
-        connection.heard().recv_timeout(PATIENCE).unwrap(),
-        Got::Checked
-    );
+    loop {
+        match connection.heard().recv_timeout(PATIENCE).unwrap() {
+            Got::Checked => break,
+            Got::CheckSent => {}
+            other => panic!("expected a check answer, got {other:?}"),
+        }
+    }
 }

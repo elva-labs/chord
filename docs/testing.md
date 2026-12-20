@@ -418,9 +418,16 @@ back, that a restart starts locked and keeps the key, and that backups and
 device transfers leave every kind of the app's data out.
 
 It needs the debug build installed and no screen lock set, and it leaves
-the PIN 1590 set when it is done. It takes adb from the Android SDK, and
-with `CHORD_SCREENSHOTS` naming a folder it saves the lock screen there in
-light and dark.
+the PIN 1590 set when it is done. The build has to be one with no account
+service, made with `CHORD_ACCOUNT_ISSUER` unset: a build for the
+development stage stops the check at its third step, which requires the app
+to pair with no service. The check clears the app's data when it starts, so
+a phone whose installed debug build holds data still wanted needs another
+emulator for it. It takes adb from the Android SDK, and with
+`CHORD_SCREENSHOTS` naming a folder it saves the lock screen there in light
+and dark. With more than one device attached, `ANDROID_SERIAL` names the one
+it drives, and `CHORD_DEVTOOLS_PORT` sets the port on this machine it
+reaches the page through, 9333 unless set.
 
 ```
 npm run phone:tauri -- android build --debug --apk --target x86_64

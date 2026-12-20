@@ -445,6 +445,43 @@ pub fn read_until(path: &Path, until: Option<&str>) -> History {
 /// image's data left out as it is read and a ref in its place that
 /// [`images_in`] reads it by.
 pub fn read_from(path: &Path, until: Option<&str>, images_apart: bool) -> History {
+    crate::history_read_cache::read(
+        path,
+        format!(
+            "{until:?}:{images_apart}:{:?}",
+            subagent_stamp(&path.with_extension("").join("subagents"))
+        ),
+        || read_uncached(path, until, images_apart),
+    )
+}
+
+fn subagent_stamp(folder: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    fn visit(
+        folder: &Path,
+        depth: usize,
+        found: &mut Vec<(PathBuf, u64, Option<std::time::SystemTime>)>,
+    ) {
+        if depth == 0 {
+            return;
+        }
+        if let Ok(entries) = std::fs::read_dir(folder) {
+            for entry in entries.flatten() {
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    visit(&entry.path(), depth - 1, found);
+                } else {
+                    found.push((entry.path(), meta.len(), meta.modified().ok()));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(folder, 8, &mut found);
+    found.sort();
+    found
+}
+
+fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> History {
     let found = survey(path);
     let Some(span) = found.span else {
         return History::default();
@@ -1168,6 +1205,8 @@ impl Reader {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        let next_at = self.at;
+        self.at = self.items.last().map_or(self.at, |item| item.at);
         for call in turn.open {
             self.push(failed(call, None));
         }
@@ -1191,6 +1230,7 @@ impl Reader {
             usage: None,
             activity: None,
         });
+        self.at = next_at;
     }
 
     /// A message of the user's starts a turn, or joins the one it opened

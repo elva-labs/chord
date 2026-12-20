@@ -78,6 +78,9 @@ pub type Moved = Arc<dyn Fn(Network) + Send + Sync>;
 pub struct Gate {
     platform: Arc<dyn Platform>,
     inner: Mutex<Inner>,
+    history: Mutex<Option<Arc<crate::history_cache::Cache>>>,
+    history_io: Arc<Mutex<()>>,
+    outgoing_io: Mutex<()>,
     /// Whether `inner` is open, read without its lock.
     open: AtomicBool,
     moved: OnceLock<Moved>,
@@ -91,6 +94,7 @@ struct Inner {
     /// Counts the phone's locks and screen lock removals, so a prompt
     /// passed across one does not open the app.
     locks: u64,
+    outgoing: Option<crate::outgoing::Words>,
 }
 
 impl Gate {
@@ -100,16 +104,145 @@ impl Gate {
     pub fn new(platform: Arc<dyn Platform>, told: Told) -> Arc<Self> {
         Arc::new(Gate {
             platform,
+            history: Mutex::new(None),
+            history_io: Arc::new(Mutex::new(())),
             inner: Mutex::new(Inner {
                 state: State::Starting,
                 locks: 0,
+                outgoing: None,
             }),
+            outgoing_io: Mutex::new(()),
             open: AtomicBool::new(false),
             moved: OnceLock::new(),
             foreground: OnceLock::new(),
             prompting: AtomicBool::new(false),
             told,
         })
+    }
+
+    /// Binds file access to the account generation without an account lock.
+    pub fn bind_outgoing(
+        &self,
+        generation: u64,
+        account: chord_link::account_crypto::wire::Id,
+    ) -> Result<(), Failure> {
+        let mut inner = self.inner();
+        let folder = self
+            .platform
+            .no_backup_folder()
+            .map_err(|e| Failure::new(e.to_string()))?;
+        let chain = self
+            .platform
+            .keychain()
+            .map_err(|e| Failure::new(e.to_string()))?;
+        let words = crate::outgoing::Words::new(generation, account, folder.clone(), chain);
+        inner.outgoing = Some(words.clone());
+        let mut history = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *history = Some(crate::history_cache::Cache::from_words(
+            generation,
+            account,
+            folder,
+            words.clone(),
+            self.history_io.clone(),
+        ));
+        inner.outgoing = Some(words);
+        Ok(())
+    }
+
+    /// Clones a worker handle without holding an account lock during IO.
+    pub fn history(&self, generation: u64) -> Result<Arc<crate::history_cache::Cache>, Failure> {
+        let inner = self.inner();
+        if inner.state != State::Open {
+            return Err(Failure::new("Chord is locked."));
+        }
+        self.history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|cache| cache.generation == generation)
+            .cloned()
+            .ok_or_else(|| Failure::new("The account changed."))
+    }
+
+    /// Reads the outgoing words while unlocked and bound to this generation.
+    pub fn outbox(&self, generation: u64) -> Result<Option<String>, Failure> {
+        let _io = self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = self.inner();
+        if inner.state != State::Open {
+            return Err(Failure::new("Chord is locked."));
+        }
+        let words = inner
+            .outgoing
+            .as_ref()
+            .filter(|words| words.generation == generation)
+            .ok_or_else(|| Failure::new("The account changed."))?;
+        let words = words.clone();
+        drop(inner);
+        words.read().map_err(Failure::new)
+    }
+
+    /// Saves across ordinary locking, serialized with key-first deletion.
+    pub fn keep_outbox(&self, generation: u64, text: &str) -> Result<(), Failure> {
+        if self.platform.known_secured() != Some(true) {
+            if self.platform.known_secured() == Some(false) {
+                self.heard(Change::Secured(false));
+            }
+            return Err(Failure::new("Chord is locked."));
+        }
+        let _io = self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = self.inner();
+        if !matches!(inner.state, State::Open | State::Locked) {
+            return Err(Failure::new("Chord is locked."));
+        }
+        let words = inner
+            .outgoing
+            .as_ref()
+            .filter(|words| words.generation == generation)
+            .ok_or_else(|| Failure::new("The account changed."))?;
+        let words = words.clone();
+        drop(inner);
+        words.write(text).map_err(Failure::new)
+    }
+
+    /// Revokes access before deleting the key and both saved copies.
+    pub fn clear_outgoing(&self) -> Result<(), Failure> {
+        let _io = self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.inner();
+        inner.outgoing = None;
+        drop(inner);
+        self.erase_outgoing().map_err(Failure::new)
+    }
+
+    fn erase_outgoing(&self) -> Result<(), String> {
+        if let Some(history) = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            history.disable();
+        }
+        let chain = self.platform.keychain().map_err(|e| e.to_string())?;
+        chain
+            .delete(crate::outgoing::KEY)
+            .map_err(|e| e.to_string())?;
+        if let Some(history) = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            history.revoke();
+        }
+        let folder = self
+            .platform
+            .no_backup_folder()
+            .map_err(|e| e.to_string())?;
+        crate::history_cache::clear_files(&folder)?;
+        crate::outgoing::clear(chain.as_ref(), &folder)
     }
 
     /// Calls `moved` with each network the platform reports, whether the
@@ -160,7 +293,10 @@ impl Gate {
                 eprintln!("chord-phone: {why}");
                 State::Unavailable
             }
-            Ok(()) if !self.platform.secured() => State::NoScreenLock,
+            Ok(()) if self.platform.known_secured() == Some(false) => match self.erase_outgoing() {
+                Ok(()) => State::NoScreenLock,
+                Err(_) => State::Unavailable,
+            },
             Ok(()) => State::Locked,
         };
         let view = {
@@ -209,15 +345,15 @@ impl Gate {
     /// main thread.
     pub fn unlock(&self) -> Unlocked {
         let locks = {
-            let mut inner = self.inner();
+            let inner = self.inner();
             if inner.state != State::Locked {
                 return Unlocked::NotLocked;
             }
-            if !self.platform.secured() {
-                inner.locks += 1;
-                let view = self.set(&mut inner, State::NoScreenLock, false);
+            if self.platform.known_secured() != Some(true) {
                 drop(inner);
-                (self.told)(view);
+                if self.platform.known_secured() == Some(false) {
+                    self.heard(Change::Secured(false));
+                }
                 return Unlocked::Unavailable;
             }
             if self.prompting.swap(true, Ordering::SeqCst) {
@@ -236,7 +372,10 @@ impl Gate {
         let view = {
             let mut inner = self.inner();
             let unchanged = inner.locks == locks && inner.state == State::Locked;
-            if !unchanged || self.platform.lock() != Lock::Unlocked || !self.platform.secured() {
+            if !unchanged
+                || self.platform.lock() != Lock::Unlocked
+                || self.platform.known_secured() != Some(true)
+            {
                 return Unlocked::Cancelled;
             }
             self.set(&mut inner, State::Open, false)
@@ -257,6 +396,8 @@ impl Gate {
     }
 
     fn heard(&self, change: Change) {
+        let _io = matches!(change, Change::Secured(false))
+            .then(|| self.outgoing_io.lock().unwrap_or_else(|e| e.into_inner()));
         let view = {
             let mut inner = self.inner();
             let state = inner.state;
@@ -279,7 +420,16 @@ impl Gate {
                     if !matches!(state, State::Locked | State::Open) {
                         return;
                     }
-                    self.set(&mut inner, State::NoScreenLock, false)
+                    let erased = self.erase_outgoing().is_ok();
+                    self.set(
+                        &mut inner,
+                        if erased {
+                            State::NoScreenLock
+                        } else {
+                            State::Unavailable
+                        },
+                        false,
+                    )
                 }
                 Change::Secured(true) => {
                     if state != State::NoScreenLock {
@@ -324,6 +474,151 @@ impl Gate {
 mod tests {
     use super::*;
     use crate::platform::{PlatformError, StandIn};
+
+    #[test]
+    fn startup_without_a_screen_lock_deletes_key_and_files_without_a_bound_account() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+        first.platform.set_secured_unheard(false);
+        let restarted = Gate::new(first.platform.clone(), Arc::new(|_| {}));
+        restarted.start();
+        assert_eq!(restarted.view().state, State::NoScreenLock);
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        assert!(!first
+            .platform
+            .no_backup_folder()
+            .unwrap()
+            .join(crate::outgoing::FILE)
+            .exists());
+        assert!(first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .is_err());
+    }
+
+    #[test]
+    fn history_handles_are_revoked_with_the_outgoing_key_and_bound_to_the_generation() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+        let cache = first.gate.history(1).unwrap();
+        cache.save(
+            "m".into(),
+            "s".into(),
+            serde_json::json!({"items":[],"cut":false}),
+        );
+        assert!(cache.read("m".into(), "s".into()).is_some());
+        first.gate.clear_outgoing().unwrap();
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        assert!(cache.read("m".into(), "s".into()).is_none());
+        assert!(first.gate.history(1).is_err());
+        first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([2; 16]))
+            .unwrap();
+        assert!(first.gate.history(1).is_err());
+        assert!(first
+            .gate
+            .history(2)
+            .unwrap()
+            .read("m".into(), "s".into())
+            .is_none());
+    }
+
+    #[test]
+    fn outgoing_io_does_not_hold_the_app_lock() {
+        let first = opened();
+        let _io = first.gate.outgoing_io.lock().unwrap();
+        first.platform.set_lock(Lock::Locked);
+        assert_eq!(first.gate.view().state, State::Locked);
+        assert!(first.gate.inner.try_lock().is_ok());
+    }
+
+    #[test]
+    fn locking_allows_a_last_save_but_account_clear_rejects_late_generations() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        first.platform.set_lock(Lock::Locked);
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+        assert!(first.gate.outbox(1).is_err());
+        first.platform.set_lock(Lock::Unlocked);
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        assert!(first.gate.outbox(1).unwrap().is_some());
+        first.gate.clear_outgoing().unwrap();
+        first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([2; 16]))
+            .unwrap();
+        assert!(first.gate.outbox(2).unwrap().is_none());
+        assert!(first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .is_err());
+        first
+            .gate
+            .keep_outbox(2, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+    }
+
+    #[test]
+    fn unknown_security_retains_words_and_removal_revokes_generation() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        let text = r#"{"version":1,"boxes":[]}"#;
+        first.gate.keep_outbox(1, text).unwrap();
+        first.platform.security_known(false);
+        assert!(first.gate.keep_outbox(1, text).is_err());
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_some());
+        first.platform.security_known(true);
+        first.platform.set_secured(false);
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        assert!(!first
+            .platform
+            .no_backup_folder()
+            .unwrap()
+            .join(crate::outgoing::FILE)
+            .exists());
+        assert!(first.gate.keep_outbox(1, text).is_err());
+    }
 
     #[test]
     fn the_network_is_passed_on_whether_the_app_is_open_or_not() {
@@ -383,6 +678,10 @@ mod tests {
             Arc::new(move |view| kept.lock().unwrap().push(view)),
         );
         gate.start();
+        if gate.view().state == State::Locked {
+            gate.bind_outgoing(1, chord_link::account_crypto::wire::Id::from([1; 16]))
+                .unwrap();
+        }
         Started {
             platform,
             gate,
@@ -555,6 +854,109 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Unlocked::NotLocked).unwrap(),
             serde_json::json!("not-locked")
+        );
+    }
+    /// One refused read of the key as the account is bound must not leave the
+    /// phone without its outgoing words until the app is started again.
+    #[test]
+    fn a_keychain_that_fails_once_at_binding_is_tried_again() {
+        use chord_link::account_store::KeychainError;
+        let first = opened();
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+        let chain = first.platform.kept();
+        chain.refuse_item(
+            crate::outgoing::KEY,
+            Some(KeychainError::Failed("busy".into())),
+        );
+        let bound = first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([1; 16]));
+        eprintln!("bind: {:?}", bound.is_ok());
+        chain.refuse_item(crate::outgoing::KEY, None);
+        assert!(first.gate.outbox(2).is_ok());
+        first
+            .gate
+            .keep_outbox(2, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+    }
+
+    /// The app view remains available while the worker waits on the keychain.
+    #[test]
+    fn the_app_lock_is_free_while_the_key_is_read() {
+        let first = opened();
+        let _ = first
+            .gate
+            .history(1)
+            .unwrap()
+            .read("unopened".into(), "session".into());
+        let chain = first.platform.kept();
+        let (asked, heard) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        chain.on_read(move |_| {
+            let _ = asked.send(());
+            let _ = wait
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(120));
+        });
+        let gate = first.gate.clone();
+        let binding = std::thread::spawn(move || {
+            let _ = gate.bind_outgoing(2, chord_link::account_crypto::wire::Id::from([1; 16]));
+        });
+        heard
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+        let gate = first.gate.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(gate.view());
+        });
+        let free = rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+        let _ = go.send(());
+        binding.join().unwrap();
+        assert!(free, "the app lock was held while the keychain was read");
+    }
+    #[test]
+    fn history_worker_only_reads_the_outgoing_key() {
+        let first = opened();
+        let cache = first.gate.history(1).unwrap();
+        assert!(cache.read("m".into(), "s".into()).is_none());
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        let words = r#"{"version":1,"boxes":[]}"#;
+        first.gate.keep_outbox(1, words).unwrap();
+        let key = first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .unwrap();
+        cache.save(
+            "m".into(),
+            "s".into(),
+            serde_json::json!({"items":[],"cut":false}),
+        );
+        assert!(cache.read("m".into(), "s".into()).is_some());
+        assert_eq!(first.gate.outbox(1).unwrap().as_deref(), Some(words));
+        assert_eq!(
+            first
+                .platform
+                .keychain()
+                .unwrap()
+                .get(crate::outgoing::KEY)
+                .unwrap()
+                .unwrap(),
+            key
         );
     }
 }

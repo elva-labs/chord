@@ -16,7 +16,9 @@ use rumqttc::{
     Packet, PubAck, PubAckReason, Publish, QoS, SubAck, SubscribeReasonCode,
 };
 
-use crate::account_crypto::wire::{all_filter, device_filter, Id, TOPIC_PREFIX};
+use crate::account_crypto::wire::{
+    all_filter, device_filter, FrameHeader, FrameKind, Id, TOPIC_PREFIX,
+};
 
 /// Long enough for anything in these tests on a starved machine.
 pub const PATIENCE: Duration = Duration::from_secs(30);
@@ -56,6 +58,8 @@ struct Client {
     filters: Vec<String>,
     will: Option<LastWill>,
     pkid: u16,
+    faults: HashMap<u64, bool>,
+    delayed: Vec<Publish>,
     /// What reaches the connection is held here, and goes out on it once
     /// another connection that took its client id over is subscribed.
     held: Option<Vec<Publish>>,
@@ -76,6 +80,7 @@ struct State {
     /// The client ids whose next connection to take one over is subscribed
     /// only this long after it asks.
     late: HashMap<String, Duration>,
+    paused: HashMap<String, (mpsc::Receiver<()>, mpsc::Sender<()>)>,
 }
 
 pub struct Broker {
@@ -120,6 +125,22 @@ impl Broker {
         }
     }
 
+    /// Stops reading this device's socket until the guard is
+    /// released. The socket has a small receive buffer to model backpressure.
+    pub fn pause_upload(&self, device: Id) -> UploadPause {
+        let (release, wait) = mpsc::channel();
+        let (entered, reached) = mpsc::channel();
+        self.state
+            .lock()
+            .unwrap()
+            .paused
+            .insert(device.to_string(), (wait, entered));
+        UploadPause {
+            release: Some(release),
+            reached,
+        }
+    }
+
     /// Lets `device` of `account` connect with `token`.
     pub fn allow(&self, account: Id, device: Id, token: &str) {
         self.state
@@ -127,6 +148,28 @@ impl Broker {
             .unwrap()
             .tokens
             .insert(device.to_string(), (token.into(), account));
+    }
+
+    /// Drops or delays one data counter on the device's downlink.
+    pub fn fault_frame(&self, device: Id, counter: u64, delay: bool) {
+        self.state
+            .lock()
+            .unwrap()
+            .clients
+            .get_mut(&device.to_string())
+            .unwrap()
+            .faults
+            .insert(counter, delay);
+    }
+
+    pub fn release_delayed(&self, device: Id) {
+        let mut state = self.state.lock().unwrap();
+        let client = state.clients.get_mut(&device.to_string()).unwrap();
+        for frame in client.delayed.drain(..) {
+            let _ = client
+                .out
+                .send(Out::Packet(Box::new(Packet::Publish(frame))));
+        }
     }
 
     /// Nothing more reaches `device`, as while it sleeps.
@@ -245,10 +288,28 @@ fn disconnect(reason_code: DisconnectReasonCode) -> Packet {
     })
 }
 
+pub struct UploadPause {
+    release: Option<mpsc::Sender<()>>,
+    reached: mpsc::Receiver<()>,
+}
+impl UploadPause {
+    pub fn wait(&self) {
+        self.reached
+            .recv_timeout(PATIENCE)
+            .expect("upload reached the pause");
+    }
+}
+impl Drop for UploadPause {
+    fn drop(&mut self) {
+        self.release.take();
+    }
+}
+
 trait Link: Send {
     /// Reads what has arrived into `buffer`: `Ok(false)` when nothing has.
     fn read_into(&mut self, buffer: &mut BytesMut) -> io::Result<bool>;
     fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
+    fn receive_buffer(&self, _bytes: usize) {}
 }
 
 fn quiet(error: &io::Error) -> bool {
@@ -261,6 +322,11 @@ fn quiet(error: &io::Error) -> bool {
 struct TcpLink(TcpStream);
 
 impl Link for TcpLink {
+    fn receive_buffer(&self, bytes: usize) {
+        socket2::SockRef::from(&self.0)
+            .set_recv_buffer_size(bytes)
+            .unwrap();
+    }
     fn read_into(&mut self, buffer: &mut BytesMut) -> io::Result<bool> {
         self.0.set_read_timeout(Some(Duration::from_millis(5)))?;
         let mut chunk = [0u8; 16 * 1024];
@@ -350,7 +416,20 @@ fn serve(
     let mut will_goes = true;
     // Whether this connection took its client id over from another.
     let mut took_over = false;
-    'serving: while let Ok(got) = link.read_into(&mut buffer) {
+    'serving: loop {
+        let paused = me
+            .as_ref()
+            .and_then(|(device, _)| state.lock().unwrap().paused.remove(device));
+        if let Some((wait, entered)) = paused {
+            link.receive_buffer(4096);
+            let _ = entered.send(());
+            let _ = wait.recv_timeout(Duration::from_secs(300));
+            link.receive_buffer(256 * 1024);
+        }
+        let Ok(got) = link.read_into(&mut buffer) else {
+            break;
+        };
+
         while let (true, Ok(packet)) = (got, Packet::read(&mut buffer, None)) {
             match packet {
                 Packet::Connect(connect, will, auth) => {
@@ -400,6 +479,8 @@ fn serve(
                             filters: Vec::new(),
                             will,
                             pkid: 0,
+                            faults: HashMap::new(),
+                            delayed: Vec::new(),
                             held: None,
                         },
                     );
@@ -583,6 +664,16 @@ fn route(state: &mut State, account: Id, publish: &Publish) {
             client.pkid = client.pkid % u16::MAX + 1;
             delivery.pkid = client.pkid;
         }
+        if let Ok((header, _)) = FrameHeader::parse(&publish.payload) {
+            if header.kind == FrameKind::Data {
+                if let Some(delay) = client.faults.remove(&header.counter) {
+                    if delay {
+                        client.delayed.push(delivery);
+                    }
+                    continue;
+                }
+            }
+        }
         match &mut client.held {
             Some(held) => held.push(delivery),
             None => {
@@ -592,4 +683,23 @@ fn route(state: &mut State, account: Id, publish: &Publish) {
             }
         }
     }
+}
+
+/// Four MiB of JSON, 2,975 entries, with about one MiB on the wire.
+pub fn large_history() -> String {
+    let mut state = 906u64;
+    let entries: Vec<_> = (0..2975)
+        .map(|n| {
+            let text: String = (0..1380)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    char::from(b'a' + (state % 3) as u8)
+                })
+                .collect();
+            serde_json::json!({"entry":n,"text":text})
+        })
+        .collect();
+    serde_json::json!({"id":1,"result":{"items":entries}}).to_string()
 }
