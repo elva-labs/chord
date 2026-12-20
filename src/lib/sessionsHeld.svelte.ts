@@ -101,27 +101,25 @@ function forget(host: string) {
     machine that keeps no unread, such as one with no window, never marks
     one read this way. */
 function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
-  // A stored row defaults to read before a window reports its marks.
-  // Only an observed transition or an explicit read carries a read here.
-  for (const row of rows) {
-    if (row.seenTurn == null || row.unread || row.waits != null) continue;
-    const session = sessions.all.find((candidate) =>
-      candidate.token === row.token && hostOf(candidate.project) === (host ?? null));
-    if (session?.unread && (row.lastTurn ?? 0) <= row.seenTurn)
-      checkRestoredWaiting(session, row.seenTurn, false, false, readHere);
+  if (host !== undefined) {
+    for (const token of gone) theirs.delete(theirKey(host, token));
   }
-  if (host === undefined) return;
-  for (const token of gone) theirs.delete(theirKey(host, token));
   for (const row of rows) {
-    const key = theirKey(host, row.token);
-    const was = theirs.get(key);
-    theirs.set(key, { lastTurn: row.lastTurn, unread: row.unread });
-    if (row.seenTurn != null || row.unread || was?.unread !== true) continue;
+    const key = host === undefined ? null : theirKey(host, row.token);
+    const was = key === null ? undefined : theirs.get(key);
+    if (key !== null) theirs.set(key, { lastTurn: row.lastTurn, unread: row.unread });
+    if (row.unread || row.waits != null) continue;
     const session = sessions.all.find(
-      (candidate) => candidate.token === row.token && hostOf(candidate.project) === host,
+      (candidate) => candidate.token === row.token && hostOf(candidate.project) === (host ?? null),
     );
-    if (session?.unread && row.waits == null && session.needs === null)
-      checkRestoredWaiting(session, row.lastTurn, row.unread, false, readHere);
+    if (!session?.unread || waitsOn(session) !== null) continue;
+
+    // A stored row defaults to read. A transition on the host proves a
+    // read even without a seen turn. Compare only the host's own clock.
+    if (row.seenTurn != null && row.seenTurn < (row.lastTurn ?? 0)) continue;
+    if (was?.unread) readHere(session);
+    else if (row.seenTurn != null)
+      checkRestoredWaiting(session, row.seenTurn, false, false, readHere);
   }
 }
 

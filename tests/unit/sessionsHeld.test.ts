@@ -217,6 +217,22 @@ describe("read marks sent to the machine a session runs on", () => {
     stopReads();
   });
 
+  it.each([null, 5])("uses the host clock for a read transition with seenTurn %s", async (seenTurn) => {
+    const row = create(B, "old");
+    row.changedAt = 110;
+    row.unread = true;
+    const stopReads = await followReadMarks();
+    const report = (unread: boolean) => heldChanged({
+      host: "chord://box",
+      gone: [],
+      rows: [theirRow(row.token, { lastTurn: 5, unread, ...(unread || seenTurn === null ? {} : { seenTurn }) })],
+    });
+    report(true);
+    report(false);
+    expect(row.unread).toBe(false);
+    stopReads();
+  });
+
   it("marks read here a session read on the machine it runs on, and not one that machine never held unread", async () => {
     const there = byKey(create(B, null, "claude-code", null, null, null, null, undefined, "terminal").key)!;
     const stopShare = shareReadMarks();
