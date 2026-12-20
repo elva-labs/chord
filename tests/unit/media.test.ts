@@ -13,7 +13,6 @@ import {
   openItem,
   ownerFor,
   presented,
-  projectItems,
   presentationTurn,
   resetMedia,
 } from "$lib/media.svelte";
@@ -393,7 +392,7 @@ describe("presenting", () => {
       expect(itemsFor("limit", "another")).toHaveLength(1);
     });
 
-    it("uses a retained binding for legacy media and leaves unlinked rows in the project", () => {
+    it("uses a retained binding for legacy media", () => {
       const row = create("/one");
       started(row.key, "pty-1", "current");
       select(row.key);
@@ -402,7 +401,6 @@ describe("presenting", () => {
         id, owner: id, project: id === "elsewhere" ? "/two" : "/one", files: [id], caption: null, at: 1,
       }));
       expect(listed().map((item) => item.id)).toEqual(["old"]);
-      expect(projectItems("/one").map((item) => item.id)).toEqual(["unlinked", "old"]);
       sessions.quarantined.push("old");
       expect(listed()).toEqual([]);
     });

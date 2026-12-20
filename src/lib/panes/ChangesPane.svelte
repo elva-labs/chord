@@ -72,7 +72,6 @@
   import { isInstalled } from "$lib/hook.svelte";
   import {
     listed as presentedFor,
-    projectItems,
     lookForGone,
     media,
     openItem,
@@ -180,20 +179,7 @@
 
   let field = $state<HTMLInputElement | null>(null);
   let menuOpen = $state(false);
-  let sessionMedia = $derived(presentedFor());
-  let projectMedia = $derived(workspace.active === null ? [] : projectItems(workspace.active));
-  let allMedia = $derived.by(() => {
-    // Each session opens on its own list.
-    activeSession()?.key;
-    workspace.active;
-    return false;
-  });
-  let presented = $derived(allMedia ? projectMedia : sessionMedia);
-  let hasMedia = $derived(sessionMedia.length > 0 || projectMedia.length > 0);
-  let moreMedia = $derived.by(() => {
-    const visible = new Set(sessionMedia.map((item) => item.id));
-    return projectMedia.some((item) => !visible.has(item.id));
-  });
+  let presented = $derived(presentedFor());
 
   // What is gone comes off the list: looked for when the list changes, the
   // files may have moved, or a read finds one gone.
@@ -245,7 +231,7 @@
   let pluginList = $derived(groupedSections());
   let sectionEntries: Entry[] = $derived.by(() => {
     const list: Entry[] = [];
-    if (hasMedia) {
+    if (presented.length > 0) {
       list.push({ id: FOLD_ID, kind: "media-head" });
       if (layout.mediaOpen) {
         presented.forEach((item, index) => list.push({ id: rowIdOf(item.id), kind: "media", index }));
@@ -443,7 +429,7 @@
 
   let anyOpen = $derived.by(
     () =>
-      (hasMedia && layout.mediaOpen) ||
+      (presented.length > 0 && layout.mediaOpen) ||
       (board !== null && startedShown()) ||
       layout.processesOpen ||
       layout.browserOpen ||
@@ -1265,44 +1251,25 @@
           style:--sections-h="{Math.round(layout.mediaShare * 100)}%"
           data-testid="sections"
         >
-          {#if hasMedia}
+          {#if presented.length > 0}
             <section class="section" class:open={layout.mediaOpen} data-testid="media-section">
-              <div class="section-head">
-                <button
-                  id={FOLD_ID}
-                  class="fold"
-                  class:cursor={cursorId === FOLD_ID}
-                  tabindex="-1"
-                  onpointerdown={(e) => e.preventDefault()}
-                  onclick={() => {
-                    sectionCursor = sectionEntries.findIndex((entry) => entry.kind === "media-head");
-                    toggleMedia();
-                  }}
-                  aria-expanded={layout.mediaOpen}
-                  data-testid="media-fold"
-                >
-                  <Chevron open={layout.mediaOpen} />
-                  {allMedia ? "Project media" : "Media"} ({presented.length})
-                </button>
-                {#if allMedia || moreMedia}
-                  <span class="head-actions">
-                    <button
-                      class="head-action"
-                      tabindex="-1"
-                      onpointerdown={(e) => e.preventDefault()}
-                      onclick={() => {
-                        allMedia = !allMedia;
-                        layout.mediaOpen = true;
-                      }}
-                      data-testid="media-scope"
-                      title={allMedia ? "Return to the previous list" : "Show all media in this project"}
-                    >{allMedia ? "Back" : "Show all"}</button>
-                  </span>
-                {/if}
-              </div>
-              {#if layout.mediaOpen && presented.length === 0}
-                <p class="section-empty">No media in this list.</p>
-              {:else if layout.mediaOpen}
+              <button
+                id={FOLD_ID}
+                class="fold"
+                class:cursor={cursorId === FOLD_ID}
+                tabindex="-1"
+                onpointerdown={(e) => e.preventDefault()}
+                onclick={() => {
+                  sectionCursor = sectionEntries.findIndex((entry) => entry.kind === "media-head");
+                  toggleMedia();
+                }}
+                aria-expanded={layout.mediaOpen}
+                data-testid="media-fold"
+              >
+                <Chevron open={layout.mediaOpen} />
+                Media ({presented.length})
+              </button>
+              {#if layout.mediaOpen}
                 <ul class="rows">
                   {#each presented as item (item.id)}
                     <li>

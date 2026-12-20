@@ -146,19 +146,10 @@ function tokenOf(item: MediaItem): string | undefined {
     of them is listed once, as its latest call has it. */
 export function itemsFor(owner: string, token: string | null = null): MediaItem[] {
   const line = ownersOf(owner);
-  return newestItems((item) => line.has(item.owner) || (token !== null && tokenOf(item) === token));
-}
-
-/** A project can still list presentations whose conversation links are lost. */
-export function projectItems(project: string): MediaItem[] {
-  return newestItems((item) => item.project === project);
-}
-
-function newestItems(include: (item: MediaItem) => boolean): MediaItem[] {
   const listed: MediaItem[] = [];
   const seen = new Set<string>();
   for (const item of [...media.items].reverse()) {
-    if (!include(item)) continue;
+    if (!line.has(item.owner) && (token === null || tokenOf(item) !== token)) continue;
     const key = filesKey(calledWith(item));
     if (seen.has(key)) continue;
     seen.add(key);

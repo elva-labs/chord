@@ -689,9 +689,7 @@ a divider to drag above them when one is open; the share and the folds are
 remembered, and the open ones share the height.
 
 **Media** is what the agent has presented for the session on screen, one
-row per set of files under its caption, opening in the viewer. **Show all**
-lists media across the project, including presentations whose link to the
-session has been lost. **Back** returns to the previous list. A row shows
+row per set of files under its caption, opening in the viewer. A row shows
 its files as they are now, or the copy kept of one presented from outside the
 project's own checkout once the file is gone. A file gone with no copy leaves
 its row, and a row left with no file leaves the list;
