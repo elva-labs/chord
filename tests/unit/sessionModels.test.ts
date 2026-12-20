@@ -7,6 +7,16 @@ beforeEach(() => {
 });
 
 describe("what a conversation ran on", () => {
+  it("merges choices with the newer copy winning conflicts", () => {
+    keepRun("one", "codex", "local", null);
+    restoreModels([["one", "codex", "core", null], ["two", "codex", "other", null]], true);
+    expect(ranOn("one", "codex")?.model).toBe("local");
+    expect(ranOn("two", "codex")?.model).toBe("other");
+    restoreModels([["one", "codex", "new", null]]);
+    expect(ranOn("one", "codex")?.model).toBe("new");
+    expect(ranOn("two", "codex")?.model).toBe("other");
+  });
+
   it("keeps a listed conversation past 500 later records and loss of the window mirror", () => {
     keepRun("first", "claude-code", "opus", "high");
     for (let i = 0; i < 501; i++) keepRun(String(i), "claude-code", "other", null);
@@ -36,7 +46,7 @@ describe("what a conversation ran on", () => {
     keepRunSettings("c-2", "codex", { search: "live" });
     const stored = JSON.parse(localStorage.getItem("chord.models")!) as unknown[][];
     expect(stored).toEqual([
-      ["c-1", "codex", null, "high"],
+      ["c-1", "codex", null, "high", {}, true, null],
       ["c-2", "codex", null, null, { search: "live" }],
     ]);
     resetModels();

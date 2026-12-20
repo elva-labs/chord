@@ -17,6 +17,7 @@
  * its row draws the old conversation's messages above its own after a
  * restart too, and what the window keeps by the old id follows it.
  */
+import { choseDefault } from "$lib/sessionModels";
 import { dirFor, known } from "$lib/accounts.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
 import { hiddenAncestors } from "$lib/continuationVisibility";
@@ -450,7 +451,7 @@ async function judge(session: Session, id: string, always: boolean): Promise<Goi
 
 /** Acts on the judgement of a conversation that is stored. */
 function took(session: Session, from: string, judged: GoingOn, always: boolean, extra: Record<string, unknown> = {}) {
-  if (session.model === null && session.workflow === null && session.profile === null && judged.model)
+  if (session.model === null && session.workflow === null && session.profile === null && judged.model && !choseDefault(from, session.agent))
     session.model = judged.model;
   const goes = judged.goesOn && judged.briefing !== null;
   logUsage(session, "resume", {

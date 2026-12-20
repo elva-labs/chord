@@ -1,3 +1,4 @@
+import { keepRun, resetModels } from "$lib/sessionModels";
 import { onContinuationWrite } from "$lib/continuationStore";
 import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -176,6 +177,15 @@ describe("core lineage", () => {
     takeStoredContinuations(null, { mine: { "/p": ["old", "new"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
       continuations: { new: { from: null, back: null, took: "old" }, old: { from: null, back: "new", took: "new" } } });
   });
+});
+
+it("respects a chosen default after restart even when the transcript names a model", async () => {
+  keepRun("own", "claude-code", null, null);
+  resetModels();
+  answer = { ...COLD, model: "claude-opus" };
+  const session = row({ resumedFrom: "own", model: null, workflow: null, profile: null });
+  await takeUp(session);
+  expect(session.model).toBeNull();
 });
 
 it("takes a missing model from the transcript without overriding a choice", async () => {

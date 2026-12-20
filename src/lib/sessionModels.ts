@@ -27,6 +27,8 @@ export interface RanOn {
 
 interface Kept extends RanOn {
   agent: string;
+  choseDefault?: boolean;
+  project?: string;
 }
 
 let kept: Map<string, Kept> | null = null;
@@ -43,12 +45,26 @@ function valuesOf(value: unknown): AgentValues {
   );
 }
 
-/** The core snapshot takes precedence over the window mirror at startup. */
-export function restoreModels(records: unknown) {
+/** Merge by conversation. A downgrade may have kept only the latest choices. */
+export function restoreModels(records: unknown, preferWindow = false) {
   if (!Array.isArray(records)) return;
+  const windowRuns = read();
   kept = null;
-  read(records);
+  const coreRuns = read(records);
+  kept = new Map(preferWindow ? [...coreRuns, ...windowRuns] : [...windowRuns, ...coreRuns]);
   write();
+}
+
+export function choseDefault(id: string, agent: HarnessId) {
+  const run = read().get(id);
+  return run?.agent === agent && run.choseDefault === true;
+}
+
+export function pruneModels(gone: (id: string, project: string | undefined) => boolean) {
+  const runs = read();
+  const before = runs.size;
+  for (const [id, run] of runs) if (gone(id, run.project)) runs.delete(id);
+  if (runs.size !== before) write();
 }
 
 function read(records?: unknown[]): Map<string, Kept> {
@@ -60,7 +76,9 @@ function read(records?: unknown[]): Map<string, Kept> {
       for (const entry of stored) {
         if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "string") continue;
         if (!named(entry[2]) || !named(entry[3])) continue;
-        kept.set(entry[0], { agent: entry[1], model: entry[2], effort: entry[3], agentSettings: valuesOf(entry[4]) });
+        kept.set(entry[0], { agent: entry[1], model: entry[2], effort: entry[3], agentSettings: valuesOf(entry[4]),
+          choseDefault: entry[2] === null && entry[5] === true,
+          project: typeof entry[6] === "string" ? entry[6] : undefined });
       }
   } catch {
     // A missing model can still be recovered from the transcript.
@@ -75,7 +93,8 @@ export function modelRecords() {
 }
 
 function recordsOfRuns() {
-  return [...read()].map(([id, { agent, model, effort, agentSettings }]) =>
+  return [...read()].map(([id, { agent, model, effort, agentSettings, choseDefault, project }]) =>
+    project || choseDefault ? [id, agent, model, effort, agentSettings, !!choseDefault, project ?? null] :
     Object.keys(agentSettings).length === 0
       ? [id, agent, model, effort]
       : [id, agent, model, effort, agentSettings],
@@ -101,9 +120,9 @@ export function ranOn(id: string, agent: HarnessId): RanOn | null {
 
 /** The conversation runs on `agent`, on `model` at `effort`, null for the
     agent's own. */
-export function keepRun(id: string, agent: HarnessId, model: string | null, effort: string | null) {
+export function keepRun(id: string, agent: HarnessId, model: string | null, effort: string | null, project?: string, explicit = true) {
   const was = read().get(id);
-  keep(id, { agent, model, effort, agentSettings: was?.agent === agent ? was.agentSettings : {} });
+  keep(id, { agent, model, effort, project: project ?? was?.project, choseDefault: explicit && model === null, agentSettings: was?.agent === agent ? was.agentSettings : {} });
 }
 
 /** The conversation runs on `agent` with `values` chosen for the agent's
@@ -111,7 +130,7 @@ export function keepRun(id: string, agent: HarnessId, model: string | null, effo
 export function keepRunSettings(id: string, agent: HarnessId, values: AgentValues) {
   const was = read().get(id);
   const same = was?.agent === agent;
-  keep(id, { agent, model: same ? was.model : null, effort: same ? was.effort : null, agentSettings: values });
+  keep(id, { agent, project: was?.project, choseDefault: same && was.choseDefault, model: same ? was.model : null, effort: same ? was.effort : null, agentSettings: values });
 }
 
 function keep(id: string, next: Kept) {
@@ -120,13 +139,14 @@ function keep(id: string, next: Kept) {
   if (
     was?.agent === next.agent &&
     was.model === next.model &&
+    !!was.choseDefault === !!next.choseDefault && was.project === next.project &&
     was.effort === next.effort &&
     sameValues(was.agentSettings, next.agentSettings)
   )
     return;
   // Keep the newest last for versions that bound their window mirror.
   runs.delete(id);
-  if (next.model !== null || next.effort !== null || Object.keys(next.agentSettings).length > 0)
+  if (next.choseDefault || next.model !== null || next.effort !== null || Object.keys(next.agentSettings).length > 0)
     runs.set(id, { ...next, agentSettings: { ...next.agentSettings } });
   write();
 }

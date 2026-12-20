@@ -18,6 +18,7 @@ import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { register, resetScreens } from "$lib/screens";
 import { bodyFor } from "$lib/notify.svelte";
 import { going, lineageOf, resetGoingOn } from "$lib/goingOn.svelte";
+import { loadWaiting, waitingRecord } from "$lib/sessions.svelte";
 import { keepRun, ranOn } from "$lib/sessionModels";
 import { ago } from "$lib/thread";
 import { earlier, inEarlier, moveToEarlier, resetEarlier } from "$lib/earlier.svelte";
@@ -3661,6 +3662,19 @@ describe("following a workflow", () => {
     await launch(plain.key, 80, 24, () => {});
     expect(spawned.at(-1)).toMatchObject({ session: "never" });
     expect(spawned.at(-1)).not.toHaveProperty("afresh");
+  });
+
+  it("drops records only for missing conversations after complete history", async () => {
+    const ids = ["gone", "here", "open"];
+    create(P, "open");
+    for (const id of ids) keepRun(id, "claude-code", "opus", null, P);
+    loadWaiting({ rows: { waiting: true }, waiting: Object.fromEntries(ids.map(id =>
+      [id, { project: P, unread: true, at: 1, note: null, notice: null }])) });
+    historyAnswer = [{ id: "here", title: "Listed", modified: 1, size: 100, cwd: null }];
+    await loadHistory(P);
+    expect(ids.map(id => ranOn(id, "claude-code")?.model)).toEqual([undefined, "opus", "opus"]);
+    expect(waitingRecord().gone).toBeUndefined();
+    expect(waitingRecord().here).toBeDefined();
   });
 
   it("lets go of what is kept for a session gone from its project's history", async () => {

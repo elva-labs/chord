@@ -116,7 +116,7 @@ import {
   toldFor,
 } from "$lib/sessions.svelte";
 import { keepMode, modeOf, resetModes } from "$lib/sessionModes";
-import { ranOn } from "$lib/sessionModels";
+import { resetModels, ranOn } from "$lib/sessionModels";
 import { adoptLastChosen, anyChosen, chosenFor, lastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { choose } from "$lib/settingChoices";
 import { create as createShell, forOwner, reset as resetShells } from "$lib/terminals.svelte";
@@ -957,16 +957,20 @@ describe("a session the usage limit cut short", () => {
     fake.endTurn(handle, "failed", "You've hit your limit");
   }
 
-  it("uses the transcript model for a fresh run after a limit", async () => {
+  it.each([true, false])("respects a known default after a limit (record lost: %s)", async (lost) => {
     core("BRIEFING", "claude-code", "claude-opus");
     const { key, handle, session } = await chosen();
     session.model = null;
+    if (lost) {
+      localStorage.removeItem("chord.models");
+      resetModels();
+    }
     refused(key, handle);
     await settled();
     await look();
     await settled();
     expect(fake.calls.filter((call) => call.method === "start").at(-1)).toMatchObject({
-      options: { session: undefined, model: "claude-opus" },
+      options: { session: undefined, model: lost ? "claude-opus" : undefined },
     });
   });
 
