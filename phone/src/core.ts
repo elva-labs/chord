@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Core as DesktopCore } from "$lib/coreTypes";
+import { accountPhone, phone } from "./phone";
+import { onceOpen } from "./gate.svelte";
 
 /**
  * The phone's core, which the phone build serves as `$lib/core`.
@@ -25,8 +27,10 @@ export type Core = Pick<DesktopCore, "openUrl" | "copyText" | "historyImages">;
 const tauriCore: Core = {
   openUrl: (url) => invoke("plugin:opener|open_url", { url }),
   copyText: (text) => navigator.clipboard.writeText(text),
-  historyImages: (of, refs) =>
-    invoke("conversation_call", { machine: of.project, token: of.session, method: "history_images", params: { refs } }),
+  historyImages: (of, refs) => {
+    const scoped = accountPhone(phone());
+    return onceOpen(() => scoped.conversationCall(of.project, of.session, "history_images", { refs }));
+  },
 };
 
 /** A page outside the app, with no core behind it. */

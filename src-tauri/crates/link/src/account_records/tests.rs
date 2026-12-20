@@ -694,5 +694,8 @@ fn cached_read_distinguishes_missing_unreadable_and_valid_empty_records() {
     assert_eq!(bench.restarted().read().unwrap(), Synced::default());
     fs::remove_file(&bench.reader.path).unwrap();
     bench.reader.refresh().unwrap();
-    assert_eq!(bench.restarted().read_cached().unwrap(), Some(Synced::default()));
+    assert_eq!(
+        bench.restarted().read_cached().unwrap(),
+        Some(Synced::default())
+    );
 }

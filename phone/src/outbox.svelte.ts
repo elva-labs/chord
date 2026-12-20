@@ -47,6 +47,7 @@
  */
 
 import { untrack } from "svelte";
+import { Attachments } from "./attachments.svelte";
 import { outOfReach, unsure, accountPhone } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
@@ -168,7 +169,9 @@ export class Outbox {
   readonly token: string;
   /** What is written in the composer. */
   text = $state("");
-  images = $state<IntegratedImage[]>([]);
+  readonly attachments = new Attachments();
+  get images() { return this.attachments.images; }
+  set images(value: IntegratedImage[]) { this.attachments.images = value; }
   /** The session is being started again. */
   starting = $state(false);
   /** The conversation on screen, while the session's is. */
@@ -652,7 +655,7 @@ export class Outbox {
     this.#withdrawals.clear();
     this.deliveries.clear();
     this.text = "";
-    this.images = [];
+    this.attachments.clear();
   }
 }
 

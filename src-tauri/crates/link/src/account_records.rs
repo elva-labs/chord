@@ -332,13 +332,15 @@ impl Reader {
     /// Reads only an available record cache, distinguishing it from no readable file.
     pub fn read_cached(&self) -> Result<Option<Synced>, Error> {
         let record = keys::held(&self.client)?;
-        Ok(match (self.kept(record.id()), record.epoch_keys(), record.key()) {
-            (Some(kept), Some(keys), Some(key)) => {
-                let ids = Ids::with_account_key(keys, key, record.id());
-                Some(opened(&kept, keys, ids.as_ref()))
-            }
-            _ => None,
-        })
+        Ok(
+            match (self.kept(record.id()), record.epoch_keys(), record.key()) {
+                (Some(kept), Some(keys), Some(key)) => {
+                    let ids = Ids::with_account_key(keys, key, record.id());
+                    Some(opened(&kept, keys, ids.as_ref()))
+                }
+                _ => None,
+            },
+        )
     }
 
     /// The version held of each record of `records`, named by kind and id,
