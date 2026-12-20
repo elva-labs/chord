@@ -108,6 +108,7 @@ impl Quiet {
 
 pub(crate) struct Host {
     pub(crate) daemon: bool,
+    inventory: std::sync::OnceLock<()>,
     sender: std::sync::OnceLock<std::thread::Thread>,
     timer: std::sync::OnceLock<std::thread::Thread>,
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -143,6 +144,7 @@ impl Host {
             .ok()?;
         Some(Arc::new(Self {
             daemon,
+            inventory: Default::default(),
             sender: Default::default(),
             timer: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]

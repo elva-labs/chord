@@ -566,3 +566,28 @@ fn sign_out_forgets_choices_and_cancels_the_grace_period() {
     assert!(host.account.lock().unwrap().is_none());
     assert!(host.quiet.lock().unwrap().pending.is_empty());
 }
+
+#[test]
+fn first_inventory_resolves_orphans_before_delivery_and_reclaims_absent_turns() {
+    let (home, host, clock) = setup();
+    host.wait(finished()).unwrap();
+    drain(&host, |_| Answer::Retry);
+    drop(host);
+    let host = configured(home.path(), &clock);
+    assert!(host.inventory.get().is_none());
+    let mut row: crate::sessions_held::HeldRow =
+        serde_json::from_value(json!({"token":"token","project":"/project","harness":"test"}))
+            .unwrap();
+    host.reconcile(std::slice::from_ref(&row)).unwrap();
+    assert!(host.inventory.get().is_some());
+    drain(&host, |op| {
+        assert!(matches!(op, Operation::Resolve(_)));
+        Answer::Ok
+    });
+    assert_eq!(count(&host), 0);
+    host.annotate(std::slice::from_mut(&mut row)).unwrap();
+    assert_eq!(row.event_turn, Some(NOW));
+    host.reconcile(&[]).unwrap();
+    host.annotate(std::slice::from_mut(&mut row)).unwrap();
+    assert_eq!(row.event_turn, None);
+}

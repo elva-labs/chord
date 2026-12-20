@@ -283,7 +283,13 @@ impl Login {
         };
         #[cfg(not(target_env = "musl"))]
         let folder = crate::account_sync::state::Folder::new(_home, &account);
+        #[cfg(target_env = "musl")]
+        let switch = crate::home::account_folder(_home, &account).join("sync.json");
         Some(Box::new(move |path| {
+            #[cfg(target_env = "musl")]
+            if !shares_sessions(&switch) {
+                return None;
+            }
             #[cfg(not(target_env = "musl"))]
             if !folder.peek().ok()?.switches.sessions {
                 return None;
@@ -291,6 +297,19 @@ impl Login {
             let identity = crate::project::identify(Path::new(path)).ok()?;
             matching(&projects, identity.remote(), identity.subpath())
         }))
+    }
+}
+
+#[cfg(any(test, target_env = "musl"))]
+fn shares_sessions(path: &Path) -> bool {
+    // Static Linux hosts do not build the desktop sync engine.
+    match std::fs::File::open(path) {
+        Ok(file) => serde_json::from_reader::<_, serde_json::Value>(file).is_ok_and(|value| {
+            value
+                .pointer("/switches/sessions")
+                .is_none_or(|v| v.as_bool() == Some(true))
+        }),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -457,6 +476,10 @@ impl Host {
         }
         if self.sync.lock().unwrap().revision != state.revision {
             return Some(Duration::ZERO);
+        }
+        // Old creates wait until the window or daemon has closed orphan waits.
+        if self.inventory.get().is_none() {
+            return Some(delay);
         }
         let due = || {
             self.next_due(login.host)
@@ -633,6 +656,11 @@ mod tests {
 
     #[test]
     fn only_a_shared_project_at_the_same_subpath_matches() {
+        let home = crate::scratch::Scratch::new("remote-switch");
+        let path = home.path().join("sync.json");
+        assert!(shares_sessions(&path));
+        std::fs::write(&path, br#"{"switches":{"sessions":false}}"#).unwrap();
+        assert!(!shares_sessions(&path));
         let mut projects = [chord_link::account_records::Project {
             id: "id".into(),
             ids: vec!["alias".into()],

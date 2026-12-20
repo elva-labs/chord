@@ -248,6 +248,16 @@ impl Host {
     /// The window supplies its complete inventory. Runs can start before
     /// the first row naming them arrives.
     pub(crate) fn reconcile(&self, rows: &[HeldRow]) -> Result<()> {
+        self.prune(rows)?;
+        if self.inventory.set(()).is_ok() {
+            if let Some(worker) = self.sender.get() {
+                worker.unpark()
+            }
+        }
+        Ok(())
+    }
+
+    fn prune(&self, rows: &[HeldRow]) -> Result<()> {
         let runs = self.runs.lock().unwrap();
         let held: std::collections::HashSet<_> = rows
             .iter()
