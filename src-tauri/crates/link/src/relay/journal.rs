@@ -143,7 +143,8 @@ impl Journal {
         let parent = self.0.parent().expect("journal folder");
         std::fs::create_dir_all(parent)?;
         let mut options = std::fs::OpenOptions::new();
-        options.create(true).read(true).append(true);
+        // Write access, since Windows refuses to shorten a file opened for appending alone.
+        options.create(true).read(true).write(true).truncate(false);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -166,8 +167,10 @@ impl Journal {
                 .position(|b| *b == b'\n')
                 .map_or(bytes.len(), |at| start + at + 1);
             file.set_len(0)?;
+            file.seek(SeekFrom::Start(0))?;
             file.write_all(&bytes[start..])?;
         }
+        file.seek(SeekFrom::End(0))?;
         file.write_all(line.as_bytes())
     }
 }
