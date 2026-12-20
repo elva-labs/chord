@@ -48,7 +48,7 @@
 
 import { untrack } from "svelte";
 import { Attachments } from "./attachments.svelte";
-import { outOfReach, unsure, accountPhone } from "./phone";
+import { outOfReach, unsure, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
 import { NO_CONVERSATION, NOT_RUNNING, completed, words, type ConversationMethod, type Phone } from "./phone";
@@ -380,7 +380,7 @@ export class Outbox {
     if (!waits()) return;
     const { id, text, images } = message;
     const list = await phone.sessions().catch(() => null);
-    if (list?.inAccount && !list.machines.some((machine) => machine.device === this.machine && machine.follows === "held")) {
+    if (list?.inAccount && !connected(list, this.machine)) {
       message.state = "waiting";
       this.shown?.waiting?.(id);
       await this.#whenBack(phone, message);
@@ -463,7 +463,7 @@ export class Outbox {
       };
       this.#wake = (id) => { if (id === undefined || id === message.id) finish(); };
       const check = (list: import("./phone").SessionsList) => {
-        const up = list.machines.some((machine) => machine.device === this.machine && machine.follows === "held");
+        const up = connected(list, this.machine);
         if (!up && timer !== null) { clearTimeout(timer); timer = null; }
         if (up && timer === null) timer = setTimeout(finish, 2000);
       };

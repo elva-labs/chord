@@ -20,6 +20,7 @@
   import { phone, type ListedSession } from "../phone";
   import { push } from "../route.svelte";
   import {
+    display,
     drawn,
     following,
     machineName,
@@ -37,8 +38,8 @@
     return () => clearInterval(tick);
   });
 
-  const list = $derived(following.list);
-  const shown = $derived(list === null ? null : drawn(list, view, now));
+  const list = $derived(display.list(following.list));
+  const shown = $derived(list === null ? null : drawn(list, view, now, display));
   const names = $derived(new Map((list?.machines ?? []).map((machine) => [machine.device, machineName(machine)])));
 
   function open(session: ListedSession) {
@@ -100,9 +101,9 @@
             class:on={view.machine === machine.device}
             aria-pressed={view.machine === machine.device}
             data-testid="machine-chip"
-            data-state={machine.state}
+            data-state={display.unknown(machine.device) ? undefined : machine.state}
             onclick={() => showMachine(view.machine === machine.device ? null : machine.device)}
-            ><i class="cdot {chipDot(machine.state)}"></i>{machineName(machine)}</button
+            >{#if !display.unknown(machine.device)}<i class="cdot {chipDot(machine.state)}"></i>{/if}{machineName(machine)}</button
           >
         {/each}
       </div>
@@ -165,9 +166,13 @@
       {/if}
 
       {#if shown.needs.length === 0 && shown.projects.length === 0 && shown.inactive.length === 0}
-        <p class="empty" data-testid="sessions-empty">
-          {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Sessions you start on your machines show here."}
-        </p>
+        {#if list && !view.query.trim() && display.reaching(list, view.machine)}
+          <p class="empty" data-testid="sessions-loading">Loading sessions…</p>
+        {:else if shown.relay === null}
+          <p class="empty" data-testid="sessions-empty">
+            {view.query.trim() !== "" ? "No session or project holds that." : "No sessions yet. Sessions you start on your machines show here."}
+          </p>
+        {/if}
       {/if}
     {/if}
   </div>

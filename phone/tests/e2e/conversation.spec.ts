@@ -609,21 +609,31 @@ for (const scheme of ["light", "dark"] as const) for (const large of [false, tru
     const scope = `${"dangerous-scope ".repeat(150)}LAST-SCOPE-WORDS`;
     await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [{ ...ASKS_TO_RUN, choices: [{ choice: "allowSession", remembers: scope, message: false }, { choice: "deny", remembers: null, message: true }] }] }, history: relayHistory() }, { scheme });
     await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 330 });
-    if (large) await twiceTheText(page, ".dock, .dock *");
     const reading = page.getByTestId("permission-reading");
     const allow = page.getByTestId("choice-allowSession");
     await expect(allow).toBeVisible();
-    const bounds = await reading.boundingBox();
-    expect(bounds!.height).toBeGreaterThan(70);
+    if (large) await twiceTheText(page, ".dock, .dock *");
+    await page.evaluate(() => document.fonts.ready);
     await reading.focus();
+    await reading.evaluate(element => {
+      element.addEventListener("scrollend", () => { element.dataset.scrolled = "yes"; }, { once: true });
+    });
     await page.keyboard.press("End");
-    await page.clock.runFor(500);
-    await expect.poll(() => reading.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-    await expect.poll(async () => { const end = await page.getByTestId("choice-keeps").last().boundingBox(); return end!.y + end!.height; }).toBeLessThanOrEqual(bounds!.y + bounds!.height + 1);
+    await expect(reading).toHaveAttribute("data-scrolled", "yes");
+    const bottom = await reading.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const last = Array.from(element.querySelectorAll('[data-testid="choice-keeps"]')).at(-1)!;
+      return { height: bounds.height, overflow: last.getBoundingClientRect().bottom - bounds.bottom };
+    });
+    expect(bottom.height).toBeGreaterThan(70);
+    expect(bottom.overflow).toBeLessThanOrEqual(1);
     await shoot(page, `scope-${scheme}${large ? "-large" : ""}`);
-    await reading.evaluate((element) => { element.scrollTop = 0; });
-    const command = await page.getByTestId("permission-object").boundingBox();
-    expect(command!.y).toBeGreaterThanOrEqual(bounds!.y);
+    const offset = await reading.evaluate(element => {
+      element.scrollTo({ top: 0, behavior: "instant" });
+      const command = element.querySelector('[data-testid="permission-object"]')!;
+      return command.getBoundingClientRect().top - element.getBoundingClientRect().top;
+    });
+    expect(offset).toBeGreaterThanOrEqual(0);
     expect((await allow.boundingBox())!.y + (await allow.boundingBox())!.height).toBeLessThanOrEqual(585);
   });
 }
@@ -709,6 +719,7 @@ test("a failed refresh keeps a draft and recovers when the connection returns", 
     };
   });
   await tellAgain(page);
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep while catching up");
@@ -787,10 +798,11 @@ test("a returning session after its omission expired retains the thread through 
   await expect(page.getByTestId("conversation-gone")).toBeVisible();
   await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: null, historyError: "connection closed" });
   await setSessions(page, list());
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("conversation-catching-up")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeVisible();
   await setConversation(page, RELAY, { snapshot: relaySnapshot(false), history: relayHistory() });
-  await page.clock.runFor(1000);
+  await page.clock.fastForward(16000);
   await expect(page.getByText("Doing the host side now")).toBeVisible();
   await expect(page.getByText("Both sides are capped")).toBeHidden();
 });
@@ -956,6 +968,7 @@ test("an image read interrupted by the computer going away recovers on its retur
   await openConversation(page, conversation);
   await expect(page.getByTestId("image-unread")).toBeVisible();
   await setSessions(page, list({}, { follows: "synced", state: "offline" }));
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("image-away")).toContainText("not kept on this phone");
   await expect(page.getByTestId("image-away")).toContainText("studio");
   await setConversation(page, RELAY, imageConversation());
@@ -1034,10 +1047,9 @@ test("the phone's missing-image text fits its frame", async ({ page }) => {
   expect(size.textHeight).toBeLessThan(82);
 });
 
-test("retained live rows keep a foreground conversation usable until the core reports a failed retry", async ({ page }) => {
+test("retained live rows keep a foreground conversation usable through a short retry", async ({ page }) => {
   await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
   await page.getByTestId("composer-field").fill("Keep writing through reconnect");
-  // During recovery the core continues to publish the last live list.
   await tellGate(page, { state: "locked", ask: false });
   await setSessions(page, list());
   await tellGate(page, { state: "open", ask: false });
@@ -1049,10 +1061,77 @@ test("retained live rows keep a foreground conversation usable until the core re
   await page.getByTestId("back").click();
   await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
   await setSessions(page, list({ held: false, live: false }, { follows: "synced", state: "offline" }));
+  await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
+  await page.clock.fastForward(12000);
   await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /^away/);
   await page.getByTestId("session-row").click();
   await expect(page.getByTestId("conversation-away")).toBeHidden();
   await expect(page.getByTestId("composer-field")).toBeVisible();
   await page.getByTestId("composer-field").fill("Keep writing while away");
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep writing while away");
+});
+
+test("a session gone mid-turn stops showing work", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await expect(page.getByTestId("now")).toBeVisible();
+  await setSessions(page, { ...list(), sessions: [] });
+  await page.clock.runFor(5000);
+  await expect(page.getByTestId("conversation-gone")).toBeVisible();
+  await expect(page.getByTestId("now")).toHaveCount(0);
+});
+
+const interrupted = () => list({ held: false, live: false }, { state: "looking", follows: "synced" });
+
+test("a message during grace waits without an away label and goes once", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await expect(page.getByText("Both sides are capped")).toBeVisible();
+  await setSessions(page, interrupted());
+  await page.getByTestId("composer-field").fill("Wait for the connection");
+  await page.getByTestId("send").click();
+  await expect(page.getByTestId("message-waiting")).toContainText("Waiting to send");
+  const sends = async () => (await heard(page)).calls.filter(c => c.method === "integrated_send");
+  expect(await sends()).toHaveLength(0);
+  await setSessions(page, list());
+  await page.clock.runFor(2000);
+  await expect.poll(sends).toHaveLength(1);
+});
+
+for (const question of [false, true]) {
+  test(`a ${question ? "question" : "permission"} during grace needs a fresh tap when connected`, async ({ page }) => {
+    const ask = question ? { type: "questionAsked" as const, request: "q", call: null, parent: null, questions: [{ question: "Which?", header: null, multiple: false, secret: false, other: true, options: [] }] } : ASKS_TO_RUN;
+    await openConversation(page, { snapshot: { ...relaySnapshot(), instance: "boot", state: "asking", requests: [ask] }, history: relayHistory() });
+    const button = page.getByTestId(question ? "question-send" : "choice-allow");
+    await expect(button).toBeVisible();
+    await page.clock.runFor(500);
+    await setSessions(page, interrupted());
+    if (question) await page.getByTestId("question-words").fill("Both");
+    await expect(button).toBeEnabled();
+    await button.click();
+    const calls = async () => (await heard(page)).calls.filter(c => c.method === (question ? "integrated_reply" : "integrated_answer"));
+    expect(await calls()).toHaveLength(0);
+    const notice = page.getByTestId("dock-error");
+    await expect(notice).toHaveText("Not sent. studio is reconnecting. Answer again when it is back.");
+    await expect(button).toBeEnabled();
+    await setSessions(page, list());
+    await expect(notice).toHaveCount(0);
+    await tellAgain(page);
+    await page.clock.runFor(500);
+    expect(await calls()).toHaveLength(0);
+    await button.click();
+    await expect.poll(calls).toHaveLength(1);
+    await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
+  });
+}
+
+test("a replacement request clears the reconnecting notice", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openConversation(page, { snapshot: { ...relaySnapshot(), requests: [ASKS_TO_RUN] }, history: relayHistory() });
+  const button = page.getByTestId("choice-allow");
+  await expect(button).toBeEnabled();
+  await setSessions(page, interrupted());
+  await button.click();
+  await expect(page.getByTestId("dock-error")).toHaveText("Not sent. studio is reconnecting.");
+  await tellEvent(page, { ...ASKS_TO_RUN, input: { command: "different" } });
+  await expect(page.getByTestId("permission-object")).toContainText("different");
+  await expect(page.getByTestId("dock-error")).toHaveCount(0);
 });

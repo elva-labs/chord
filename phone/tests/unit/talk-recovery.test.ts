@@ -106,3 +106,113 @@ test("a withdrawal refusal never copies a possibly taken message into the compos
   await expect(talk.takeBack(talk.conversation.messages[outbox.unsent[0].id])).rejects.toMatchObject({ message: "the agent took it" });
   expect(outbox.text).toBe(""); expect(talk.answerNotice).toBe("the agent took it"); talk.close();
 });
+
+test("a late unlock snapshot cannot pause a follow that has already returned", async () => {
+  const { following } = await import("../../src/sessions.svelte");
+  const fake = fakePhone();
+  following.list = DOWN;
+  let resolve!: (list: SessionsList) => void;
+  const snapshot = new Promise<SessionsList>(done => { resolve = done; });
+  fake.phone.sessions = vi.fn(async () => snapshot).mockResolvedValueOnce(DOWN);
+  fake.answerCall("integrated_history", () => empty);
+  fake.answerCall("integrated_snapshot", () => { throw { message: NOT_RUNNING }; });
+  const talk = new Talk(fake.phone, "m", "s");
+  await talk.open();
+  fake.tell({ state: "locked", ask: false });
+  fake.tell({ state: "open", ask: false });
+  fake.setSessions(UP);
+  await vi.advanceTimersByTimeAsync(0);
+  resolve(DOWN);
+  await vi.advanceTimersByTimeAsync(0);
+  const reads = () => fake.calls.filter(call => call.method === "integrated_history").length;
+  const before = reads();
+  await talk.retry();
+  expect(reads()).toBe(before + 1);
+  talk.close();
+});
+
+test("a return during the saved read reaches the new conversation without another event", async () => {
+  const { following } = await import("../../src/sessions.svelte");
+  const fake = fakePhone();
+  following.list = DOWN;
+  fake.setSessions(DOWN);
+  fake.phone.historyCache = async () => {
+    fake.setSessions(UP);
+    return null;
+  };
+  fake.answerCall("integrated_history", () => empty);
+  fake.answerCall("integrated_snapshot", () => { throw { message: NOT_RUNNING }; });
+  const talk = new Talk(fake.phone, "m", "s");
+  await talk.open();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(talk.phase).toBe("open");
+  expect(fake.phone.conversationFollow).toHaveBeenCalledTimes(1);
+  talk.close();
+});
+
+test("a retained held row cannot send until the relay returns", async () => {
+  const fake = fakePhone();
+  fake.setSessions({ ...UP, relay: { state: "waiting" } });
+  await fake.phone.conversationFollow("m", "s");
+  fake.answerCall("integrated_send", () => null);
+  const outbox = box();
+  void outbox.send(fake.phone, ID, "During a relay retry", [], 0);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(sends(fake)).toBe(0);
+  fake.setSessions(UP);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sends(fake)).toBe(1);
+});
+
+test("a disconnected secret reply is never sent on return", async () => {
+  const { relaySnapshot } = await import("../conversations");
+  const fake = fakePhone();
+  fake.setSessions(UP);
+  fake.answerCall("integrated_history", () => empty);
+  fake.answerCall("integrated_snapshot", () => ({ ...relaySnapshot(), instance: "boot", requests: [
+    { type: "questionAsked", request: "q", call: null, parent: null, questions: [{ question: "Secret?", secret: true, options: [], other: true, multiple: false, header: null }] },
+  ] }));
+  const talk = new Talk(fake.phone, "m", "s");
+  await talk.open();
+  fake.setSessions(DOWN);
+  await talk.reply("q", [["private answer"]]);
+  expect(savedOutboxes()).not.toContain("private answer");
+  fake.setSessions(UP);
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(fake.calls.some(c => c.method === "integrated_reply")).toBe(false);
+  expect(talk.conversation.open[0].answering).toBe(false);
+  talk.close();
+});
+
+for (const change of ["disconnected", "drop during digest", "request changed"]) {
+  test(`only a fresh decision can go after ${change}`, async () => {
+    const { relaySnapshot, ASKS_TO_RUN } = await import("../conversations");
+    const fake = fakePhone();
+    fake.setSessions(UP);
+    const snapshot = { ...relaySnapshot(), instance: "boot", requests: [ASKS_TO_RUN] };
+    fake.answerCall("integrated_history", () => empty);
+    fake.answerCall("integrated_snapshot", () => snapshot);
+    fake.answerCall("integrated_answer", () => null);
+    const talk = new Talk(fake.phone, "m", "s");
+    await talk.open();
+    if (change === "disconnected") fake.setSessions(DOWN);
+    const sending = talk.answer(ASKS_TO_RUN.request, "allow");
+    if (change === "drop during digest") fake.setSessions(DOWN);
+    if (change === "request changed") {
+      fake.tellItem({ event: { ...ASKS_TO_RUN, id: "run-2", input: { command: "different" } } });
+    }
+    await sending;
+    expect(talk.conversation.open[0].answering).toBeFalsy();
+    const answers = () => fake.calls.filter(call => call.method === "integrated_answer");
+    expect(answers()).toEqual([]);
+    talk.close();
+    vi.advanceTimersByTime(3_600_000);
+    fake.setSessions(UP);
+    const reopened = new Talk(fake.phone, "m", "s");
+    await reopened.open();
+    await reopened.answer(ASKS_TO_RUN.request, "deny");
+    expect(answers().map(call => call.params.choice)).toEqual(["deny"]);
+    reopened.close();
+  });
+}

@@ -9,6 +9,7 @@ const history = (): IntegratedHistory => ({ ...relayDone(), items: [...relayDone
 for (const mode of ["live", "parts", "copy"] as const) {
   test(`compaction divider from ${mode} uses the conversation card`, async ({ page }) => {
     const away = mode === "copy";
+    await page.clock.install();
     await installFakePhone(page, {
       sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", away ? { state: "offline", follows: "synced" } : {})], sessions: [session("relay", "Compacted conversation", away ? { held: false, live: false } : {})] },
       conversations: { relay: { history: mode === "live" ? relayDone() : history(), snapshot: relaySnapshot(false), partItems: mode === "parts" ? 8 : undefined } },
@@ -36,6 +37,7 @@ for (const mode of ["live", "parts", "copy"] as const) {
     const line = (await marker.boundingBox())!;
     expect(line.x).toBeGreaterThanOrEqual(card.x);
     expect(line.x + line.width).toBeLessThanOrEqual(card.x + card.width);
+    if (away) await page.clock.fastForward(12000);
     if (away) await expect(page.getByTestId("conversation-stalled")).toBeVisible();
   });
 }

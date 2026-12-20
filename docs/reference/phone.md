@@ -50,7 +50,9 @@ local images, data URLs and blobs, with no other web image hosts.
 
 Machines counts and lists computers, leaving phones out. The account's
 encrypted labels supply their names; the followed machines supply online,
-looking, asleep and offline status. While discovering, the phone says it is looking for an unheard computer. After 31 seconds it shows that computer offline. Only a computer that says it refuses is shown as refusing. Labels are display names and do not prove a
+looking, asleep and offline status. Discovery lasts 31 seconds. An unheard
+computer is offline when discovery ends. Only a computer that says it
+refuses is shown as refusing. Labels are display names and do not prove a
 device's identity.
 
 The Name row renames this phone through its encrypted device label. A name
@@ -105,10 +107,9 @@ not receive biometric data or the phone's PIN.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Request answers are held in memory while the app is running. Drafts,
-untaken words and read conversation text are sealed in app-private storage
-excluded from backup. An independent random key lives in Android's
-Keystore-backed keychain. Conversation history uses a separate envelope
+Drafts, untaken words and read conversation text are sealed in app-private
+storage excluded from backup. An independent random key lives in
+Android's Keystore-backed keychain. Conversation history uses a separate envelope
 bound to the account and purpose, under the same key as outgoing words.
 Images are never saved there. The app deletes that key before clearing
 saved words and history when it leaves the account, is removed, or the
@@ -145,20 +146,29 @@ references to them unresolved.
 
 ## Connection recovery
 
-A brief relay interruption keeps the last live session rows, their colours,
-conversation and composer visible while a connection is retried. The same
-applies on returning after the app closed its connections following three minutes
-in the background. A failed machine retry ends this grace. Once the broker
-is connected, a machine that has still not answered discovery after 31
-seconds is shown away. A newly lost machine is asked for again. When the
-relay cannot get far enough to try a machine, the grace ends after 360 seconds from
-the first disconnected list after returning. That bound covers a broker
-connection's 30 seconds, discovery's 31 seconds, a session open's 20 seconds,
-the hello's 20 seconds, up to four initial list reads of 60 seconds each, and
-the initial one-second retry pause, with eighteen seconds of margin.
-Removal, refusal, an incompatible version and an explicit sleep report
-take effect immediately. The retained display grants no access;
-every call still requires an authorized live session.
+The sessions list and open conversation allow 12 seconds for each computer
+to reconnect. The phone keeps the last live rows and their colours during
+that time. A relay restart, a discovery reply and a failed attempt to open
+the computer all share that time. Returning to the foreground or unlocking
+the phone gives a computer a fresh 12 seconds when it was connected on
+leaving or within the past three minutes. A computer already shown as
+offline or asleep keeps its card and dimmed rows. A connection that
+returns shows live rows immediately. After three continuous seconds, the
+length of the first two retry pauses together, a new interruption gets
+its own 12 seconds. Discovery asks again after 1, 3 and 7 seconds. The
+interval also allows for a ten-second peer check, a one-second retry pause
+and a second for the reply.
+
+After 12 seconds the list dims the rows and offers Try now on the computer's
+card. “Looking for” means the computer has yet to answer discovery.
+“Connecting to” means the computer has answered and the phone is opening
+the connection or reading the first rows. While the relay itself is
+unreachable, one line above the list replaces the individual cards.
+Settings observes the same grace. “Loading sessions…” appears only
+during initial discovery with no rows and an empty search. A reconnect
+leaves an empty list or search result in place. Removal, refusal, an
+incompatible version and an explicit sleep report take effect immediately.
+Each call needs an authorized live session throughout.
 
 A foreground check waits at most 30 seconds altogether, including a queued
 upload. After the broker check is sent, only socket reads extend its three-second
@@ -176,10 +186,9 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | --- | --- | --- |
 | Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
 | Foreground broker check | 3 seconds after check, extended by reads; 30 seconds overall | Retry retains the rows and their colours. |
-| Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | A failed machine retry ends row grace; the conversation and draft remain open. |
-| Failed broker reconnect between attempts | 30 seconds in waiting | Retained rows become away if waiting persists. |
-| Discovery after broker return | 31 seconds | An unanswered machine becomes away. |
-| Reconnect without a machine attempt | 360 seconds overall | Retained rows become away. |
+| Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | The phone retries and keeps the conversation and draft open. |
+| Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
+| Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
 | Missing frame exposed by a later frame | 2 seconds | Session ends and retries. |
 | Background | 3 minutes | Connections close; returning retains rows and reconnects immediately. |
 | Explicit removal, refusal, sleep or incompatible version | Immediate | Machine state changes immediately. |
@@ -191,8 +200,11 @@ minutes. Subscribed session activity continues to arrive. No periodic
 application session ping is added for background retention. Android may
 suspend the app earlier; three minutes is a retention limit, not a wake lock.
 
-Sessions continue across a successful network renewal. A failed renewal
-closes the old connection and starts connecting again. Foreground checks,
+Sessions continue across a successful renewal. The phone ignores presence
+and disconnect messages from connections older than the latest verified
+one for that computer. A failed network switch closes the old connection
+and starts connecting again. A failed scheduled token renewal keeps the
+old connection and retries after 15 seconds. Foreground checks,
 network changes and the broker's return restart the machines' retry delays.
 Conversation retries restart at one second when visibility or connectivity
 returns.
@@ -281,8 +293,9 @@ After a gap or lost connection, the phone asks from the last history item
 it read. An item the desktop no longer knows replaces the thread with the
 tail, so rewinds and compaction do not leave obsolete turns on screen.
 The phone commits a read together with its snapshot and the events around
-it. A failed read leaves the thread, its cursor, outgoing message and
-pending answer in place. Absence proves a held message was not taken only when the phone read its
+it. A failed read preserves the thread, its cursor, the outgoing message
+and the delivery status of an answer in flight. Absence proves a held
+message was not taken only when the phone read its
 cursor before sending and has joined every item since it without a missing
 cursor or shortened content. Otherwise delivery needs more evidence;
 a shortened read without a current receipt asks the person to decide. Before declaring a message absent, the phone reads once more.
@@ -294,8 +307,12 @@ messages already shown and is checked three more times in the background.
 A snapshot alone updates live state without replacing the thread.
 
 A previously opened conversation shows its saved text immediately, including
-while its computer is away. It says As last read in the existing status
-line until a fresh read completes. History saves run on a worker without
+while its computer is away. A refresh that still needs retrying after 12
+seconds shows “Catching up…” while the computer is reachable. Losing the
+connection clears that notice. Once the computer is reported away, a single
+line names it and says the conversation goes on when it is back.
+
+History saves run on a worker without
 holding the page or the account lock. At most 1 MiB is kept per conversation
 and 8 MiB in all, before sealing. Older complete turns leave a conversation
 first; the least recently opened conversations leave the cache first.
@@ -304,7 +321,8 @@ A damaged cache is ignored and can be replaced by a live read.
 
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone
-says it is gone, keeps its conversation readable and removes the composer.
+says it is gone, stops showing work in progress and keeps the conversation
+and composer available.
 Opening a conversation while its machine is disconnected waits for the
 connection and reads it automatically when it returns. A first read
 interrupted by disconnection also waits. Other first-read failures explain
@@ -364,10 +382,22 @@ is on another machine. A child whose starter is absent stands on its own,
 with the starter's name when known. Cyclic starter relationships leave all
 sessions reachable.
 
+## Answers during reconnection
+
+Permission and question buttons stay usable during the 12 seconds allowed
+for reconnection. A tap without a live connection sends and queues nothing.
+The card says “Not sent. Studio is reconnecting. Answer again when it is
+back.” Narrow screens omit the last sentence. The notice clears when the
+connection returns or the request changes. The owner must tap again.
+Before sending, the phone checks that the same process, run and request
+are still current. Locking the phone or leaving
+the conversation clears secret drafts.
+
 ## Outgoing messages
 
-A message written while its machine is away waits in the thread with
-“Goes when … is back” and can be taken back into the composer offline.
+During reconnection a queued message says “Waiting to send”. After the
+grace period it says “Goes when … is back”. The writer can take it back
+into the composer while offline.
 Messaging sessions keep their composer while history is unavailable or a
 session is missing from the list. Terminal sessions stay on the desktop.
 

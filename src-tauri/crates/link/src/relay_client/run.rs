@@ -992,6 +992,15 @@ impl<H: Hosts> Running<H> {
     /// Takes `from` as online with what its `here` says, which may probe the
     /// sessions held with it, as [`probes`] says.
     fn present(&mut self, from: Id, connection: u64, here: Here, to_all: bool, now: Instant) {
+        // Frames from both subscriptions can arrive during renewal. Keep
+        // the same per-device ordering as the broker's disconnect wills.
+        if self
+            .connections
+            .get(&from)
+            .is_some_and(|&on| connection < on)
+        {
+            return;
+        }
         self.peer_lives(from);
         let before = self.connections.insert(from, connection);
         if before.is_some_and(|before| before != connection) {

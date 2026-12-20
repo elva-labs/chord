@@ -112,6 +112,10 @@ export interface SessionsList {
   sessions: ListedSession[];
 }
 
+export function connected(list: SessionsList, machine: string) {
+  return list.relay.state === "connected" && list.machines.some(row => row.device === machine && row.follows === "held");
+}
+
 /** The event the list comes in each time it changes. */
 export const SESSIONS_CHANGED = "chord-sessions";
 

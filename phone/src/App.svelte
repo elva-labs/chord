@@ -13,7 +13,7 @@
   import "./app.css";
   import { followAppearance } from "./appearance.svelte";
 
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import CheckDigits from "./pages/CheckDigits.svelte";
   import Conversation from "./pages/Conversation.svelte";
   import Finishing from "./pages/Finishing.svelte";
@@ -33,7 +33,7 @@
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory } from "./route.svelte";
   import { followScreen } from "./screen.svelte";
-  import { followSessions, following } from "./sessions.svelte";
+  import { display, followSessions, following } from "./sessions.svelte";
   import { loadStage } from "./stage.svelte";
   import { closeTalk } from "./talk.svelte";
 
@@ -50,16 +50,25 @@
   // locked.
   $effect(() => {
     if (!open) return;
+    const leave = () => untrack(() => display.leave(following.list));
+    const resume = () => {
+      if (document.visibilityState === "visible") untrack(() => display.resume());
+      else leave();
+    };
+    resume();
+    document.addEventListener("visibilitychange", resume);
     void loadStage(phone());
     const unfollowPairing = followPairing(phone());
-    let gone = false;
+    const controller = new AbortController();
     let stop = () => {};
-    void followSessions(phone()).then((unfollow) => {
-      if (gone) unfollow();
+    void followSessions(phone(), controller.signal).then((unfollow) => {
+      if (controller.signal.aborted) unfollow();
       else stop = unfollow;
     });
     return () => {
-      gone = true;
+      leave();
+      document.removeEventListener("visibilitychange", resume);
+      controller.abort();
       stop();
       unfollowPairing();
     };

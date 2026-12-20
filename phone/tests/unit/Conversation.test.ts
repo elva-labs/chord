@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/svelte";
 import { flushSync } from "svelte";
 import ConversationPage from "../../src/pages/Conversation.svelte";
-import { following, resetSessions } from "../../src/sessions.svelte";
+import { following, resetSessions, take } from "../../src/sessions.svelte";
 import { closeTalk } from "../../src/talk.svelte";
 import { clearOutboxes } from "../../src/outbox.svelte";
 import { NOT_RUNNING } from "../../src/phone";
@@ -98,8 +98,15 @@ test("an away conversation hides catching up until its machine returns", async (
   const { shownTalk } = await import("../../src/talk.svelte");
   shownTalk(STUDIO, "one")!.catchingUp = true;
   flushSync();
+  await vi.advanceTimersByTimeAsync(11999);
+  expect(screen.queryByTestId("conversation-catching-up")).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
   expect(screen.getByTestId("conversation-catching-up")).toBeInTheDocument();
-  omit(true);
+  take({ ...following.list!, machines: [machine(STUDIO, "Studio", { state: "looking", follows: "synced" })] });
+  flushSync();
+  expect(screen.queryByTestId("conversation-catching-up")).toBeNull();
+  expect(screen.queryByTestId("conversation-stalled")).toBeNull();
+  await vi.advanceTimersByTimeAsync(12000);
   expect(screen.getByTestId("conversation-stalled")).toBeInTheDocument();
   expect(screen.queryByTestId("conversation-catching-up")).toBeNull();
   view.unmount();

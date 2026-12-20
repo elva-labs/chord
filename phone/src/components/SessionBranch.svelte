@@ -3,7 +3,7 @@
   import SessionRow from "./SessionRow.svelte";
   import Chevron from "$lib/components/Chevron.svelte";
   import type { ListedSession } from "../phone";
-  import { view, expanded, needsYou, sessionKey, startedWords, type SessionTree } from "../sessions.svelte";
+  import { display, view, expanded, needsYou, sessionKey, startedWords, type SessionTree } from "../sessions.svelte";
   let { node, all, now, pinned = false, dim = false, nested = false, machine, onOpen }: {
     node: SessionTree; all: ListedSession[]; now: number; pinned?: boolean;
     dim?: boolean; nested?: boolean; machine?: string; onOpen: (session: ListedSession) => void;
@@ -46,7 +46,7 @@
         <div class="child">
           <span class="rail-in" data-testid="session-rail-in" aria-hidden="true"></span>
           {#if index < node.children.length - 1}<span class="rail-on" data-testid="session-rail-on" aria-hidden="true"></span>{/if}
-          <SessionBranch nested node={child} {all} {now} dim={!child.session.held} {onOpen} />
+          <SessionBranch nested node={child} {all} {now} dim={!child.session.held && !display.pending(child.session.machine)} {onOpen} />
         </div>
       {/each}
     </div>

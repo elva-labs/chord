@@ -14,6 +14,7 @@
    * catches up once the screen is back.
    */
   import { setContext } from "svelte";
+  import { innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
@@ -27,7 +28,8 @@
   import { outboxOf, outgoing } from "../outbox.svelte";
   import { phone } from "../phone";
   import { back } from "../route.svelte";
-  import { following, machineName } from "../sessions.svelte";
+  import { delayedNotice } from "../recovery.svelte";
+  import { display, following, machineName } from "../sessions.svelte";
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
 
   setContext<HistoryImagePolicy>(HISTORY_IMAGE_POLICY, {
@@ -36,17 +38,17 @@
       if (!of) return null;
       const computer = following.list?.machines.find((item) => item.device === of.project);
       const row = following.list?.sessions.find((item) => item.machine === of.project && item.token === of.session);
-      return computer?.follows === "held" && row?.held === true ? null : `Image not kept on this phone. Opens when ${machineName(computer)} is back.`;
+      return display.pending(of.project) || (computer?.follows === "held" && row?.held === true) ? null : `Image not kept on this phone. Opens when ${machineName(computer)} is back.`;
     },
   });
 
   let { machine, token }: { machine: string; token: string } = $props();
 
-  const listed = $derived(following.list?.sessions.find((s) => s.machine === machine && s.token === token));
+  const listed = $derived(display.retained(machine, token) ?? following.list?.sessions.find((s) => s.machine === machine && s.token === token));
   let remembered = $state<typeof listed>(undefined);
   let expired = $state(false);
   const where = $derived(following.list?.machines.find((m) => m.device === machine));
-  const followed = $derived(where?.follows === "held");
+  const followed = $derived(following.list?.relay.state === "connected" && where?.follows === "held");
   const kept = $derived(remembered?.machine === machine && remembered?.token === token ? remembered : undefined);
   $effect(() => {
     if (listed !== undefined) { remembered = listed; expired = false; return; }
@@ -55,9 +57,11 @@
     return () => clearTimeout(timer);
   });
   const session = $derived(listed ?? (expired ? undefined : kept));
-  const place = $derived(machineName(where));
+  const place = $derived(machineName(where ?? display.previous(machine)));
   /** The machine tells this session over its connection. */
-  const reachable = $derived(where?.follows === "held" && session?.held === true);
+  const reachable = $derived(followed && session?.held === true);
+  const restoring = $derived(display.pending(machine));
+  const away = $derived(!followed && !restoring);
   const terminal = $derived((session ?? kept)?.terminal === true);
 
   /** What the agent is called, and the product it is, by its harness. */
@@ -70,6 +74,10 @@
 
   let menu = $state(false);
   let talk = $state<Talk | null>(null);
+
+  const showCatchUp = delayedNotice(() =>
+    reachable && talk?.phase === "open" && talk.catchingUp
+  );
 
   // The conversation is followed once its machine can tell it, and kept
   // through a drop of the connection.
@@ -90,7 +98,7 @@
   // Reading the session here marks it read on its machine, as far as its
   // last turn.
   $effect(() => {
-    if (talk === null || talk.phase !== "open" || session === undefined || !session.unread) return;
+    if (!reachable || talk === null || talk.phase !== "open" || session === undefined || !session.unread) return;
     talk.markRead(session.lastTurn);
   });
 
@@ -110,7 +118,7 @@
       else void talk?.takeBack(message).catch(() => {});
     },
     lineFor: (id: string) => outbox.unsent.some((message) => message.id === id && message.state === "waiting" && !message.heldBefore)
-      ? reachable ? "Waiting to send" : `Goes when ${place} is back`
+      ? reachable || restoring ? "Waiting to send" : `Goes when ${place} is back`
       : agentWaitLine,
     line: agentWaitLine,
     canSend: queued.length > 0 && !outbox.unsent.some((message) => message.state === "waiting"),
@@ -133,6 +141,9 @@
     const timer = setTimeout(() => { settled = true; }, SETTLE);
     return () => clearTimeout(timer);
   });
+  const reconnecting = $derived((innerWidth.current ?? 0) <= 360
+    ? `Not sent. ${place} is reconnecting.`
+    : `Not sent. ${place} is reconnecting. Answer again when it is back.`);
   const unanswered: RequestAnswers = {
     answer: (request, choice, words) => void talk?.answer(request, choice, words),
     openPage() {},
@@ -167,7 +178,7 @@
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}
-    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || !reachable)} data-card data-testid="conversation-card" data-phase={talk.phase}>
+    <div class="card" class:unread={conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away)} data-card data-testid="conversation-card" data-phase={talk.phase}>
       {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
       {#if talk.phase === "failed"}
         <div class="status">
@@ -176,14 +187,14 @@
         </div>
       {/if}
       {#if talk.phase === "reading" && conversation.entries.length === 0 && conversation.below.length === 0}
-        <div class="status"><p class="line" class:quiet={reachable} data-testid="conversation-reading">{reachable ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
+        <div class="status"><p class="line" class:quiet={!away} data-testid="conversation-reading">{!away ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
       {/if}
       {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
           sender={messageSender}
           autoEarlier
           {conversation}
-          stalled={!reachable}
+          stalled={away || expired || !session?.held}
           root={session?.project ?? kept?.project ?? ""}
           intro={null}
           {agent}
@@ -191,10 +202,10 @@
           {waiting}
         />
       {/if}
-      {#if talk.asLastRead && reachable}<p class="note" data-testid="conversation-last-read">As last read.</p>{/if}
-      {#if talk.catchingUp && reachable && talk.phase === "open"}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
-      {#if !reachable && talk.phase === "open" && !(expired && listed === undefined)}
-        <p class="note" data-testid="conversation-stalled">As last read. {place} is away. The conversation goes on when it is back.</p>
+      {#if away && talk.phase === "open" && !(expired && listed === undefined)}
+        <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
+      {:else if showCatchUp()}
+        <p class="note" data-testid="conversation-catching-up">Catching up…</p>
       {/if}
       {#if asked !== null && onlyThere}
         <div class="dock">
@@ -205,7 +216,7 @@
         </div>
       {:else if asked !== null}
         <div class="dock" data-testid="conversation-ask">
-          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && reachable && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
+          {#key JSON.stringify([talk.instance, talk.run])}<RequestCard touch place={`In chord on ${place}.`} request={talk.reconnectingRequest === asked.asked ? { ...asked, error: reconnecting } : asked} {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""} armed={settled && (reachable || restoring) && talk.run !== null} id="phone-ask" answers={unanswered}>{#snippet aside()}{#if conversation.open.length > 1}<span>{conversation.open.length - 1} more waiting</span>{/if}{/snippet}</RequestCard>{/key}
 
         </div>
       {:else}

@@ -22,7 +22,7 @@ for (const scheme of ["light", "dark"] as const) {
     await installFakePhone(page, { sessions: list(true), histories: { [`${STUDIO}/parts`]: cached }, conversations: { parts: { history: whole, snapshot: null, partItems: 16 } } });
     await page.goto("/"); await page.locator('[data-testid="session-row"][data-token="parts"]').click();
     await expect(page.getByText("Answer 79:", { exact: false })).toBeVisible();
-    await expect(page.getByTestId("conversation-stalled")).toContainText("As last read");
+    await expect(page.getByTestId("conversation-stalled")).toHaveText("studio is away. The conversation goes on when it is back.");
     await expect(page.getByTestId("conversation-failed")).toHaveCount(0);
     expect((await heard(page)).calls.filter(c => c.method === "integrated_history")).toHaveLength(0);
     await expect.poll(async () => { const card = await page.getByTestId("conversation-card").boundingBox(); return card?.width ?? 0; }).toBeGreaterThan(380);
