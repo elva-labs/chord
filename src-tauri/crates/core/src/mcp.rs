@@ -1750,11 +1750,10 @@ fn conduct_call(
     } else {
         waits.answer
     };
-    // A wait carries the time it stops reading, less a moment for the
-    // answer to land, and the core leaves no answer past it: what the
-    // window tells in one is told only once it is read.
+    // A wait or listing may carry a notice. Leave time for the answer
+    // to land before the tool server stops reading it.
     let mut arguments = arguments.clone();
-    if watching {
+    if watching || name == show::CONDUCT_SESSIONS {
         if let Some(given) = arguments.as_object_mut() {
             let deadline = show::now_ms() + wait.saturating_sub(WAIT_GRACE).as_millis() as u64;
             given.insert("deadline".to_string(), json!(deadline));
@@ -6319,6 +6318,10 @@ mod tests {
             answer["result"]["content"][0]["text"],
             "the app did not answer the sessions tool within a minute"
         );
+        let Request::Conduct(call) = first(&home) else {
+            panic!("not a conduct request");
+        };
+        assert!(call.arguments["deadline"].as_u64().unwrap() <= show::now_ms());
     }
 
     #[test]

@@ -503,7 +503,10 @@ const DEADLINE_KEPT: u64 = 60_000;
 /// seconds it asked for.
 pub const CONDUCT_WAIT: &str = "wait";
 
-/// The prompt and wait calls the window has not answered yet, each with
+/// A listing can also carry notices that count as told once written.
+pub const CONDUCT_SESSIONS: &str = "sessions";
+
+/// The prompt, listing and wait calls the window has not answered yet, each with
 /// the time, in milliseconds since the epoch on this machine's clock,
 /// after which whoever made it no longer reads an answer. The hook, the
 /// tool server and this core share the machine, and so the clock.
@@ -511,9 +514,12 @@ pub const CONDUCT_WAIT: &str = "wait";
 pub struct Deadlines(Mutex<HashMap<String, u64>>);
 
 impl Deadlines {
-    /// Keeps the deadline a prompt or wait call carries.
+    /// Keeps the deadline a prompt, listing or wait call carries.
     pub fn note(&self, request: &ConductRequest) {
-        if request.tool != CONDUCT_PROMPT && request.tool != CONDUCT_WAIT {
+        if !matches!(
+            request.tool.as_str(),
+            CONDUCT_PROMPT | CONDUCT_WAIT | CONDUCT_SESSIONS
+        ) {
             return;
         }
         let Some(deadline) = request
@@ -1057,7 +1063,7 @@ mod tests {
         }
     }
 
-    // An answer to a prompt or wait call may be left only while whoever
+    // An answer to a prompt, listing or wait call may be left only while whoever
     // made it still waits; any other call's answer may always be left.
     #[test]
     fn a_prompt_call_takes_an_answer_only_before_its_deadline() {
@@ -1070,11 +1076,13 @@ mod tests {
             ..prompt_call(id, Some(now_ms() - 1))
         };
         deadlines.note(&tool("a-wait-given-up", CONDUCT_WAIT));
+        deadlines.note(&tool("late-listing", CONDUCT_SESSIONS));
         deadlines.note(&tool("a-send", "send"));
         assert!(deadlines.open("waiting"));
         assert!(!deadlines.open("gone"));
         assert!(deadlines.open("undated"));
         assert!(!deadlines.open("a-wait-given-up"));
+        assert!(!deadlines.open("late-listing"));
         assert!(deadlines.open("a-send"));
         assert!(deadlines.open("a-browser-call"));
         // Forgotten once answered.

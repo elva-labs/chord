@@ -200,6 +200,7 @@ const TAKEN: TakenWork = {
 };
 /** An answer the core will not leave, as for a prompt hook that stopped
     waiting. */
+let confirmation: Promise<void> | undefined;
 let answerRefused: string | null = null;
 /** A pty the core cannot write to, as one whose process has gone. */
 let writeFails: string | null = null;
@@ -243,6 +244,7 @@ vi.mock("$lib/core", () => ({
     ) {
       if (id === answerRefused) throw "the call stopped waiting for this answer";
       answers.push({ id, cwd, content, error });
+      if (confirmation !== undefined) await confirmation;
     },
     async worktreeAdd(project: string, name: string) {
       worktrees.push([project, name]);
@@ -481,6 +483,7 @@ beforeEach(() => {
   worktreeFails = null;
   takes.length = 0;
   takeFails = null;
+  confirmation = undefined;
   answerRefused = null;
   writeFails = null;
   standing = {};
@@ -5531,6 +5534,25 @@ describe("starting in a workflow's shape", () => {
     expect(roundsOf(tok("orch"), "Review", "w1")).toBe(2);
   });
 
+  it("reports a deferred resume once after the user declines another review", async () => {
+    orchestrating(limitOne());
+    await begun({ step: "Work" }, "w1");
+    const review = await begun({ step: "Review", work: "w1" }, "r1");
+    reviewed(review);
+    await sent("r1", "Look again");
+    ended({ id: "pty-r1", code: 0, clean: true });
+    flushSync();
+    const asked = handle(from({ session: "r1", prompt: "And once more" }));
+    await vi.advanceTimersByTimeAsync(HOLD);
+    await asked;
+    expect(conductor.asking?.round).toMatchObject({ done: 2 });
+    refuse();
+    await settle();
+    await handle(call("wait", {}, { session: "orch" }));
+    expect(last().content).toContain("Your resume of session r1 did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
   it("counts a round when a review that finished is sent a line, once until it works again", async () => {
     orchestrating(limitOne());
     await begun({ step: "Work" }, "w1");
@@ -5742,6 +5764,9 @@ describe("starting in a workflow's shape", () => {
     expect(answers.find((answer) => answer.id === waiting.id)?.content).toContain(
       'Your line to session r1 went ahead: Sent to session r1, for step "Review" round 3',
     );
+    expect(conductor.later).toEqual({});
+    await handle(call("sessions", {}, { session: "orch" }));
+    expect(last().content).not.toContain("Your line");
   });
 
   it("keeps a session's place and round when a line after a restart resumes it in its row", async () => {
@@ -7967,6 +7992,85 @@ describe("a call that waits on the user", () => {
     return row;
   }
 
+  it("#942 tells each of two pending starts once", async () => {
+    caller();
+    await heldPast(elsewhere());
+    await heldPast(elsewhere("caller-1", "Second"));
+    const wait = () => call("wait", { seconds: 5 }, { session: "caller-1" });
+    once();
+    await comesUp("pty-1", "sid-1");
+    await handle(wait());
+    expect(last().content).toContain("went ahead: Started session sid-1");
+    once();
+    await comesUp("pty-2", "sid-2");
+    // The tool server reads the answer before the window hears back.
+    let confirm!: () => void;
+    confirmation = new Promise<void>((resolve) => { confirm = resolve; });
+    const telling = handle(wait());
+    await settle();
+    expect(last().content).toContain("went ahead: Started session sid-2");
+    confirmation = undefined;
+    const again = handle(wait());
+    await settle();
+    confirm();
+    await telling;
+    await vi.advanceTimersByTimeAsync(5000);
+    await again;
+    expect(last().content).toContain("Nothing happened");
+  });
+
+  it("leaves a start notice for an unnamed wait while a named wait hears its session stop", async () => {
+    caller();
+    const child = own(A, "pty-1", "sid-1", "caller-1");
+    child.working = true;
+    flushSync();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const named = handle(call("wait", { session: "sid-1" }, { session: "caller-1" }));
+    await settle();
+    child.working = false;
+    flushSync();
+    await named;
+    expect(last().content).toContain("Session sid-1 stopped working");
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
+  it("releases a notice when the caller gives up during the write", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    let finish!: () => void;
+    confirmation = new Promise<void>((resolve) => { finish = resolve; });
+    const waiting = call("wait", {}, { session: "caller-1" });
+    const writing = handle(waiting);
+    await settle();
+    cancelled(waiting.id);
+    confirmation = undefined;
+    finish();
+    await writing;
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
+  it.each(["wait", "sessions", "prompt"] as const)("#942 retries a notice after a rejected %s answer", async (tool) => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const late = call(tool, { agentSession: "caller-1" }, { session: "caller-1" });
+    answerRefused = late.id;
+    await handle(late);
+    expect(answerTo(late)).toBeUndefined();
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
   it("is answered within the hold, as before, when the user answers in time", async () => {
     caller();
     const request = elsewhere();
@@ -8211,6 +8315,8 @@ describe("a call that waits on the user", () => {
     expect(last().content).toBe(
       `${REPORTS_HEAD}\nYour start of "Fix the flake" in ${B} did not go ahead: The user did not allow the session to be started.`,
     );
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().error).toContain("no sessions to wait for");
   });
 
   it("wakes an idle caller with how it went", async () => {
