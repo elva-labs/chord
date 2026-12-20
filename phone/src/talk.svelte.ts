@@ -107,6 +107,7 @@ export class Talk {
   #sentAfterCursor = new Map<string, string>();
   #live: IntegratedHistory["items"] = [];
   #boundaryTries = 0;
+  #readAfterCompaction = false;
   #provisional = new Set<string>();
 
   #dropProvisional(keys: Set<string>) {
@@ -328,8 +329,15 @@ export class Talk {
       return;
     }
     if (item.event === undefined) return;
+    if (item.event.type === "compacted") {
+      this.#boundaryTries = 3;
+      this.#readAfterCompaction = true;
+    }
+    const readAfterTurn = item.event.type === "turnEnded" && this.#readAfterCompaction;
+    if (readAfterTurn) this.#readAfterCompaction = false;
     if (this.#held !== null) this.#held.push(item.event);
     else this.#apply(this.conversation, item.event);
+    if (readAfterTurn) void this.#readAgain();
   }
 
   #apply(conversation: Conversation, event: FollowedEvent) {
@@ -349,7 +357,6 @@ export class Talk {
         message.error = null;
       }
     }
-    if (body.type === "compacted") this.#boundaryTries = 3;
     const wasCompacting = conversation.compacting;
     conversation.apply(body);
     if (body.type === "compacted") {

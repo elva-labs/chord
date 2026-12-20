@@ -61,3 +61,39 @@ test("an earlier transcript compaction does not hide a new live divider", async 
   expect(talk.conversation.entries.filter(e => e.kind === "compaction")).toHaveLength(2);
 });
 
+test("the next turn end reads a boundary written after the short retries", async () => {
+  vi.useFakeTimers();
+  try {
+    const fake = fakePhone(); fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+    let history: ReadHistory = relayDone(); fake.answerCall("integrated_history", () => history);
+    const talk = new Talk(fake.phone, "m", "s"); talks.push(talk); await talk.open();
+    fake.tellItem({ event: { ...boundary.event, id: "run-2" } }); await talk.retry();
+    await vi.advanceTimersByTimeAsync(8000);
+    history = { ...history, items: [...history.items, boundary] };
+    fake.tellItem({ event: { type: "turnEnded", id: "run-2", outcome: "done", error: null, totalCostUsd: null, durationMs: null, usage: null } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(talk.conversation.entries.filter(e => e.kind === "compaction")).toHaveLength(1);
+    await talk.close();
+  } finally { vi.useRealTimers(); }
+});
+
+test("restarting an in-flight read preserves compaction retry intent", async () => {
+  vi.useFakeTimers();
+  try {
+    const fake = fakePhone(); fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+    let release!: () => void; let first = true;
+    fake.answerCall("integrated_history", () => {
+      if (!first) return relayDone(); first = false;
+      return new Promise(resolve => { release = () => resolve(relayDone()); });
+    });
+    const talk = new Talk(fake.phone, "m", "s"); talks.push(talk);
+    const opening = talk.open(); await vi.advanceTimersByTimeAsync(0);
+    fake.tellItem({ event: { ...boundary.event, id: "run-2" } });
+    fake.tellItem({ again: "missed" });
+    release(); await opening;
+    const reads = fake.calls.filter(c => c.method === "integrated_history").length;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.calls.filter(c => c.method === "integrated_history").length).toBeGreaterThan(reads);
+    await talk.close();
+  } finally { vi.useRealTimers(); }
+});

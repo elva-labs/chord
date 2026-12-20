@@ -248,7 +248,8 @@ conversation copy when available. A live list replaces its saved rows,
 including an empty list.
 
 A successful account listing removes saved data for computers no longer in
-that account. A failed listing keeps the previous copy. Online observations
+that account. A failed listing keeps the previous copy. A failed synced-record read also
+keeps the last successful record view and its project mappings. Online observations
 are checkpointed at most every three minutes, with immediate saves for row
 changes and when a computer goes away. Online rows keep the account's
 last-seen value; an away row also uses the phone's latest observation.
@@ -271,7 +272,8 @@ counts when reported. Earlier items stay above that divider. When a
 compaction ends, the phone reads the transcript again. A live divider is
 provisional and is never saved. A successful history read drops provisional
 dividers that were present when it began. The transcript alone supplies
-lasting dividers and the sealed copy. The phone retries a lagging transcript;
+lasting dividers and the sealed copy. The phone retries a lagging transcript and reads again when the next turn
+ends after a compaction;
 a harness that records no boundary leaves no lasting divider. Reading
 earlier parts keeps each transcript boundary once.
 
