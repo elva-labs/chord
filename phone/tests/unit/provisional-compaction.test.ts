@@ -116,3 +116,22 @@ test("turn-end history retries recover an answer written after the first read", 
     await talk.close();
   } finally { vi.useRealTimers(); }
 });
+
+test("a manual compact turn leaves a history read for the following answer turn", async () => {
+  vi.useFakeTimers();
+  try {
+    const fake = fakePhone(); fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+    let history: ReadHistory = relayDone(); fake.answerCall("integrated_history", () => history);
+    const talk = new Talk(fake.phone, "m", "s"); talks.push(talk); await talk.open();
+    fake.tellItem({ event: { type: "turnStarted", id: "run-2", messages: [] } });
+    fake.tellItem({ event: { type: "compacting", id: "run-2" } });
+    fake.tellItem({ event: { ...boundary.event, reason: "asked", id: "run-2" } });
+    const end = { type: "turnEnded", id: "run-2", outcome: "done", error: null, totalCostUsd: null, durationMs: null, usage: null } as const;
+    fake.tellItem({ event: end }); await vi.advanceTimersByTimeAsync(8000);
+    fake.tellItem({ event: { type: "turnStarted", id: "run-2", messages: ["follow-up"] } });
+    history = { ...history, items: [...history.items, boundary] };
+    fake.tellItem({ event: end }); await vi.advanceTimersByTimeAsync(0);
+    expect(talk.conversation.entries.filter(e => e.kind === "compaction")).toHaveLength(1);
+    await talk.close();
+  } finally { vi.useRealTimers(); }
+});

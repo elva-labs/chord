@@ -108,6 +108,7 @@ export class Talk {
   #live: IntegratedHistory["items"] = [];
   #boundaryTries = 0;
   #readAfterCompaction = false;
+  #turnWithoutMessages = false;
   #provisional = new Set<string>();
 
   #dropProvisional(keys: Set<string>) {
@@ -329,15 +330,17 @@ export class Talk {
       return;
     }
     if (item.event === undefined) return;
+    if (item.event.type === "turnStarted") this.#turnWithoutMessages = item.event.messages.length === 0;
     if (item.event.type === "compacted") {
       this.#boundaryTries = 3;
       this.#readAfterCompaction = true;
     }
     const readAfterTurn = item.event.type === "turnEnded" && this.#readAfterCompaction;
     if (readAfterTurn) {
-      this.#readAfterCompaction = false;
+      this.#readAfterCompaction = this.#turnWithoutMessages;
       this.#boundaryTries = 3;
     }
+    if (item.event.type === "turnEnded") this.#turnWithoutMessages = false;
     if (this.#held !== null) this.#held.push(item.event);
     else this.#apply(this.conversation, item.event);
     if (readAfterTurn) void this.#readAgain();
