@@ -180,7 +180,7 @@
         />
       {/if}
       {#if talk.asLastRead && reachable}<p class="note" data-testid="conversation-last-read">As last read.</p>{/if}
-      {#if talk.catchingUp && talk.phase === "open"}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
+      {#if talk.catchingUp && reachable && talk.phase === "open"}<p class="note" data-testid="conversation-catching-up">Catching up…</p>{/if}
       {#if !reachable && talk.phase === "open" && !(expired && listed === undefined)}
         <p class="note" data-testid="conversation-stalled">As last read. {place} is away. The conversation goes on when it is back.</p>
       {/if}
