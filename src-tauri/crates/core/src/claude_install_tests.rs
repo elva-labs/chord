@@ -362,3 +362,23 @@ fn review_migration_resolves_symlink_names() {
         .iter()
         .any(|(_, a, b)| a == &crate::claude_records::folder_name(&from) && b == &target));
 }
+
+#[test]
+fn resolved_identity_still_lists_the_transcript_migration_directory() {
+    let scratch = crate::scratch::Scratch::new("migration-identity-directory");
+    let home = dunce::canonicalize(&*scratch).unwrap();
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = dunce::canonicalize(project).unwrap();
+    let env = HashMap::new();
+    let ctx = InstallCtx {
+        home: &home,
+        accounts: &[],
+        env: &env,
+    };
+    let name = crate::claude_records::writing_name(&project);
+    assert_eq!(
+        ClaudeCodeInstaller.records(&ctx, &project, &project),
+        vec![(home.join(".claude/projects"), name.clone(), name)]
+    );
+}

@@ -598,6 +598,9 @@ fn carry_orchestrator(
         })
         .collect();
     for (product, (projects, old_name, new_name)) in records {
+        if old_name == new_name {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&projects) else {
             continue;
         };
