@@ -29,9 +29,10 @@ use serde_json::{json, Value};
 
 use crate::adapter::Harness;
 use crate::antigravity::{Antigravity, ANTIGRAVITY_HARNESS};
-use crate::antigravity_index::{binding, forms, Binding, CLI_DIR};
+use crate::antigravity_index::{binding, Binding, CLI_DIR};
 use crate::carry::*;
 use crate::carry_files::{self, Layout, Placeable, MAX_FILES};
+use crate::transcripts::forms;
 
 /// The version of the conversation database's layout Chord has placed:
 /// its `user_version`.

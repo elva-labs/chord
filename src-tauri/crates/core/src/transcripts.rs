@@ -3,7 +3,7 @@
 //! and titles, which read defensively: what cannot be read is missing,
 //! never an error.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -19,6 +19,39 @@ pub(crate) const TITLE_SCAN_BYTES: usize = 64 * 1024;
 const TURN_SCAN_BYTES: usize = 1024 * 1024;
 /// A title is a row in a narrow pane, not a paragraph.
 pub(crate) const TITLE_MAX_CHARS: usize = 80;
+
+/// A folder resolved first and then as given, so that one written through a
+/// symlinked folder, such as `/tmp` on macOS, matches one written through
+/// its target, `/private/tmp`, either way round. On Windows, a folder whose
+/// drive letter is lower case is also given with it in upper case, as
+/// resolving it does where the folder is still there.
+pub(crate) fn forms(path: &Path) -> Vec<PathBuf> {
+    let mut forms = Vec::new();
+    if let Ok(resolved) = dunce::canonicalize(path) {
+        forms.push(resolved);
+    }
+    if !forms.contains(&path.to_path_buf()) {
+        forms.push(path.to_path_buf());
+    }
+    if cfg!(windows) {
+        if let Some(upper) = upper_drive(path) {
+            if !forms.contains(&upper) {
+                forms.push(upper);
+            }
+        }
+    }
+    forms
+}
+
+/// The path with its drive letter in upper case, for a path that starts
+/// with one in lower case.
+fn upper_drive(path: &Path) -> Option<PathBuf> {
+    let text = path.to_str()?;
+    let mut chars = text.chars();
+    let (letter, colon) = (chars.next()?, chars.next()?);
+    (letter.is_ascii_lowercase() && colon == ':')
+        .then(|| PathBuf::from(format!("{}{}", letter.to_ascii_uppercase(), &text[1..])))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +185,17 @@ pub fn tidy(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lower_case_drive_letter_is_also_given_in_upper_case() {
+        assert_eq!(
+            upper_drive(Path::new("c:\\dev\\demo")),
+            Some(PathBuf::from("C:\\dev\\demo"))
+        );
+        assert_eq!(upper_drive(Path::new("C:\\dev")), None);
+        assert_eq!(upper_drive(Path::new("/home/u")), None);
+        assert_eq!(upper_drive(Path::new("")), None);
+    }
 
     #[test]
     fn reads_an_rfc_3339_time_as_seconds_since_the_epoch() {

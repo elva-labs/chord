@@ -48,13 +48,17 @@ impl Carry for ClaudeCode {
         session: &str,
         folder: &Path,
     ) -> Result<Conversation, Error> {
-        let conversation = Conversation::new(
-            1,
-            json!({"id": session, "folder": crate::claude_records::folder_name(folder)}),
-        );
-        let (_, _, path) = handle(&conversation)?;
-        open_regular_under(ctx.account_dir, &path)?;
-        Ok(conversation)
+        let mut missing = None;
+        for name in crate::claude_records::folder_names(folder) {
+            let conversation = Conversation::new(1, json!({"id": session, "folder": name}));
+            let (_, _, path) = handle(&conversation)?;
+            match open_regular_under(ctx.account_dir, &path) {
+                Ok(_) => return Ok(conversation),
+                Err(error @ Error::NotFound(_)) => missing = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(missing.unwrap_or_else(|| Error::NotFound(session.into())))
     }
 
     fn version(&self, ctx: &CarryCtx) -> Result<Version, Error> {
@@ -168,6 +172,41 @@ mod tests {
     use std::collections::HashMap;
 
     const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_folder_exports_resolved_and_original_transcripts() {
+        let root = Scratch::new("claude-carry-symlink");
+        let real = root.join("real").join("deep".repeat(45));
+        let link = root.join("link");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = dunce::canonicalize(real).unwrap();
+        let vars = HashMap::new();
+        let ctx = CarryCtx {
+            account_dir: &root,
+            state_dir: &root,
+            vars: &vars,
+        };
+        for folder in [&real, &link] {
+            let name = crate::claude_records::folder_name(folder);
+            let dir = root.join("projects").join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("{ID}.jsonl"));
+            std::fs::write(&path, "{}\n").unwrap();
+            let conversation = ClaudeCode.conversation(&ctx, ID, &link).unwrap();
+            assert_eq!(conversation.data()["folder"], name);
+            assert_eq!(
+                ClaudeCode
+                    .take_out(&ctx, &conversation)
+                    .unwrap()
+                    .entries
+                    .len(),
+                1
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 
     #[test]
     fn exports_only_the_conversations_own_files_and_validates_the_handle() {
