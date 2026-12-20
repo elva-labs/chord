@@ -512,7 +512,8 @@ in the last three minutes holds it back. With a current
 [open report](../remote.md#notification-reports), the host waits up to five
 seconds for the person to see the request or turn. Closing the last open
 conversation ends the delay. Nothing is sent for a wait that ended or was
-seen in that time.
+seen in that time. A restart during those five seconds drops the pending
+notification.
 
 The host seals the session title, the kind of event, the machine and project
 ids and the destination under the account's newest key. A request can include

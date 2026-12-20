@@ -125,11 +125,15 @@ fn clean(text: &str, limit: usize) -> String {
 }
 
 impl Host {
-    pub(crate) fn new(home: &Path) -> Option<Arc<Self>> {
+    pub(crate) fn new(home: &Path, daemon: bool) -> Option<Arc<Self>> {
         let dir = crate::home::dir(home);
         std::fs::create_dir_all(&dir).ok()?;
         let db = crate::stores::NOTIFICATIONS
-            .open(&dir.join("notifications.db"))
+            .open(&dir.join(if daemon {
+                "remote-notifications.db"
+            } else {
+                "notifications.db"
+            }))
             .ok()?;
         Some(Arc::new(Self {
             started: Default::default(),
@@ -266,17 +270,22 @@ impl Host {
     fn flush(&self) -> Result<()> {
         let now = self.now();
         let mut quiet = self.quiet.lock().unwrap();
-        for pending in std::mem::take(&mut quiet.pending) {
+        let mut index = 0;
+        while index < quiet.pending.len() {
+            let pending = &quiet.pending[index];
             let token = pending
                 .content
                 .conversation
                 .as_ref()
                 .unwrap_or(&pending.content.session);
-            if now < pending.due && quiet.open(token, now) {
-                quiet.pending.push(pending);
+            let token = token.clone();
+            if now < pending.due && quiet.open(&token, now) {
+                index += 1;
                 continue;
             }
-            self.write(|tx| Self::create(tx, &pending.account, pending.content, now))?;
+            let pending = &quiet.pending[index];
+            self.write(|tx| Self::create(tx, &pending.account, pending.content.clone(), now))?;
+            quiet.pending.swap_remove(index);
         }
         Ok(())
     }
@@ -309,8 +318,8 @@ impl Host {
         self.write(|tx| {
             if let Some(turn) = turn {
                 tx.execute(
-                    "UPDATE turns SET seen=max(seen,?) WHERE token=? AND last>=?",
-                    params![turn, token, turn],
+                    "UPDATE turns SET seen=max(seen,min(last,?)) WHERE token=?",
+                    params![turn, token],
                 )?;
             }
             let mut stmt = tx.prepare(

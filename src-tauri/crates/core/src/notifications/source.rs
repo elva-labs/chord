@@ -245,6 +245,42 @@ impl Host {
         Ok(())
     }
 
+    /// The window supplies its complete inventory. Runs can start before
+    /// the first row naming them arrives.
+    pub(crate) fn reconcile(&self, rows: &[HeldRow]) -> Result<()> {
+        let runs = self.runs.lock().unwrap();
+        let held: std::collections::HashSet<_> = rows
+            .iter()
+            .map(|r| r.token.as_str())
+            .chain(runs.values().map(|r| r.session.token.as_str()))
+            .collect();
+        let gone = {
+            let db = self.db.lock().unwrap();
+            let mut query =
+                db.prepare("SELECT token FROM turns UNION SELECT session FROM waits")?;
+            let tokens = query
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>>>()?;
+            tokens
+                .into_iter()
+                .filter(|t| !held.contains(t.as_str()))
+                .collect::<Vec<_>>()
+        };
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let mut quiet = self.quiet.lock().unwrap();
+        self.write(|tx| {
+            for token in &gone {
+                Self::end(tx, token, None)?;
+                tx.execute("DELETE FROM turns WHERE token=?", [token])?;
+            }
+            Ok(())
+        })?;
+        quiet.pending.retain(|p| !gone.contains(&p.content.session));
+        Ok(())
+    }
+
     pub(crate) fn annotate(&self, rows: &mut [HeldRow]) -> Result<()> {
         let db = self.db.lock().unwrap();
         let mut turns = db.prepare("SELECT last,seen FROM turns WHERE token=?")?;
@@ -254,6 +290,7 @@ impl Host {
         for row in rows {
             row.requests.clear();
             row.seen_requests.clear();
+            row.event_turn = None;
             row.seen_event_turn = None;
             if let Some((last, seen)) = turns
                 .query_map([&row.token], |r| {
@@ -262,7 +299,7 @@ impl Host {
                 .next()
                 .transpose()?
             {
-                row.last_turn = Some(last as u64);
+                row.event_turn = Some(last as u64);
                 row.seen_event_turn = (seen > 0).then_some(seen as u64);
             }
             for ask in asks.query_map([&row.token], |r| {

@@ -611,6 +611,15 @@ impl Core {
         home: Option<PathBuf>,
         registry: adapter::Registry,
     ) -> Self {
+        Self::with_store(sink, home, registry, false)
+    }
+
+    pub(crate) fn with_store(
+        sink: Arc<dyn Sink>,
+        home: Option<PathBuf>,
+        registry: adapter::Registry,
+        daemon: bool,
+    ) -> Self {
         let registry = adapter::SharedRegistry::new(registry);
         let plugins = home
             .as_deref()
@@ -624,7 +633,9 @@ impl Core {
         let secrets = home
             .as_deref()
             .map(|home| Arc::new(crate::secrets::Secrets::new(home, Arc::clone(&sink))));
-        let notifications = home.as_deref().and_then(crate::notifications::Host::new);
+        let notifications = home
+            .as_deref()
+            .and_then(|home| crate::notifications::Host::new(home, daemon));
         let sink: Arc<dyn Sink> = match plugins.clone().zip(secrets.clone()) {
             Some((plugins, secrets)) => Arc::new(Overheard {
                 notifications: notifications.clone(),
@@ -4927,6 +4938,7 @@ impl Core {
     pub fn sessions_held_here(&self, rows: Vec<crate::sessions_held::HeldRow>) {
         if let Some(host) = &self.integrated.notifications {
             host.names(&rows);
+            let _ = host.reconcile(&crate::sessions_held::here(&rows));
         }
         self.sessions_held.window(rows);
         self.tell_sessions_held();
@@ -4965,13 +4977,13 @@ impl Core {
         self.notification_host(token)?
             .seen(token, turn, requests)
             .map_err(|e| e.to_string())?;
-        if turn.is_some()
-            && self
-                .sessions_held()
-                .iter()
-                .any(|r| r.token == token && r.last_turn == turn)
-        {
-            self.sessions_held_read(token, turn)?;
+        if let Some(row) = self.sessions_held().into_iter().find(|r| {
+            r.token == token
+                && r.event_turn
+                    .zip(turn)
+                    .is_some_and(|(last, read)| read >= last)
+        }) {
+            self.sessions_held_read(token, row.last_turn)?;
         } else {
             self.tell_sessions_held();
         }

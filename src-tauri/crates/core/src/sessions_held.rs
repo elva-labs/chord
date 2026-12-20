@@ -72,6 +72,8 @@ pub struct HeldRow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seen_requests: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_event_turn: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_turn: Option<u64>,
@@ -202,6 +204,7 @@ pub fn headless(
             Some(HeldRow {
                 requests: vec![],
                 seen_requests: vec![],
+                event_turn: None,
                 seen_event_turn: None,
                 token,
                 project,
@@ -245,6 +248,7 @@ pub fn headless(
             rows.push(HeldRow {
                 requests: vec![],
                 seen_requests: vec![],
+                event_turn: None,
                 seen_event_turn: None,
                 token: kept.token.clone(),
                 project: project.clone(),
@@ -551,6 +555,7 @@ mod tests {
         HeldRow {
             requests: vec![],
             seen_requests: vec![],
+            event_turn: None,
             seen_event_turn: None,
             token: token.into(),
             project: project.into(),

@@ -299,6 +299,7 @@ A machine that answers `sessions_held` as a method it does not know runs a
 build from before it, and has none of this.
 
 A device can mark a held session unread with `sessions_held_unread`, naming its token. The machine tells its windows and followers the mark. With no window it keeps the mark in memory until a device reads the session or the machine ends. A machine that does not know the method needs an update before it can share unread marks.
+
 ### Notification reports
 
 A host that lists `notifications` in the `can` of its hello accepts two
@@ -310,13 +311,13 @@ unlocked and has had input in the last three minutes.
   when it starts showing the conversation and every ten seconds while it
   does, then false when it stops. An open report expires after 30 seconds.
 * `sessions_held_seen` carries `token`, optionally `turn` and a list of
-  `requests`. The turn is the host's `lastTurn` in milliseconds. It covers
+  `requests`. The turn is the host's `eventTurn` in milliseconds. It covers
   that turn and earlier ones. Each request id covers only that request in
   the conversation where the person answers it.
 
 A held row can include `requests`, the ids waiting there, `seenRequests`,
 those of them the person has seen, and `seenTurn`, the latest ended turn
-seen. Reading a list, marking a row unread and the older
+seen. The window uses `lastTurn` for its own activity time. Reading a list, marking a row unread and the older
 `sessions_held_read` leave notification state alone.
 [Host notifications](reference/phone.md#host-notifications) describes
 how the host uses the reports.

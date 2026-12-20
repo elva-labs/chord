@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const NOW: u64 = 1_764_316_800_000;
 fn configured(home: &Path, clock: &Arc<AtomicU64>) -> Arc<Host> {
-    let mut host = Host::new(home).unwrap();
+    let mut host = Host::new(home, false).unwrap();
     let time = clock.clone();
     Arc::get_mut(&mut host).unwrap().clock = Box::new(move || time.load(Ordering::SeqCst));
     configure(&host);
@@ -234,7 +234,7 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     let host = core.integrated.notifications.as_ref().unwrap();
     configure(host);
     core.sessions_held_here(vec![serde_json::from_value(
-        json!({"token":"token","project":"/project","harness":"test"}),
+        json!({"token":"token","project":"/project","harness":"test","lastTurn":42,"unread":true}),
     )
     .unwrap()]);
     let dispatch = |method, params| {
@@ -246,18 +246,21 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
         chord_link::protocol::NOTIFICATIONS
     ));
     host.wait(finished()).unwrap();
-    let turn = core.sessions_held()[0].last_turn.unwrap();
-    dispatch("sessions_held_read", json!({"token":"token","turn":turn}));
-    dispatch(
-        "sessions_held_seen",
-        json!({"token":"token","turn":turn+99999}),
-    );
+    let turn = core.sessions_held()[0].event_turn.unwrap();
+    assert_eq!(core.sessions_held()[0].last_turn, Some(42));
+    dispatch("sessions_held_read", json!({"token":"token","turn":41}));
+    assert!(core.sessions_held()[0].unread);
+    dispatch("sessions_held_seen", json!({"token":"token","turn":turn-1}));
     assert_eq!(count(host), 1);
     drain(host, |op| {
         assert!(open(host, &create(op)).text.is_none());
         Answer::Ok
     });
-    dispatch("sessions_held_seen", json!({"token":"token","turn":turn}));
+    dispatch(
+        "sessions_held_seen",
+        json!({"token":"token","turn":turn+99999}),
+    );
+    assert!(!core.sessions_held()[0].unread);
     drain(host, |op| {
         assert!(matches!(op, Operation::Seen(_)));
         Answer::Ok
@@ -280,7 +283,7 @@ fn shared_seen_uses_host_turns_and_exact_requests_legacy_reads_end_nothing() {
     host.wait(finished()).unwrap();
     dispatch("sessions_held_seen", json!({"token":"token","turn":turn}));
     assert_eq!(count(host), 1);
-    assert!(core.sessions_held()[0].last_turn.unwrap() > turn);
+    assert!(core.sessions_held()[0].event_turn.unwrap() > turn);
 }
 
 #[test]
@@ -393,7 +396,7 @@ fn terminal_hooks_only_create_for_owned_sessions_and_distinct_turns() {
 }
 
 #[test]
-fn a_new_sign_in_drops_prior_work_and_each_pass_is_bounded() {
+fn a_different_host_preserves_prior_work_and_each_pass_is_bounded() {
     let (_home, host, _) = setup();
     for index in 0..20 {
         host.wait(ask(&index.to_string())).unwrap();
@@ -406,7 +409,9 @@ fn a_new_sign_in_drops_prior_work_and_each_pass_is_bounded() {
     assert_eq!(sent.into_inner(), 16);
     host.drain(Id::from([1; 16]), Id::from([9; 16]), &|_| panic!())
         .unwrap();
-    assert_eq!(count(&host), 0);
+    assert_eq!(count(&host), 20);
+    host.reconcile(&[]).unwrap();
+    assert_eq!(count(&host), 16);
 }
 
 #[cfg(unix)]

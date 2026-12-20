@@ -65,23 +65,23 @@ struct Attempt {
 
 fn reserve(tx: &Transaction, account: Id, host: Id, now: i64) -> Result<Option<Attempt>> {
     tx.execute(
-        "DELETE FROM outbox WHERE account<>? OR host<>? OR created+?<=?",
-        params![account.to_string(), host.to_string(), LIFE, now],
+        "DELETE FROM outbox WHERE host=? AND (account<>? OR created+?<=?)",
+        params![host.to_string(), account.to_string(), LIFE, now],
     )?;
     tx.execute(
-        "DELETE FROM outbox WHERE operation='create' AND tries=0 AND created+?<=?",
-        params![HOUR, now],
+        "DELETE FROM outbox WHERE host=? AND operation='create' AND tries=0 AND created+?<=?",
+        params![host.to_string(), HOUR, now],
     )?;
     tx.execute(
         "UPDATE outbox SET operation='resolve',sealed=NULL,tries=0,due=0
-        WHERE operation='create' AND created+?<=?",
-        params![HOUR, now],
+        WHERE host=? AND operation='create' AND created+?<=?",
+        params![host.to_string(), HOUR, now],
     )?;
     let Some((seq, id, op, sealed, tries)) = tx
         .query_row(
             "SELECT seq,id,operation,sealed,tries FROM outbox
-        WHERE operation IS NOT NULL AND due<=? ORDER BY due,seq LIMIT 1",
-            [now],
+        WHERE host=? AND operation IS NOT NULL AND due<=? ORDER BY due,seq LIMIT 1",
+            params![host.to_string(), now],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
