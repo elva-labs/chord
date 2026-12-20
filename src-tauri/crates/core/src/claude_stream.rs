@@ -505,11 +505,20 @@ struct Asked {
 }
 
 impl Asked {
-    /// The first suggestion that adds an allow rule.
-    fn rule(&self) -> Option<&Value> {
-        self.suggestions
+    /// All suggested allow rules, kept together because a call can need
+    /// permission for both the tool and the paths it reads.
+    fn rule(&self) -> Option<Value> {
+        let mut suggestions = self
+            .suggestions
             .iter()
-            .find(|s| s["type"] == "addRules" && s["behavior"] == "allow")
+            .filter(|s| s["type"] == "addRules" && s["behavior"] == "allow");
+        let mut suggestion = suggestions.next()?.clone();
+        let mut rules = suggestion["rules"].as_array()?.clone();
+        for extra in suggestions {
+            rules.extend(extra["rules"].as_array()?.iter().cloned());
+        }
+        suggestion["rules"] = json!(rules);
+        Some(suggestion)
     }
 
     /// The first suggestion that switches the permission mode, for a tool
@@ -520,10 +529,11 @@ impl Asked {
             .find(|s| s["type"] == "setMode" && s["mode"].is_string())
     }
 
-    /// The rules of the suggested rule as the agent writes them in its
+    /// The suggested allow rules as the agent writes them in its
     /// settings, `Bash(touch x)`.
     fn described(&self) -> Option<String> {
-        let rules = self.rule()?["rules"].as_array()?;
+        let suggestion = self.rule()?;
+        let rules = suggestion["rules"].as_array()?;
         let named: Vec<String> = rules
             .iter()
             .filter_map(|rule| {
@@ -544,7 +554,7 @@ impl Asked {
         match choice {
             Choice::AllowSession => {
                 if let Some(rule) = self.described() {
-                    let mut suggestion = self.rule()?.clone();
+                    let mut suggestion = self.rule()?;
                     suggestion["destination"] = json!("session");
                     Some((suggestion, format!("{rule} for the rest of this session")))
                 } else {
@@ -559,7 +569,7 @@ impl Asked {
             }
             Choice::AllowAlways => {
                 let rule = self.described()?;
-                let mut suggestion = self.rule()?.clone();
+                let mut suggestion = self.rule()?;
                 suggestion["destination"] = json!("localSettings");
                 Some((
                     suggestion,
@@ -5284,6 +5294,43 @@ mod tests {
             serde_json::from_str(&stream.answer(request, choice, message).unwrap()).unwrap();
         assert_eq!(line["response"]["request_id"], request);
         line["response"]["response"].clone()
+    }
+
+    #[test]
+    fn remembered_permissions_include_every_suggested_allow_rule() {
+        let command = "head -c 15000 /dev/urandom | base64 | fold -w 100";
+        let mut stream = stream();
+        let asked = json!({"type":"control_request","request_id":"pipeline","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","input":{"command":command},
+        "permission_suggestions":[
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":command}],"behavior":"allow","destination":"localSettings"},
+            {"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//dev/**"}],"behavior":"allow","destination":"session"},
+            {"type":"setMode","mode":"acceptEdits","destination":"session"}
+        ]}});
+        for (choice, destination) in [
+            (Choice::AllowSession, "session"),
+            (Choice::AllowAlways, "localSettings"),
+        ] {
+            let out = events(&mut stream, std::slice::from_ref(&asked));
+            let offers = offered(&out);
+            let description = offers
+                .iter()
+                .find(|(c, _)| *c == choice)
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap();
+            assert!(description.contains("Read(//dev/**)"));
+            let response = answered(&mut stream, "pipeline", choice, None);
+            assert_eq!(response["updatedInput"]["command"], command);
+            assert_eq!(
+                response["updatedPermissions"],
+                json!([{
+                    "type":"addRules","rules":[{"toolName":"Bash","ruleContent":command},{"toolName":"Read","ruleContent":"//dev/**"}],
+                    "behavior":"allow","destination":destination
+                }])
+            );
+        }
     }
 
     #[test]

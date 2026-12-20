@@ -808,10 +808,11 @@ words the window can show:
 - **cancel**: not this call, and the turn stops.
 
 A choice that would remember something is offered only when the harness
-said precisely what. For Claude Code, that is the one rule it suggested
+said precisely what. For Claude Code, that is every allow rule it suggested
 for the call, such as `Bash(touch notes.txt)`, or for a tool with no rule
 of its own the permission mode it suggested, such as accepting edits for
-the session. Allowing always writes the rule into the project's
+the session. A command can need both a Bash rule and a rule for a path it
+reads. Allowing always writes these rules into the project's
 uncommitted local settings, as the terminal's "don't ask again" does. A
 request with nothing suggested offers allow, deny and cancel alone. Only
 what the chosen offer names is sent back, never the rest of what the harness
