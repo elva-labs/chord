@@ -837,6 +837,7 @@ export function lineageOf(id: string, project?: string, limit = CHAIN_MOST): str
     a session for as long as it exists, as media does. */
 export function wholeLineageOf(id: string, project?: string): string[] {
   load();
+  if (project !== undefined) void graphEpoch.value;
   const graph = project === undefined ? undefined : hostLinks.get(hostOf(project));
   const from = (id: string) => graph === undefined ? going.lineage[id] : graph[id]?.from ?? undefined;
   const back = (id: string) => graph === undefined ? going.back[id] : graph[id]?.back ?? undefined;

@@ -108,7 +108,7 @@ import {
   onClosed,
   onGiven,
   onDirected,
-  onFinishedStart,
+  onStartedHistory,
   onForgotten,
   onMoved,
   onTurn,
@@ -128,7 +128,7 @@ import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
 import { accountThere, asksThere } from "$lib/accountThere";
 import { forgetNotes } from "$lib/notes";
 import { moveStartedFold } from "$lib/startedFolds.svelte";
-import { onWentOn, wentOn, wentOnFrom, wentOnTo } from "$lib/goingOn.svelte";
+import { onWentOn, wentOn, wentOnFrom, wentOnTo, wholeLineageOf } from "$lib/goingOn.svelte";
 import { instructionLines, modelText } from "$lib/workflowInstructions";
 import { stepFacts } from "$lib/workflows.svelte";
 import {
@@ -5088,10 +5088,26 @@ export function startedFor(key: string | null): string | null {
 // for the user over it unless it needs a permission.
 onDirected((session) => startedFor(session.key) !== null);
 
-onFinishedStart((id) => {
-  const started = owners.get(id);
-  return started !== undefined && isOver(started.entry);
+/** A fresh run may have left no transcript. Its earlier conversations
+    still belong under its starter in the pane. This index is for display
+    only, so an earlier id grants no tool access to a separate run. */
+const historyOwners = $derived.by(() => {
+  const machines = new Map<string | null, Map<string, string>>();
+  for (const { owner, entry } of owners.values()) {
+    const host = hostOf(entry.project);
+    const index = machines.get(host) ?? new Map<string, string>();
+    machines.set(host, index);
+    for (const id of wholeLineageOf(entry.id, entry.project))
+      if (id === entry.id || !index.has(id)) index.set(id, owner);
+  }
+  return machines;
 });
+
+export function historyStarter(project: string, id: string): string | null {
+  return historyOwners.get(hostOf(project))?.get(id) ?? null;
+}
+
+onStartedHistory((project, id) => historyStarter(project, id) !== null);
 
 /** What a person knows a session by, by its id: its row's name, and once
     the row has gone the name its caller gave it, or the one it was known

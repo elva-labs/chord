@@ -2989,9 +2989,11 @@ session's name, its id and the worktree it ran in, and Enter or a click on
 one to resume it. With more than one harness installed, the dialog says
 whose each one is. Resuming one adopts it.
 
-A session started by another stays in Earlier once it ends, is closed or
-is put away, regardless of its login. Resuming it while its starter is
-open puts it under that starter.
+A session started by another stays in Earlier once its row is gone,
+regardless of its login or whether a restart left its end unrecorded.
+When a fresh run from notes left no transcript, the earlier conversation
+stays in Earlier too. Resuming either while its starter is open puts it
+under that starter.
 
 How long lately is, is a [setting](settings.md#sessions): forever to begin
 with, or a span after which a session of the app's own that has not changed

@@ -1697,18 +1697,18 @@ export function everyPast(project: string): HistoryEntry[] {
   return closed(project);
 }
 
-let finishedStart = (_id: string) => false;
+let startedHistory = (_project: string, _id: string) => false;
 
-/** The starter remembers how a session ended independently of whether
-    its project still counts the transcript among its own. */
-export function onFinishedStart(check: (id: string) => boolean) {
-  finishedStart = check;
+/** Who says whether a past conversation belongs to a session another
+    started, including one that went on under a different id. */
+export function onStartedHistory(check: typeof startedHistory) {
+  startedHistory = check;
 }
 
-/** Recent sessions this app ran are listed under the project. Finished
-    sessions another started stay in Earlier, available to resume. */
+/** A start with no open row stays in Earlier even when a restart left
+    its starter without a reason for the row's end. */
 function listed(project: string, transcript: HistoryEntry): boolean {
-  return isMine(project, transcript.id) && !aged(transcript) && !finishedStart(transcript.id);
+  return isMine(project, transcript.id) && !aged(transcript) && !startedHistory(project, transcript.id);
 }
 
 /** Past sessions this app ran lately, ready to resume. */
@@ -1716,10 +1716,9 @@ export function historyFor(project: string): HistoryEntry[] {
   return closed(project).filter((transcript) => listed(project, transcript));
 }
 
-/** Past sessions behind the fold: from outside the app, an agent run in a
-    terminal in the same directory, and the app's own that have aged past
-    the limit. Just as resumable, but not the first thing to show. One
-    agent's, or every agent's. */
+/** Past sessions available to resume in Earlier, for one agent or all:
+    finished starts and their earlier conversations, sessions run outside
+    the app, archived sessions and those past the age limit. */
 export function outsideFor(
   project: string,
   agent: HarnessId | null = null,

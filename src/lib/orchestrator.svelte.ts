@@ -21,6 +21,7 @@ import { parentsFrom, resumesWords } from "$lib/autoResume.svelte";
 import { core, type Worktree } from "$lib/core";
 import {
   allowedProjects,
+  historyStarter,
   oneLine,
   placeTextOf,
   startedFor,
@@ -66,7 +67,7 @@ const tree = $derived.by(() => {
   const own = new Map<string, Session[]>();
   const chats = new Map<string, Session>();
   for (const session of sessions.all) {
-    const id = startedFor(session.key);
+    const id = startedFor(session.key) ?? (session.id === null ? null : historyStarter(session.project, session.id));
     if (id !== null) {
       const list = started.get(id);
       if (list === undefined) started.set(id, [session]);
