@@ -17,6 +17,7 @@
  * its row draws the old conversation's messages above its own after a
  * restart too, and what the window keeps by the old id follows it.
  */
+import { SvelteSet } from "svelte/reactivity";
 import { dirFor, known } from "$lib/accounts.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
 import { hiddenAncestors } from "$lib/continuationVisibility";
@@ -32,7 +33,7 @@ import type { Session } from "$lib/sessions.svelte";
     marks a run that did something for a command, which stays spoken to
     whatever becomes of the briefing. `lost` marks a run whose `from` holds
     nothing stored: there is nothing to resume whole. Its ancestry stays
-    where the core still lists an earlier conversation. `alone` marks one whose row went on from
+    with the row. `alone` marks one whose row went on from
     nothing before it, so nothing kept by `from` moves to the fresh run.
     `id` is the fresh run's own, once known. `given` is the briefing
     once it went, which a going back to before it gives back. `sending`
@@ -104,6 +105,9 @@ const externalStarts = new Map<string, { from: string; briefing?: string }>();
 const graphEpoch = $state({ value: 0 });
 const hostLinks = new Map<string | null, Record<string, SessionContinuation>>();
 const projects = new Map<string, string>();
+/** A row resumed an ancestor instead of these unavailable successors.
+    They still own their history, but do not redirect requests for the ancestor. */
+const skipped = new SvelteSet<string>();
 const listedByHost = new Map<string | null, Set<string>>();
 const listedByProject = new Map<string, Set<string>>();
 
@@ -112,7 +116,10 @@ export function takeListedTranscripts(project: string, ids: string[], times: Rec
   load();
   for (const [id, at] of Object.entries(times)) modified.set(id, at);
   listedByProject.set(project, new Set(ids));
-  for (const id of ids) projects.set(id, project);
+  for (const id of ids) {
+    projects.set(id, project);
+    skipped.delete(id);
+  }
 }
 const supported = new Set<string | null>();
 const persisted = new Map<string, SessionContinuation>();
@@ -525,8 +532,7 @@ async function takeUpStored(
       }
       earlier = null;
     }
-    for (const gone of dead) { projects.set(gone, session.project); delete going.lineage[gone]; }
-    save();
+    for (const gone of dead) skipped.add(gone);
     movedOn(missing, id, session.key);
     if (!never || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
     // One that could not be judged is resumed whole.
@@ -536,9 +542,6 @@ async function takeUpStored(
     }
     return took(session, id, earlier, always, { lost: missing });
   }
-  // Missing transcripts can still belong to conversations the core lists.
-  for (const gone of dead) if (dead.includes(going.lineage[gone] ?? "") && !listed(going.lineage[gone])) delete going.lineage[gone];
-  save();
   const notes = judged.briefing !== null;
   const earlier = chain.length > 1;
   logUsage(session, "resume", { from: missing, whole: false, lost: missing, ...(always ? { afterLimit: true } : {}) });
@@ -670,7 +673,10 @@ export function identified(key: string, id: string) {
   const project = projects.get(went.from);
   if (project !== undefined) projects.set(id, project);
   load();
-  if ((went.lost !== true || lineageOf(went.from).some(listed)) && !lineageOf(went.from).includes(id)) going.lineage[id] = went.from;
+  const ancestors = lineageOf(went.from);
+  if ((went.alone !== true || listed(went.from)) && !ancestors.includes(id)) {
+    going.lineage[id] = went.from;
+  }
   going.took[id] = went.from;
   save();
   if (went.alone !== true) movedOn(went.from, id, key);
@@ -701,7 +707,7 @@ export function hiddenConversations(project: string, visible: ReadonlySet<string
 /** Every step from a conversation to the one that went on from it or took
     its place, as [that one, the conversation]. */
 function steps(): [string, string][] {
-  return [...Object.entries(going.lineage), ...Object.entries(going.back)];
+  return [...Object.entries(going.lineage), ...Object.entries(going.back)].filter(([id]) => !skipped.has(id));
 }
 
 /**
@@ -906,6 +912,7 @@ export function resetGoingOn() {
   graphEpoch.value++;
   hostLinks.clear();
   projects.clear();
+  skipped.clear();
   listedByHost.clear();
   listedByProject.clear();
   supported.clear();
