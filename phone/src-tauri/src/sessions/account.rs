@@ -199,6 +199,10 @@ fn platform_name(platform: Platform) -> String {
 }
 
 impl Relay for AccountRelay {
+    fn listed_devices(&self) -> Option<Vec<String>> {
+        let kept = lock(&self.listing.listed);
+        kept.at.map(|_| kept.machines.iter().map(|m| m.device.to_string()).collect())
+    }
     fn standing(&self) -> Standing {
         self.relay.standing()
     }

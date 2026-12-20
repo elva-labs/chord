@@ -42,6 +42,7 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The relay, as following needs it.
 pub trait Relay: Send + Sync {
     fn standing(&self) -> Standing;
+    fn listed_devices(&self) -> Option<Vec<String>> { None }
     /// The account's machines that hold sessions, this phone and other
     /// phones left out.
     fn rows(&self) -> Vec<Row>;
@@ -540,7 +541,9 @@ impl Inner {
         if self.stopped.load(Ordering::SeqCst) {
             return list;
         }
-        lock(&self.recovery).apply(list, Instant::now())
+        let mut recovery = lock(&self.recovery);
+        recovery.account_devices(self.relay.listed_devices());
+        recovery.apply(list, Instant::now())
     }
 
     fn publish(&self) {

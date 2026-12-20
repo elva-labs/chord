@@ -15,6 +15,8 @@ pub struct LastRead {
     kept: Kept,
     online: HashSet<String>,
     checkpoint: u64,
+    authorized: Option<HashSet<String>>,
+    dirty: bool,
 }
 
 impl LastRead {
@@ -23,7 +25,17 @@ impl LastRead {
             .read(String::new(), String::new())
             .and_then(|value| serde_json::from_value(value["listed"].clone()).ok())
             .unwrap_or_default();
-        Self { cache, kept, online: HashSet::new(), checkpoint: 0 }
+        Self { cache, kept, online: HashSet::new(), checkpoint: 0, authorized: None, dirty: false }
+    }
+
+    pub fn account_devices(&mut self, devices: Option<Vec<String>>) {
+        let Some(devices) = devices else { return; };
+        let allowed: HashSet<_> = devices.into_iter().collect();
+        let count = self.kept.rows.len() + self.kept.seen.len();
+        self.kept.rows.retain(|d, _| allowed.contains(d));
+        self.kept.seen.retain(|d, _| allowed.contains(d));
+        self.dirty |= count != self.kept.rows.len() + self.kept.seen.len();
+        self.authorized = Some(allowed);
     }
 
     pub fn apply(&mut self, list: &mut List) {
@@ -37,6 +49,10 @@ impl LastRead {
     fn apply_at(&mut self, list: &mut List, now: u64) {
         if !list.in_account {
             return;
+        }
+        if let Some(allowed) = &self.authorized {
+            list.machines.retain(|m| allowed.contains(&m.device));
+            list.sessions.retain(|s| allowed.contains(&s.machine));
         }
         let before = serde_json::to_value(&self.kept.rows).ok();
         let online: HashSet<_> = list.machines.iter().filter(|m| m.state == "online").map(|m| m.device.clone()).collect();
@@ -77,8 +93,9 @@ impl LastRead {
             }
         }
         let after = serde_json::to_value(&self.kept).ok();
-        if serde_json::to_value(&self.kept.rows).ok() != before || stopped || now.saturating_sub(self.checkpoint) >= 180 {
+        if self.dirty || serde_json::to_value(&self.kept.rows).ok() != before || stopped || now.saturating_sub(self.checkpoint) >= 180 {
             self.checkpoint = now;
+            self.dirty = false;
             self.cache.save(
                 String::new(),
                 String::new(),
@@ -108,6 +125,24 @@ mod tests {
         sessions::recovery::tests::live,
     };
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn successful_empty_listing_forgets_removed_computers() {
+        let folder = Scratch::new("last-read-removal");
+        let cache = cache(&folder, 1);
+        let mut remembered = LastRead::new(cache.clone());
+        remembered.apply_at(&mut live(), 1000);
+        remembered.account_devices(None);
+        assert!(!remembered.kept.rows.is_empty());
+        remembered.account_devices(Some(vec![]));
+        remembered.apply_at(&mut live(), 1001);
+        assert!(remembered.kept.rows.is_empty());
+        assert!(remembered.kept.seen.is_empty());
+        flush(&cache);
+        let reopened = LastRead::new(crate::history_cache::tests::cache(&folder, 1));
+        assert!(reopened.kept.rows.is_empty());
+        flush(&reopened.cache);
+    }
 
     #[test]
     fn synced_projects_suppress_restored_deleted_sessions() {
