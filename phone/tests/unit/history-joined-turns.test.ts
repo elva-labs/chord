@@ -151,4 +151,17 @@ test("subagent additions join once by opaque item key and advance the cursor", (
   expect(joined.part!.keys).toEqual(["a", "b", "c", "child", "d"]);
   expect(joined.part!.cursor).toBe("complete-prefix");
   expect(joinHistory(joined, read, "after").items).toHaveLength(5);
+  const quiet = win([], 0, 0);
+  expect(joinHistory(joined, quiet, "after").part!.cursor).toBe("complete-prefix");
+});
+
+
+test("earlier pages deduplicate child additions already read", () => {
+  const kept = win(turn(1), 0, 4);
+  kept.part!.keys = ["a", "b", "c", "d"];
+  const read = win([turn(0)[0], turn(1)[0]], 0, 2);
+  read.part!.keys = ["earlier", "a"];
+  const joined = joinHistory(kept, read, "before");
+  expect(joined.part!.keys).toEqual(["earlier", "a", "b", "c", "d"]);
+  expect(joined.items).toHaveLength(5);
 });

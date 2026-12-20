@@ -9,10 +9,19 @@ export type ReadHistory = IntegratedHistory & {
 /** Joins only answers from the same cursor chain. A missing cursor replaces it. */
 export function joinHistory(kept: ReadHistory | null, read: ReadHistory, direction: "before" | "after"): ReadHistory {
   if (!kept?.part || !read.part || read.part.missing) return read;
-  if (direction === "before") return {
-    items: [...read.items, ...kept.items], cut: read.cut,
-    part: { ...kept.part, keys: read.part.keys && kept.part.keys ? [...read.part.keys, ...kept.part.keys] : undefined, edges: read.part.edges && kept.part.edges ? [...read.part.edges, ...kept.part.edges] : undefined, shortened: kept.part.shortened || read.part.shortened, before: read.part.before, ids: [...read.part.ids, ...kept.part.ids] },
-  };
+  if (direction === "before") {
+    const known = new Set(read.part.keys ?? read.part.ids);
+    const keep = kept.part.ids.map((_, at) => at).filter((at) => !known.has(kept.part!.keys?.[at] ?? kept.part!.ids[at]));
+    return {
+      items: [...read.items, ...keep.map((at) => kept.items[at])], cut: read.cut,
+      part: { ...kept.part,
+        keys: [...(read.part.keys ?? read.part.ids), ...keep.map((at) => kept.part!.keys?.[at] ?? kept.part!.ids[at])],
+        edges: read.part.edges && kept.part.edges ? [...read.part.edges, ...keep.map((at) => kept.part!.edges![at])] : undefined,
+        shortened: kept.part.shortened || read.part.shortened, before: read.part.before,
+        ids: [...read.part.ids, ...keep.map((at) => kept.part!.ids[at])],
+      },
+    };
+  }
   const items = [...kept.items];
   const ids = [...kept.part.ids];
   const keys = [...(kept.part.keys ?? kept.part.ids)];
@@ -28,6 +37,6 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
       edges?.splice(slot, 0, read.part!.edges?.[n] ?? false);
     } else { items[at] = read.items[n]; ids[at] = id; }
   });
-  return { items, cut: kept.cut, part: { ...read.part, ids, keys, edges,
+  return { items, cut: kept.cut, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before } };
 }

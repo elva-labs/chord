@@ -1,6 +1,6 @@
 //! Cost of one part where one turn is long: `calls` calls of 4 KB of output.
 //! Run from the workspace:
-//!   cargo run --release -p chord-core --example cost_one_turn
+//!   cargo run --release -p chord-core --example history_long_turn_cost
 use chord_core::history_part::{read, Read};
 use chord_core::integrated::{Event, History, Said, ToolKind};
 use std::time::Instant;
