@@ -5,7 +5,7 @@
   import { core, type IntegratedImage } from "$lib/core";
   import type { Attached } from "$lib/integrated.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
-  import { register, unregister } from "$lib/drops.svelte";
+  import { drops, quickDropId, register, unregister } from "$lib/drops.svelte";
   import {
     agentEffort,
     compact,
@@ -105,7 +105,7 @@
     type Found,
   } from "$lib/mention";
   import { finder, find, isListed, LIMIT, list } from "$lib/mentionFiles.svelte";
-  import { lastSegment } from "$lib/paths";
+  import { isWindows, lastSegment } from "$lib/paths";
   import { isRemote } from "$lib/remote.svelte";
   import {
     choose as chooseResume,
@@ -209,7 +209,7 @@
    */
   interface Props {
     chatControls?: Snippet;
-    paneFocus?: boolean;
+    floating?: boolean;
     sessionKey: string;
     conversation: Conversation;
     /** The agent's name, for the placeholder. */
@@ -274,7 +274,7 @@
 
   let {
     chatControls,
-    paneFocus = true,
+    floating = false,
     sessionKey,
     conversation,
     agent,
@@ -1451,10 +1451,28 @@
   }
 
   function onpaste(e: ClipboardEvent) {
-    const files = [...(e.clipboardData?.files ?? [])].filter((file) => IMAGES.includes(file.type));
-    if (files.length > 0) {
+    const files = [...(e.clipboardData?.files ?? [])];
+    const images = files.filter((file) => IMAGES.includes(file.type));
+    const paths: string[] = [];
+    // A clipboard File has no directory. Some file managers also supply
+    // local file URLs for the copied files.
+    if (files.length > images.length) {
+      for (const line of (e.clipboardData?.getData("text/uri-list") ?? "").split(/\r?\n/)) {
+        if (!line.startsWith("file:///")) continue;
+        try {
+          const url = new URL(line);
+          const path = decodeURIComponent(url.pathname);
+          if (url.host || !files.some(file => !IMAGES.includes(file.type) && file.name === lastSegment(path))) continue;
+          paths.push(isWindows() ? path.replace(/^\/([a-z]:)/i, "$1").replaceAll("/", "\\") : path);
+        } catch {
+          // Ignore malformed clipboard URLs.
+        }
+      }
+    }
+    if (images.length || paths.length) {
       e.preventDefault();
-      void attach(files);
+      if (images.length) void attach(images);
+      if (paths.length) void take(paths);
       return;
     }
     // While the session holds secrets, text goes in only once checked, so
@@ -1565,9 +1583,11 @@
     field?.focus();
   }
 
+  let dropId = $derived(floating ? quickDropId(sessionKey) : sessionKey);
+
   $effect(() => {
-    if (box === null) return;
-    const key = sessionKey;
+    if (box === null || (floating && (offLine !== null || forking || shell !== null))) return;
+    const key = dropId;
     register(key, box, {
       paste: (text) => insert(text),
       focus: () => field?.focus(),
@@ -1584,7 +1604,7 @@
   $effect(() => {
     layout.focusRequest;
     const focused = layout.focus === "agent";
-    if (!paneFocus || !focused || !active || field === null) return;
+    if (floating || !focused || !active || field === null) return;
     untrack(() => {
       if (overlayHoldsKeyboard()) return;
       const owner = document.activeElement;
@@ -2444,7 +2464,7 @@
   {/if}
 {/snippet}
 
-<div class="composer" class:sh={shell !== null} class:forking bind:this={box} data-drop={sessionKey} data-testid="composer">
+<div class="composer" class:sh={shell !== null} class:forking bind:this={box} data-drop={dropId} class:target={drops.over === dropId} data-testid="composer">
   {#if reviewing !== null}
     <ReviewPicker
       id="review-{sessionKey.replace(/[^\w-]/g, '_')}"

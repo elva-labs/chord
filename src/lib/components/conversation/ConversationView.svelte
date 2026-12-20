@@ -816,7 +816,7 @@
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} off={offLine !== null} />
         <Composer
           {chatControls}
-          paneFocus={!floating}
+          {floating}
           sessionKey={session.key}
           {conversation}
           agent={name}
