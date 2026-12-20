@@ -42,4 +42,4 @@ Each started session is asked to end with a short report that someone without it
 
 ## Usage log
 
-Chord keeps a log of tokens per turn, context sizes and resumes, wakes and starts for each session, in its folder in your home directory. Nothing shows it and nothing is sent from it. It is there to tune the limits above.
+Chord keeps a log of tokens per turn, context sizes and resumes, wakes and starts for each session, in its folder in your home directory. Chord uses the log to tune the limits above and to match presentations to sessions. Only conversation ids and session tokens are read back for that match.

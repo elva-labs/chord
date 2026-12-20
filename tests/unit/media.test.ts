@@ -14,6 +14,7 @@ import {
   ownerFor,
   presented,
   presentationTurn,
+  repairMedia,
   resetMedia,
 } from "$lib/media.svelte";
 import {
@@ -38,6 +39,8 @@ const render = (markdown: string, allowed?: ReadonlySet<string>, web: ReadonlyMa
 import { layout } from "$lib/layout.svelte";
 import {
   sessions,
+  ensureSessionStore,
+  followSessionStore,
   create,
   located,
   reset as resetSessions,
@@ -78,8 +81,14 @@ const disk = vi.hoisted(() => ({
   offline: false,
 }));
 
+const usageTokens = vi.hoisted(() => vi.fn());
+const handOver = vi.hoisted(() => vi.fn());
+
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    usageTokens,
+    sessionStoreHandOver: handOver,
+    async onSessionStoreChanged() { return () => {}; },
     async setWindowTitle() {},
     async projectInfo(path: string) {
       return { path, name: path, repository: path, isGit: true };
@@ -370,6 +379,98 @@ describe("presenting", () => {
       localStorage.setItem("chord.wentOn", JSON.stringify(lineage));
       resetGoingOn();
     }
+
+    it("keeps a session's presentations after its links fall out of the window copy", () => {
+      const row = create("/one");
+      started(row.key, "pty-1", "first");
+      presented(request(["/one/early.png"], "/one", "Early", row.token));
+      started(row.key, "pty-2", "notes");
+      presented(request(["/one/notes.png"], "/one", "Notes", row.token));
+      started(row.key, "pty-3", "limit");
+      select(row.key);
+      resetMedia();
+      loadMedia();
+      wentOn(Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`later-${i}`, "other"])));
+      delete sessions.tokens.first;
+      delete sessions.tokens.notes;
+      for (let i = 0; i < 1000; i++) {
+        media.items.push({ id: String(i), owner: "other", project: "/one", files: [String(i)], caption: null, at: i });
+      }
+      presented(request(["/one/current.png"], "/one", "Current", row.token));
+      expect(listed().map((item) => item.caption)).toEqual(["Current", "Notes", "Early"]);
+      expect(itemsFor("limit", "another")).toHaveLength(1);
+    });
+
+    it("repairs local media at startup and waits for a remote connection and its bindings", async () => {
+      const remote = "chord://lab/project";
+      media.items = ["local", "away", "conflict"].map((id) => ({
+        id, owner: id, project: id === "local" ? "/one" : remote, files: [id], caption: null, at: 1,
+      }));
+      handOver.mockReset().mockImplementation(async (project: string) => ({
+        stored: true,
+        data: {
+          version: 1, mine: {}, names: {}, ownNames: [], placeholderNames: [],
+          tokens: project === remote ? { conflict: { project, token: "other" } } : {},
+        },
+      }));
+      usageTokens.mockReset().mockResolvedValue({ local: "here", away: "there", conflict: "there" });
+      const stop = await followSessionStore(repairMedia);
+      try {
+        await vi.waitFor(() => expect(media.items[0].token).toBe("here"));
+        expect(handOver.mock.calls.map(([path]) => path)).toEqual([""]);
+        expect(usageTokens.mock.calls).toEqual([["/one"]]);
+        expect(media.items[1].token).toBeUndefined();
+
+        await ensureSessionStore(remote);
+        await vi.waitFor(() => expect(media.items[1].token).toBe("there"));
+        expect(media.items[2].token).toBeUndefined();
+        expect(usageTokens.mock.calls).toEqual([["/one"], [remote]]);
+      } finally {
+        stop();
+      }
+    });
+
+    it("repairs unambiguous rows once per machine without overriding bindings or tokens", async () => {
+      const remote = "chord://lab/project";
+      usageTokens.mockReset().mockImplementation(async (project: string) => project === remote
+        ? { away: "remote" }
+        : { lost: "stable", agreed: "stable", conflict: "stable", kept: "stable", away: "local", unsafe: "stable" });
+      sessions.tokens.agreed = { project: "/one", token: "stable" };
+      sessions.tokens.conflict = { project: "/one", token: "other" };
+      sessions.quarantined.push("unsafe");
+      const rows = ["lost", "agreed", "conflict", "kept", "unknown", "away", "unsafe"].map((id) => ({
+        id, owner: id, project: id === "away" ? remote : "/one", files: [id], caption: null, at: 1,
+        ...(id === "kept" ? { token: "existing" } : {}),
+      }));
+      localStorage.setItem("chord.media", JSON.stringify(rows));
+      loadMedia();
+      await repairMedia(null);
+      await repairMedia("chord://lab");
+      resetMedia();
+      loadMedia();
+      await repairMedia(null);
+      await repairMedia("chord://lab");
+      expect(usageTokens).toHaveBeenCalledTimes(2);
+      expect(media.items).toEqual(rows.map((item) => {
+        if (item.id === "lost" || item.id === "agreed") return { ...item, token: "stable" };
+        if (item.id === "away") return { ...item, token: "remote" };
+        return item;
+      }));
+      expect(itemsFor("current", "stable").map((item) => item.id)).toEqual(["agreed", "lost"]);
+    });
+
+    it("uses a retained binding for legacy media", () => {
+      const row = create("/one");
+      started(row.key, "pty-1", "current");
+      select(row.key);
+      sessions.tokens.old = { token: row.token, project: "/one" };
+      media.items = ["old", "unlinked", "elsewhere"].map((id) => ({
+        id, owner: id, project: id === "elsewhere" ? "/two" : "/one", files: [id], caption: null, at: 1,
+      }));
+      expect(listed().map((item) => item.id)).toEqual(["old"]);
+      sessions.quarantined.push("old");
+      expect(listed()).toEqual([]);
+    });
 
     it("lists what its earlier conversations presented, from what was stored before", () => {
       const row = create("/one");

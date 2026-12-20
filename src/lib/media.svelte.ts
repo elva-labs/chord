@@ -21,6 +21,7 @@ import { linkOf } from "$lib/integrated.svelte";
 import type { Conversation } from "$lib/conversation.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import { core, type Media, type PresentRequest } from "$lib/core";
+import { hostOf } from "$lib/remotePath";
 import { wholeLineageOf } from "$lib/goingOn.svelte";
 import { forProject, sessions } from "$lib/sessions.svelte";
 import { held, projectFor, relativeTo, sessionFor } from "$lib/show.svelte";
@@ -36,8 +37,8 @@ export interface MediaItem {
       `project:<path>` when no session with an id was found. */
   owner: string;
   project: string;
-  /** The token of the session that presented it, when the owner is the
-      project because the session's id was not known yet. */
+  /** The presenting session keeps its token across conversation ids.
+      Older rows may only have an owner. */
   token?: string;
   files: string[];
   caption: string | null;
@@ -94,8 +95,36 @@ export function loadMedia() {
 function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify(media.items));
+    return true;
   } catch {
-    // Non-fatal: the list does not survive a restart.
+    return false;
+  }
+}
+
+/** Repair each machine once, after its bindings arrive. A failed scan or
+    write leaves the machine eligible for another try on the next launch. */
+export async function repairMedia(host: string | null) {
+  const project = media.items.find((item) =>
+    item.token === undefined && typeof item.project === "string" && hostOf(item.project) === host
+  )?.project;
+  if (project === undefined) return;
+  const key = `chord.mediaTokens:${host ?? "local"}`;
+  try {
+    if (localStorage.getItem(key) === "1") return;
+    const tokens = await core().usageTokens(project);
+    let changed = false;
+    for (const item of media.items) {
+      if (item.token !== undefined || hostOf(item.project) !== host) continue;
+      const token = tokens[item.owner];
+      if (typeof token !== "string" || !token || sessions.quarantined.includes(item.owner)) continue;
+      const binding = sessions.tokens[item.owner];
+      if (binding !== undefined && binding.token !== token) continue;
+      item.token = token;
+      changed = true;
+    }
+    if (!changed || save()) localStorage.setItem(key, "1");
+  } catch {
+    // The machine may be offline or running a core without usage tokens.
   }
 }
 
@@ -131,6 +160,14 @@ function ownersOf(owner: string): Set<string> {
   return new Set(owner.startsWith("project:") ? [owner] : wholeLineageOf(owner));
 }
 
+/** Older presentations can still have a session binding in the core. */
+function tokenOf(item: MediaItem): string | undefined {
+  if (item.token !== undefined) return item.token;
+  const kept = sessions.tokens[item.owner];
+  if (kept?.project === item.project && !sessions.quarantined.includes(item.owner)) return kept.token;
+  return undefined;
+}
+
 /** The items for a session, newest first, and the project's own when it
     is asked for. A session lists the media of every conversation it went
     on from as well as its own, and what it presented before its id was
@@ -141,8 +178,7 @@ export function itemsFor(owner: string, token: string | null = null): MediaItem[
   const listed: MediaItem[] = [];
   const seen = new Set<string>();
   for (const item of [...media.items].reverse()) {
-    const mine = token !== null && item.token === token;
-    if (!line.has(item.owner) && !mine) continue;
+    if (!line.has(item.owner) && (token === null || tokenOf(item) !== token)) continue;
     const key = filesKey(calledWith(item));
     if (seen.has(key)) continue;
     seen.add(key);
@@ -184,7 +220,8 @@ export function presented(request: PresentRequest, now = Date.now()) {
   });
   if (project === null) return;
   const owner = ownerFor(request, project);
-  const token = owner.startsWith("project:") ? sessionFor(request)?.token : undefined;
+  const caller = sessionFor(request);
+  const token = caller?.token;
   // A row is reused only under the same owner: an earlier conversation's
   // item stays where it is for the other sessions that went on from it.
   const again = media.items.find(
@@ -194,7 +231,6 @@ export function presented(request: PresentRequest, now = Date.now()) {
         sameFiles(calledWith(candidate), request.files)),
   );
   const carried = again?.copies;
-  const caller = sessionFor(request);
   const conversation = caller === null ? null : linkOf(caller.key)?.conversation;
   const anchor = conversation?.entries.findLast(entry => entry.kind === "agent" && (conversation.current === null || entry.turn === conversation.current));
   const item: MediaItem = {
@@ -222,7 +258,7 @@ export function presented(request: PresentRequest, now = Date.now()) {
     if (workspace.active !== project) activate(project);
     showMedia(item);
   };
-  if (quickChats.open && sessionFor(request)?.key === quickChats.key) return;
+  if (quickChats.open && caller?.key === quickChats.key) return;
   if (held(request, open)) return;
   open();
 }
@@ -239,7 +275,8 @@ function trim() {
   const drop = new Set<string>();
   for (const item of media.items) {
     if (extra === 0) break;
-    if (open.has(item.owner) || (item.token !== undefined && tokens.has(item.token))) continue;
+    const token = tokenOf(item);
+    if (open.has(item.owner) || (token !== undefined && tokens.has(token))) continue;
     drop.add(item.id);
     extra -= 1;
   }
