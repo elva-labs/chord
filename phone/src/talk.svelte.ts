@@ -115,13 +115,13 @@ export class Talk {
     if (this.#saveTimer !== null) return;
     this.#saveTimer = setTimeout(() => {
       this.#saveTimer = null;
-      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live, models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
+      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => item.event.type !== "compacting"), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
     }, 3000);
   }
   #saveNow() {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
-    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live, models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
+    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => item.event.type !== "compacting"), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
   }
   #earlierRetryAt = 0;
   hasEarlier = $state(false);
@@ -246,7 +246,7 @@ export class Talk {
         const { live, ...history } = cached;
         this.#history = history;
         this.conversation.inheritedModels = cached.models ?? [];
-        this.#live = live ?? [];
+        this.#live = (live ?? []).filter(item => item.event.type !== "compacting");
         const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
         this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
         this.#showUnsent(this.conversation);
