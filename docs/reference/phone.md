@@ -268,9 +268,12 @@ whole conversation.
 
 Compaction uses the same divider as the desktop, with its reason and token
 counts when reported. Earlier items stay above that divider. When a
-compaction ends, the phone reads the transcript again. A boundary heard
-live stays visible while the transcript catches up and is kept in the
-sealed copy. Reading earlier parts keeps each boundary once.
+compaction ends, the phone reads the transcript again. A live divider is
+provisional and is never saved. A successful history read drops provisional
+dividers that were present when it began. The transcript alone supplies
+lasting dividers and the sealed copy. The phone retries a lagging transcript;
+a harness that records no boundary leaves no lasting divider. Reading
+earlier parts keeps each transcript boundary once.
 
 After a gap or lost connection, the phone asks from the last history item
 it read. An item the desktop no longer knows replaces the thread with the

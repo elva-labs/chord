@@ -3,7 +3,7 @@ import type { IntegratedHistory } from "./core";
 /** A whole history from an older desktop, or a turn-aligned part. */
 export type ReadHistory = IntegratedHistory & {
   models?: import("$lib/conversation.svelte").Conversation["inheritedModels"];
-  live?: LiveItem[];
+  live?: IntegratedHistory["items"];
   part?: { cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
@@ -42,27 +42,4 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
   });
   return { items, models: kept.models ?? read.models, cut: kept.cut, part: { ...read.part, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before } };
-}
-
-/** Live boundaries not yet present in the transcript. */
-export type LiveItem = IntegratedHistory["items"][number] & { boundaryHistory?: string[] };
-export const boundaryKey = (item: IntegratedHistory["items"][number]) => item.event.type === "compacted"
-  ? JSON.stringify([item.at, item.event.reason, item.event.tokensBefore, item.event.tokensAfter]) : "";
-export function unmatchedCompactions(live: LiveItem[], read: IntegratedHistory["items"]) {
-  const available = read.filter(item => item.event.type === "compacted");
-  const consumed = new Set<number>();
-  return live.filter(item => item.event.type === "compacted").filter(item => {
-    const known = new Set(item.boundaryHistory ?? []);
-    const at = available.findIndex((other, index) => {
-      if (consumed.has(index) || other.event.type !== "compacted" || item.event.type !== "compacted") return false;
-      const same = other.event.reason === item.event.reason && other.event.tokensBefore === item.event.tokensBefore && other.event.tokensAfter === item.event.tokensAfter;
-      // Counted reports can confirm the latest boundary read before their event.
-      // A reason-only report requires a boundary absent when it arrived.
-      const alreadyRead = item.event.tokensBefore !== null && item.event.tokensAfter !== null && index === available.length - 1;
-      return same && (!known.has(boundaryKey(other)) || alreadyRead);
-    });
-    if (at < 0) return true;
-    consumed.add(at);
-    return false;
-  });
 }

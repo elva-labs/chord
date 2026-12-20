@@ -39,11 +39,3 @@ test("joining earlier pages keeps the boundary once and keeps preceding items ab
   expect(joined.items.at(-1)?.event.type).toBe("compacted");
 });
 
-test("a transcript read still being written does not erase the live boundary", async () => {
-  const { fake, talk } = setup(); await talk.open();
-  fake.tellItem({ event: { ...boundary.event, id: "run-2" } });
-  await vi.waitFor(() => expect(fake.calls.filter(c => c.method === "integrated_history").length).toBeGreaterThan(1));
-  await vi.waitFor(() => expect(talk.catchingUp).toBe(false));
-  expect(markers(talk)).toHaveLength(1);
-});
-

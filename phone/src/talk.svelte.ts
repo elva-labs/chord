@@ -1,4 +1,4 @@
-import { boundaryKey, type LiveItem, unmatchedCompactions, joinHistory, type ReadHistory } from "./historyParts";
+import { joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -105,8 +105,17 @@ export class Talk {
   #reading: Promise<void> | null = null;
   #history: ReadHistory | null = null;
   #sentAfterCursor = new Map<string, string>();
-  #live: LiveItem[] = [];
+  #live: IntegratedHistory["items"] = [];
   #boundaryTries = 0;
+  #provisional = new Set<string>();
+  /** Newly read transcript dividers whose delayed events need no extra line. */
+  #readBoundaryCredits = 0;
+
+  #dropProvisional(keys: Set<string>) {
+    this.conversation.entries = this.conversation.entries.filter(e => !keys.has(e.key));
+    for (const key of keys) this.#provisional.delete(key);
+  }
+
   asLastRead = $state(false);
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -115,13 +124,13 @@ export class Talk {
     if (this.#saveTimer !== null) return;
     this.#saveTimer = setTimeout(() => {
       this.#saveTimer = null;
-      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => item.event.type !== "compacting"), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
+      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
     }, 3000);
   }
   #saveNow() {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
-    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => item.event.type !== "compacting"), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
+    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)), models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels) }).catch(() => {});
   }
   #earlierRetryAt = 0;
   hasEarlier = $state(false);
@@ -137,6 +146,7 @@ export class Talk {
   async earlier(beforeLay?: () => void) {
     const kept = this.#history;
     if (Date.now() < this.#earlierRetryAt || !kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
+    const provisionalBefore = new Set(this.#provisional);
     this.readingEarlier = true;
     this.conversation.earlierMoreWhy = null;
     this.#earlierState();
@@ -146,6 +156,7 @@ export class Talk {
       if (!read.part || read.part.missing) { this.#history = null; await this.#readAgain(); return; }
       this.#history = joinHistory(kept, read, "before");
       const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
+      this.#dropProvisional(provisionalBefore);
       beforeLay?.();
       // The thread tells messages, replies and calls it has from new ones
       // by their names. These have none, and stand there already.
@@ -246,7 +257,7 @@ export class Talk {
         const { live, ...history } = cached;
         this.#history = history;
         this.conversation.inheritedModels = cached.models ?? [];
-        this.#live = (live ?? []).filter(item => item.event.type !== "compacting").map(item => ({ ...item, boundaryHistory: item.boundaryHistory ?? cached.items.filter(i => i.event.type === "compacted").map(boundaryKey) }));
+        this.#live = (live ?? []).filter(item => !["compacting", "compacted"].includes(item.event.type));
         const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
         this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
         this.#showUnsent(this.conversation);
@@ -340,11 +351,21 @@ export class Talk {
         message.error = null;
       }
     }
-    if (body.type === "compacted") this.#boundaryTries = 0;
+    if (body.type === "compacted") this.#boundaryTries = 3;
     const wasCompacting = conversation.compacting;
-    conversation.apply(body);
+    const suppressed = body.type === "compacted" && this.#readBoundaryCredits > 0;
+    if (suppressed) {
+      this.#readBoundaryCredits--;
+      conversation.compacting = false;
+      conversation.entries = conversation.entries.filter(e => e.kind !== "compaction" || e.done);
+    }
+    else conversation.apply(body);
+    if (body.type === "compacted" && !suppressed) {
+      const entry = conversation.entries.findLast(e => e.kind === "compaction");
+      if (entry) this.#provisional.add(entry.key);
+    }
     if ((conversation === this.conversation || body.type === "compacted") && ["message", "turnStarted", "turnEnded", "text", "thinking", "toolStarted", "toolInput", "toolFinished", "command", "commandOutput", "compacting", "compacted", "compactFailed"].includes(body.type)) {
-      this.#live.push({ at: Date.now(), event: body, ...(body.type === "compacted" ? { boundaryHistory: (this.#history?.items ?? []).filter(i => i.event.type === "compacted").map(boundaryKey) } : {}) });
+      if (!["compacted", "compacting"].includes(body.type)) this.#live.push({ at: Date.now(), event: body });
       if (body.type === "turnEnded") this.#saveNow(); else this.#keepHistory();
     }
     if (body.type === "compacted" || (wasCompacting && (body.type === "turnEnded" || (body.type === "state" && body.state === "idle")))) {
@@ -438,6 +459,7 @@ export class Talk {
   }
 
   async #readOnce() {
+    const provisionalBefore = new Set(this.#provisional);
     this.#held = [];
     this.#refollowing = true;
     try {
@@ -495,8 +517,10 @@ export class Talk {
     const incomplete = earlier.read === null || (!reset && earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
     // An empty read cannot erase messages already shown.
     const stays = incomplete && (snapshot !== null || this.phase === "open");
-    const pendingBoundaries = () => unmatchedCompactions(this.#live, earlier.read?.items ?? []);
-    let unrecorded = pendingBoundaries();
+    this.#dropProvisional(provisionalBefore);
+    const boundaryKeys = (h: ReadHistory | null) => h?.items.filter(i => i.event.type === "compacted").map(i => JSON.stringify(i)) ?? [];
+    const known = new Set(boundaryKeys(keptHistory));
+    this.#readBoundaryCredits = boundaryKeys(earlier.read).filter(key => !known.has(key)).length;
     const fresh = stays ? this.conversation : new Conversation();
     fresh.inheritedModels = this.conversation.ready?.models ?? this.conversation.inheritedModels;
     // The images of what was read come apart and are read when drawn, by
@@ -508,9 +532,7 @@ export class Talk {
         { items: earlier.read.items.map((item) => withImagesOf(item, of)), cut: earlier.read.cut },
         snapshot === null ? null : runOf(snapshot),
       );
-    if (!stays) for (const item of unrecorded) fresh.apply(item.event, item.at);
     this.#lay(fresh, snapshot);
-    unrecorded = pendingBoundaries();
     // A session with nothing said in it has an empty history.
     const none = earlier.why === null || earlier.why === NO_CONVERSATION;
     const covered = completeSince ? [...this.#sentAfterCursor].filter(([id, cursor]) =>
@@ -539,7 +561,7 @@ export class Talk {
     if (!incomplete) this.#emptyTries = 0;
     this.catchingUp = false;
     this.#retryDelay = 1000;
-    if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = unrecorded; }
+    if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = []; }
     this.hasEarlier = this.#history?.part?.before ?? false;
     this.conversation = fresh;
     this.#earlierState();
@@ -548,8 +570,10 @@ export class Talk {
     this.asLastRead = stays && this.asLastRead;
     this.why = null;
     this.#keepHistory();
-    if (unrecorded.length === 0) this.#boundaryTries = 0;
-    if ((stays && this.#emptyTries++ < 3) || (unrecorded.length > 0 && this.#boundaryTries++ < 3)) this.#scheduleRetry();
+    if ((stays && this.#emptyTries++ < 3) || this.#boundaryTries > 0) {
+      this.#boundaryTries = Math.max(0, this.#boundaryTries - 1);
+      this.#scheduleRetry();
+    }
   }
 
   /** Shows the messages the agent has not taken under what was read. */
