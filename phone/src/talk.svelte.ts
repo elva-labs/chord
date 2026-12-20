@@ -114,13 +114,13 @@ export class Talk {
     if (this.#saveTimer !== null) return;
     this.#saveTimer = setTimeout(() => {
       this.#saveTimer = null;
-      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live }).catch(() => {});
+      if (!this.#closed && this.#history) void this.#phone.historyCache!(this.machine, this.token, { ...this.#history, live: this.#live, models: this.conversation.ready?.models ?? this.conversation.inheritedModels }).catch(() => {});
     }, 3000);
   }
   #saveNow() {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
-    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live }).catch(() => {});
+    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, { ...this.#history, live: this.#live, models: this.conversation.ready?.models ?? this.conversation.inheritedModels }).catch(() => {});
   }
   #earlierRetryAt = 0;
   hasEarlier = $state(false);
@@ -244,6 +244,7 @@ export class Talk {
       if (cached && this.phase !== "open") {
         const { live, ...history } = cached;
         this.#history = history;
+        this.conversation.inheritedModels = cached.models ?? [];
         this.#live = live ?? [];
         const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
         this.conversation.lay({ items: [...cached.items, ...this.#live].map((item) => withImagesOf(item, of)), cut: cached.cut }, null);
@@ -488,6 +489,7 @@ export class Talk {
     // An empty read cannot erase messages already shown.
     const stays = incomplete && (snapshot !== null || this.phase === "open");
     const fresh = stays ? this.conversation : new Conversation();
+    fresh.inheritedModels = this.conversation.ready?.models ?? this.conversation.inheritedModels;
     // The images of what was read come apart and are read when drawn, by
     // the session they are of.
     const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
