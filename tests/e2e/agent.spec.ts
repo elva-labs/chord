@@ -329,6 +329,7 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         onNotifyRequest: async () => () => {},
         onNameRequest: async () => () => {},
         onConductRequest: async () => () => {},
+        onConductReceipt: async () => () => {},
         onConductCancel: async () => () => {},
         conductAnswer: async () => {},
         onBrowserRequest: async () => () => {},

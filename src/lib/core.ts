@@ -544,6 +544,9 @@ const tauriCore: Core = {
       handler(event.payload),
     );
   },
+  async onConductReceipt(handler) {
+    return listen<{ id: string; read: boolean }>("conduct_receipt", (event) => handler(event.payload));
+  },
   async onConductCancel(handler) {
     return listen<ConductCancel>("conduct_cancel", (event) =>
       handler(event.payload),
@@ -1265,6 +1268,9 @@ const detachedCore: Core = {
     return () => {};
   },
   async onConductRequest() {
+    return () => {};
+  },
+  async onConductReceipt() {
     return () => {};
   },
   async onConductCancel() {

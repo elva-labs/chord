@@ -176,7 +176,7 @@ import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { kindFor } from "$lib/sessionKind.svelte";
 import { startAsk } from "$lib/startAsk.svelte";
 import { switches } from "$lib/switches.svelte";
-import { forgetTeamNews, loadTeamNews, resetTeamNews, teamNews, toldTeamNews, watchTeamNews, type TeamNews } from "$lib/teamNews.svelte";
+import { forgetTeamNews, loadTeamNews, resetTeamNews, teamNews as pendingTeamNews, toldTeamNews, watchTeamNews, type TeamNews } from "$lib/teamNews.svelte";
 import { asksUserInSandbox, firstMode, fitMode, fitsBetween, modeName, narrowerOf, narrowestMode } from "$lib/modeFit";
 
 /** How many sessions one caller may have running at a time. */
@@ -1334,10 +1334,9 @@ interface Answered {
   /** The refusal is the user's own answer to the question, which they
       need not be shown again. */
   byUser?: boolean;
-  /** What follows once the answer has been left where the caller reads
-      it, and only then. */
+  /** What follows once the caller takes the answer. */
   delivered?: () => void;
-  /** Releases notices reserved while the core writes this answer. */
+  /** Releases the news reserved for this answer. */
   release?: () => void;
   /** The call is not done: it goes on, and how it went is the caller's
       news once it is, which alone says whether a start was refused. */
@@ -1598,13 +1597,39 @@ const roundAsked = new Set<string>();
 
 /** The tool server can read an answer before the window hears that it
     was written. Keep its notices pending on disk but out of other answers
-    until the write succeeds or fails. */
+    until the reader reports whether it took the answer. */
 const reporting = new SvelteSet<string>();
+const reportingTeams = new SvelteSet<string>();
+const reportingStops = new SvelteSet<symbol>();
 
-function reserveNews(calls: string[]) {
+function teamNews(caller: string) {
+  return reportingTeams.has(caller) ? null : pendingTeamNews(caller);
+}
+
+/** Reserve exactly the outcomes, team and stops in this answer. A later
+    stop in the same row is a different occurrence, even at the same rest. */
+function reserveNews(caller: string, calls: string[], team: TeamNews | null, keys: string[] = []) {
+  const rests = keys.flatMap((key) => {
+    const mark = stops.get(key);
+    if (!mark || !unheardMark(mark) || reportingStops.has(mark.occurrence)) return [];
+    return [{ key, occurrence: mark.occurrence, rest: mark.rest }];
+  });
   for (const call of calls) reporting.add(call);
-  return () => {
-    for (const call of calls) reporting.delete(call);
+  for (const { occurrence } of rests) reportingStops.add(occurrence);
+  if (team !== null) reportingTeams.add(caller);
+  return {
+    delivered() {
+      if (calls.length > 0) toldLater(caller, calls);
+      for (const { key, occurrence, rest } of rests) {
+        if (stops.get(key)?.occurrence === occurrence) tellAs(key, rest);
+      }
+      return team === null ? () => {} : toldTeamNews(caller, team);
+    },
+    release() {
+      for (const call of calls) reporting.delete(call);
+      for (const { occurrence } of rests) reportingStops.delete(occurrence);
+      if (team !== null) reportingTeams.delete(caller);
+    },
   };
 }
 
@@ -1658,17 +1683,32 @@ export const CALLER_GONE = "The session that asked has stopped, so nothing was d
     it short does: the next note they are given says what is still out. */
 const cut = new Set<string>();
 
+/** The reader can finish before the reply to conductAnswer, or when that
+    reply is lost. Only the first result for this answer can settle it. */
+export function receipt({ id, read }: { id: string; read: boolean }) {
+  const answer = writing.get(id);
+  if (answer === undefined) {
+    // The reader's deadline can run out before the window's timer.
+    if (!read && calling.has(id)) {
+      given.add(id);
+      waiting.get(id)?.abandon();
+    }
+    return;
+  }
+  writing.delete(id);
+  try {
+    if (read) answer.delivered?.();
+  } finally {
+    answer.release?.();
+  }
+}
+
 /**
  * The agent gave up on a call. A wait still held for it ends without
  * answering and tells nothing, since no one is there to hear it.
  */
 export function cancelled(id: string) {
-  const answer = writing.get(id);
-  if (answer !== undefined) {
-    writing.delete(id);
-    answer.release?.();
-    return;
-  }
+  if (writing.has(id)) return receipt({ id, read: false });
   // A call that can wait on the user goes on, and how it went is the
   // caller's to hear.
   const entry = holding.get(id);
@@ -1680,7 +1720,11 @@ export function cancelled(id: string) {
     return;
   }
   const held = waiting.get(id);
-  if (held === undefined) return;
+  if (held === undefined) {
+    const tool = calling.get(id)?.tool;
+    if (tool === "sessions" || tool === "prompt" || tool === "wait") given.add(id);
+    return;
+  }
   given.add(id);
   if (held.noted !== true) cut.add(held.caller);
   held.abandon();
@@ -1803,18 +1847,18 @@ export async function handle(request: ConductRequest): Promise<void> {
     answered.release?.();
     return;
   }
+  const expectsReceipt = request.arguments.receipt === true &&
+    (request.tool === "wait" || request.tool === "sessions" || request.tool === "prompt");
   writing.set(request.id, answered);
   try {
     await core().conductAnswer(request.id, request.cwd, answered.content, answered.error);
   } catch {
-    // The core has gone or the call stopped waiting. Nothing counts as told.
-    if (writing.delete(request.id)) answered.release?.();
+    // A remote write may have succeeded before the connection failed.
+    if (!expectsReceipt || hostOf(request.cwd) === null) receipt({ id: request.id, read: false });
     return;
   }
-  if (writing.delete(request.id)) {
-    answered.delivered?.();
-    answered.release?.();
-  }
+  // Older tool servers acknowledge delivery only by the write.
+  if (!expectsReceipt) receipt({ id: request.id, read: true });
 }
 
 function run(request: ConductRequest): Answered | Promise<Answered> {
@@ -2163,6 +2207,7 @@ type Rest = "ended" | "permission" | "quiet" | "cut";
  * not heard of it.
  */
 type Mark = {
+  occurrence: symbol;
   worked: boolean;
   rest: Rest | null;
   told: Rest | null;
@@ -2201,10 +2246,11 @@ function observe(session: Session) {
   if (reopeningRow(key) && stops.has(key)) return;
   const fresh = !stops.has(key);
   const mark =
-    stops.get(key) ?? { worked: false, rest: null, told: null, toldTurn: null, turn: 0, seen: false, restAt: null };
+    stops.get(key) ?? { occurrence: Symbol(), worked: false, rest: null, told: null, toldTurn: null, turn: 0, seen: false, restAt: null };
   const before = unheardMark(stops.get(key));
   const was = mark.rest;
   stops.set(key, mark);
+  const turn = mark.turn;
   mark.turn = session.turns;
   // A session whose hooks report its turns has worked once it has begun
   // one, though the turn began and ended between two looks, and what the
@@ -2225,6 +2271,7 @@ function observe(session: Session) {
   } else if (!mark.worked) mark.rest = null;
   else mark.rest = session.turnEnd === "cut" ? "cut" : "quiet";
   if (reviewTakeovers.has(session.token)) { mark.rest = null; mark.told = null; }
+  if (mark.rest !== was || turn !== mark.turn) mark.occurrence = Symbol();
   if (mark.rest !== was) mark.restAt = mark.rest === null ? null : Date.now();
   if (mark.rest === null) mark.seen = true;
   const { id } = session;
@@ -2276,19 +2323,8 @@ function observeAll() {
 function untold(session: Session): boolean {
   if (reviewTakeovers.has(session.token)) return false;
   observe(session);
-  return unheardMark(stops.get(session.key));
-}
-
-function tell(key: string) {
-  // A listing reports that this restored row has no process. It may now
-  // rest toward being put away without first resuming its conversation.
-  if (byKey(key)?.status === "dormant") cameBackOver(key);
-  const mark = stops.get(key);
-  if (mark === undefined || mark.told === mark.rest) return;
-  mark.told = mark.rest;
-  mark.toldTurn = mark.turn;
-  moved();
-  keepUnheard(key);
+  const mark = stops.get(session.key);
+  return mark !== undefined && unheardMark(mark) && !reportingStops.has(mark.occurrence);
 }
 
 /** Keeps with a started session's record whether it came to rest while
@@ -2384,20 +2420,18 @@ function reportNote(caller: string, ending: boolean): Note | null {
   // What each report was counted as before it was told, to count it so
   // again should the conversation go back on the message.
   let before: { key: string; rest: Rest | null; told: Rest | null; turn: number | null }[] = [];
-  const release = reserveNews(went.calls);
+  const report = reserveNews(caller, went.calls, team, news.map((kid) => kid.key));
   let untellTeam = () => {};
   return {
     text: [REPORTS_HEAD, ...lines].join("\n"),
-    lost: release,
+    lost: report.release,
     deliver: () => {
       before = reported.map(([key, rest]) => {
         const mark = stops.get(key);
         return { key, rest, told: mark?.told ?? null, turn: mark?.toldTurn ?? null };
       });
-      for (const [key, rest] of reported) tellAs(key, rest);
-      if (went.calls.length > 0) toldLater(caller, went.calls);
-      release();
-      if (team !== null) untellTeam = toldTeamNews(caller, team);
+      untellTeam = report.delivered();
+      report.release();
       cut.delete(caller);
       // A wait the message is about to cut short has had its still-out
       // line.
@@ -2439,6 +2473,7 @@ function tellAs(key: string, rest: Rest | null) {
   mark.told = rest;
   mark.toldTurn = mark.turn;
   moved();
+  keepUnheard(key);
 }
 
 // A command the agent offered the user to run, once it ends, ends the
@@ -2560,7 +2595,7 @@ function spent(starter: Session): boolean {
 function wakeNews(starter: Session): Session[] {
   return startedBy(starter.token).filter((kid) => {
     const mark = stops.get(kid.key);
-    return unheardMark(mark) && mark!.seen;
+    return mark !== undefined && unheardMark(mark) && mark.seen && !reportingStops.has(mark.occurrence);
   });
 }
 
@@ -2713,7 +2748,11 @@ async function wake(starter: Session, news: Session[]) {
   for (const { key: kid, rest } of told) tellAs(kid, rest);
   if (went.calls.length > 0) toldLater(starter.token, went.calls);
   const untellTeam = team === null ? () => {} : toldTeamNews(starter.token, team);
+  // A timeout and a failed terminal write can describe the same loss.
+  let restored = false;
   const lost = () => {
+    if (restored) return;
+    restored = true;
     untellTeam();
     for (const { key: kid, rest, before, beforeTurn } of told) untell(kid, rest, before, beforeTurn);
     if (kept.length > 0) {
@@ -2867,8 +2906,10 @@ function sessionLines(request: Placed): Answered {
   if (listed.length === 0 && gone.length === 0 && news.calls.length === 0 && owed.length === 0) {
     const where = only === null ? "" : " in that project";
     if (team !== null) {
-      toldTeamNews(caller, team);
-      return said([...teamNewsLines(team), `You have started no sessions${where}${words.length > 0 ? " with those words in their name" : ""}.`].join("\n"));
+      return {
+        ...said([...teamNewsLines(team), `You have started no sessions${where}${words.length > 0 ? " with those words in their name" : ""}.`].join("\n")),
+        ...reserveNews(caller, [], team),
+      };
     }
     return said(words.length > 0 && (conductor.started[caller] ?? []).length > 0
       ? `None of the sessions you started${where} has those words in its name.`
@@ -2893,14 +2934,14 @@ function sessionLines(request: Placed): Answered {
         ? [wayBack]
         : []),
   ];
-  // Listing a stop is telling it, and so is listing how a call went.
-  for (const session of listed) tell(session.key);
-  if (team !== null) toldTeamNews(caller, team);
+  const report = reserveNews(caller, news.calls, team, listed.map((row) => row.key));
+  const dormant = listed.filter((row) => row.status === "dormant");
   return {
     ...said(lines.join("\n")),
-    release: reserveNews(news.calls),
+    release: report.release,
     delivered: () => {
-      if (news.calls.length > 0) toldLater(caller, news.calls);
+      report.delivered();
+      for (const row of dormant) if (byKey(row.key)?.status === "dormant") cameBackOver(row.key);
     },
   };
 }
@@ -4476,14 +4517,15 @@ function stopSession(request: Placed): Answered {
 async function waitFor(request: Placed): Promise<Answered> {
   const id = text(request, "session");
   const seconds = number(request, "seconds", WAIT_SECONDS, WAIT_MAX);
+  const owner = callerOf(request);
   let watched: Session[];
   if (id === null) {
     // A row left from before a restart has nothing running to wait for.
-    watched = startedBy(callerOf(request)).filter((row) => row.status !== "dormant");
+    watched = startedBy(owner).filter((row) => row.status !== "dormant");
     // A call answered before it was done is waited on as a session is, and
     // a lead with news of its team's agents is answered with that.
-    const owed = (conductor.later[callerOf(request)] ?? []).length > 0 || teamNews(callerOf(request)) !== null;
-    if (watched.length === 0 && !owed && (conductor.started[callerOf(request)] ?? []).length > 0)
+    const owed = laterWaiting(owner).length > 0 || laterNews(owner).calls.length > 0 || teamNews(owner) !== null;
+    if (watched.length === 0 && !owed && (conductor.started[owner] ?? []).length > 0)
       return said(
         "None of the sessions you started is running. The sessions tool lists them with why each is not; resume one with start, naming its session, to wait on it.",
       );
@@ -4502,7 +4544,6 @@ async function waitFor(request: Placed): Promise<Answered> {
     if (left !== null) return said(notRunning(left));
     watched = [session];
   }
-  const owner = callerOf(request);
   // A message from the user that the caller's agent has not taken yet
   // waits behind this call: it goes first.
   const calling = callingSession(request);
@@ -4549,12 +4590,7 @@ async function holdWait(
   // A wait over all of them has nothing to hear of a row the workbench put
   // away: its rest was told before its work counted as over.
   const overAll = text(request, "session") === null;
-  let reported: string | null = null;
-  /** The calls answered early whose outcome the answer tells. */
-  let toldCalls: string[] = [];
-  let release: (() => void) | undefined;
-  /** The change to its team's agents the answer tells. */
-  let toldTeam: TeamNews | null = null as TeamNews | null;
+  let report: ReturnType<typeof reserveNews> | undefined;
   let abandoned = false;
   let interrupted: string | null = null;
   let ending: (() => void) | null = null;
@@ -4588,12 +4624,10 @@ async function holdWait(
       }
       // How a call answered before it was done went comes first: the
       // caller made it, and was told to wait for it.
-      const news = overAll ? laterNews(owner) : { calls: [], lines: [] };
+      const news = laterNews(owner);
       const team = teamNews(owner);
       if (news.calls.length > 0 || team !== null) {
-        toldCalls = news.calls;
-        release = reserveNews(toldCalls);
-        toldTeam = team;
+        report = reserveNews(owner, news.calls, team);
         settle([...news.lines, ...teamNewsLines(team)].join("\n"));
         return;
       }
@@ -4629,22 +4663,23 @@ async function holdWait(
             : null;
         if (resting !== null) {
           if (untold(session)) {
-            reported = key;
+            report = reserveNews(owner, [], null, [key]);
             settle(resting);
             return;
           }
-          again ??= { key, text: resting };
+          const mark = stops.get(key);
+          if (mark && reportingStops.has(mark.occurrence)) busy = true;
+          else again ??= { key, text: resting };
           continue;
         }
         busy = true;
         if (!session.working && untold(session)) {
-          reported = key;
+          report = reserveNews(owner, [], null, [key]);
           settle(waitText(session));
           return;
         }
       }
       if (!busy && again !== null) {
-        reported = again.key;
         settle(again.text);
       } else if (away > 0 && away === names.size) settle(ALL_PUT_AWAY);
     },
@@ -4652,7 +4687,7 @@ async function holdWait(
     null,
   );
   waiting.delete(request.id);
-  if (abandoned || interrupted !== null) release?.();
+  if (abandoned || interrupted !== null) report?.release();
   if (abandoned) return said("");
   if (interrupted !== null) return said(interrupted);
   if (happened === null) {
@@ -4661,25 +4696,7 @@ async function holdWait(
       `Nothing happened within ${seconds} seconds: no session stopped and none asked anything.${still.join("")}`,
     );
   }
-  if (toldCalls.length > 0 || toldTeam !== null) {
-    const calls = toldCalls;
-    const team = toldTeam;
-    return {
-      ...said(happened),
-      release,
-      delivered: () => {
-        if (calls.length > 0) toldLater(owner, calls);
-        if (team !== null) toldTeamNews(owner, team);
-      },
-    };
-  }
-  // The stop is told once the answer is left where the call reads it, and
-  // only as it was now: the core leaves none once the tool server has
-  // stopped reading, and then the next wait answers with it.
-  const key: string | null = reported;
-  if (key === null) return said(happened);
-  const rest = stops.get(key)?.rest ?? null;
-  return { ...said(happened), delivered: () => tellAs(key, rest) };
+  return { ...said(happened), ...report };
 }
 
 /**
@@ -5899,6 +5916,8 @@ export function resetConductor() {
   writing.clear();
   holding.clear();
   reporting.clear();
+  reportingStops.clear();
+  reportingTeams.clear();
   onUser.clear();
   roundAsked.clear();
   calling.clear();

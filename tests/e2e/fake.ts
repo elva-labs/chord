@@ -2489,6 +2489,10 @@ export async function installFakeCore(
           };
           return () => {};
         },
+        onConductReceipt: async (handler: (receipt: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__conductReceipt = handler;
+          return () => {};
+        },
         onConductCancel: async (handler: (request: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__conductCancel =
             handler;

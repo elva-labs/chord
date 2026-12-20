@@ -145,6 +145,7 @@ export const noopCore = (): Core => {
     onNotifyRequest: listening,
     onNameRequest: listening,
     onConductRequest: listening,
+    onConductReceipt: listening,
     onConductCancel: listening,
     conductAnswer: nothing,
     onBrowserRequest: listening,

@@ -4772,6 +4772,8 @@ export interface Core {
   onConductRequest(
     handler: (request: ConductRequest) => void,
   ): Promise<() => void>;
+  /** The tool server or hook finished reading an answer carrying news. */
+  onConductReceipt(handler: (receipt: { id: string; read: boolean }) => void): Promise<() => void>;
   /** The agent gave up on a conductor call: nobody is waiting for its
       answer any more. */
   onConductCancel(

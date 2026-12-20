@@ -32,6 +32,7 @@ pub const TERMINAL_REQUEST: &str = "terminal_request";
 pub const NOTIFY_REQUEST: &str = "notify_request";
 pub const NAME_REQUEST: &str = "name_request";
 pub const CONDUCT_REQUEST: &str = "conduct_request";
+pub const CONDUCT_RECEIPT: &str = "conduct_receipt";
 pub const CONDUCT_CANCEL: &str = "conduct_cancel";
 pub const BROWSER_REQUEST: &str = "browser_request";
 pub const SETTINGS_REQUEST: &str = "settings_request";
@@ -444,6 +445,11 @@ pub enum Request {
     Tool(ToolRequest),
     Conduct(ConductRequest),
     ConductCancel(ConductCancel),
+    /// Whether the tool server or prompt hook took the answer.
+    ConductReceipt {
+        id: String,
+        read: bool,
+    },
     Browser(BrowserRequest),
     Settings(SettingsRequest),
     Run(RunChanged),
@@ -660,6 +666,9 @@ pub fn classify(line: &str) -> Option<Request> {
             }
             Some(Request::Conduct(conduct))
         }
+        Request::ConductReceipt { id, read } => {
+            valid_id(&id).then_some(Request::ConductReceipt { id, read })
+        }
         Request::ConductCancel(cancel) => {
             if !valid_id(&cancel.id) || cancel.cwd.is_empty() {
                 return None;
@@ -764,6 +773,10 @@ pub fn watch(
                 on_conduct(conduct);
                 None
             }
+            Request::ConductReceipt { id, read } => Some((
+                CONDUCT_RECEIPT.to_string(),
+                serde_json::json!({ "id": id, "read": read }),
+            )),
             Request::ConductCancel(cancel) => serde_json::to_value(cancel)
                 .ok()
                 .map(|value| (CONDUCT_CANCEL.to_string(), value)),
@@ -897,6 +910,7 @@ mod tests {
             | Request::Name(_)
             | Request::Tool(_)
             | Request::Conduct(_)
+            | Request::ConductReceipt { .. }
             | Request::ConductCancel(_)
             | Request::Browser(_)
             | Request::Settings(_)

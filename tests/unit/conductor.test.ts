@@ -15,6 +15,7 @@ import {
   typeLine,
   CAP,
   cancelled,
+  receipt,
   ENTER_AFTER,
   ENTER_AFTER_MAX,
   PASTE_FROM,
@@ -3330,6 +3331,16 @@ describe("waking an idle starter", () => {
       expect(last().content).toContain("Nothing happened");
     });
 
+    it("keeps team news when a listing never reaches the lead", async () => {
+      await idleLead();
+      await teamHas("Developer", "Reviewer", "Designer");
+      const listing = call("sessions", {}, { session: "caller-1" });
+      answerRefused = listing.id;
+      await handle(listing);
+      await handle(call("wait", {}, { session: "caller-1" }));
+      expect(last().content).toBe(ADDED);
+    });
+
     it("hears it from the sessions tool, with no sessions started too", async () => {
       await idleLead();
       await teamHas("Developer", "Reviewer", "Designer");
@@ -4395,6 +4406,28 @@ describe("waiting", () => {
     flushSync();
     await handle(call("wait", {}, { session: "caller-1" }));
     expect(last().content).toBe(done('Session sid-2 stopped working. Its last line: "the tests pass"'));
+  });
+
+  it("does not mark a newer stop when the reader takes an earlier listing", async () => {
+    const row = own(A, "pty-1", "sid-1", "caller-1");
+    const from = { session: "caller-1" };
+    const turn = (note: string) => {
+      row.working = true;
+      flushSync();
+      row.working = false;
+      row.note = note;
+      flushSync();
+    };
+    turn("First");
+    const listing = call("sessions", { receipt: true }, from);
+    await handle(listing);
+    expect(last().content).toContain("First");
+    turn("Second");
+    receipt({ id: listing.id, read: true });
+    const next = handle(call("wait", { seconds: 5 }, from));
+    await vi.advanceTimersByTimeAsync(5000);
+    await next;
+    expect(last().content).toContain("Second");
   });
 
   it("tells a stop only once its answer is left, so one the tool server stopped reading for is answered by the next wait", async () => {
@@ -8088,7 +8121,7 @@ describe("a call that waits on the user", () => {
     expect(last().content).toContain("Nothing happened");
   });
 
-  it("leaves a start notice for an unnamed wait while a named wait hears its session stop", async () => {
+  it("tells a named wait about the start first and then the named session", async () => {
     caller();
     const child = own(A, "pty-1", "sid-1", "caller-1");
     child.working = true;
@@ -8096,15 +8129,126 @@ describe("a call that waits on the user", () => {
     await heldPast(elsewhere());
     refuse();
     await settle();
-    const named = handle(call("wait", { session: "sid-1" }, { session: "caller-1" }));
+    const named = () => call("wait", { session: "sid-1" }, { session: "caller-1" });
+    const first = handle(named());
+    await settle();
+    expect(last().content).toContain("did not go ahead");
+    await first;
+    const second = handle(named());
     await settle();
     child.working = false;
     flushSync();
-    await named;
+    await second;
     expect(last().content).toContain("Session sid-1 stopped working");
+    expect(conductor.later).toEqual({});
+  });
+
+  it("does not hold a wait for news already in another answer when nothing runs", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    let finish!: () => void;
+    confirmation = new Promise<void>((resolve) => { finish = resolve; });
+    const writing = handle(call("wait", {}, { session: "caller-1" }));
+    await settle();
+    confirmation = undefined;
+    const again = call("wait", {}, { session: "caller-1" });
+    const next = handle(again);
+    await settle();
+    finish();
+    await writing;
+    expect(answerTo(again)?.error).toContain("no sessions to wait for");
+    await next;
+  });
+
+  it("settles only the starts the reader took even if the remote write reply is lost", async () => {
+    caller();
+    await heldPast(elsewhere());
+    await heldPast(elsewhere("caller-1", "Second"));
+    once();
+    await comesUp("pty-1", "sid-1");
+    const remote = { session: "caller-1", cwd: "chord://box/project" };
+    const first = call("wait", { receipt: true }, remote);
+    let disconnect!: () => void;
+    confirmation = new Promise<void>((_, reject) => { disconnect = () => reject(new Error("disconnected")); });
+    const writing = handle(first);
+    await settle();
+    expect(answerTo(first)?.content).toContain("went ahead: Started session sid-1");
+    confirmation = undefined;
+    disconnect();
+    await writing;
+    once();
+    await comesUp("pty-2", "sid-2");
+    receipt({ id: first.id, read: true });
+    const next = call("wait", { receipt: true, session: "sid-1" }, remote);
+    await handle(next);
+    expect(answerTo(next)?.content).toContain("went ahead: Started session sid-2");
+    expect(answerTo(next)?.content).not.toContain("Started session sid-1");
+    receipt({ id: next.id, read: true });
+    cancelled(first.id);
+    expect(conductor.later).toEqual({});
+    expect(JSON.parse(localStorage.getItem("chord.later")!)).toEqual({});
+  });
+
+  it("accepts a reader's receipt independently of the write promise", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const waiting = call("wait", { receipt: true }, { session: "caller-1" });
+    let finish!: () => void;
+    confirmation = new Promise<void>((resolve) => { finish = resolve; });
+    const writing = handle(waiting);
+    await settle();
+    expect(answerTo(waiting)?.content).toContain("did not go ahead");
+    receipt({ id: waiting.id, read: true });
+    expect(conductor.later).toEqual({});
+    confirmation = undefined;
+    finish();
+    await writing;
+  });
+
+  it("wakes with a notice when the prompt hook never took it", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const prompt = call("prompt", { agentSession: "caller-1", receipt: true }, { session: "caller-1" });
+    await handle(prompt);
+    expect(answerTo(prompt)?.content).toContain(REPORTS_HEAD);
+    receipt({ id: prompt.id, read: false });
+    await vi.advanceTimersByTimeAsync(WAKE_AFTER + 10_000);
+    const typed = written.filter(([pty]) => pty === "pty-0").map(([, data]) => data).join("");
+    expect(typed).toContain("did not go ahead");
+    expect(conductor.later).toEqual({});
+  });
+
+  it("ends an expired wait before a later start can answer it", async () => {
+    caller();
+    await heldPast(elsewhere());
+    const expired = call("wait", { receipt: true }, { session: "caller-1" });
+    const waiting = handle(expired);
+    await settle();
+    receipt({ id: expired.id, read: false });
+    refuse();
+    await settle();
+    expect(answerTo(expired)).toBeUndefined();
+    await waiting;
     await handle(call("wait", {}, { session: "caller-1" }));
     expect(last().content).toContain("did not go ahead");
-    expect(conductor.later).toEqual({});
+  });
+
+  it("keeps a notice when a written answer went unread", async () => {
+    caller();
+    await heldPast(elsewhere());
+    refuse();
+    await settle();
+    const waiting = call("wait", { receipt: true }, { session: "caller-1" });
+    await handle(waiting);
+    cancelled(waiting.id);
+    await handle(call("wait", {}, { session: "caller-1" }));
+    expect(last().content).toContain("did not go ahead");
   });
 
   it("releases a notice when the caller gives up during the write", async () => {
