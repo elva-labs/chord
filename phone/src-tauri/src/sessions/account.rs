@@ -284,7 +284,7 @@ impl Records for AccountRecords {
 
     /// Nothing while the records do not read.
     fn read(&self) -> Option<Synced> {
-        self.reader.read().ok()
+        self.reader.read_cached().ok().flatten()
     }
 }
 

@@ -683,3 +683,16 @@ fn forgetting_lists_again_and_signing_out_deletes_the_records_and_the_keys() {
     assert_eq!(bench.reader.read(), Err(gone.clone()));
     assert_eq!(bench.reader.refresh(), Err(gone));
 }
+
+#[test]
+fn cached_read_distinguishes_missing_unreadable_and_valid_empty_records() {
+    let bench = Bench::new();
+    assert_eq!(bench.reader.read_cached().unwrap(), None);
+    assert_eq!(bench.reader.read().unwrap(), Synced::default());
+    fs::write(&bench.reader.path, b"not json").unwrap();
+    assert_eq!(bench.restarted().read_cached().unwrap(), None);
+    assert_eq!(bench.restarted().read().unwrap(), Synced::default());
+    fs::remove_file(&bench.reader.path).unwrap();
+    bench.reader.refresh().unwrap();
+    assert_eq!(bench.restarted().read_cached().unwrap(), Some(Synced::default()));
+}
