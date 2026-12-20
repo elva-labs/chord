@@ -124,7 +124,7 @@
       },
       () => {},
     );
-    const sessionStoreReady = followSessionStore().then((stop) => {
+    const sessionStoreReady = followSessionStore(repairMedia).then((stop) => {
       if (closed) stop();
       else stopSessionStore = stop;
     });
@@ -147,7 +147,6 @@
       );
     const restored = Promise.all([restore(), listening, sessionStoreReady]).then(([arriving]) => {
       arrivals = arriving;
-      if (!closed) void repairMedia();
       if (!closed) stopReopen = reopen(arrivals, dirKnown, chatsKnown);
     });
     const startHooks = () => startChecks(open, arrivals);

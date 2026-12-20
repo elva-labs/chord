@@ -952,6 +952,8 @@ let lastError: string | null = null;
 let detachedCore = false;
 
 const readyHosts = new Set<string | null>();
+type StoreReady = (host: string | null) => void;
+const readyListeners = new Set<StoreReady>();
 const coreRevision = new Map<string | null, number>();
 const coreRowVersions = new Map<string | null, Map<string, number>>();
 const coreTokenVersions = new Map<string | null, Map<string, number>>();
@@ -1663,6 +1665,7 @@ function pumpStream(
           }
           return;
         }
+        for (const listener of readyListeners) listener(host);
       }
 
       // Recovery ops whose saved base the newest observed version has passed
@@ -1754,10 +1757,6 @@ function pumpStream(
   return run;
 }
 
-export function sessionStoreReady(host: string | null): boolean {
-  return readyHosts.has(host);
-}
-
 /** Settles once the store of the core owning `project` is loaded, or could
     not be. What is pending in its stream is sent as well, and not waited for. */
 export function ensureSessionStore(project: string): Promise<void> {
@@ -1805,9 +1804,14 @@ export function sessionStoreDisconnected(host: string) {
 }
 
 /** Subscribes to session store updates from the core and loads/hands over the
-    local machine's store. */
-export async function followSessionStore(): Promise<() => void> {
+    local machine's store. Each machine reports readiness after its first
+    snapshot has supplied the window with its session bindings. */
+export async function followSessionStore(onReady?: StoreReady): Promise<() => void> {
   const gen = generation;
+  if (onReady) {
+    readyListeners.add(onReady);
+    for (const host of readyHosts) onReady(host);
+  }
   let stop = () => {};
   const subscribed = Promise.resolve()
     .then(() =>
@@ -1833,6 +1837,7 @@ export async function followSessionStore(): Promise<() => void> {
     );
   await loadSessionStore(null, "", subscribed);
   return () => {
+    if (onReady) readyListeners.delete(onReady);
     stop();
   };
 }
@@ -1895,6 +1900,7 @@ export function resetSessionStore() {
   lastError = null;
   detachedCore = false;
   readyHosts.clear();
+  readyListeners.clear();
   coreRevision.clear();
   coreRowVersions.clear();
   coreTokenVersions.clear();

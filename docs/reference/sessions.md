@@ -2948,11 +2948,6 @@ object per line. A file that reaches two megabytes is moved aside to one
 older file, which it replaces. A file not written for thirty days is
 removed when the next session's log begins.
 
-Once per machine, the window fills in missing session tokens on Media
-rows. The core returns only conversation ids recorded under exactly one
-token in the usage logs and the token for each. The window skips ids in
-quarantine and ids whose session record gives a different token.
-
 Each line has its time, the kind of event, the conversation's id, the
 harness, whether the session runs in a terminal or as a conversation, its
 model where known, and the account's five-hour figure as last reported,
@@ -2974,6 +2969,13 @@ read off the lines around it. The events are:
   the message and how many sessions were still at work.
 - **start**: a session another session started came up, with its
   starter's token and whether it runs one model below its starter's.
+
+Once per machine, the window fills in missing session tokens on Media
+rows when the session record loads, at startup for the local machine and
+on connection for a remote machine. The core returns only conversation
+ids recorded under exactly one token in the usage logs and the token for
+each. The window skips ids in quarantine and ids whose session record
+gives a different token.
 
 ## Past sessions
 

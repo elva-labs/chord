@@ -39,6 +39,8 @@ const render = (markdown: string, allowed?: ReadonlySet<string>, web: ReadonlyMa
 import { layout } from "$lib/layout.svelte";
 import {
   sessions,
+  ensureSessionStore,
+  followSessionStore,
   create,
   located,
   reset as resetSessions,
@@ -80,14 +82,13 @@ const disk = vi.hoisted(() => ({
 }));
 
 const usageTokens = vi.hoisted(() => vi.fn());
-vi.mock("$lib/sessionStore", async (original) => ({
-  ...await original<typeof import("$lib/sessionStore")>(),
-  sessionStoreReady: () => true,
-}));
+const handOver = vi.hoisted(() => vi.fn());
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
     usageTokens,
+    sessionStoreHandOver: handOver,
+    async onSessionStoreChanged() { return () => {}; },
     async setWindowTitle() {},
     async projectInfo(path: string) {
       return { path, name: path, repository: path, isGit: true };
@@ -400,6 +401,35 @@ describe("presenting", () => {
       expect(itemsFor("limit", "another")).toHaveLength(1);
     });
 
+    it("repairs local media at startup and waits for a remote connection and its bindings", async () => {
+      const remote = "chord://lab/project";
+      media.items = ["local", "away", "conflict"].map((id) => ({
+        id, owner: id, project: id === "local" ? "/one" : remote, files: [id], caption: null, at: 1,
+      }));
+      handOver.mockReset().mockImplementation(async (project: string) => ({
+        stored: true,
+        data: {
+          version: 1, mine: {}, names: {}, ownNames: [], placeholderNames: [],
+          tokens: project === remote ? { conflict: { project, token: "other" } } : {},
+        },
+      }));
+      usageTokens.mockReset().mockResolvedValue({ local: "here", away: "there", conflict: "there" });
+      const stop = await followSessionStore(repairMedia);
+      try {
+        await vi.waitFor(() => expect(media.items[0].token).toBe("here"));
+        expect(handOver.mock.calls.map(([path]) => path)).toEqual([""]);
+        expect(usageTokens.mock.calls).toEqual([["/one"]]);
+        expect(media.items[1].token).toBeUndefined();
+
+        await ensureSessionStore(remote);
+        await vi.waitFor(() => expect(media.items[1].token).toBe("there"));
+        expect(media.items[2].token).toBeUndefined();
+        expect(usageTokens.mock.calls).toEqual([["/one"], [remote]]);
+      } finally {
+        stop();
+      }
+    });
+
     it("repairs unambiguous rows once per machine without overriding bindings or tokens", async () => {
       const remote = "chord://lab/project";
       usageTokens.mockReset().mockImplementation(async (project: string) => project === remote
@@ -414,10 +444,12 @@ describe("presenting", () => {
       }));
       localStorage.setItem("chord.media", JSON.stringify(rows));
       loadMedia();
-      await repairMedia();
+      await repairMedia(null);
+      await repairMedia("chord://lab");
       resetMedia();
       loadMedia();
-      await repairMedia();
+      await repairMedia(null);
+      await repairMedia("chord://lab");
       expect(usageTokens).toHaveBeenCalledTimes(2);
       expect(media.items).toEqual(rows.map((item) => {
         if (item.id === "lost" || item.id === "agreed") return { ...item, token: "stable" };
