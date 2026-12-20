@@ -7992,6 +7992,75 @@ describe("a call that waits on the user", () => {
     return row;
   }
 
+  it.each([
+    ["immediate", "immediate"],
+    ["pending", "immediate"],
+    ["immediate", "delayed"],
+    ["pending", "delayed"],
+  ])("reports a start once after an intervening %s start with %s confirmation", async (order, ack) => {
+    accounts.list = {
+      Work: { "claude-code": "~/.claude-work" },
+      Home: { "claude-code": "~/.claude-home" },
+    };
+    caller();
+    exact("caller-1", "prompt");
+    flushSync();
+    const from = { session: "caller-1" };
+    const start = (account: string, prompt: string) => call("start", { project: B, account, prompt }, from);
+    // A previous start gives Home a standing answer in this project.
+    const other = await startAllowed(start("Home", "Other work"), "pty-other", "sid-other");
+    other.working = true;
+    flushSync();
+    const first = await heldPast(start("Work", "Review"));
+    expect(answerTo(first)?.content).toBe(WAITS);
+    const intervening = start(order === "immediate" ? "Home" : "Work", "Check tests");
+    if (order === "immediate") {
+      const answering = handle(intervening);
+      await comesUp("pty-check", "sid-check");
+      await answering;
+      expect(answerTo(intervening)?.content).toContain("Started session sid-check");
+    } else {
+      await heldPast(intervening);
+      expect(answerTo(intervening)?.content).toBe(WAITS);
+    }
+    expect(conductor.asking?.request.id).toBe(first.id);
+    once();
+    await comesUp("pty-review", "sid-review");
+
+    const plain = call("wait", { seconds: 5 }, from);
+    let confirm = () => {};
+    if (ack === "delayed") confirmation = new Promise<void>((resolve) => { confirm = resolve; });
+    const telling = handle(plain);
+    await settle();
+    expect(answerTo(plain)?.content).toContain("went ahead: Started session sid-review");
+    const again = call("wait", { seconds: 5 }, from);
+    const waiting = handle(again);
+    await settle();
+    if (answerTo(again) === undefined) await vi.advanceTimersByTimeAsync(5000);
+
+    const named = call("wait", { session: "sid-other" }, from);
+    const watching = handle(named);
+    await settle();
+    expect([answerTo(again)?.content, answerTo(named)?.content]).toEqual([
+      expect.stringContaining("Nothing happened"),
+      undefined,
+    ]);
+    confirmation = undefined;
+    confirm();
+    await Promise.all([telling, waiting]);
+    other.working = false;
+    flushSync();
+    await watching;
+    expect(answerTo(named)?.content).toContain("Session sid-other stopped working");
+    if (order === "pending") {
+      once();
+      await comesUp("pty-check", "sid-check");
+      await handle(call("wait", {}, from));
+      expect(last().content).toContain("went ahead: Started session sid-check");
+    }
+    expect(conductor.later).toEqual({});
+  });
+
   it("#942 tells each of two pending starts once", async () => {
     caller();
     await heldPast(elsewhere());
