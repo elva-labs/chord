@@ -79,6 +79,7 @@ impl LastRead {
 }
 
 fn as_last_read(mut row: SessionView) -> SessionView {
+    row.unread = false;
     row.held = false;
     row.live = false;
     row.running = None;
@@ -97,6 +98,13 @@ mod tests {
         sessions::recovery::tests::live,
     };
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn restored_rows_have_no_unread_attention() {
+        let mut row = live().sessions.remove(0);
+        row.unread = true;
+        assert!(!as_last_read(row).unread);
+    }
 
     #[test]
     fn last_seen_uses_the_latest_live_observation_also_after_restart() {
