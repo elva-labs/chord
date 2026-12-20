@@ -571,6 +571,21 @@ describe("going on once the limit resets", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("resumes only once when an automatic turn starts during the restart", async () => {
+    withWindow();
+    opens();
+    const one = row();
+    choose("a", true);
+    limitEnded("a", "session", RESET);
+    meanwhile = () => turnMoved("a", true, true);
+    await look(AFTER);
+    turnMoved("a", false, true);
+    expect(resumesAt(one)).toBeNull();
+    await look(AFTER + 20_000);
+    expect(went).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+  });
+
   it("defers a reset read overtaken by an automatic turn until the next check", async () => {
     withWindow();
     const one = row();

@@ -178,6 +178,10 @@ test("a turn the limit stops says so calmly over the composer, and waits for the
   await expect(notice.locator("[aria-live]")).toHaveText(/^Usage limit reached\. Resets at \d{1,2}[:.]\d{2}( [AP]M)?\.$/);
   await expect(page.getByRole("group", { name: /^Usage limit reached/ })).toHaveCount(0);
 
+  await agent(page, `f.startTurn("${H}", []); f.endTurn("${H}", "done", undefined, 0);`);
+  await expect(notice.getByTestId("usage-limit-continue")).toBeVisible();
+  await expect(page.getByTestId("session-resumes")).toHaveCount(0);
+
   // Continuing turns auto-resume on for this conversation and waits for
   // this turn.
   await notice.getByTestId("usage-limit-continue").click();

@@ -695,7 +695,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   heardAnswer(link, body);
   // A turn started by a notification can take a user's message midway.
   // Main-thread output also means the agent has gone on by itself.
-  if (autoResume.stopped[key] !== undefined) {
+  if (autoResume.limited[key] !== undefined) {
     const taken = body.type === "message" && body.state === "taken" && senderOf(link.conversation.messages[body.message]) === null;
     const worked = (body.type === "text" || body.type === "thinking" || body.type === "toolStarted") && body.parent === null;
     if (taken || worked) turnMoved(key, true);
@@ -871,10 +871,10 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       else {
         const empty = body.outcome === "done" && !body.usage?.outputTokens && !body.usage?.reasoningTokens;
         turnMoved(key, false, empty);
-        const wait = autoResume.stopped[key];
-        if (wait !== undefined) {
+        const reset = autoResume.stopped[key]?.resetsAt ?? autoResume.limited[key];
+        if (reset !== undefined) {
           if (ending !== null) ending.notificationOnly = true;
-          link.conversation.stoppedAt = { window: "session", resetsAt: wait.resetsAt / 1000 };
+          link.conversation.stoppedAt = { window: "session", resetsAt: reset / 1000 };
         }
       }
       link.limitReached = null;
@@ -2842,6 +2842,8 @@ export function run(key: string, text: string, offered = false): string | null {
   if (line === "") return null;
   const id = crypto.randomUUID();
   if (offered) link.offered.add(id);
+  turnMoved(key, true);
+  link.conversation.stoppedAt = null;
   link.conversation.running(id, line);
   link.backSaid = null;
   link.nowError = null;
@@ -3293,7 +3295,7 @@ async function weighFigure(key: string, unknown = false): Promise<void> {
 function compactAtFigure(key: string) {
   if (compactedAtFigure.has(key)) return;
   compactedAtFigure.add(key);
-  void compact(key);
+  void compact(key, "", true);
 }
 
 /** Whether a message sent to the row now waits for its run to be weighed
@@ -3394,7 +3396,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
 /** Compacts the conversation through the agent's own compaction, with
     what the summary should keep. Resolves true once the core has asked
     for it, and false when it could not, saying why. */
-export async function compact(key: string, instructions = ""): Promise<boolean> {
+export async function compact(key: string, instructions = "", automatic = false): Promise<boolean> {
   const link = links.get(key);
   const session = byKey(key);
   if (link === undefined || link.handle === null || session === null) return false;
@@ -3406,6 +3408,7 @@ export async function compact(key: string, instructions = ""): Promise<boolean> 
     link.compactError = `${harnessLabel(session.agent)} has nothing to compact yet`;
     return false;
   }
+  if (!automatic) turnMoved(key, true);
   link.compactAsked = link.conversation.current !== null;
   try {
     await core().integratedCompact(link.handle, words === "" ? undefined : words);
@@ -3424,6 +3427,7 @@ export async function review(key: string, target: ReviewTarget): Promise<boolean
   const session = byKey(key);
   if (link === undefined || link.handle === null || session === null) return false;
   link.reviewError = null;
+  turnMoved(key, true);
   link.conversation.reviewAsked(target);
   try {
     await core().integratedReview(link.handle, target);

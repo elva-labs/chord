@@ -243,8 +243,9 @@ export type Part = TextPart | ToolCall | PlanPart | QuestionPart;
 
 export interface Turn {
   id: number;
-  /** A notification that completed without an answer while waiting for
-      a reset. Any user messages it carried still need an answer. */
+  /** A notification that completed without work after a usage limit.
+      The user's messages the limit left unanswered still go with the
+      next message. */
   notificationOnly?: true;
   /** The messages it answers; none for a turn the agent began itself. */
   messages: string[];

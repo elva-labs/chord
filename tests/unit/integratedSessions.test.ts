@@ -37,6 +37,7 @@ import {
   resume,
   updateLine,
   resumeWhole,
+  review,
   run,
   send,
   linkOf,
@@ -986,6 +987,47 @@ describe("a session the usage limit cut short", () => {
       ]);
     },
   );
+
+  it("ends the wait on main-thread output even without reported usage", async () => {
+    const { key, handle, session } = await chosen();
+    refused(key, handle);
+    fake.startTurn(handle, []);
+    fake.emit(handle, { type: "text", block: "reply", parent: null, text: "Finished.", done: true });
+    fake.emit(handle, { type: "turnEnded", outcome: "done", error: null, usage: null, durationMs: null, totalCostUsd: null });
+    expect(resumesWords(session)).toBeNull();
+    expect(conversationOf(key).stoppedAt).toBeNull();
+  });
+
+  it("keeps waiting through automatic compaction", async () => {
+    const { key, handle, session } = await chosen();
+    refused(key, handle);
+    expect(await compact(key, "", true)).toBe(true);
+    expect(resumesWords(session)).not.toBeNull();
+  });
+
+  it.each(["compact", "command", "review"])("ends the wait when the user asks to run %s", async (action) => {
+    const { key, handle, session } = await chosen(action === "review" ? "codex" : "claude-code");
+    refused(key, handle);
+    expect(resumesWords(session)).not.toBeNull();
+    if (action === "compact") expect(await compact(key)).toBe(true);
+    else if (action === "review") expect(await review(key, { type: "uncommittedChanges" })).toBe(true);
+    else expect(run(key, "pwd")).not.toBeNull();
+    expect(resumesWords(session)).toBeNull();
+    expect(continueAfterLimit(key)).toBe(false);
+  });
+
+  it("keeps Continue available through an empty notification with the choice off", async () => {
+    const { key, handle, session } = await chosen();
+    chooseResume(key, false);
+    named = Math.floor(Date.now() / 1000) + 3600;
+    refused(key, handle);
+    fake.startTurn(handle, []);
+    fake.endTurn(handle, "done", undefined, 0);
+    expect(resumesWords(session)).toBeNull();
+    expect(conversationOf(key).stoppedAt?.resetsAt).toBe(named);
+    expect(continueAfterLimit(key)).toBe(true);
+    expect(resumesWords(session)).not.toBeNull();
+  });
 
   it("ends the wait when the agent continues working or the user interrupts a background turn", async () => {
     const { key, handle, session } = await chosen();

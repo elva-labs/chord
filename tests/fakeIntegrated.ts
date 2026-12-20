@@ -2569,7 +2569,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     fake.emit(id, { type: "turnStarted", messages: [] });
     fake.compaction(id, "asked");
     fake.context(id, 10, 200_000);
-    fake.endTurn(id);
+    fake.endTurn(id, "done", undefined, 0);
   }
 
   function streamed(
