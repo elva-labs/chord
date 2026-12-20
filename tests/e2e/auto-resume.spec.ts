@@ -109,7 +109,7 @@ test("is offered only where the account has a session window, off until chosen, 
   await expect(chip(page)).toHaveText("Resume");
 });
 
-test("the row and the chip say when it resumes, until a turn begins or it is turned off", async ({ page }) => {
+test("the row and the chip say when it resumes, through an empty background turn until the user takes over", async ({ page }) => {
   await open(page);
   await windowed(page, H, 100);
   await reveal(page);
@@ -128,6 +128,9 @@ test("the row and the chip say when it resumes, until a turn begins or it is tur
   await expect(page.getByTestId("session-row").locator(".state")).toContainText(words);
   // Nothing is asked of the usage, and nothing sent, before the reset.
   expect((await calls(page)).filter((call) => call.method === "send")).toHaveLength(1);
+  await agent(page, `f.startTurn("${H}", []); f.endTurn("${H}", "done", undefined, 0);`);
+  await expect(when).toHaveText(words);
+  await expect(page.getByTestId("usage-limit-cancel")).toBeVisible();
   // The user goes on themselves: the wait is over.
   await page.getByTestId("composer-input").fill("Try again");
   await page.keyboard.press("Enter");

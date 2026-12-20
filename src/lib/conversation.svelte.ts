@@ -243,6 +243,9 @@ export type Part = TextPart | ToolCall | PlanPart | QuestionPart;
 
 export interface Turn {
   id: number;
+  /** A notification that completed without an answer while waiting for
+      a reset. Any user messages it carried still need an answer. */
+  notificationOnly?: true;
   /** The messages it answers; none for a turn the agent began itself. */
   messages: string[];
   /** The model it ran on, as the session's settings had it at its start. */
@@ -632,7 +635,7 @@ export class Conversation {
         continue;
       }
       if (!open) continue;
-      if (turn.outcome !== "done") {
+      if (turn.outcome !== "done" || turn.notificationOnly) {
         messages.forEach(add);
         continue;
       }

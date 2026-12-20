@@ -571,6 +571,22 @@ describe("going on once the limit resets", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("defers a reset read overtaken by an automatic turn until the next check", async () => {
+    withWindow();
+    const one = row();
+    choose("a", true);
+    limitEnded("a", "session", RESET);
+    opens();
+    const checking = look(AFTER);
+    turnMoved("a", true, true);
+    await checking;
+    expect(went).toHaveLength(0);
+    expect(resumesAt(one)).toBe(RESET * 1000);
+    turnMoved("a", false, true);
+    await look(AFTER + 20_000);
+    expect(sent).toHaveLength(1);
+  });
+
   it("goes on at every reset: the turn it sent, cut short by a later window's limit, is waited for", async () => {
     withWindow();
     opens();

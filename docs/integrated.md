@@ -1698,8 +1698,13 @@ is refused the same way, and is waited for the same.
 
 While a conversation waits, its row and the status bar read that it
 resumes and when, and so does its chip. The wait is held in the window
-alone: quitting the app ends it, and so does the session stopping or a
-turn beginning in it. Turning the choice off ends it for good, and so does
+alone. Quitting the app, stopping the session or interrupting a turn
+ends the wait. So does the agent taking a message from the user or
+resuming work. A background task, plugin or another session can start a
+turn that completes without model output or tool use. The conversation
+keeps waiting through such a turn, and any unanswered messages it
+carried still go with the next message.
+Turning the choice off ends the wait for good, and so does
 moving the conversation to an account with no session window: turned on
 again, or moved back, only a turn the limit cuts short after that is
 waited for.

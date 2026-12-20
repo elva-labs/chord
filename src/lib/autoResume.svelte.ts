@@ -19,8 +19,8 @@
  * one that finished, one that failed otherwise, a week's limit and a
  * session waiting on an answer are left as they are. What is waited for is
  * held in the window alone, so quitting the app ends it, and so does the
- * run ending or a turn beginning. Turning the choice off on the composer,
- * or moving the conversation to an account with no session window, ends
+ * run ending, user input taken into a turn or the agent doing work.
+ * Turning the choice off on the composer, or moving the conversation to an account with no session window, ends
  * it for good: turned on again there, only a turn the limit cuts short
  * after that is waited for. The notice the conversation shows under the
  * turn the limit cut short is the other way to choose: continuing from it
@@ -97,10 +97,10 @@ export const autoResume = $state({
   next: false,
   /** Each conversation's own choice, by row key, once it has one. */
   rows: {} as Record<string, boolean>,
-  /** The turns the limit cut short that nothing has followed, by row key. */
+  /** The turns the limit cut short that still await work, by row key. */
   stopped: {} as Record<string, Stopped>,
   /** When the session window resets, in milliseconds, for each row whose
-      last turn it cut short, waited for or not, until a turn begins. */
+      turn it cut short, waited for or not, until work continues. */
   limited: {} as Record<string, number>,
 });
 
@@ -293,9 +293,16 @@ export function continueAfterLimit(key: string): boolean {
   return true;
 }
 
-/** A turn began in the row's run, or ended some other way: nothing waits. */
-export function turnMoved(key: string, began: boolean) {
+/** A notification can open and close a turn without the agent doing any
+    work. Keep the wait across it, invalidating a read already in flight
+    so it cannot start the run again under the new turn. */
+export function turnMoved(key: string, began: boolean, automatic = false) {
   if (!began) tried.delete(key);
+  const stopped = autoResume.stopped[key];
+  if (automatic && stopped !== undefined) {
+    if (began && stopped.going) autoResume.stopped[key] = { ...stopped, going: false };
+    return;
+  }
   delete autoResume.limited[key];
   forget(key);
 }
