@@ -6,7 +6,8 @@
 //! happened; for a turn of a Claude Code session in a terminal the core
 //! reads the turn's tokens from its transcript.
 
-use std::io::Write;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
@@ -37,6 +38,46 @@ fn file(home: &Path, token: &str) -> Option<PathBuf> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     fits.then(|| folder(home).join(format!("{token}.jsonl")))
+}
+
+/// Conversation ids seen under exactly one token across both log generations.
+/// An unreadable log could hide a second token, so fail the whole scan.
+pub fn usage_tokens(home: &Path) -> std::io::Result<BTreeMap<String, String>> {
+    let entries = match std::fs::read_dir(folder(home)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        result => result?,
+    };
+    let mut owners = BTreeMap::<String, Option<String>>::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".jsonl")) else {
+            continue;
+        };
+        let token = stem.strip_suffix(".1").unwrap_or(stem);
+        if file(home, token).is_none() || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let reader = BufReader::new(std::fs::File::open(entry.path())?);
+        for line in reader.split(b'\n') {
+            let Ok(event) = serde_json::from_slice::<Value>(&line?) else {
+                continue;
+            };
+            let Some(id) = event["id"].as_str().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let owner = owners
+                .entry(id.to_owned())
+                .or_insert_with(|| Some(token.to_owned()));
+            if owner.as_deref() != Some(token) {
+                *owner = None;
+            }
+        }
+    }
+    Ok(owners
+        .into_iter()
+        .filter_map(|(id, token)| Some((id, token?)))
+        .collect())
 }
 
 /// Adds one entry to a session's log, with the time it was written in
@@ -204,6 +245,30 @@ mod tests {
 
     fn entry(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn only_unique_conversation_tokens_survive_rotation_and_duplicates() {
+        let home = crate::scratch::Scratch::new("usage-tokens");
+        let home = home.path();
+        assert!(usage_tokens(home).unwrap().is_empty());
+        for (token, id) in [
+            ("one", "a"),
+            ("one", "a"),
+            ("two", "shared"),
+            ("one", "shared"),
+        ] {
+            append(home, token, entry(json!({"id":id})), 1).unwrap();
+        }
+        std::fs::write(
+            folder(home).join("one.1.jsonl"),
+            b"{\"id\":\"b\"}\n{\"id\":\"a\"}\n{\"id\":null}\npartial",
+        )
+        .unwrap();
+        assert_eq!(
+            usage_tokens(home).unwrap(),
+            BTreeMap::from([("a".into(), "one".into()), ("b".into(), "one".into())])
+        );
     }
 
     #[test]

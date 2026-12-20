@@ -21,6 +21,8 @@ import { linkOf } from "$lib/integrated.svelte";
 import type { Conversation } from "$lib/conversation.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import { core, type Media, type PresentRequest } from "$lib/core";
+import { hostOf } from "$lib/remotePath";
+import { ensureSessionStore, sessionStoreReady } from "$lib/sessionStore";
 import { wholeLineageOf } from "$lib/goingOn.svelte";
 import { forProject, sessions } from "$lib/sessions.svelte";
 import { held, projectFor, relativeTo, sessionFor } from "$lib/show.svelte";
@@ -94,9 +96,42 @@ export function loadMedia() {
 function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify(media.items));
+    return true;
   } catch {
-    // Non-fatal: the list does not survive a restart.
+    return false;
   }
+}
+
+/** Repair each machine once, after its bindings arrive. A failed scan or
+    write leaves the machine eligible for another try on the next launch. */
+export async function repairMedia() {
+  const machines = new Map<string | null, string>();
+  for (const item of media.items) {
+    if (item.token === undefined && typeof item.project === "string")
+      machines.set(hostOf(item.project), item.project);
+  }
+  await Promise.all([...machines].map(async ([host, project]) => {
+    const key = `chord.mediaTokens:${host ?? "local"}`;
+    try {
+      if (localStorage.getItem(key) === "1") return;
+      if (!sessionStoreReady(host)) await ensureSessionStore(project);
+      if (!sessionStoreReady(host)) return;
+      const tokens = await core().usageTokens(project);
+      let changed = false;
+      for (const item of media.items) {
+        if (item.token !== undefined || hostOf(item.project) !== host) continue;
+        const token = tokens[item.owner];
+        if (typeof token !== "string" || !token || sessions.quarantined.includes(item.owner)) continue;
+        const binding = sessions.tokens[item.owner];
+        if (binding !== undefined && binding.token !== token) continue;
+        item.token = token;
+        changed = true;
+      }
+      if (!changed || save()) localStorage.setItem(key, "1");
+    } catch {
+      // The machine may be offline or running a core without usage tokens.
+    }
+  }));
 }
 
 /** The session the request is for, by its agent's id: the running one

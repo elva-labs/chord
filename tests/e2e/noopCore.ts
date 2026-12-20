@@ -124,6 +124,7 @@ export const noopCore = (): Core => {
     runWaive: nothing,
     runAllowRound: nothing,
     onRunChanged: listening,
+    usageTokens: async () => ({}),
     usageLog: nothing,
     goingOn: nothing,
     readMedia: nothing,

@@ -1754,6 +1754,10 @@ function pumpStream(
   return run;
 }
 
+export function sessionStoreReady(host: string | null): boolean {
+  return readyHosts.has(host);
+}
+
 /** Settles once the store of the core owning `project` is loaded, or could
     not be. What is pending in its stream is sent as well, and not waited for. */
 export function ensureSessionStore(project: string): Promise<void> {

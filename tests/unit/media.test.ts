@@ -14,6 +14,7 @@ import {
   ownerFor,
   presented,
   presentationTurn,
+  repairMedia,
   resetMedia,
 } from "$lib/media.svelte";
 import {
@@ -78,8 +79,15 @@ const disk = vi.hoisted(() => ({
   offline: false,
 }));
 
+const usageTokens = vi.hoisted(() => vi.fn());
+vi.mock("$lib/sessionStore", async (original) => ({
+  ...await original<typeof import("$lib/sessionStore")>(),
+  sessionStoreReady: () => true,
+}));
+
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    usageTokens,
     async setWindowTitle() {},
     async projectInfo(path: string) {
       return { path, name: path, repository: path, isGit: true };
@@ -390,6 +398,33 @@ describe("presenting", () => {
       presented(request(["/one/current.png"], "/one", "Current", row.token));
       expect(listed().map((item) => item.caption)).toEqual(["Current", "Notes", "Early"]);
       expect(itemsFor("limit", "another")).toHaveLength(1);
+    });
+
+    it("repairs unambiguous rows once per machine without overriding bindings or tokens", async () => {
+      const remote = "chord://lab/project";
+      usageTokens.mockReset().mockImplementation(async (project: string) => project === remote
+        ? { away: "remote" }
+        : { lost: "stable", agreed: "stable", conflict: "stable", kept: "stable", away: "local", unsafe: "stable" });
+      sessions.tokens.agreed = { project: "/one", token: "stable" };
+      sessions.tokens.conflict = { project: "/one", token: "other" };
+      sessions.quarantined.push("unsafe");
+      const rows = ["lost", "agreed", "conflict", "kept", "unknown", "away", "unsafe"].map((id) => ({
+        id, owner: id, project: id === "away" ? remote : "/one", files: [id], caption: null, at: 1,
+        ...(id === "kept" ? { token: "existing" } : {}),
+      }));
+      localStorage.setItem("chord.media", JSON.stringify(rows));
+      loadMedia();
+      await repairMedia();
+      resetMedia();
+      loadMedia();
+      await repairMedia();
+      expect(usageTokens).toHaveBeenCalledTimes(2);
+      expect(media.items).toEqual(rows.map((item) => {
+        if (item.id === "lost" || item.id === "agreed") return { ...item, token: "stable" };
+        if (item.id === "away") return { ...item, token: "remote" };
+        return item;
+      }));
+      expect(itemsFor("current", "stable").map((item) => item.id)).toEqual(["agreed", "lost"]);
     });
 
     it("uses a retained binding for legacy media", () => {

@@ -1816,6 +1816,7 @@ fn run(
             let p: RunWaiveParams = parse(params)?;
             value(core.run_waive(&p.token, p.gate, &p.reason, &p.seen)?)
         }
+        "usage_tokens" => value(core.usage_tokens()?),
         "usage_log" => {
             let p: UsageLogParams = parse(params)?;
             let transcript = p.transcript.as_ref().map(|of| crate::api::UsageTranscript {
