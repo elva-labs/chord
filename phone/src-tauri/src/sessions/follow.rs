@@ -545,6 +545,13 @@ impl Inner {
         }
         let mut recovery = lock(&self.recovery);
         recovery.account_devices(self.relay.listed_devices());
+        recovery.project_sessions(
+            synced
+                .sessions
+                .iter()
+                .map(|s| (s.home.to_string(), s.token.clone(), s.project.clone()))
+                .collect(),
+        );
         recovery.apply(list, Instant::now())
     }
 

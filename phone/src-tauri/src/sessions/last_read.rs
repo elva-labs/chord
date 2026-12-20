@@ -13,6 +13,8 @@ struct Kept {
     seen: HashMap<String, u64>,
     #[serde(default)]
     machines: HashMap<String, SavedMachine>,
+    #[serde(default)]
+    project_records: HashMap<String, HashMap<String, String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -28,6 +30,7 @@ pub struct LastRead {
     checkpoint: u64,
     authorized: Option<HashSet<String>>,
     dirty: bool,
+    project_sessions: Vec<(String, String, String)>,
 }
 
 impl LastRead {
@@ -43,6 +46,31 @@ impl LastRead {
             checkpoint: 0,
             authorized: None,
             dirty: false,
+            project_sessions: Vec::new(),
+        }
+    }
+
+    pub fn project_sessions(&mut self, sessions: Vec<(String, String, String)>) {
+        self.project_sessions = sessions;
+        self.learn_projects();
+    }
+
+    fn learn_projects(&mut self) {
+        for (device, token, record) in &self.project_sessions {
+            if let Some(row) = self
+                .kept
+                .rows
+                .get(device)
+                .and_then(|rows| rows.iter().find(|r| r.token == *token))
+            {
+                let previous = self
+                    .kept
+                    .project_records
+                    .entry(device.clone())
+                    .or_default()
+                    .insert(row.project.clone(), record.clone());
+                self.dirty |= previous.as_ref() != Some(record);
+            }
         }
     }
 
@@ -52,6 +80,12 @@ impl LastRead {
         };
         let allowed: HashSet<_> = devices.into_iter().collect();
         let count = self.kept.rows.len() + self.kept.seen.len() + self.kept.machines.len();
+        self.dirty |= self
+            .kept
+            .project_records
+            .keys()
+            .any(|d| !allowed.contains(d));
+        self.kept.project_records.retain(|d, _| allowed.contains(d));
         self.kept.machines.retain(|d, _| allowed.contains(d));
         self.kept.rows.retain(|d, _| allowed.contains(d));
         self.kept.seen.retain(|d, _| allowed.contains(d));
@@ -110,10 +144,17 @@ impl LastRead {
         // An absent machine may still be being discovered. Only an authoritative
         // live listing removes rows that were last read.
         for machine in &mut list.machines {
-            if machine.state == "closed" { self.dirty |= self.kept.rows.remove(&machine.device).is_some(); }
+            if machine.state == "closed" {
+                self.dirty |= self.kept.rows.remove(&machine.device).is_some();
+                self.dirty |= self.kept.project_records.remove(&machine.device).is_some();
+            }
             if let Some(saved) = self.kept.machines.get(&machine.device) {
-                if machine.name.as_ref().is_none_or(|name| name.is_empty()) { machine.name = saved.name.clone(); }
-                if machine.platform.is_empty() || machine.platform == "unknown" { machine.platform = saved.platform.clone(); }
+                if machine.name.as_ref().is_none_or(|name| name.is_empty()) {
+                    machine.name = saved.name.clone();
+                }
+                if machine.platform.is_empty() || machine.platform == "unknown" {
+                    machine.platform = saved.platform.clone();
+                }
             }
             self.kept.machines.insert(
                 machine.device.clone(),
@@ -151,15 +192,17 @@ impl LastRead {
                     .collect();
                 let covered: HashSet<_> = rows
                     .iter()
-                    .filter(|r| {
-                        synced
-                            .iter()
-                            .any(|s| s.token == r.token || s.project_name == r.project_name)
-                    })
+                    .filter(|r| synced.iter().any(|s| s.token == r.token))
                     .map(|r| r.project.clone())
                     .collect();
                 for row in rows {
-                    if covered.contains(&row.project) {
+                    if covered.contains(&row.project)
+                        || self
+                            .kept
+                            .project_records
+                            .get(&machine.device)
+                            .is_some_and(|p| p.contains_key(&row.project))
+                    {
                         continue;
                     }
                     if list
@@ -173,6 +216,7 @@ impl LastRead {
                 }
             }
         }
+        self.learn_projects();
         let after = serde_json::to_value(&self.kept).ok();
         if self.dirty
             || serde_json::to_value((&self.kept.rows, &self.kept.machines)).ok() != before
@@ -212,6 +256,47 @@ mod tests {
     use chord_link::scratch::Scratch;
 
     #[test]
+    fn deleted_last_synced_session_stays_deleted_after_restart() {
+        let folder = Scratch::new("last-synced-deleted");
+        let cache = cache(&folder, 1);
+        let mut saved = LastRead::new(cache.clone());
+        let mut list = live();
+        saved.project_sessions(vec![(
+            list.machines[0].device.clone(),
+            list.sessions[0].token.clone(),
+            "record".into(),
+        )]);
+        saved.apply_at(&mut list, 1000);
+        flush(&cache);
+        let mut reopened = LastRead::new(cache.clone());
+        reopened.project_sessions(vec![]);
+        list.sessions.clear();
+        list.machines[0].state = "offline";
+        list.machines[0].follows = Follows::Synced;
+        reopened.apply_at(&mut list, 1001);
+        assert!(list.sessions.is_empty());
+        flush(&cache);
+    }
+
+    #[test]
+    fn same_named_unsynced_folder_is_not_hidden() {
+        let folder = Scratch::new("same-name");
+        let cache = cache(&folder, 1);
+        let mut saved = LastRead::new(cache.clone());
+        let mut list = live();
+        saved.apply_at(&mut list, 1000);
+        let mut synced = list.sessions[0].clone();
+        synced.token = "other".into();
+        synced.project = "#record".into();
+        list.sessions = vec![synced];
+        list.machines[0].state = "offline";
+        list.machines[0].follows = Follows::Synced;
+        saved.apply_at(&mut list, 1001);
+        assert_eq!(list.sessions.len(), 2);
+        flush(&cache);
+    }
+
+    #[test]
     fn closed_then_restart_then_offline_cannot_restore_private_rows() {
         let folder = Scratch::new("closed-restart");
         let cache = cache(&folder, 1);
@@ -247,7 +332,17 @@ mod tests {
         assert_eq!(list.machines[0].name.as_deref(), Some("Studio"));
         assert_eq!(list.machines[0].platform, "macos");
         flush(&cache);
-        assert_eq!(LastRead::new(cache.clone()).kept.machines.values().next().unwrap().name.as_deref(), Some("Studio"));
+        assert_eq!(
+            LastRead::new(cache.clone())
+                .kept
+                .machines
+                .values()
+                .next()
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("Studio")
+        );
         flush(&cache);
     }
 
