@@ -410,11 +410,80 @@ fn base36(mut value: u32) -> String {
     digits.iter().rev().collect()
 }
 
-/// Where Claude Code files a project's transcripts, under the directory it
-/// keeps its configuration in: `.claude` under the home for the agent's
-/// own account, or the account's own directory.
+/// A stable order for copies of a transcript, including writes within one second.
+pub(crate) fn copy_order(
+    time: Option<std::time::SystemTime>,
+    path: &Path,
+) -> (Option<std::time::SystemTime>, &Path) {
+    (time, path)
+}
+
+/// The folder used for new records. Extended Windows paths retain the
+/// supplied spelling because Claude Code's extended-path encoding is not established.
+pub(crate) fn writing_name(path: &Path) -> String {
+    writing_path(path, &crate::transcripts::forms(path)[0], cfg!(windows))
+}
+fn writing_path(given: &Path, resolved: &Path, windows: bool) -> String {
+    if windows && resolved.to_string_lossy().starts_with(r"\\?\") {
+        folder_name(given)
+    } else {
+        folder_name(resolved)
+    }
+}
+
+/// Folder names for a working directory, resolved first, then as given.
+/// The unshortened spelling is kept for transcripts filed under it.
+pub(crate) fn folder_names(path: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for path in crate::transcripts::forms(path) {
+        for name in [folder_name(&path), mangle(&path)] {
+            if name.len() <= 255 && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// The folders a project and its subdirectories can be filed under.
+pub(crate) struct ProjectFolders {
+    paths: Vec<PathBuf>,
+    names: Vec<String>,
+    prefixes: Vec<String>,
+}
+
+impl ProjectFolders {
+    pub(crate) fn new(project: &Path) -> Self {
+        let paths = crate::transcripts::forms(project);
+        let names = folder_names(project);
+        let mut prefixes = Vec::new();
+        for path in &paths {
+            let mangled = mangle(path);
+            prefixes.push(format!("{mangled}-"));
+            if mangled.len() > FOLDER_MOST {
+                prefixes.push(format!("{}-", &mangled[..FOLDER_MOST]));
+            }
+        }
+        Self {
+            paths,
+            names,
+            prefixes,
+        }
+    }
+
+    pub(crate) fn exact(&self, name: &str) -> bool {
+        self.names.iter().any(|own| own == name)
+    }
+
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        self.exact(name) || self.prefixes.iter().any(|prefix| name.starts_with(prefix))
+    }
+}
+
+/// Where Claude Code files new transcripts, using the resolved directory
+/// where it is reachable and the path as given otherwise.
 pub fn directory_for(claude_dir: &Path, project: &Path) -> PathBuf {
-    claude_dir.join("projects").join(mangle(project))
+    claude_dir.join("projects").join(&folder_names(project)[0])
 }
 
 /// What is read from inside a transcript, and so what is kept against its
@@ -490,6 +559,7 @@ struct Found {
     path: PathBuf,
     id: String,
     modified: u64,
+    time: Option<std::time::SystemTime>,
     size: u64,
     details: Arc<Details>,
 }
@@ -525,35 +595,26 @@ pub fn list_many(claude_dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
         .collect();
     forget_directories(&root, &names);
 
-    let wanted: Vec<(String, String, String, String)> = projects
+    let wanted: Vec<ProjectFolders> = projects
         .iter()
-        .map(|project| {
-            let own = mangle(project);
-            let under = format!("{own}-");
-            let text = project.to_string_lossy().to_string();
-            let inside = format!("{text}/");
-            (own, under, text, inside)
-        })
+        .map(|project| ProjectFolders::new(project))
         .collect();
     let needed: Vec<&String> = names
         .iter()
-        .filter(|name| {
-            wanted
-                .iter()
-                .any(|(own, under, ..)| *name == own || name.starts_with(under.as_str()))
-        })
+        .filter(|name| wanted.iter().any(|project| project.matches(name)))
         .collect();
     let scanned = scan_directories(&root, &needed);
 
     // Which transcripts each project keeps. Titles are read afterwards, for
     // those only.
+    let mut cwd_forms = crate::transcripts::CwdForms::default();
     let kept: Vec<Vec<&Found>> = wanted
         .iter()
-        .map(|(own, under, root_text, inside_prefix)| {
+        .map(|project| {
             let mut keep: Vec<&Found> = Vec::new();
             for name in &names {
-                let exact = name == own;
-                if !exact && !name.starts_with(under.as_str()) {
+                let exact = project.exact(name);
+                if !project.matches(name) {
                     continue;
                 }
                 let Some(found) = scanned.get(name.as_str()) else {
@@ -561,9 +622,11 @@ pub fn list_many(claude_dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
                 };
                 for item in found {
                     let cwd = item.details.cwd.as_deref();
-                    let inside =
-                        cwd.is_some_and(|cwd| cwd == root_text || cwd.starts_with(inside_prefix));
-                    if exact || inside {
+                    if exact
+                        || cwd.is_some_and(|cwd| {
+                            cwd_forms.within(&project.paths, Path::new(cwd)).is_some()
+                        })
+                    {
                         keep.push(item);
                     }
                 }
@@ -572,7 +635,7 @@ pub fn list_many(claude_dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
             // A session resumed from another directory is written again there
             // under the same id, so one session can be in several folders: it
             // is listed once, as the copy that moved last.
-            keep.sort_by_key(|item| std::cmp::Reverse(item.modified));
+            keep.sort_by(|a, b| copy_order(b.time, &b.path).cmp(&copy_order(a.time, &a.path)));
             let mut seen = HashSet::new();
             keep.retain(|item| seen.insert(item.id.as_str()));
             keep
@@ -585,8 +648,8 @@ pub fn list_many(claude_dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
     read_titles(&unique);
 
     kept.iter()
-        .zip(&wanted)
-        .map(|(keep, (_, _, root_text, _))| {
+        .zip(projects.iter().zip(&wanted))
+        .map(|(keep, (project, folders))| {
             keep.iter()
                 .map(|item| Transcript {
                     id: item.id.clone(),
@@ -598,8 +661,7 @@ pub fn list_many(claude_dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
                         .details
                         .cwd
                         .as_deref()
-                        .filter(|cwd| *cwd != root_text.as_str())
-                        .map(str::to_string),
+                        .and_then(|cwd| cwd_forms.shown(project, &folders.paths, cwd)),
                 })
                 .collect()
         })
@@ -707,6 +769,7 @@ fn scan_directory(directory: &Path) -> Vec<Found> {
             _ => Arc::new(read_details(&path)),
         };
         found.push(Found {
+            time: stamp.modified,
             path,
             id,
             modified: stamp

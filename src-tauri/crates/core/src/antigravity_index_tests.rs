@@ -394,17 +394,6 @@ fn a_conversation_is_dated_used_by_its_last_prompt() {
 }
 
 #[test]
-fn a_lower_case_drive_letter_is_also_given_in_upper_case() {
-    assert_eq!(
-        upper_drive(Path::new("c:\\dev\\demo")),
-        Some(PathBuf::from("C:\\dev\\demo"))
-    );
-    assert_eq!(upper_drive(Path::new("C:\\dev")), None);
-    assert_eq!(upper_drive(Path::new("/home/u")), None);
-    assert_eq!(upper_drive(Path::new("")), None);
-}
-
-#[test]
 fn a_transcript_path_is_given_only_for_a_plain_id() {
     let dir = Path::new("/home/u/.gemini");
     assert_eq!(

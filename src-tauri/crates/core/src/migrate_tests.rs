@@ -727,3 +727,42 @@ fn sessions_json_paths_move_with_the_folder() {
     assert!(moved["mine"].get(&old_str).is_none());
     assert_eq!(moved["tokens"]["s1"]["project"], serde_json::json!(new_str));
 }
+
+#[test]
+fn transcript_migration_preserves_identity_and_moves_distinct_folders() {
+    let scratch = Scratch::new("migration-transcript-identity");
+    let home = dunce::canonicalize(&*scratch).unwrap();
+    let from = home.join("from");
+    let to = home.join("to");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    let from = dunce::canonicalize(from).unwrap();
+    let to = dunce::canonicalize(to).unwrap();
+    let projects = home.join(".claude/projects");
+    let source = projects.join(crate::claude_records::writing_name(&from));
+    write(&source.join("session.jsonl"), "conversation\n");
+    std::fs::create_dir_all(source.join("session/empty")).unwrap();
+    let registry = crate::adapter::Registry::default();
+    let env = HashMap::new();
+    let ctx = InstallCtx {
+        home: &home,
+        accounts: &[],
+        env: &env,
+    };
+    let mut changes = Changes::default();
+    carry_orchestrator(&registry, &ctx, &from, &from, &mut changes);
+    assert!(source.join("session/empty").is_dir());
+    assert_eq!(read(&source.join("session.jsonl")), "conversation\n");
+    assert!(changes.done.is_empty());
+    assert!(!changes.retry);
+    carry_orchestrator(&registry, &ctx, &from, &to, &mut changes);
+    let target = projects.join(crate::claude_records::writing_name(&to));
+    assert_eq!(read(&target.join("session.jsonl")), "conversation\n");
+    assert!(target.join("session/empty").is_dir());
+    assert!(!source.exists());
+    assert!(changes
+        .done
+        .iter()
+        .any(|change| change.contains("transcripts, moved from")));
+    assert!(!changes.retry);
+}

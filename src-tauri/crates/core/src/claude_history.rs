@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::claude_records::{mangle, FOLDER_MOST};
+use crate::claude_records::{ProjectFolders, FOLDER_MOST};
 use crate::claude_stream::{
     file_changes, is_delivery_notice, steps, text_of, tool_kind, usage_limit, PLAN_TOOL, TODO_TOOL,
 };
@@ -114,22 +114,13 @@ pub fn locate(
     {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let under = format!("{}-", mangle(project));
-    let named: Vec<String> = std::iter::once(project)
+    let project_folders = ProjectFolders::new(project);
+    let mut unsettled: Vec<String> = std::iter::once(project)
         .chain(cwd)
-        .map(crate::claude_records::folder_name)
-        .collect();
-    // A shortened name ends in a hash, so a folder of the project or of a
-    // path under it is taken by the head it shares with it.
-    let heads: Vec<String> = named
-        .iter()
-        .filter(|name| name.len() > FOLDER_MOST)
-        .map(|name| name[..=FOLDER_MOST].to_string())
-        .collect();
-    let mut shortened: Vec<&String> = named
-        .iter()
+        .map(|path| crate::claude_records::folder_names(path)[0].clone())
         .filter(|name| name.len() > FOLDER_MOST)
         .collect();
+    let cwd_folders = cwd.map(ProjectFolders::new);
     let file = format!("{session}.jsonl");
     let mut newest: Option<(Option<std::time::SystemTime>, PathBuf)> = None;
     let folders = match std::fs::read_dir(claude_dir.join("projects")) {
@@ -141,10 +132,9 @@ pub fn locate(
     for entry in folders {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        shortened.retain(|short| **short != name);
-        if !(named.contains(&name)
-            || name.starts_with(&under)
-            || heads.iter().any(|head| name.starts_with(head)))
+        unsettled.retain(|pending| *pending != name);
+        if !(project_folders.matches(&name)
+            || cwd_folders.as_ref().is_some_and(|cwd| cwd.matches(&name)))
         {
             continue;
         }
@@ -165,13 +155,16 @@ pub fn locate(
             continue;
         }
         let modified = meta.modified().ok();
-        if newest.as_ref().is_none_or(|(newer, _)| modified >= *newer) {
+        if newest.as_ref().is_none_or(|(newer, newer_path)| {
+            crate::claude_records::copy_order(modified, &path)
+                >= crate::claude_records::copy_order(*newer, newer_path)
+        }) {
             newest = Some((modified, path));
         }
     }
     // A shortened name is Claude Code's own form, read from it rather than
     // promised, so a look that never met the folder it names says nothing.
-    if newest.is_none() && !shortened.is_empty() {
+    if newest.is_none() && !unsettled.is_empty() {
         return Err(std::io::Error::other(
             "no folder under the name Claude Code shortens the path to",
         ));

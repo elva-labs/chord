@@ -3001,6 +3001,19 @@ most of all, is filed by the harness under that directory rather than the
 project. Both lists take those in as the project's own, marked with the
 worktree's name, and resuming one starts the harness in that worktree again.
 
+A project opened through a symlink is matched by its resolved path and by
+its path as opened. Claude Code transcripts are looked for under both
+folder names, including for history, resuming, forking and following the
+log. History, listing and export choose the newest copy. Export searches
+only the session's folder spellings. New transcripts placed by Chord use
+the resolved path's folder name. On Windows, a folder that resolves to an
+extended path keeps its original spelling when placing or migrating
+transcripts.
+Codex's index is searched under both paths, and Antigravity CLI matches
+both paths against the folders in its index. Listed root sessions have no
+separate working folder; subfolders are shown under the registered project
+path.
+
 The lists are built on filenames and stat data, not contents: the filename
 is the session id, mtime is recency, size a rough length. Titles are the
 exception, and every line that parses a harness's own format is quarantined

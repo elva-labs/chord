@@ -3,7 +3,7 @@
 //! and titles, which read defensively: what cannot be read is missing,
 //! never an error.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -19,6 +19,95 @@ pub(crate) const TITLE_SCAN_BYTES: usize = 64 * 1024;
 const TURN_SCAN_BYTES: usize = 1024 * 1024;
 /// A title is a row in a narrow pane, not a paragraph.
 pub(crate) const TITLE_MAX_CHARS: usize = 80;
+
+/// A folder resolved first and then as given, so that one written through a
+/// symlinked folder, such as `/tmp` on macOS, matches one written through
+/// its target, `/private/tmp`, either way round. On Windows, a folder whose
+/// drive letter is lower case is also given with it in upper case, as
+/// resolving it does where the folder is still there.
+pub(crate) fn forms(path: &Path) -> Vec<PathBuf> {
+    let mut forms = Vec::new();
+    if let Ok(resolved) = dunce::canonicalize(path) {
+        forms.push(resolved);
+    }
+    if !forms.contains(&path.to_path_buf()) {
+        forms.push(path.to_path_buf());
+    }
+    if cfg!(windows) {
+        if let Some(upper) = upper_drive(path) {
+            if !forms.contains(&upper) {
+                forms.push(upper);
+            }
+        }
+    }
+    forms
+}
+
+/// Relative directories, comparing known spellings before resolving an alias.
+#[derive(Default)]
+pub(crate) struct CwdForms(std::collections::HashMap<PathBuf, Vec<PathBuf>>);
+impl CwdForms {
+    pub(crate) fn within(&mut self, roots: &[PathBuf], cwd: &Path) -> Option<PathBuf> {
+        if let Some(relative) = roots.iter().find_map(|root| cwd.strip_prefix(root).ok()) {
+            return Some(relative.to_path_buf());
+        }
+        let forms = self
+            .0
+            .entry(cwd.to_path_buf())
+            .or_insert_with(|| forms(cwd));
+        forms.iter().find_map(|cwd| {
+            roots
+                .iter()
+                .find_map(|root| cwd.strip_prefix(root).ok().map(Path::to_path_buf))
+        })
+    }
+    pub(crate) fn shown(&mut self, project: &Path, roots: &[PathBuf], cwd: &str) -> Option<String> {
+        let path = Path::new(cwd);
+        if let Ok(relative) = path.strip_prefix(project) {
+            return (!relative.as_os_str().is_empty()).then(|| cwd.to_owned());
+        }
+        if let Some(shown) = roots.iter().find_map(|root| rebase(path, root, project)) {
+            return shown;
+        }
+        let forms = self
+            .0
+            .entry(path.to_path_buf())
+            .or_insert_with(|| forms(path));
+        forms
+            .iter()
+            .find_map(|path| roots.iter().find_map(|root| rebase(path, root, project)))
+            .unwrap_or_else(|| Some(cwd.to_owned()))
+    }
+}
+
+/// Replace only the root, retaining the suffix and its separator as recorded.
+fn rebase(path: &Path, root: &Path, project: &Path) -> Option<Option<String>> {
+    let relative = path.strip_prefix(root).ok()?;
+    if relative.as_os_str().is_empty() {
+        return Some(None);
+    }
+    let text = path.to_str()?;
+    let suffix = relative.to_str()?;
+    let boundary = text.len().checked_sub(suffix.len())?;
+    let separator = text[..boundary].chars().next_back()?;
+    let project = project.to_str()?;
+    let separator = if project.ends_with(std::path::is_separator) {
+        String::new()
+    } else {
+        separator.to_string()
+    };
+    Some(Some(format!("{project}{separator}{suffix}")))
+}
+
+/// The path with its drive letter in upper case, for a path that starts
+/// with one in lower case.
+fn upper_drive(path: &Path) -> Option<PathBuf> {
+    let text = path.to_str()?;
+    let mut chars = text.chars();
+    let (letter, colon) = (chars.next()?, chars.next()?);
+    (letter.is_ascii_lowercase() && colon == ':')
+        .then(|| PathBuf::from(format!("{}{}", letter.to_ascii_uppercase(), &text[1..])))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +241,77 @@ pub fn tidy(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_cwds_keep_the_recorded_spelling() {
+        let project = Path::new("/home/ada/dev/demo");
+        let roots = vec![project.to_path_buf(), PathBuf::from("/resolved/demo")];
+        let mut cache = CwdForms::default();
+        for cwd in [
+            "/home/ada/dev/demo/.claude/worktrees/gerrit",
+            "/home/ada/dev/demo//.claude/./worktrees/gerrit",
+        ] {
+            assert_eq!(cache.shown(project, &roots, cwd).as_deref(), Some(cwd));
+        }
+        assert_eq!(cache.shown(project, &roots, "/home/ada/dev/demo"), None);
+        assert_eq!(cache.shown(project, &roots, "/resolved/demo"), None);
+        assert_eq!(
+            cache
+                .shown(project, &roots, "/resolved/demo/.claude/worktrees/gerrit")
+                .as_deref(),
+            Some("/home/ada/dev/demo/.claude/worktrees/gerrit")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn listed_windows_cwds_keep_mixed_separators_and_drive_case() {
+        let project = Path::new(r"c:\dev\demo");
+        let roots = vec![project.to_path_buf(), PathBuf::from(r"C:\real\demo")];
+        let mut cache = CwdForms::default();
+        let cwd = r"c:\dev\demo/worktrees\topic";
+        assert_eq!(cache.shown(project, &roots, cwd).as_deref(), Some(cwd));
+        assert_eq!(
+            cache
+                .shown(project, &roots, r"C:\real\demo/worktrees\topic")
+                .as_deref(),
+            Some(r"c:\dev\demo/worktrees\topic")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_cwd_resolution_is_cached_and_text_matches_do_not_resolve() {
+        let home = crate::scratch::Scratch::new("cwd-cache");
+        let real = home.join("real");
+        let link = home.join("link");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let roots = vec![dunce::canonicalize(real).unwrap()];
+        let mut cache = CwdForms::default();
+        for _ in 0..10 {
+            assert!(cache.within(&roots, &roots[0]).is_some());
+        }
+        assert!(cache.0.is_empty());
+        for _ in 0..10 {
+            assert!(cache.within(&roots, &link).is_some());
+        }
+        assert_eq!(cache.0.len(), 1);
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        assert_eq!(cache.within(&roots, &link), Some(PathBuf::new()));
+    }
+
+    #[test]
+    fn a_lower_case_drive_letter_is_also_given_in_upper_case() {
+        assert_eq!(
+            upper_drive(Path::new("c:\\dev\\demo")),
+            Some(PathBuf::from("C:\\dev\\demo"))
+        );
+        assert_eq!(upper_drive(Path::new("C:\\dev")), None);
+        assert_eq!(upper_drive(Path::new("/home/u")), None);
+        assert_eq!(upper_drive(Path::new("")), None);
+    }
 
     #[test]
     fn reads_an_rfc_3339_time_as_seconds_since_the_epoch() {

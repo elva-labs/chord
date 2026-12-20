@@ -48,13 +48,35 @@ impl Carry for ClaudeCode {
         session: &str,
         folder: &Path,
     ) -> Result<Conversation, Error> {
-        let conversation = Conversation::new(
-            1,
-            json!({"id": session, "folder": crate::claude_records::folder_name(folder)}),
-        );
-        let (_, _, path) = handle(&conversation)?;
-        open_regular_under(ctx.account_dir, &path)?;
-        Ok(conversation)
+        let mut newest: Option<(
+            Option<std::time::SystemTime>,
+            std::path::PathBuf,
+            Conversation,
+        )> = None;
+        for name in crate::claude_records::folder_names(folder) {
+            let conversation = Conversation::new(1, json!({"id": session, "folder": name}));
+            let (_, _, path) = handle(&conversation)?;
+            let file = match open_regular_under(ctx.account_dir, &path) {
+                Ok(file) => file,
+                Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            let time = file
+                .metadata()
+                .map_err(|error| Error::io("read transcript metadata", error))?
+                .modified()
+                .ok();
+            let path = path.join_under(ctx.account_dir);
+            if newest.as_ref().is_none_or(|(newer, newer_path, _)| {
+                crate::claude_records::copy_order(time, &path)
+                    > crate::claude_records::copy_order(*newer, newer_path)
+            }) {
+                newest = Some((time, path, conversation));
+            }
+        }
+        newest
+            .map(|(_, _, conversation)| conversation)
+            .ok_or_else(|| Error::NotFound(session.into()))
     }
 
     fn version(&self, ctx: &CarryCtx) -> Result<Version, Error> {
@@ -168,6 +190,96 @@ mod tests {
     use std::collections::HashMap;
 
     const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    fn export_context(root: &Path) -> CarryCtx<'_> {
+        static VARS: std::sync::LazyLock<HashMap<String, String>> =
+            std::sync::LazyLock::new(HashMap::new);
+        CarryCtx {
+            account_dir: root,
+            state_dir: root,
+            vars: &VARS,
+        }
+    }
+
+    fn export_copy(root: &Path, folder: &Path, seconds: u64) {
+        let dir = crate::claude_records::directory_for(root, folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(dir.join(format!("{ID}.jsonl"))).unwrap();
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn export_ignores_a_newer_sibling_copy() {
+        let root = Scratch::new("export-sibling-newer");
+        let folder = root.join("repo");
+        export_copy(&root, &folder, 100);
+        export_copy(&root, &root.join("repo-other"), 200);
+        let conversation = ClaudeCode
+            .conversation(&export_context(&root), ID, &folder)
+            .unwrap();
+        assert_eq!(
+            conversation.data()["folder"],
+            crate::claude_records::folder_names(&folder)[0]
+        );
+    }
+
+    #[test]
+    fn export_with_only_a_sibling_copy_is_not_found() {
+        let root = Scratch::new("export-only-sibling");
+        export_copy(&root, &root.join("repo-other"), 200);
+        assert!(matches!(
+            ClaudeCode.conversation(&export_context(&root), ID, &root.join("repo")),
+            Err(Error::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn export_without_projects_is_not_found() {
+        let root = Scratch::new("export-no-projects");
+        assert!(matches!(
+            ClaudeCode.conversation(&export_context(&root), ID, &root.join("repo")),
+            Err(Error::NotFound(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_folder_exports_resolved_and_original_transcripts() {
+        let root = Scratch::new("claude-carry-symlink");
+        let real = root.join("real").join("deep".repeat(45));
+        let link = root.join("link");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = dunce::canonicalize(real).unwrap();
+        let vars = HashMap::new();
+        let ctx = CarryCtx {
+            account_dir: &root,
+            state_dir: &root,
+            vars: &vars,
+        };
+        for folder in [&real, &link] {
+            let name = crate::claude_records::folder_name(folder);
+            let dir = root.join("projects").join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("{ID}.jsonl"));
+            std::fs::write(&path, "{}\n").unwrap();
+            let conversation = ClaudeCode.conversation(&ctx, ID, &link).unwrap();
+            assert_eq!(conversation.data()["folder"], name);
+            assert_eq!(
+                ClaudeCode
+                    .take_out(&ctx, &conversation)
+                    .unwrap()
+                    .entries
+                    .len(),
+                1
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 
     #[test]
     fn exports_only_the_conversations_own_files_and_validates_the_handle() {
