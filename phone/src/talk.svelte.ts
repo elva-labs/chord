@@ -334,7 +334,10 @@ export class Talk {
       this.#readAfterCompaction = true;
     }
     const readAfterTurn = item.event.type === "turnEnded" && this.#readAfterCompaction;
-    if (readAfterTurn) this.#readAfterCompaction = false;
+    if (readAfterTurn) {
+      this.#readAfterCompaction = false;
+      this.#boundaryTries = 3;
+    }
     if (this.#held !== null) this.#held.push(item.event);
     else this.#apply(this.conversation, item.event);
     if (readAfterTurn) void this.#readAgain();

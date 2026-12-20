@@ -97,3 +97,22 @@ test("restarting an in-flight read preserves compaction retry intent", async () 
     await talk.close();
   } finally { vi.useRealTimers(); }
 });
+
+test("turn-end history retries recover an answer written after the first read", async () => {
+  vi.useFakeTimers();
+  try {
+    const fake = fakePhone(); fake.answerCall("integrated_snapshot", () => relaySnapshot(false));
+    let history: ReadHistory = relayDone(); fake.answerCall("integrated_history", () => history);
+    const talk = new Talk(fake.phone, "m", "s"); talks.push(talk); await talk.open();
+    fake.tellItem({ event: { ...boundary.event, id: "run-2" } }); await talk.retry(); await vi.advanceTimersByTimeAsync(8000);
+    fake.tellItem({ event: { type: "turnStarted", id: "run-2", messages: ["answer"] } });
+    const text = { type: "text", block: "final-answer", parent: null, text: "The final answer", done: true } as const;
+    fake.tellItem({ event: { ...text, id: "run-2" } });
+    const end = { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: null, usage: null } as const;
+    fake.tellItem({ event: { ...end, id: "run-2" } }); await vi.advanceTimersByTimeAsync(0);
+    history = { ...history, items: [...history.items, { at: 9000, event: { type: "turnStarted", messages: [] } }, { at: 9001, event: text }, { at: 9002, event: end }] };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(talk.conversation.entries.some(e => e.kind === "agent" && e.parts.some(p => p.kind === "text" && p.text === "The final answer"))).toBe(true);
+    await talk.close();
+  } finally { vi.useRealTimers(); }
+});
