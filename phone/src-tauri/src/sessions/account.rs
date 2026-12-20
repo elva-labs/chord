@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chord_link::account_api::CHORD_VERSION;
 use chord_link::account_crypto::phone_pairing;
 use chord_link::account_crypto::wire::{Id, Platform};
 use chord_link::account_devices;
@@ -157,6 +158,10 @@ impl AccountRelay {
         self.listing.ask(
             move || {
                 let machines = account_devices::list(&client).map_err(|error| error.to_string())?;
+                if holds_another_version(&machines.devices) {
+                    // A report that fails is made again with the next listing.
+                    let _ = account_devices::announce_version(&client);
+                }
                 Ok(machines
                     .devices
                     .into_iter()
@@ -174,6 +179,14 @@ impl AccountRelay {
             Arc::clone(&self.changed),
         )
     }
+}
+
+/// Whether the account holds, for this phone, another version than the one
+/// running, as after an update of the app.
+fn holds_another_version(machines: &[account_devices::Machine]) -> bool {
+    machines
+        .iter()
+        .any(|machine| machine.current && machine.chord_version != CHORD_VERSION)
 }
 
 fn clone_listed(listed: &[Listed]) -> Vec<Listed> {
@@ -295,6 +308,32 @@ pub fn out_of_the_account(error: &chord_link::account_records::Error) -> bool {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    fn held(current: bool, version: &str) -> account_devices::Machine {
+        account_devices::Machine {
+            id: Id::from([7; 16]),
+            label: Ok(String::from("phone").into()),
+            platform: Platform::Android,
+            chord_version: version.into(),
+            registered: 0,
+            last_seen: 0,
+            current,
+            added_by: None,
+        }
+    }
+
+    #[test]
+    fn only_this_phone_s_own_stale_version_asks_for_a_report() {
+        assert!(holds_another_version(&[held(true, "0.0.1")]));
+        assert!(!holds_another_version(&[held(true, CHORD_VERSION)]));
+        // Another device's version is its own to report.
+        assert!(!holds_another_version(&[
+            held(false, "0.0.1"),
+            held(true, CHORD_VERSION),
+        ]));
+        // A phone the account does not list has nothing to correct.
+        assert!(!holds_another_version(&[held(false, "0.0.1")]));
+    }
 
     fn machine(n: u8) -> Listed {
         Listed {
