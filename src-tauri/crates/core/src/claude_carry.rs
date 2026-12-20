@@ -213,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn second_review_export_ignores_a_newer_sibling_copy() {
+    fn export_ignores_a_newer_sibling_copy() {
         let root = Scratch::new("export-sibling-newer");
         let folder = root.join("repo");
         export_copy(&root, &folder, 100);
@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn second_review_export_with_only_a_sibling_copy_is_not_found() {
+    fn export_with_only_a_sibling_copy_is_not_found() {
         let root = Scratch::new("export-only-sibling");
         export_copy(&root, &root.join("repo-other"), 200);
         assert!(matches!(
@@ -238,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn second_review_export_without_projects_is_not_found() {
+    fn export_without_projects_is_not_found() {
         let root = Scratch::new("export-no-projects");
         assert!(matches!(
             ClaudeCode.conversation(&export_context(&root), ID, &root.join("repo")),

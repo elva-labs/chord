@@ -947,7 +947,7 @@ fn review_export_and_history_choose_the_newest_copy() {
 }
 
 #[test]
-fn second_review_extended_drive_writes_keep_the_given_spelling() {
+fn extended_drive_writes_keep_the_given_spelling() {
     for given in [r"C:\repo\aux", &format!(r"C:\repo\{}", "long".repeat(70))] {
         let resolved = format!(r"\\?\{given}");
         assert_eq!(
