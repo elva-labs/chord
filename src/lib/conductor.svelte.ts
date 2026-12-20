@@ -346,8 +346,8 @@ export function stopStarted(key: string): void {
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
   if (id === null) return;
-  disown(project, id);
-  if (owner !== null) forget(owner, id);
+  if (owner === null) disown(project, id);
+  else forget(owner, project, id);
 }
 
 /**
@@ -1163,7 +1163,14 @@ function placed(caller: string, id: string): Place | null {
     That is the list of each id whose kept token the caller is, and of the
     caller's own id, whose kept token two rows of it running at once leave
     to neither. */
-function forget(caller: string, id: string) {
+function forget(caller: string, project: string, id: string) {
+  // Remove the stopped session from the project's list before its
+  // starter forgets it. A separately reopened row is its own.
+  for (const earlier of wholeLineageOf(id, project)) {
+    if (earlier === id || byId(earlier) !== null || ownerOf(earlier) !== null) continue;
+    disown(project, earlier, false);
+  }
+  disown(project, id);
   const own = sessions.all.find((row) => row.token === caller)?.id ?? null;
   let changed = false;
   for (const key of new Set([caller, ...idsOf(caller), ...(own === null ? [] : [own])])) {
@@ -4421,7 +4428,7 @@ function stopSession(request: Placed): Answered {
     // stop still says the caller is done with it, so it is not offered back.
     const entry = remembered(callerOf(request), id);
     if (entry === null) return refused(`Chord has no session ${id}.`);
-    forget(callerOf(request), id);
+    forget(callerOf(request), entry.project, id);
     forgetNotes([{ project: entry.project, token: sessions.tokens[entry.id]?.token ?? "" }]);
     return said(
       `Session ${idText(id)} was not running: ${goneWhy(entry)}. It is off your list now, and not offered to resume.`,
@@ -5089,8 +5096,7 @@ export function startedFor(key: string | null): string | null {
 onDirected((session) => startedFor(session.key) !== null);
 
 /** A fresh run may have left no transcript. Its earlier conversations
-    still belong under its starter in the pane. This index is for display
-    only, so an earlier id grants no tool access to a separate run. */
+    stay in Earlier, but resuming one by hand gives it a row of its own. */
 const historyOwners = $derived.by(() => {
   const machines = new Map<string | null, Map<string, string>>();
   for (const { owner, entry } of owners.values()) {
@@ -5103,7 +5109,7 @@ const historyOwners = $derived.by(() => {
   return machines;
 });
 
-export function historyStarter(project: string, id: string): string | null {
+function historyStarter(project: string, id: string): string | null {
   return historyOwners.get(hostOf(project))?.get(id) ?? null;
 }
 

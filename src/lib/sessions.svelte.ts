@@ -1705,8 +1705,9 @@ export function onStartedHistory(check: typeof startedHistory) {
   startedHistory = check;
 }
 
-/** A start with no open row stays in Earlier even when a restart left
-    its starter without a reason for the row's end. */
+/** List recent project transcripts except those of a session another
+    started, including earlier conversations it went on from and starts
+    whose end went unrecorded at a restart. */
 function listed(project: string, transcript: HistoryEntry): boolean {
   return isMine(project, transcript.id) && !aged(transcript) && !startedHistory(project, transcript.id);
 }

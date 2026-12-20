@@ -144,7 +144,7 @@ test.describe("starting a session under an account", () => {
 });
 
 test.describe("a past session under another account", () => {
-  test("finished starts stay in Earlier and resume under their starter", async ({ page }) => {
+  test("an earlier conversation of a finished start opens as a session of its own", async ({ page }) => {
     const ids = ["starter", "first", "done"];
     await installFakeCore(page, {
       open: [PROJECT],
@@ -174,8 +174,10 @@ test.describe("a past session under another account", () => {
     const earlier = page.getByTestId("resume-row");
     await expect(earlier).toHaveCount(2);
     await earlier.filter({ hasText: "first" }).click();
-    await expect(page.getByTestId("started-rail").getByTestId("started-session")).toBeVisible();
-    await expect(page.getByTestId("session-row")).toHaveCount(1);
+    const rows = page.getByTestId("session-row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.filter({ hasText: "first" })).toBeVisible();
+    await expect(page.getByTestId("started-session")).toHaveCount(0);
     await expect(past).toHaveCount(0);
   });
 

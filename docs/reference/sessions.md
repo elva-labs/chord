@@ -2991,9 +2991,10 @@ whose each one is. Resuming one adopts it.
 
 A session started by another stays in Earlier once its row is gone,
 regardless of its login or whether a restart left its end unrecorded.
+Resuming the session while its starter is open puts it under that starter.
 When a fresh run from notes left no transcript, the earlier conversation
-stays in Earlier too. Resuming either while its starter is open puts it
-under that starter.
+stays in Earlier too. Opening that earlier conversation by hand gives it
+a row of its own under the project.
 
 How long lately is, is a [setting](settings.md#sessions): forever to begin
 with, or a span after which a session of the app's own that has not changed

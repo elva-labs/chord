@@ -7813,7 +7813,12 @@ describe("a session the user closed or the app lost", () => {
   it("stops one the user closed by taking it off the list, and says it was not running", async () => {
     const row = await startOne();
     close(row.key);
+    past[A] = [{ id: "sid-1", title: "Cache flake", modified: Date.now() / 1000, size: 100, cwd: null }];
+    await loadHistory(A);
+    expect(sessions.mine[A]).toContain("sid-1");
     await handle(call("stop", { session: "sid-1" }, as));
+    expect(historyFor(A)).toEqual([]);
+    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
     expect(last().content).toBe(
       "Session sid-1 was not running: the user closed it. It is off your list now, and not offered to resume.",
     );
@@ -8319,6 +8324,27 @@ describe("a session whose work is over", () => {
     expect(sessions.mine[A]).toContain("sid-1");
     expect(historyFor(A)).toEqual([]);
     expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+
+    await handle(call("stop", { session: "fresh" }));
+    expect(last().error).toBeNull();
+    expect(conductor.started[tok(ME)]).toBeUndefined();
+    expect(historyFor(A)).toEqual([]);
+    expect(outsideFor(A).map((entry) => entry.id)).toEqual(["sid-1"]);
+  });
+
+  it("leaves a separately reopened conversation alone when stopping its successor", async () => {
+    const { going } = await import("$lib/goingOn.svelte");
+    const row = await rested();
+    going.lineage["sid-1"] = "earlier";
+    onTestFinished(() => { delete going.lineage["sid-1"]; });
+    const earlier = create(A, "earlier", "claude-code");
+    started(earlier.key, "pty-earlier", "earlier");
+    await handle(call("stop", { session: "sid-1" }));
+    expect(last().error).toBeNull();
+    expect(byKey(row.key)).toBeNull();
+    expect(byKey(earlier.key)).toBe(earlier);
+    expect(sessions.mine[A]).toContain("earlier");
+    expect(sessions.mine[A]).not.toContain("sid-1");
   });
 
   it("keeps an exited start in Earlier after a restart before its row closed", async () => {
