@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
-use notify::{RecursiveMode, Watcher};
+use crate::watch::Backend;
+use notify::RecursiveMode;
 use serde::Serialize;
 
 use crate::events::Sink;
@@ -440,7 +441,11 @@ pub fn watch(
     sink: Arc<dyn Sink>,
     path: PathBuf,
 ) -> Result<(), String> {
-    watch_tail(sink, Tail::with_registry(path, registry.clone()))
+    watch_tail(
+        Backend::Native,
+        sink,
+        Tail::with_registry(path, registry.clone()),
+    )
 }
 
 /// Watches a log for the life of the app, reading each new line with
@@ -452,10 +457,24 @@ pub fn watch_log(
     rotate_at: u64,
     classify: impl Fn(&str) -> Option<(String, serde_json::Value)> + Send + Sync + 'static,
 ) -> Result<(), String> {
-    watch_tail(sink, Tail::reading(path, rotate_at, classify))
+    watch_log_with(Backend::Native, sink, path, rotate_at, classify)
 }
 
-fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
+pub(crate) fn watch_log_with(
+    backend: Backend,
+    sink: Arc<dyn Sink>,
+    path: PathBuf,
+    rotate_at: u64,
+    classify: impl Fn(&str) -> Option<(String, serde_json::Value)> + Send + Sync + 'static,
+) -> Result<(), String> {
+    watch_tail(backend, sink, Tail::reading(path, rotate_at, classify))
+}
+
+fn wakes_tail(event: &notify::Result<notify::Event>) -> bool {
+    !matches!(event, Ok(event) if matches!(event.kind, notify::EventKind::Access(_)))
+}
+
+fn watch_tail(backend: Backend, sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
     let path = tail.path.clone();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not create {parent:?}: {e}"))?;
@@ -467,12 +486,12 @@ fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("could not open {path:?}: {e}"))?;
     let (sender, receiver) = channel::<notify::Result<notify::Event>>();
-    let mut watcher = crate::watch::watcher(move |event| {
-        let _ = sender.send(event);
-    })
-    .map_err(|e| format!("could not watch the session log: {e}"))?;
-    watcher
-        .watch(&path, RecursiveMode::NonRecursive)
+    let watcher = backend
+        .subscribe(&path, RecursiveMode::NonRecursive, move |event| {
+            if wakes_tail(&event) {
+                let _ = sender.send(event);
+            }
+        })
         .map_err(|e| format!("could not watch {}: {e}", path.display()))?;
 
     std::thread::spawn(move || {
@@ -496,6 +515,19 @@ mod tests {
     use crate::scratch::Scratch;
 
     #[test]
+    fn opening_the_log_to_drain_it_does_not_wake_the_tail() {
+        use notify::event::{AccessKind, AccessMode};
+        for access in [
+            AccessKind::Open(AccessMode::Read),
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            assert!(!wakes_tail(&Ok(notify::Event::new(
+                notify::EventKind::Access(access)
+            ))));
+        }
+    }
+
+    #[test]
     fn a_line_appended_during_registration_reaches_the_sink() {
         let home = Scratch::new("log-registration");
         let path = home.join("requests");
@@ -505,7 +537,7 @@ mod tests {
         });
         std::fs::write(path, "old\nnew\n").unwrap();
         let recorder = Arc::new(crate::events::testing::Recorder::default());
-        watch_tail(recorder.clone(), tail).unwrap();
+        watch_tail(Backend::Polling, recorder.clone(), tail).unwrap();
         crate::events::testing::Waits::default().until(
             || {
                 recorder

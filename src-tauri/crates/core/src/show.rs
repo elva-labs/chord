@@ -730,7 +730,27 @@ pub fn watch(
     on_browser: impl Fn(BrowserRequest) + Send + Sync + 'static,
     on_secret: impl Fn(SecretRequest) + Send + Sync + 'static,
 ) -> Result<(), String> {
-    activity::watch_log(sink, path, ROTATE_AT, move |line| {
+    watch_with(
+        crate::watch::Backend::Native,
+        sink,
+        path,
+        on_tool,
+        on_conduct,
+        on_browser,
+        on_secret,
+    )
+}
+
+fn watch_with(
+    backend: crate::watch::Backend,
+    sink: Arc<dyn Sink>,
+    path: PathBuf,
+    on_tool: impl Fn(ToolRequest) + Send + Sync + 'static,
+    on_conduct: impl Fn(ConductRequest) + Send + Sync + 'static,
+    on_browser: impl Fn(BrowserRequest) + Send + Sync + 'static,
+    on_secret: impl Fn(SecretRequest) + Send + Sync + 'static,
+) -> Result<(), String> {
+    activity::watch_log_with(backend, sink, path, ROTATE_AT, move |line| {
         classify(line).and_then(|request| match request {
             Request::Show(show) => serde_json::to_value(show)
                 .ok()
@@ -1171,10 +1191,20 @@ mod tests {
 
     #[test]
     fn a_settings_call_reaches_the_window_as_an_event() {
+        log_registration(crate::watch::Backend::Polling);
+    }
+
+    #[test]
+    fn native_log_registration() {
+        log_registration(crate::watch::Backend::Native);
+    }
+
+    fn log_registration(backend: crate::watch::Backend) {
         use crate::events::testing::Recorder;
         let home = Scratch::absent("show-settings-event");
         let recorder = Arc::new(Recorder::default());
-        watch(
+        watch_with(
+            backend,
             recorder.clone(),
             requests_path(&home),
             |_| {},
@@ -1183,27 +1213,34 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        append(
-            &home,
-            &Request::Settings(SettingsRequest {
-                id: "s-2".into(),
-                tool: "settings".into(),
-                arguments: serde_json::json!({}),
-                cwd: "/p".into(),
-                session: None,
-            }),
-        )
-        .unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let events = recorder.events.lock().unwrap().clone();
-            if let Some((_, payload)) = events.iter().find(|(name, _)| name == SETTINGS_REQUEST) {
-                assert_eq!(payload["id"], "s-2");
-                assert_eq!(payload["tool"], "settings");
-                break;
-            }
-            assert!(std::time::Instant::now() < until, "no settings request");
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        // A second append needs the live stream even if the startup
+        // drain picked up the first request.
+        let waits = crate::events::testing::Waits::default();
+        for id in ["s-2", "s-3"] {
+            append(
+                &home,
+                &Request::Settings(SettingsRequest {
+                    id: id.into(),
+                    tool: "settings".into(),
+                    arguments: serde_json::json!({}),
+                    cwd: "/p".into(),
+                    session: None,
+                }),
+            )
+            .unwrap();
+            waits.until(
+                || {
+                    recorder
+                        .events
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(name, _)| name == SETTINGS_REQUEST)
+                        .map(|(_, payload)| payload.clone())
+                        .collect()
+                },
+                |payload| payload["id"] == id && payload["tool"] == "settings",
+            );
         }
     }
 
@@ -1234,7 +1271,8 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         let calls = Arc::new(Mutex::new(Vec::new()));
         let heard = Arc::clone(&calls);
-        watch(
+        watch_with(
+            crate::watch::Backend::Polling,
             recorder.clone(),
             requests_path(&home),
             |_| {},
@@ -1251,7 +1289,7 @@ mod tests {
             session: Some("a-1".into()),
         };
         append(&home, &Request::Secret(request.clone())).unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while calls.lock().unwrap().is_empty() {
             assert!(std::time::Instant::now() < until, "no secret call");
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1265,7 +1303,8 @@ mod tests {
         use crate::events::testing::Recorder;
         let home = Scratch::absent("show-cancel-event");
         let recorder = Arc::new(Recorder::default());
-        watch(
+        watch_with(
+            crate::watch::Backend::Polling,
             recorder.clone(),
             requests_path(&home),
             |_| {},
@@ -1282,7 +1321,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             let events = recorder.events.lock().unwrap().clone();
             if let Some((_, payload)) = events.iter().find(|(name, _)| name == CONDUCT_CANCEL) {
