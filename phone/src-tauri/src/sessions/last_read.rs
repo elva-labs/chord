@@ -61,7 +61,10 @@ impl LastRead {
                 self.kept.rows.insert(machine.device.clone(), rows);
             } else if matches!(machine.state, "offline" | "asleep" | "looking") || (machine.state == "online" && machine.follows == Follows::Connecting) {
                 let Some(rows) = self.kept.rows.get(&machine.device) else { continue; };
+                let synced: Vec<_> = list.sessions.iter().filter(|s| s.machine == machine.device && s.project.starts_with('#')).collect();
+                let covered: HashSet<_> = rows.iter().filter(|r| synced.iter().any(|s| s.token == r.token || s.project_name == r.project_name)).map(|r| r.project.clone()).collect();
                 for row in rows {
+                    if covered.contains(&row.project) { continue; }
                     if list
                         .sessions
                         .iter()
@@ -105,6 +108,26 @@ mod tests {
         sessions::recovery::tests::live,
     };
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn synced_projects_suppress_restored_deleted_sessions() {
+        let folder = Scratch::new("last-read-synced");
+        let cache = cache(&folder, 1);
+        let mut remembered = LastRead::new(cache.clone());
+        let mut live = live();
+        let mut deleted = live.sessions[0].clone();
+        deleted.token = "deleted".into();
+        live.sessions.push(deleted);
+        remembered.apply_at(&mut live.clone(), 1000);
+        live.machines[0].state = "offline";
+        live.machines[0].follows = Follows::Synced;
+        live.sessions.truncate(1);
+        live.sessions[0].project = "#record".into();
+        live.sessions[0].held = false;
+        remembered.apply_at(&mut live, 1001);
+        assert_eq!(live.sessions.len(), 1);
+        flush(&cache);
+    }
 
     #[test]
     fn refusing_machines_do_not_restore_private_rows() {
