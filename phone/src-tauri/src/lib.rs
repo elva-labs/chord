@@ -819,7 +819,14 @@ async fn account_sign_out(
 struct ListFollower(tauri::AppHandle);
 
 impl pairing::Follower for ListFollower {
+    fn clear_record(&self) -> bool {
+        self.0.state::<sessions::Sessions>().clear_record()
+    }
+
     fn prepare(&self, generation: u64, account: &chord_link::account_crypto::wire::Id) {
+        if let Ok(folder) = self.0.state::<Phone>().platform.no_backup_folder() {
+            self.0.state::<sessions::Sessions>().record_in(&folder);
+        }
         let _ = self
             .0
             .state::<Phone>()
@@ -1078,6 +1085,9 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 gate.start();
+                if let Ok(folder) = platform.no_backup_folder() {
+                    handle.state::<sessions::Sessions>().record_in(&folder);
+                }
                 let network = platform.network();
                 handle.state::<sessions::Sessions>().starts_on(network);
                 if gate.view().state != gate::State::Unavailable {

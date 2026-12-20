@@ -82,6 +82,9 @@ pub trait Follower: Send + Sync {
     /// Stops following, and returns once nothing writes what the phone
     /// keeps of the account any more.
     fn stop(&self) -> bool;
+    fn clear_record(&self) -> bool {
+        true
+    }
 }
 
 /// Called when the phone finds itself removed from its account.
@@ -1130,7 +1133,7 @@ impl Shared {
     fn wipe_then(&self, run: u64, account: &Arc<Account>, ended: Option<Ended>) {
         let stopped = self.follower.stop();
         let _calling = lock(&account.calls);
-        if stopped && wipe(&account.store) {
+        if stopped && self.follower.clear_record() && wipe(&account.store) {
             let _ = std::fs::remove_file(account.store.folder().join(LEAVING));
             self.set_view(Some(run), View::Unpaired { ended });
         } else {

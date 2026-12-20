@@ -130,8 +130,6 @@ pub type Heard = Arc<dyn Fn(Change) + Send + Sync>;
 /// person at the phone, as [`Platform::prompt`] does, blocks the thread it
 /// is called on, so none is made on the main thread.
 pub trait Platform: Send + Sync {
-    /// Opens the keystore and the trust store. Nothing that needs either
-    /// is called before this has answered `Ok`.
     fn open(&self) -> Result<(), PlatformError>;
     /// App-private storage excluded from backup and device transfer.
     fn no_backup_folder(&self) -> Result<std::path::PathBuf, PlatformError> {

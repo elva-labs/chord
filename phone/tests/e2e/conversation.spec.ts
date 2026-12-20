@@ -928,3 +928,26 @@ test("compact during a turn says it waits and preserves the draft", async ({ pag
   await expect.poll(async () => (await heard(page)).calls.some(call => call.method === "integrated_compact")).toBe(true);
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep this draft");
 });
+
+test("retained live rows keep a foreground conversation usable until the core reports a failed retry", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() });
+  await page.getByTestId("composer-field").fill("Keep writing through reconnect");
+  // During recovery the core continues to publish the last live list.
+  await tellGate(page, { state: "locked", ask: false });
+  await setSessions(page, list());
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep writing through reconnect");
+  await expect(page.getByTestId("conversation-away")).toBeHidden();
+  await expect(page.getByTestId("composer-field")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Still writing during the first retry");
+  await expect(page.getByTestId("composer-field")).toHaveValue("Still writing during the first retry");
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /live/);
+  await setSessions(page, list({ held: false, live: false }, { follows: "synced", state: "offline" }));
+  await expect(page.getByTestId("session-row").getByTestId("session-dot")).toHaveAttribute("data-dot", /^away/);
+  await page.getByTestId("session-row").click();
+  await expect(page.getByTestId("conversation-away")).toBeHidden();
+  await expect(page.getByTestId("composer-field")).toBeVisible();
+  await page.getByTestId("composer-field").fill("Keep writing while away");
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep writing while away");
+});

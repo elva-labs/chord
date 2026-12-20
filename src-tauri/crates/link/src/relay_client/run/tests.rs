@@ -33,3 +33,28 @@ fn discovery_slows_down_and_stops_without_a_polling_deadline() {
     assert_eq!(finished, [31]);
     assert!(burst.deadline().is_none());
 }
+
+#[test]
+fn a_check_waits_for_the_writer_and_progress_never_exceeds_its_hard_bound() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut check = super::Check::new(now);
+    assert_eq!(
+        check.deadline(now + Duration::from_secs(4)),
+        now + super::CONNECT_TIMEOUT
+    );
+    check.sent = Some(now + Duration::from_secs(5));
+    assert_eq!(check.deadline(now), now + Duration::from_secs(8));
+    assert_eq!(
+        check.deadline(now + Duration::from_secs(7)),
+        now + Duration::from_secs(10)
+    );
+    assert_eq!(
+        check.deadline(now + Duration::from_secs(29)),
+        now + super::CONNECT_TIMEOUT
+    );
+    assert_eq!(
+        check.deadline(now + Duration::from_secs(31)),
+        now + super::CONNECT_TIMEOUT
+    );
+}

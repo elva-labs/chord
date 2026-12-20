@@ -16,7 +16,7 @@ use crate::account_crypto::wire::{
 };
 use crate::account_crypto::AccountSigningKey;
 use crate::relay::records::{Incoming, Outgoing};
-use crate::relay::session::{Opening, Session};
+use crate::relay::session::{End, Opening, Session};
 
 const RANGE: ProtocolRange = ProtocolRange {
     oldest: 1,
@@ -170,7 +170,8 @@ fn a_device_of_the_account_opens_the_host_and_lines_go_both_ways() {
     // The hub's client leaving closes the session.
     let out = world.host.client_gone(session_id, later);
     assert!(out.contains(&Out::Detach {
-        session: session_id
+        session: session_id,
+        end: End::Close(CloseReason::Done)
     }));
     let (_, header, body) = &published(&out)[0];
     assert_eq!(header.kind, FrameKind::Close);
@@ -224,7 +225,8 @@ fn a_removal_closes_the_removed_devices_sessions_at_once() {
         .host
         .set_peers(peers(&world.ask, &list, log), false, now);
     assert!(out.contains(&Out::Detach {
-        session: session_id
+        session: session_id,
+        end: End::Close(CloseReason::Removed)
     }));
     let (to, header, body) = &published(&out)[0];
     assert_eq!(*to, Some(world.client.id));
@@ -562,7 +564,10 @@ fn disconnecting_a_device_closes_its_sessions_and_it_may_open_again() {
     let out = world
         .host
         .close_device(&world.client.id, CloseReason::Done, now);
-    assert!(out.contains(&Out::Detach { session: first }));
+    assert!(out.contains(&Out::Detach {
+        session: first,
+        end: End::Close(CloseReason::Done)
+    }));
     let (to, header, body) = &published(&out)[0];
     assert_eq!(*to, Some(world.client.id));
     assert_eq!(

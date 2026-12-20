@@ -129,6 +129,10 @@ impl<H: Hosts> Running<H> {
                     let _ = self.publish_at_once(to, frame);
                 }
                 Hosted::Attached => attached = true,
+                Hosted::Ended(reason) => {
+                    self.journal.record(reason);
+                    attached = true;
+                }
                 Hosted::ReadRemovals { from, head } => self.reread(Some((from, head))),
                 Hosted::ReadDevices => {
                     if self.peers_read.elapsed() >= super::REREAD_SOONEST {
