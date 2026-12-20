@@ -25,7 +25,7 @@ struct Choices {
     machines: Vec<String>,
     projects: BTreeMap<String, Vec<String>>,
 }
-pub(crate) type Shares = Arc<dyn Fn(Id, &str) -> bool + Send + Sync>;
+
 type Projects = Box<dyn Fn(&str) -> Option<Vec<String>> + Send + Sync>;
 
 struct Account {
@@ -88,6 +88,7 @@ impl Wait {
 }
 
 struct Pending {
+    check_input: bool,
     due: u64,
     account: Arc<Account>,
     content: NotificationContent,
@@ -106,7 +107,12 @@ impl Quiet {
 }
 
 pub(crate) struct Host {
-    started: std::sync::OnceLock<()>,
+    pub(crate) daemon: bool,
+    sender: std::sync::OnceLock<std::thread::Thread>,
+    timer: std::sync::OnceLock<std::thread::Thread>,
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    sync: Mutex<delivery::SyncState>,
+    input: std::sync::atomic::AtomicU64,
     db: Mutex<Connection>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
     quiet: Mutex<Quiet>,
@@ -136,7 +142,12 @@ impl Host {
             }))
             .ok()?;
         Some(Arc::new(Self {
-            started: Default::default(),
+            daemon,
+            sender: Default::default(),
+            timer: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+            sync: Default::default(),
+            input: Default::default(),
             db: Mutex::new(db),
             clock: Box::new(|| {
                 std::time::SystemTime::now()
@@ -153,6 +164,13 @@ impl Host {
         (self.clock)()
     }
     fn write<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        let result = self.transaction(f)?;
+        if let Some(worker) = self.sender.get() {
+            worker.unpark()
+        }
+        Ok(result)
+    }
+    fn transaction<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = f(&tx)?;
@@ -168,8 +186,7 @@ impl Host {
         let wanted = account
             .as_ref()
             .and_then(|a| a.wants(&wait.session.project, wait.kind));
-        let idle = self.quiet.lock().unwrap().idle.clone();
-        let active = wanted.is_some() && idle.is_some_and(|idle| idle() < 180_000);
+
         let mut quiet = self.quiet.lock().unwrap();
         let delayed = quiet.open(conversation, now);
         self.write(|tx| {
@@ -189,7 +206,6 @@ impl Host {
                 params![token, conversation, wait.request, turn],
             )?;
             if inserted == 0
-                || active
                 || [token.as_str(), conversation, &wait.request]
                     .iter()
                     .any(|s| s.len() > NOTIFICATION_TOKEN_BYTES || s.chars().any(char::is_control))
@@ -222,12 +238,17 @@ impl Host {
                 created: 0,
                 expires: 0,
             };
-            if delayed {
+            if delayed || quiet.idle.is_some() {
+                let check_input = quiet.idle.is_some();
                 quiet.pending.push(Pending {
-                    due: now + 5000,
+                    check_input,
+                    due: now + if delayed { 5000 } else { 0 },
                     account,
                     content,
                 });
+                if let Some(timer) = self.timer.get() {
+                    timer.unpark()
+                }
                 Ok(())
             } else {
                 Self::create(tx, &account, content, now)
@@ -268,10 +289,35 @@ impl Host {
     }
 
     fn flush(&self) -> Result<()> {
+        let read = {
+            let q = self.quiet.lock().unwrap();
+            if q.pending.iter().any(|p| p.check_input) {
+                q.idle.clone()
+            } else {
+                None
+            }
+        };
+        let activity = read.map(|read| {
+            let idle = read();
+            if idle == u64::MAX {
+                self.now()
+                    .saturating_sub(self.input.load(std::sync::atomic::Ordering::Relaxed))
+            } else {
+                idle
+            }
+        });
         let now = self.now();
         let mut quiet = self.quiet.lock().unwrap();
         let mut index = 0;
         while index < quiet.pending.len() {
+            if quiet.pending[index].check_input {
+                let Some(idle) = activity else { break };
+                if idle < 180_000 {
+                    quiet.pending.swap_remove(index);
+                    continue;
+                }
+                quiet.pending[index].check_input = false;
+            }
             let pending = &quiet.pending[index];
             let token = pending
                 .content
@@ -350,6 +396,19 @@ impl Host {
             quiet.open.remove(&key);
         }
         drop(quiet);
-        self.flush()
+        if let Some(timer) = self.timer.get() {
+            timer.unpark();
+            Ok(())
+        } else {
+            self.flush()
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        for thread in [self.sender.get(), self.timer.get()].into_iter().flatten() {
+            thread.unpark()
+        }
     }
 }

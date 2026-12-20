@@ -158,6 +158,7 @@ fn quiet_decision_is_once_and_open_reports_expire_or_close_independently() {
     let (_home, host, clock) = setup();
     host.quiet.lock().unwrap().idle = Some(Arc::new(|| 179_999));
     host.wait(ask("quiet")).unwrap();
+    host.flush().unwrap();
     host.quiet.lock().unwrap().idle = None;
     host.wait(ask("quiet")).unwrap();
     for client in ["a", "b"] {
@@ -505,4 +506,63 @@ fn message_ownership_is_decided_when_taken_and_ends_with_the_turn() {
     start("next");
     end();
     assert_eq!(count(&host), 1);
+}
+
+#[test]
+fn retry_after_is_a_deadline_for_resolves() {
+    let (_home, host, time) = setup();
+    host.wait(ask("one")).unwrap();
+    drain(&host, |_| Answer::Ok);
+    host.resolve("token", None).unwrap();
+    drain(&host, |_| Answer::After(std::time::Duration::from_secs(99)));
+    assert_eq!(host.next_due(Id::from([2; 16])).unwrap(), Some(NOW + 99000));
+    time.fetch_add(98999, Ordering::SeqCst);
+    drain(&host, |_| panic!("too early"));
+    time.fetch_add(1, Ordering::SeqCst);
+    drain(&host, |_| Answer::Ok);
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn input_fallback_is_read_outside_the_lock_and_a_failed_flush_keeps_the_queue() {
+    let (_home, host, time) = setup();
+    let weak = Arc::downgrade(&host);
+    host.quiet.lock().unwrap().idle = Some(Arc::new(move || {
+        assert!(weak.upgrade().unwrap().quiet.try_lock().is_ok());
+        u64::MAX
+    }));
+    host.input.store(NOW, Ordering::Relaxed);
+    host.wait(ask("active")).unwrap();
+    host.flush().unwrap();
+    time.fetch_add(180000, Ordering::SeqCst);
+    host.wait(ask("one")).unwrap();
+    host.wait(ask("two")).unwrap();
+    host.db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(host.flush().is_err());
+    host.db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER broken")
+        .unwrap();
+    host.flush().unwrap();
+    assert_eq!(count(&host), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_out_forgets_choices_and_cancels_the_grace_period() {
+    let (_home, host, _) = setup();
+    host.relay_sync(Some((Id::from([1; 16]), Id::from([2; 16]))), None);
+    configure(&host);
+    host.report_open("token", "client".into(), true).unwrap();
+    host.wait(ask("one")).unwrap();
+    host.relay_sync(None, None);
+    assert!(host.account.lock().unwrap().is_none());
+    assert!(host.quiet.lock().unwrap().pending.is_empty());
 }

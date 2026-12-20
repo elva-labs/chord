@@ -254,16 +254,29 @@ impl Host {
             .map(|r| r.token.as_str())
             .chain(runs.values().map(|r| r.session.token.as_str()))
             .collect();
+        let live: std::collections::HashSet<_> = rows
+            .iter()
+            .filter(|r| r.run.is_some() || r.waits.is_some())
+            .map(|r| r.token.as_str())
+            .chain(runs.values().map(|r| r.session.token.as_str()))
+            .collect();
         let gone = {
             let db = self.db.lock().unwrap();
             let mut query =
-                db.prepare("SELECT token FROM turns UNION SELECT session FROM waits")?;
+                db.prepare("SELECT token,0 FROM turns UNION SELECT session,1 FROM waits")?;
             let tokens = query
-                .query_map([], |r| r.get::<_, String>(0))?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
                 .collect::<Result<Vec<_>>>()?;
             tokens
                 .into_iter()
-                .filter(|t| !held.contains(t.as_str()))
+                .filter(|(t, wait)| {
+                    if *wait {
+                        !live.contains(t.as_str())
+                    } else {
+                        !held.contains(t.as_str())
+                    }
+                })
+                .map(|(token, _)| token)
                 .collect::<Vec<_>>()
         };
         if gone.is_empty() {
@@ -273,7 +286,9 @@ impl Host {
         self.write(|tx| {
             for token in &gone {
                 Self::end(tx, token, None)?;
-                tx.execute("DELETE FROM turns WHERE token=?", [token])?;
+                if !held.contains(token.as_str()) {
+                    tx.execute("DELETE FROM turns WHERE token=?", [token])?;
+                }
             }
             Ok(())
         })?;

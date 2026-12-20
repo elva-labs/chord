@@ -11,6 +11,7 @@ pub(crate) enum Operation {
 pub(crate) enum Answer {
     Ok,
     Retry,
+    After(std::time::Duration),
     Drop,
 }
 pub(crate) trait Sender {
@@ -115,17 +116,32 @@ fn reserve(tx: &Transaction, account: Id, host: Id, now: i64) -> Result<Option<A
 }
 
 impl Host {
+    pub(super) fn next_due(&self, host: Id) -> Result<Option<u64>> {
+        self.db.lock().unwrap().query_row(
+            "SELECT min(CASE operation WHEN 'create' THEN min(due,created+?1)
+           WHEN 'resolve' THEN min(due,created+?2) WHEN 'seen' THEN min(due,created+?2)
+           ELSE created+?2 END) FROM outbox WHERE host=?3",
+            params![HOUR, LIFE, host.to_string()],
+            |r| r.get::<_, Option<i64>>(0).map(|due| due.map(|t| t as u64)),
+        )
+    }
     pub(crate) fn drain(&self, account: Id, host: Id, sender: &dyn Sender) -> Result<()> {
         for _ in 0..16 {
-            let Some(attempt) = self.write(|tx| reserve(tx, account, host, self.now() as i64))?
+            let Some(attempt) =
+                self.transaction(|tx| reserve(tx, account, host, self.now() as i64))?
             else {
                 break;
             };
             let reply = sender.send(attempt.message);
             // A concurrent answer can replace the reserved operation.
-            self.write(|tx| {
+            self.transaction(|tx| {
                 let query = match reply {
                     Answer::Retry => return Ok(()),
+                    Answer::After(delay) => {
+                        let due=self.now().saturating_add(delay.as_millis().clamp(1000,i64::MAX as u128) as u64).min(i64::MAX as u64);
+                        tx.execute("UPDATE outbox SET due=? WHERE seq=? AND operation=?",params![due as i64,attempt.seq,attempt.op])?;
+                        return Ok(());
+                    }
                     Answer::Drop => "DELETE FROM outbox WHERE seq=? AND operation=?",
                     Answer::Ok if attempt.op == "resolve" => "DELETE FROM outbox WHERE seq=? AND operation=?",
                     Answer::Ok => "UPDATE outbox SET sealed=NULL,operation=NULL,tries=0 WHERE seq=? AND operation=?",

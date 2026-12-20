@@ -4953,6 +4953,9 @@ impl Core {
             None => self.sessions_held_headless(),
         };
         if let Some(host) = &self.integrated.notifications {
+            if host.daemon {
+                let _ = host.reconcile(&rows);
+            }
             let _ = host.annotate(&mut rows);
         }
         self.sessions_held.with_marks(rows)

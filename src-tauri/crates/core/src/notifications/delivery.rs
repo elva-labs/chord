@@ -33,6 +33,9 @@ impl Sender for Service {
             }
             Err(Error::NotFound | Error::BadRequest) => Answer::Drop,
             Err(Error::RateLimited { .. }) if creating => Answer::Drop,
+            Err(Error::RateLimited {
+                retry_after: Some(delay),
+            }) => Answer::After(delay),
             Err(_) => Answer::Retry,
         }
     }
@@ -52,118 +55,256 @@ fn list(api: &Api, kind: &str) -> Option<Vec<Record>> {
     None
 }
 
-fn preferences(api: &Api, account: Id, keys: &EpochKeys) -> Option<Vec<Choices>> {
-    let phones = api
-        .devices()
-        .ok()?
-        .devices
-        .into_iter()
-        .filter(|device| matches!(device.platform, Platform::Android | Platform::Ios))
-        .map(|device| device.id.to_string())
-        .collect::<Vec<_>>();
-    if phones.is_empty() {
-        return Some(Vec::new());
-    }
-    Some(
-        list(api, "notifications")?
-            .into_iter()
-            .filter_map(|record| {
-                if record.kind != "notifications"
-                    || !phones.contains(&record.id)
-                    || record.schema != 1
-                    || record.deleted
-                {
-                    return None;
-                }
-                let place = RecordPlace {
-                    account: &account,
-                    kind: &record.kind,
-                    id: &record.id,
-                    version: record.version,
-                    schema: record.schema,
-                };
-                let body = open_body(keys, &place, record.body.as_ref()?.as_slice()).ok()?;
-                let fields = body
-                    .fields
-                    .into_iter()
-                    .filter(|(_, entry)| !entry.value.is_null())
-                    .map(|(key, entry)| (key, entry.value))
-                    .collect();
-                serde_json::from_value(serde_json::Value::Object(fields)).ok()
-            })
-            .collect(),
-    )
+fn preferences(
+    records: &[Record],
+    phones: &std::collections::HashSet<Id>,
+    account: Id,
+    keys: &EpochKeys,
+) -> Vec<Choices> {
+    records
+        .iter()
+        .filter_map(|record| {
+            if record.kind != "notifications"
+                || !phones.iter().any(|id| id.to_string() == record.id)
+                || record.schema != 1
+                || record.deleted
+            {
+                return None;
+            }
+            let place = RecordPlace {
+                account: &account,
+                kind: &record.kind,
+                id: &record.id,
+                version: record.version,
+                schema: record.schema,
+            };
+            let body = open_body(keys, &place, record.body.as_ref()?.as_slice()).ok()?;
+            let fields = body
+                .fields
+                .into_iter()
+                .filter(|(_, entry)| !entry.value.is_null())
+                .map(|(key, entry)| (key, entry.value))
+                .collect();
+            serde_json::from_value(serde_json::Value::Object(fields)).ok()
+        })
+        .collect()
 }
 
-struct Worker {
-    client: Client,
-    shares: Shares,
-    capability: Option<(Id, Id, Instant, bool)>,
+#[derive(Clone, Default)]
+pub(super) struct SyncState {
+    account: Option<Id>,
+    device: Option<Id>,
+    generation: u64,
+    epoch: Option<u32>,
+    phones: std::collections::HashSet<Id>,
+    changes: u64,
+    revision: u64,
+    #[cfg(not(target_env = "musl"))]
+    engine: Option<Arc<crate::account_sync::Engine>>,
 }
-impl Worker {
-    fn refresh(&mut self) -> Option<(Service, Account)> {
-        let (record, api, host) = self.client.account_snapshot().ok()?;
-        let account = *record.id();
-        if record.device() != Some(&host)
+
+impl Host {
+    fn update(&self, mut next: SyncState) {
+        let mut state = self.sync.lock().unwrap();
+        let changed = (state.account, state.device, state.generation)
+            != (next.account, next.device, next.generation);
+        if !changed
+            && state.phones == next.phones
+            && state.changes == next.changes
+            && state.epoch == next.epoch
+        {
+            #[cfg(not(target_env = "musl"))]
+            if !matches!((&state.engine,&next.engine),(Some(a),Some(b)) if !Arc::ptr_eq(a,b)) {
+                return;
+            }
+            #[cfg(target_env = "musl")]
+            return;
+        }
+        if changed {
+            *self.account.lock().unwrap() = None;
+            self.quiet.lock().unwrap().pending.clear();
+        }
+        next.revision = state.revision + 1;
+        *state = next;
+        if let Some(worker) = self.sender.get() {
+            worker.unpark()
+        }
+    }
+
+    #[cfg(not(target_env = "musl"))]
+    pub(crate) fn desktop_sync(
+        &self,
+        engine: Option<Arc<crate::account_sync::Engine>>,
+        generation: u64,
+        epoch: Option<u32>,
+        phones: &std::collections::HashSet<Id>,
+    ) {
+        let account = engine.as_ref().map(|e| e.account_id());
+        let changes = engine
+            .as_ref()
+            .map_or(0, |e| e.notification_changes.load(Ordering::Relaxed));
+        self.update(SyncState {
+            account,
+            engine,
+            generation,
+            epoch,
+            phones: phones.clone(),
+            changes,
+            ..Default::default()
+        });
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn relay_devices(&self, list: &DeviceList) {
+        let identity = {
+            let s = self.sync.lock().unwrap();
+            s.account.zip(s.device)
+        };
+        self.relay_sync(identity, Some(list))
+    }
+    #[cfg(unix)]
+    pub(crate) fn relay_sync(&self, identity: Option<(Id, Id)>, devices: Option<&DeviceList>) {
+        let Some((account, device)) = identity else {
+            self.update(SyncState::default());
+            return;
+        };
+        let mut state = self.sync.lock().unwrap().clone();
+        if state.account != Some(account) || state.device != Some(device) {
+            state = SyncState {
+                account: Some(account),
+                device: Some(device),
+                ..Default::default()
+            };
+        }
+        if let Some(list) = devices {
+            state.phones = list
+                .devices
+                .iter()
+                .filter(|d| matches!(d.platform, Platform::Android | Platform::Ios))
+                .map(|d| d.id)
+                .collect();
+        }
+        self.update(state);
+    }
+}
+
+struct Login {
+    record: crate::account_store::Account,
+    service: Service,
+    host: Id,
+    generation: u64,
+    epoch: Option<u32>,
+    check: Instant,
+    enabled: bool,
+    records: Option<Vec<Record>>,
+    changes: u64,
+}
+impl Login {
+    fn load(client: &Client, state: &SyncState) -> Option<Self> {
+        let (record, api, host) = client.account_snapshot().ok()?;
+        if Some(*record.id()) != state.account
+            || state.device.is_some_and(|id| id != host)
+            || record.device() != Some(&host)
             || record.device_keys().is_none()
             || record.tokens().is_none()
         {
             return None;
         }
-        let api = api.asking_once();
-        let now = Instant::now();
-        if !matches!(self.capability, Some((a, h, until, _)) if a == account && h == host && now < until)
-        {
-            let response = api.account().ok()?;
-            let enabled =
-                response.id == account && response.notifications.is_some_and(|c| c.is_available());
-            self.capability = Some((account, host, now + Duration::from_secs(3600), enabled));
+        Some(Self {
+            record,
+            host,
+            service: Service {
+                api: api.asking_once(),
+                missing: AtomicBool::new(true),
+            },
+            generation: state.generation,
+            epoch: state.epoch,
+            check: Instant::now(),
+            enabled: false,
+            records: None,
+            changes: 0,
+        })
+    }
+
+    fn refresh(&mut self, state: &SyncState, home: &Path) -> Option<Account> {
+        let account = *self.record.id();
+        let api = &self.service.api;
+        let keys = self.record.epoch_keys()?.clone();
+        let phones = if state.phones.is_empty() {
+            vec![]
+        } else {
+            if self.records.is_none() || self.changes != state.changes {
+                self.records = Some(list(api, "notifications")?);
+                self.changes = state.changes;
+            }
+            preferences(self.records.as_deref()?, &state.phones, account, &keys)
+        };
+        let projects = self.projects(state, home, &keys, phones.iter().any(|phone| phone.on))?;
+        Some(Account {
+            account,
+            host: self.host,
+            keys,
+            phones,
+            projects,
+        })
+    }
+
+    fn projects(
+        &self,
+        _state: &SyncState,
+        _home: &Path,
+        keys: &EpochKeys,
+        wanted: bool,
+    ) -> Option<Projects> {
+        let account = *self.record.id();
+        #[cfg(not(target_env = "musl"))]
+        if let Some(engine) = &_state.engine {
+            let ids = crate::account_sync::items::Ids::with_account_key(
+                keys,
+                self.record.key()?,
+                &account,
+            )?;
+            let engine = engine.clone();
+            return Some(Box::new(move |path| {
+                let identity = crate::project::identify(Path::new(path)).ok()?;
+                engine.notification_project(&ids, &identity)
+            }));
         }
-        if !self.capability?.3 {
-            return None;
-        }
-        let keys = record.epoch_keys()?.clone();
-        let phones = preferences(&api, account, &keys).unwrap_or_default();
-        let ids = Ids::with_account_key(&keys, record.key()?, &account)?;
-        let projects = if phones.iter().any(|phone| phone.on) {
+        let ids = Ids::with_account_key(keys, self.record.key()?, &account)?;
+        let projects = if wanted {
             chord_link::account_records::listed_projects(
                 account,
-                &keys,
+                keys,
                 &ids,
-                list(&api, "project").unwrap_or_default(),
+                list(&self.service.api, "project")?,
             )
         } else {
             Vec::new()
         };
-        let shares = self.shares.clone();
-        let projects = Box::new(move |path: &str| {
-            let identity = crate::project::identify(Path::new(path)).ok()?;
-            let project = projects.iter().find(|p| {
-                p.sync
-                    && p.remote == identity.remote()
-                    && p.subpath.as_deref() == identity.subpath()
-            })?;
-            if !shares(account, &project.id) {
+        #[cfg(not(target_env = "musl"))]
+        let folder = crate::account_sync::state::Folder::new(_home, &account);
+        Some(Box::new(move |path| {
+            #[cfg(not(target_env = "musl"))]
+            if !folder.peek().ok()?.switches.sessions {
                 return None;
             }
-            let mut ids = project.ids.clone();
-            ids.insert(0, project.id.clone());
-            Some(ids)
-        });
-        Some((
-            Service {
-                api,
-                missing: AtomicBool::new(false),
-            },
-            Account {
-                account,
-                host,
-                keys,
-                phones,
-                projects,
-            },
-        ))
+            let identity = crate::project::identify(Path::new(path)).ok()?;
+            matching(&projects, identity.remote(), identity.subpath())
+        }))
     }
+}
+
+fn matching(
+    projects: &[chord_link::account_records::Project],
+    remote: &str,
+    subpath: Option<&str>,
+) -> Option<Vec<String>> {
+    let project = projects
+        .iter()
+        .find(|p| p.sync && p.remote == remote && p.subpath.as_deref() == subpath)?;
+    let mut ids = project.ids.clone();
+    ids.insert(0, project.id.clone());
+    Some(ids)
 }
 
 impl crate::Core {
@@ -179,59 +320,163 @@ impl crate::Core {
             return;
         };
         host.quiet.lock().unwrap().idle = Some(Arc::new(desktop_idle));
-        host.worker(client, here.notification_sharing());
+        here.watch_notifications(host);
+        host.worker(client, Path::new(""));
+    }
+    pub fn notification_input(&self) {
+        if let Some(host) = &self.integrated.notifications {
+            host.input.store(host.now(), Ordering::Relaxed)
+        }
+    }
+}
+
+fn park(delay: Option<Duration>) {
+    match delay {
+        Some(time) => std::thread::park_timeout(time),
+        None => std::thread::park(),
     }
 }
 
 impl Host {
-    pub(crate) fn worker(self: &Arc<Self>, client: Client, shares: Shares) {
-        if self.started.set(()).is_err() {
-            return;
+    fn grace(&self) -> Option<Duration> {
+        if self.flush().is_err() {
+            return Some(Duration::from_secs(1));
         }
-        // The grace period cannot wait behind a blocked HTTP call.
-        let timer = Arc::downgrade(self);
-        std::thread::spawn(move || {
-            while let Some(host) = timer.upgrade() {
-                let _ = host.flush();
-                drop(host);
-                std::thread::park_timeout(Duration::from_millis(100));
-            }
+        let quiet = self.quiet.lock().unwrap();
+        let now = self.now();
+        quiet
+            .pending
+            .iter()
+            .map(|p| {
+                let token = p
+                    .content
+                    .conversation
+                    .as_ref()
+                    .unwrap_or(&p.content.session);
+                let close = quiet
+                    .open
+                    .iter()
+                    .filter(|((t, _), _)| t == token)
+                    .map(|(_, until)| *until)
+                    .max()
+                    .unwrap_or(now);
+                Duration::from_millis(p.due.min(close).saturating_sub(now))
+            })
+            .min()
+    }
+
+    pub(crate) fn worker(self: &Arc<Self>, client: Client, home: &Path) {
+        let home = home.to_owned();
+        let weak = Arc::downgrade(self);
+        self.timer.get_or_init(|| {
+            std::thread::spawn(move || {
+                while let Some(host) = weak.upgrade() {
+                    let delay = host.grace();
+                    drop(host);
+                    park(delay);
+                }
+            })
+            .thread()
+            .clone()
         });
         let weak = Arc::downgrade(self);
-        std::thread::spawn(move || {
-            let mut worker = Worker {
-                client,
-                shares,
-                capability: None,
-            };
-            let mut service = None;
-            let mut refresh = Instant::now();
-            while let Some(host) = weak.upgrade() {
-                if Instant::now() >= refresh {
-                    let snapshot = worker.refresh();
-                    let mut current = host.account.lock().unwrap();
-                    *current = None;
-                    service = snapshot.map(|(api, account)| {
-                        let ids = (account.account, account.host);
-                        *current = Some(Arc::new(account));
-                        (api, ids)
-                    });
-                    refresh = Instant::now() + Duration::from_secs(60);
+        self.sender.get_or_init(|| {
+            std::thread::spawn(move || {
+                let mut login = None;
+                let mut revision = 0;
+                while let Some(host) = weak.upgrade() {
+                    let delay = host.deliver(&client, &home, &mut login, &mut revision);
+                    drop(host);
+                    park(delay);
                 }
-                if let Some((api, (account, device))) = &service {
-                    let _ = host.drain(*account, *device, api);
-                    if api.missing.load(Ordering::Acquire) {
-                        if let Some(cap) = &mut worker.capability {
-                            cap.3 = false;
-                        }
-                        *host.account.lock().unwrap() = None;
-                        service = None;
-                    }
-                }
-                drop(host);
-                std::thread::park_timeout(Duration::from_millis(250));
-            }
+            })
+            .thread()
+            .clone()
         });
+    }
+
+    fn deliver(
+        &self,
+        client: &Client,
+        home: &Path,
+        slot: &mut Option<Login>,
+        revision: &mut u64,
+    ) -> Option<Duration> {
+        let state = self.sync.lock().unwrap().clone();
+        let Some(account) = state.account else {
+            *slot = None;
+            return None;
+        };
+        let retry = Duration::from_secs(60);
+        if slot.as_ref().is_none_or(|l| {
+            *l.record.id() != account
+                || l.generation != state.generation
+                || l.epoch != state.epoch
+                || state.device.is_some_and(|d| d != l.host)
+        }) {
+            let Some(login) = Login::load(client, &state) else {
+                return Some(retry);
+            };
+            *slot = Some(login);
+        }
+        let login = slot.as_mut()?;
+        let now = Instant::now();
+        if now >= login.check {
+            login.check = now + Duration::from_secs(3600);
+            if let Ok(response) = login.service.api.account() {
+                login.enabled = response.id == account
+                    && response.notifications.is_some_and(|c| c.is_available());
+                login
+                    .service
+                    .missing
+                    .store(!login.enabled, Ordering::Release);
+                if !login.enabled {
+                    *self.account.lock().unwrap() = None
+                }
+                if state.device.is_some() {
+                    login.records = None;
+                    *revision = 0
+                }
+            }
+        }
+        let mut delay = login.check.saturating_duration_since(Instant::now());
+        if !login.enabled {
+            return Some(delay);
+        }
+        if *revision != state.revision || self.account.lock().unwrap().is_none() {
+            if let Some(snapshot) = login.refresh(&state, home) {
+                let current = self.sync.lock().unwrap();
+                if current.revision != state.revision {
+                    return Some(Duration::ZERO);
+                }
+                *self.account.lock().unwrap() = Some(Arc::new(snapshot));
+                *revision = state.revision;
+            } else {
+                delay = delay.min(retry)
+            }
+        }
+        if self.sync.lock().unwrap().revision != state.revision {
+            return Some(Duration::ZERO);
+        }
+        let due = || {
+            self.next_due(login.host)
+                .map(|at| at.map(|t| Duration::from_millis(t.saturating_sub(self.now()))))
+        };
+        if matches!(due(), Ok(Some(Duration::ZERO)))
+            && self.drain(account, login.host, &login.service).is_err()
+        {
+            return Some(retry);
+        }
+        if login.service.missing.load(Ordering::Acquire) {
+            login.enabled = false;
+            *self.account.lock().unwrap() = None;
+            return Some(delay);
+        }
+        Some(match due() {
+            Ok(Some(wait)) => wait.min(delay),
+            Ok(None) => delay,
+            Err(_) => retry,
+        })
     }
 }
 
@@ -313,4 +558,96 @@ fn desktop_idle() -> u64 {
         None
     })
     .unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account_api::fake::{api_as, Fake};
+    use serde_json::json;
+
+    #[test]
+    fn disabled_and_missing_endpoints_stop_delivery_and_limits_delay_resolves() {
+        let fake = Fake::default();
+        let service = Service {
+            api: api_as(&fake, 1).asking_once(),
+            missing: AtomicBool::new(true),
+        };
+        let id = Id::from([9; 16]);
+        let create = || {
+            Operation::Create(CreateNotification {
+                id,
+                sealed: Bytes(vec![1; NOTIFICATION_ENVELOPE_BYTES]),
+            })
+        };
+        assert!(matches!(service.send(create()), Answer::Retry));
+        assert!(fake.sent().is_empty());
+        service.missing.store(false, Ordering::Release);
+        fake.answer(404, &json!({"error":"not_found"}))
+            .answer(429, &json!({"error":"rate_limited","retry_after":90}))
+            .answer(429, &json!({"error":"rate_limited","retry_after":60}))
+            .answer(404, &json!({"error":"not_found"}));
+        assert!(matches!(service.send(Operation::Seen(id)), Answer::Drop));
+        assert!(
+            matches!(service.send(Operation::Resolve(id)),Answer::After(d) if d==Duration::from_secs(90))
+        );
+        assert!(matches!(service.send(create()), Answer::Drop));
+        assert!(matches!(service.send(create()), Answer::Drop));
+        assert!(matches!(service.send(create()), Answer::Retry));
+        assert_eq!(fake.sent().len(), 4);
+    }
+
+    #[test]
+    fn removed_phones_cannot_enable_text() {
+        use chord_link::account_sync::body::{Body, Entry, Stamp};
+        let phone = Id::from([3; 16]);
+        let account = Id::from([1; 16]);
+        let keys = EpochKeys::first();
+        let mut body = Body::default();
+        body.set("on", Entry::new(json!(true), Stamp::new(1, 0), phone));
+        let id = phone.to_string();
+        let place = RecordPlace {
+            account: &account,
+            kind: "notifications",
+            id: &id,
+            version: 1,
+            schema: 1,
+        };
+        let bytes =
+            crate::account_crypto::envelope::seal_record(&keys, &place, &body.to_json()).unwrap();
+        let records = [Record {
+            kind: "notifications".into(),
+            id,
+            version: 1,
+            schema: 1,
+            updated: 0,
+            updated_by: phone,
+            chord_version: String::new(),
+            size: bytes.len() as u64,
+            deleted: false,
+            body: Some(bytes.into()),
+        }];
+        assert!(preferences(&records, &[phone].into(), account, &keys)[0].on);
+        assert!(preferences(&records, &Default::default(), account, &keys).is_empty());
+    }
+
+    #[test]
+    fn only_a_shared_project_at_the_same_subpath_matches() {
+        let mut projects = [chord_link::account_records::Project {
+            id: "id".into(),
+            ids: vec!["alias".into()],
+            name: "name".into(),
+            remote: "repo".into(),
+            subpath: Some("sub".into()),
+            sync: true,
+        }];
+        assert_eq!(
+            matching(&projects, "repo", Some("sub")).unwrap(),
+            ["id", "alias"]
+        );
+        assert!(matching(&projects, "repo", None).is_none());
+        assert!(matching(&projects, "other", Some("sub")).is_none());
+        projects[0].sync = false;
+        assert!(matching(&projects, "repo", Some("sub")).is_none());
+    }
 }

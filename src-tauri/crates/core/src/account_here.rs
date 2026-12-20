@@ -674,6 +674,7 @@ impl AccountHere {
 }
 
 struct Inner {
+    notifications: OnceLock<std::sync::Weak<crate::notifications::Host>>,
     home: PathBuf,
     sink: Arc<dyn Sink>,
     settings: Arc<settings::Store>,
@@ -877,6 +878,7 @@ impl AccountHere {
     ) -> Self {
         AccountHere {
             inner: Arc::new(Inner {
+                notifications: Default::default(),
                 home: home.to_path_buf(),
                 sink,
                 local: Arc::new(HereLocal::new(settings.clone(), plugins).harnesses_in(home)),
@@ -1559,6 +1561,9 @@ impl Inner {
         let before = {
             let mut slot = self.slot();
             slot.set_engine(Some(engine));
+            if self.notifications.get().is_some() && slot.machines.at.is_none() {
+                slot.machines.wanted = true;
+            }
             slot.ended = None;
             slot.keys = KeysHere::Held;
             slot.keys_error = None;
@@ -1713,6 +1718,8 @@ impl Inner {
                     waits,
                     ..Slot::default()
                 };
+                drop(slot);
+                self.notify_sync();
                 Ok(SignOut::SignedOut {
                     removed: out.removed,
                     revoked: out.revoked,
@@ -1788,6 +1795,7 @@ impl Inner {
             .collect();
         slot.poked = true;
         drop(slot);
+        self.notify_sync();
         self.poked.notify_all();
         if let Some(label) = this_label {
             self.keep_name(&label);
@@ -2019,6 +2027,7 @@ impl Inner {
         self.retry_keys(false);
         self.look_at_pairs();
         self.look_at_phone();
+        self.notify_sync();
         if !changed {
             return;
         }
@@ -2449,12 +2458,29 @@ pub use snapshots::{
 mod tests;
 
 impl AccountHere {
-    pub(crate) fn notification_sharing(&self) -> crate::notifications::Shares {
-        let here = Arc::downgrade(&self.inner);
-        Arc::new(move |account, id| {
-            here.upgrade()
-                .and_then(|inner| inner.slot().engine.clone())
-                .is_some_and(|engine| engine.account_id() == account && engine.shares_session(id))
-        })
+    pub(crate) fn watch_notifications(&self, host: &Arc<crate::notifications::Host>) {
+        let _ = self.inner.notifications.set(Arc::downgrade(host));
+        {
+            let mut slot = self.inner.slot();
+            if slot.engine.is_some() && slot.machines.at.is_none() && !slot.machines.listing {
+                slot.machines.wanted = true;
+            }
+        }
+        self.inner.notify_sync();
+    }
+}
+
+impl Inner {
+    fn notify_sync(&self) {
+        let Some(host) = self.notifications.get().and_then(|weak| weak.upgrade()) else {
+            return;
+        };
+        let slot = self.slot();
+        host.desktop_sync(
+            slot.engine.clone(),
+            slot.generation,
+            slot.asked,
+            &slot.phones,
+        );
     }
 }

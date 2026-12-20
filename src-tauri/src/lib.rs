@@ -5045,6 +5045,11 @@ fn move_failed(
         .kind(MessageDialogKind::Warning)
 }
 
+#[tauri::command]
+fn notification_input(core: State<'_, Arc<Core>>) {
+    core.notification_input();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Some(answer) = launch::answer(std::env::args()) {
@@ -5318,6 +5323,7 @@ pub fn run() {
             integrated_rewind_undo,
             integrated_held,
             integrated_stop,
+            notification_input,
             settings_get,
             settings_set,
             settings_hand_over,
