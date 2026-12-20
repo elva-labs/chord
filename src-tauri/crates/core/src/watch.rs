@@ -167,6 +167,40 @@ struct Shown {
     /// under the same watcher, as given and resolved: a change in one of
     /// those is not the tree moving.
     outside: Mutex<HashSet<PathBuf>>,
+    /// The state last announced, so delayed duplicate events do
+    /// not make the viewer read the same file again.
+    states: Mutex<HashMap<PathBuf, Option<FileState>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum FileState {
+    Missing,
+    Present {
+        len: u64,
+        modified: std::time::SystemTime,
+        #[cfg(unix)]
+        identity: (u64, u64, i64, i64),
+    },
+}
+
+impl FileState {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Some(Self::Missing);
+            }
+            Err(_) => return None,
+        };
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Some(Self::Present {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
 }
 
 impl Shown {
@@ -177,7 +211,34 @@ impl Shown {
             known.insert(real(file));
         }
         *self.known.lock().expect("shown lock") = known;
-        *self.given.lock().expect("shown lock") = files.to_vec();
+        let mut given = self.given.lock().expect("shown lock");
+        let mut states = self.states.lock().expect("shown lock");
+        states.retain(|file, _| files.contains(file));
+        for file in files {
+            // The caller supplies paths, not the state it read. The first
+            // event must reload even if the change preceded registration.
+            states.entry(file.clone()).or_insert(None);
+        }
+        *given = files.to_vec();
+    }
+
+    /// Checks at delivery time: a path removed from the viewer during a
+    /// burst no longer needs a reload. Unreadable state remains news.
+    fn changed(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let mut states = self.states.lock().expect("shown lock");
+        paths
+            .iter()
+            .filter(|path| {
+                let Some(before) = states.get_mut(*path) else {
+                    return false;
+                };
+                let now = FileState::of(path);
+                let changed = now.is_none() || *before != now;
+                *before = now;
+                changed
+            })
+            .cloned()
+            .collect()
     }
 
     fn set_outside(&self, dirs: HashSet<PathBuf>) {
@@ -201,10 +262,16 @@ impl Shown {
     }
 
     /// The paths of an event that are shown files, as the window gave
-    /// them. Empty when none is, and for a file merely opened, which is
-    /// what the viewer itself does to read it.
+    /// them. Lost or coalesced events check every shown file. Empty when
+    /// none is shown, and for a file merely opened, which is what the viewer
+    /// itself does to read it.
     fn hits(&self, event: &notify::Result<Event>) -> Vec<PathBuf> {
-        let Ok(event) = event else { return Vec::new() };
+        let Ok(event) = event else {
+            return self.given.lock().expect("shown lock").clone();
+        };
+        if event.need_rescan() {
+            return self.given.lock().expect("shown lock").clone();
+        }
         if accessed(event) {
             return Vec::new();
         }
@@ -444,8 +511,8 @@ fn watch_with(
 /// renaming it over the old is seen too. A change to any of them is
 /// `SHOWN_CHANGED`, whatever the tree watcher makes of it.
 pub fn watch_shown(watchers: &Watchers, files: &[PathBuf]) {
-    watchers.shown.set(files);
     let current = watchers.current.lock().expect("watchers lock");
+    watchers.shown.set(files);
     if let Some(active) = current.as_ref() {
         active
             .registry
@@ -1011,8 +1078,11 @@ fn debounce(
         };
         ignored.set_global(global_excludes(&root));
         sync(&registry, &ignored);
+        // The list is read under the registry lock, so a concurrent viewer
+        // update cannot be overwritten by an older list of watches.
+        let mut registry = lock(&registry);
         let files = shown.given.lock().expect("shown lock").clone();
-        lock(&registry).attach_shown(&shown, &files);
+        registry.attach_shown(&shown, &files);
         true
     };
     if !resync() {
@@ -1064,13 +1134,12 @@ fn debounce(
         if burst.worth_it {
             emit_changed();
         }
-        if !burst.hits.is_empty() {
+        let hits = shown.changed(&burst.hits);
+        if !hits.is_empty() {
             sink.emit(
                 SHOWN_CHANGED,
                 serde_json::Value::Array(
-                    burst
-                        .hits
-                        .iter()
+                    hits.iter()
                         .map(|path| serde_json::Value::String(path.to_string_lossy().to_string()))
                         .collect(),
                 ),
@@ -1958,17 +2027,102 @@ mod tests {
         }
     }
 
-    /// Shows a file not yet made in `dir` beside the others, makes it, and
-    /// waits for the sink to be told of it. Only the making can tell of it,
-    /// and a watcher reports what happened in a directory in the order it
-    /// happened, so by then whatever happened in `dir` before has been told
-    /// as well. `dir` is named by its real path, which is how the watcher
-    /// names the file.
-    fn mark(watchers: &Watchers, recorder: &Recorder, shown: &mut Vec<PathBuf>, dir: &Path) {
+    #[test]
+    fn lost_or_coalesced_events_check_every_shown_file() {
+        let dir = Scratch::new("shown-rescan");
+        let file = dir.join("file");
+        std::fs::write(&file, "one").unwrap();
+        let shown = Shown::default();
+        let paths = vec![file.clone()];
+        shown.set(&paths);
+        assert_eq!(shown.changed(&paths), paths);
+        let lost = Ok(Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan));
+        assert_eq!(shown.hits(&lost), paths);
+        assert!(shown.changed(&shown.hits(&lost)).is_empty());
+        std::fs::write(&file, "changed").unwrap();
+        assert_eq!(shown.changed(&shown.hits(&lost)), paths);
+        std::fs::remove_file(&file).unwrap();
+        let failed = Err(notify::Error::generic("lost events"));
+        assert_eq!(shown.changed(&shown.hits(&failed)), paths);
+    }
+
+    #[test]
+    fn shown_notifications_follow_disk_state_and_the_current_viewer() {
+        let dir = Scratch::new("shown-state");
+        let file = dir.join("file");
+        std::fs::write(&file, "one").unwrap();
+        let shown = Shown::default();
+        shown.set(std::slice::from_ref(&file));
+        let hits = vec![file.clone()];
+        // Registration knows no state from the viewer's read, so its
+        // first event is conservative. Repeated notifications are not.
+        assert_eq!(shown.changed(&hits), hits);
+        assert!(shown.changed(&hits).is_empty());
+        std::fs::write(&file, "longer").unwrap();
+        // Updating the viewer with the same paths preserves pending news.
+        shown.set(std::slice::from_ref(&file));
+        assert_eq!(shown.changed(&hits), hits);
+        assert!(shown.changed(&hits).is_empty());
+        let replacement = dir.join("replacement");
+        std::fs::write(&replacement, "replacement").unwrap();
+        std::fs::rename(replacement, &file).unwrap();
+        assert_eq!(shown.changed(&hits), hits);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(shown.changed(&hits), hits);
+        assert!(shown.changed(&hits).is_empty());
+        std::fs::write(&file, "again").unwrap();
+        assert_eq!(shown.changed(&hits), hits);
+        std::fs::write(&file, "last save").unwrap();
+        shown.set(&[]);
+        // A hit gathered before the viewer closed is discarded at delivery.
+        assert!(shown.changed(&hits).is_empty());
+    }
+
+    /// Events supplied by the test share one FIFO channel. Native watches
+    /// keep their real attachment behavior but their callbacks are discarded.
+    fn controlled_watch(
+        root: &Path,
+        recorder: &Arc<Recorder>,
+    ) -> (
+        Watchers,
+        Sender<notify::Result<Event>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let (sender, receiver) = channel();
+        let registry = Arc::new(Mutex::new(registry(root, Mode::Whole, usize::MAX)));
+        let stop = Arc::new(Stop::default());
+        let watchers = Watchers::default();
+        *watchers.current.lock().unwrap() = Some(Active {
+            root: root.to_path_buf(),
+            extra: None,
+            registry: Arc::clone(&registry),
+            stop: Arc::clone(&stop),
+        });
+        let sink = Arc::clone(recorder) as Arc<dyn Sink>;
+        let shown = Arc::clone(&watchers.shown);
+        let weak = Arc::downgrade(&registry);
+        let root = root.to_path_buf();
+        let thread = std::thread::spawn(move || {
+            let ignored = Ignored::for_root(&root, global_excludes(&root));
+            debounce(sink, receiver, root, stop, shown, weak, ignored);
+        });
+        (watchers, sender, thread)
+    }
+
+    /// An acknowledgement in the controlled event channel. Unlike an OS
+    /// file event, it follows every event the test sent before it.
+    fn mark(
+        watchers: &Watchers,
+        recorder: &Recorder,
+        shown: &mut Vec<PathBuf>,
+        dir: &Path,
+        sender: &Sender<notify::Result<Event>>,
+    ) {
         let mark = dir.join(format!("mark-{}", uuid::Uuid::new_v4().simple()));
         shown.push(mark.clone());
         watch_shown(watchers, shown);
         std::fs::write(&mark, "made").unwrap();
+        sender.send(event(std::slice::from_ref(&mark))).unwrap();
         until_told(recorder, &mark);
     }
 
@@ -1987,24 +2141,22 @@ mod tests {
         std::fs::write(&ignored, "x").unwrap();
 
         let recorder = Arc::new(Recorder::default());
-        let sink: Arc<dyn Sink> = Arc::clone(&recorder) as Arc<dyn Sink>;
-        let watchers = Watchers::default();
-        // The tree by its real path: what git ignores is looked up by an
-        // event's place under the root, and the watcher reports real paths.
-        watch(sink, &watchers, real(&dir), None).unwrap();
+        let (watchers, sender, thread) = controlled_watch(&real(&dir), &recorder);
         let mut shown = vec![outside.clone(), ignored.clone()];
         watch_shown(&watchers, &shown);
-        // macOS may still deliver the writes made before the watch began.
-        // They come ahead of the marks, and are cleared with them.
-        mark(&watchers, &recorder, &mut shown, &elsewhere);
-        mark(&watchers, &recorder, &mut shown, &target);
+        // Establish the state with notifications that can arrive after setup.
+        sender
+            .send(event(&[outside.clone(), ignored.clone()]))
+            .unwrap();
+        mark(&watchers, &recorder, &mut shown, &elsewhere, &sender);
+        mark(&watchers, &recorder, &mut shown, &target, &sender);
         recorder.events.lock().unwrap().clear();
 
         std::fs::write(&outside, "two\n").unwrap();
+        sender.send(event(std::slice::from_ref(&outside))).unwrap();
         until_told(&recorder, &outside);
-        // Whatever else the write is news of has been told by the time the
-        // mark after it has.
-        mark(&watchers, &recorder, &mut shown, &elsewhere);
+        // All supplied events have been processed when the mark is told.
+        mark(&watchers, &recorder, &mut shown, &elsewhere, &sender);
         assert_eq!(told_unmarked(&recorder), [outside.as_path()]);
         let seen = recorder.events.lock().unwrap().clone();
         assert!(
@@ -2014,18 +2166,20 @@ mod tests {
 
         recorder.events.lock().unwrap().clear();
         std::fs::write(&ignored, "y").unwrap();
+        sender.send(event(std::slice::from_ref(&ignored))).unwrap();
+        // A duplicate from an earlier burst is harmless.
+        sender.send(event(std::slice::from_ref(&outside))).unwrap();
         until_told(&recorder, &ignored);
-        mark(&watchers, &recorder, &mut shown, &target);
+        mark(&watchers, &recorder, &mut shown, &target, &sender);
         assert_eq!(told_unmarked(&recorder), [ignored.as_path()]);
 
-        // Shown no more: a change is nobody's news. The marks there keep
-        // its directory watched, so the mark after the change is told only
-        // after whatever the change was going to tell.
+        // Shown no more: even a late notification is nobody's news.
         shown.retain(|file| file != &outside);
         watch_shown(&watchers, &shown);
         recorder.events.lock().unwrap().clear();
         std::fs::write(&outside, "three\n").unwrap();
-        mark(&watchers, &recorder, &mut shown, &elsewhere);
+        sender.send(event(std::slice::from_ref(&outside))).unwrap();
+        mark(&watchers, &recorder, &mut shown, &elsewhere, &sender);
         let seen = recorder.events.lock().unwrap().clone();
         assert!(
             told_unmarked(&recorder).is_empty()
@@ -2057,6 +2211,42 @@ mod tests {
                 "the draft's directory is still watched"
             );
         }
+        unwatch(&watchers);
+        drop(sender);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn native_changes_to_shown_files_arrive_inside_and_outside_the_tree() {
+        let dir = repo_with_ignore("native-shown");
+        let elsewhere = Scratch::new("native-shown-elsewhere");
+        let outside = real(&elsewhere).join("draft.md");
+        let target = real(&dir).join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let ignored = target.join("shot.png");
+        let recorder = Arc::new(Recorder::default());
+        let watchers = Watchers::default();
+        watch(
+            Arc::clone(&recorder) as Arc<dyn Sink>,
+            &watchers,
+            real(&dir),
+            None,
+        )
+        .unwrap();
+        watch_shown(&watchers, &[outside.clone(), ignored.clone()]);
+        std::fs::write(&outside, "one").unwrap();
+        until_told(&recorder, &outside);
+        std::fs::write(&ignored, "image").unwrap();
+        until_told(&recorder, &ignored);
+        // Replacing a file through a rename is how editors save it.
+        recorder.events.lock().unwrap().clear();
+        let replacement = real(&elsewhere).join("replacement");
+        std::fs::write(&replacement, "two").unwrap();
+        std::fs::rename(replacement, &outside).unwrap();
+        until_told(&recorder, &outside);
+        recorder.events.lock().unwrap().clear();
+        std::fs::remove_file(&outside).unwrap();
+        until_told(&recorder, &outside);
         unwatch(&watchers);
     }
 
@@ -2738,34 +2928,29 @@ mod tests {
             .set_str("core.excludesFile", &global.to_string_lossy())
             .unwrap();
         let recorder = Arc::new(Recorder::default());
-        let sink: Arc<dyn Sink> = Arc::clone(&recorder) as Arc<dyn Sink>;
-        let watchers = Watchers::default();
-        let whole = Tuning {
-            mode: Mode::Whole,
-            ..per_folder(usize::MAX)
-        };
-        watch_with(sink, &watchers, dir.clone(), None, whole).unwrap();
-        // FSEvents reports what happened in the tree in the moments before
-        // the watch began, the config written above among it. That is news
-        // of the tree, not of the home directory, so let it settle and be
-        // forgotten before the writes this test is about.
-        std::thread::sleep(CALM.most + Duration::from_millis(500));
-        recorder.events.lock().unwrap().clear();
+        let (controlled, sender, thread) = controlled_watch(&dir, &recorder);
+        let mut shown = Vec::new();
         for n in 0..5 {
-            std::fs::write(home.join(".zsh_history"), format!("{n}\n")).unwrap();
-            std::thread::sleep(Duration::from_millis(50));
+            let history = home.join(".zsh_history");
+            std::fs::write(&history, format!("{n}\n")).unwrap();
+            sender.send(event(&[history])).unwrap();
         }
-        std::thread::sleep(CALM.most + Duration::from_millis(500));
+        let ack = Scratch::new("watch-global-ack");
+        mark(&controlled, &recorder, &mut shown, &real(&ack), &sender);
         assert!(
             !refreshed(&recorder),
             "saw {:?}",
             recorder.events.lock().unwrap()
         );
         std::fs::write(&global, "target/\n").unwrap();
+        sender.send(event(std::slice::from_ref(&global))).unwrap();
         until("refreshed for the global excludes file", || {
             refreshed(&recorder)
         });
-        unwatch(&watchers);
+        unwatch(&controlled);
+        drop(sender);
+        thread.join().unwrap();
+        recorder.events.lock().unwrap().clear();
     }
 
     // A file added to the index under a folder already known as covered,
