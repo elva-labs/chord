@@ -848,11 +848,12 @@ impl pairing::Follower for ListFollower {
         if let Ok(folder) = self.0.state::<Phone>().platform.no_backup_folder() {
             self.0.state::<sessions::Sessions>().record_in(&folder);
         }
-        let _ = self
-            .0
-            .state::<Phone>()
-            .gate
-            .bind_outgoing(generation, *account);
+        let gate = &self.0.state::<Phone>().gate;
+        if gate.bind_outgoing(generation, *account).is_ok() {
+            if let Ok(cache) = gate.bound_history(generation) {
+                self.0.state::<sessions::Sessions>().remember_in(cache);
+            }
+        }
     }
 
     fn follow(

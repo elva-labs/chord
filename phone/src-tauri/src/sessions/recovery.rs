@@ -14,6 +14,7 @@ pub const GRACE: Duration = Duration::from_secs(360);
 pub struct Recovery {
     kept: HashMap<String, Kept>,
     failed: HashSet<String>,
+    last_read: Option<super::last_read::LastRead>,
 }
 
 struct Kept {
@@ -25,6 +26,10 @@ struct Kept {
 }
 
 impl Recovery {
+    pub fn remember_in(&mut self, cache: std::sync::Arc<crate::history_cache::Cache>) {
+        self.last_read = Some(super::last_read::LastRead::new(cache));
+    }
+
     pub fn retry_failed(&mut self, device: &str) {
         self.failed.insert(device.to_string());
     }
@@ -54,6 +59,9 @@ impl Recovery {
     }
 
     pub fn apply(&mut self, mut list: List, now: Instant) -> List {
+        if let Some(remembered) = &mut self.last_read {
+            remembered.apply(&mut list);
+        }
         let relay = list.relay["state"].as_str().unwrap_or("");
         let reconnecting = matches!(relay, "starting" | "connecting" | "waiting");
         let connected = relay == "connected";
@@ -143,7 +151,7 @@ mod tests {
     use crate::sessions::machine::tests::until;
     use std::sync::{Arc, Mutex};
 
-    fn live() -> List {
+    pub(super) fn live() -> List {
         let relay = FakeRelay::new();
         relay.set(vec![machine("studio", "online")]);
         relay
@@ -311,5 +319,52 @@ mod tests {
             recovery.apply(dropped.clone(), now + Duration::from_secs(31)),
             dropped
         );
+    }
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+    use crate::history_cache::tests::{cache, flush};
+    use chord_link::scratch::Scratch;
+
+    #[test]
+    fn offline_restart_restores_last_listed_rows_and_titles_without_live_claims() {
+        let folder = Scratch::new("last-listed-restart");
+        let first = cache(&folder, 1);
+        let mut recovery = Recovery::default();
+        recovery.remember_in(first.clone());
+        let live = super::tests::live();
+        recovery.apply(live.clone(), Instant::now());
+        assert!(first.read(String::new(), String::new()).is_some());
+        flush(&first);
+        let mut offline = live.clone();
+        offline.machines[0].follows = Follows::Synced;
+        offline.machines[0].state = "offline";
+        offline.sessions.clear();
+        let reopened = cache(&folder, 1);
+        let mut recovery = Recovery::default();
+        recovery.remember_in(reopened.clone());
+        let read = recovery.apply(offline.clone(), Instant::now());
+        assert_eq!(read.sessions.len(), live.sessions.len());
+        assert_eq!(read.sessions[0].title, live.sessions[0].title);
+        assert!(!read.sessions[0].held && !read.sessions[0].live);
+        assert!(read.sessions[0].run.is_none() && read.sessions[0].waits.is_none());
+        // A live empty list is authoritative, including after another restart.
+        offline.machines[0].follows = Follows::Held;
+        recovery.apply(offline.clone(), Instant::now());
+        assert!(reopened.read(String::new(), String::new()).is_some());
+        flush(&reopened);
+        let mut recovery = Recovery::default();
+        recovery.remember_in(cache(&folder, 1));
+        offline.machines[0].follows = Follows::Synced;
+        assert!(recovery
+            .apply(offline.clone(), Instant::now())
+            .sessions
+            .is_empty());
+        // Another account cannot read these rows.
+        let mut recovery = Recovery::default();
+        recovery.remember_in(cache(&folder, 2));
+        assert!(recovery.apply(offline, Instant::now()).sessions.is_empty());
     }
 }

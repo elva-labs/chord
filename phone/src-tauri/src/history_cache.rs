@@ -183,7 +183,7 @@ impl Cache {
                         None
                     }
                 };
-                entries.sort_by_key(|entry| entry.opened);
+                entries.sort_by_key(|entry| (entry.machine.is_empty(), entry.opened));
                 while serde_json::to_vec(&entries).map_or(usize::MAX, |v| v.len()) > TOTAL
                     && !entries.is_empty()
                 {
@@ -384,14 +384,14 @@ pub fn clear_files(folder: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use chord_link::{account_crypto::keyring::EpochKey, scratch::Scratch};
     use serde_json::json;
     fn keys() -> EpochKeys {
         EpochKeys::from_keys(vec![EpochKey::from_bytes(1, &mut [7; 32])]).unwrap()
     }
-    fn cache(home: &Scratch, account: u8) -> Arc<Cache> {
+    pub(crate) fn cache(home: &Scratch, account: u8) -> Arc<Cache> {
         Cache::new(
             1,
             Id::from([account; 16]),
@@ -400,7 +400,7 @@ mod tests {
             Arc::new(Mutex::new(())),
         )
     }
-    fn flush(cache: &Cache) {
+    pub(crate) fn flush(cache: &Cache) {
         let (tx, rx) = mpsc::channel();
         cache.tx.send(Work::Flush(tx)).unwrap();
         rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();

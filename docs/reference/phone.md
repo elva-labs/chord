@@ -230,6 +230,19 @@ then `adb logcat -d -v raw -s ChordRelay:I '*:S'`. The receiver requires
 Android's privileged `DUMP` permission; ordinary apps cannot invoke it.
 It reads only the bounded connection journal. There is no diagnostics screen.
 
+## Last listed sessions
+
+The phone keeps the last rows listed by each connected computer, including
+sessions in projects that do not sync. When that computer is away, its rows
+remain dimmed with the existing last-read dots. Opening one reads the phone's
+copy when available. A new live list replaces the saved rows, including an
+empty list. Synced rows remain available as before.
+
+The saved list holds session and project labels and the identifiers needed
+to open them, with their last activity. It shares the bounded, account-bound
+sealed history store and is removed on sign-out or removal of the screen
+lock. It holds no conversation text or images.
+
 ## Catching up an open conversation
 
 A conversation opens on its last part. Scrolling near the top reads earlier

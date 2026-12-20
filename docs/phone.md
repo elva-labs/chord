@@ -28,3 +28,8 @@ desktop. Text size follows Android's font size setting.
 
 The [account settings reference](reference/phone.md#account-settings)
 explains device names, appearance and signing out.
+
+The phone keeps its last listed sessions and the parts of conversations it
+has read in a sealed copy for when the computer is away. The
+[last listed sessions reference](reference/phone.md#last-listed-sessions)
+explains how the list is restored and cleared.

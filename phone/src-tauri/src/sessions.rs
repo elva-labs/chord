@@ -22,6 +22,7 @@
 pub mod account;
 pub mod follow;
 pub mod held;
+mod last_read;
 pub mod machine;
 pub mod recovery;
 pub mod watch;
@@ -36,7 +37,7 @@ use chord_link::account_signin::Client;
 use chord_link::relay::journal::{Event as Recorded, Journal};
 use chord_link::relay_client::{Row, Standing};
 use chord_link::wait_line::WaitLine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::platform::Network;
@@ -77,7 +78,7 @@ pub struct MachineView {
 }
 
 /// One session, as a row of the list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
     /// The token of the session that started this one, when known.
@@ -104,6 +105,7 @@ pub struct SessionView {
     pub terminal: bool,
     pub waits: Option<Waits>,
     /// What it waits for, in one line, where its machine says.
+    #[serde(default, deserialize_with = "chord_link::wait_line::read")]
     pub waits_for: Option<WaitLine>,
     /// The machine told it; a synced one is from the account's records.
     pub held: bool,
@@ -171,6 +173,7 @@ struct State {
 pub struct Sessions {
     stopping: Mutex<()>,
     journal: Mutex<Option<Journal>>,
+    cache: Mutex<Option<Arc<crate::history_cache::Cache>>>,
     state: Arc<Mutex<State>>,
     close_after: Duration,
     network: NetworkWatch,
@@ -190,11 +193,16 @@ impl Sessions {
         Sessions {
             stopping: Mutex::new(()),
             journal: Mutex::new(None),
+            cache: Mutex::new(None),
             state: Arc::default(),
             close_after,
             network: NetworkWatch::default(),
             watch: Arc::default(),
         }
+    }
+
+    pub fn remember_in(&self, cache: Arc<crate::history_cache::Cache>) {
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(cache);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -259,7 +267,16 @@ impl Sessions {
         emit: follow::Emit,
     ) {
         let synced = follow::LastSynced::default();
-        let recovery = Arc::new(Mutex::new(recovery::Recovery::default()));
+        let mut remembering = recovery::Recovery::default();
+        if let Some(cache) = self
+            .cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            remembering.remember_in(cache);
+        }
+        let recovery = Arc::new(Mutex::new(remembering));
         let watch = Arc::clone(&self.watch);
         let tell: follow::Tell = Arc::new(move |device, said| watch.heard(device, said));
         self.follow_with(Arc::new(move || {
@@ -336,6 +353,7 @@ impl Sessions {
     pub fn stop(&self) -> bool {
         let _stopping = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
         self.watch.forget();
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let following = {
             let mut state = self.state();
             state.start = None;
