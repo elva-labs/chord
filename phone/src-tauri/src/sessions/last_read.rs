@@ -59,7 +59,8 @@ impl LastRead {
                     .map(as_last_read)
                     .collect();
                 self.kept.rows.insert(machine.device.clone(), rows);
-            } else if let Some(rows) = self.kept.rows.get(&machine.device) {
+            } else if matches!(machine.state, "offline" | "asleep" | "looking") || (machine.state == "online" && machine.follows == Follows::Connecting) {
+                let Some(rows) = self.kept.rows.get(&machine.device) else { continue; };
                 for row in rows {
                     if list
                         .sessions
@@ -104,6 +105,24 @@ mod tests {
         sessions::recovery::tests::live,
     };
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn refusing_machines_do_not_restore_private_rows() {
+        let folder = Scratch::new("last-read-refusal");
+        let cache = cache(&folder, 1);
+        let mut remembered = LastRead::new(cache.clone());
+        let live = live();
+        remembered.apply_at(&mut live.clone(), 1000);
+        for state in ["closed", "app_update", "update"] {
+            let mut list = live.clone();
+            list.machines[0].state = state;
+            list.machines[0].follows = Follows::Synced;
+            list.sessions.clear();
+            remembered.apply_at(&mut list, 1001);
+            assert!(list.sessions.is_empty(), "{state}");
+        }
+        flush(&cache);
+    }
 
     #[test]
     fn online_ticks_do_not_change_the_list_or_checkpoint_every_second() {
