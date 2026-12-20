@@ -1,83 +1,77 @@
 <script lang="ts">
+  import { getContext } from "svelte";
   import type { IntegratedImage } from "$lib/core";
-  import { apart, whole } from "$lib/historyImages";
+  import { apart, whole, HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
 
-  /**
-   * An image a message carried, drawn. One that came apart from its
-   * history is read when it comes within a screen of the view, and stands
-   * as an empty frame of its size until then; it is read once while it is
-   * drawn, and let go of with it. One that cannot be read says so.
-   */
-
+  /** A history image, read near the view. A phone retries while its
+      computer is reachable and explains why no local image is available. */
   interface Props {
     image: IntegratedImage;
     alt: string;
-    /** The image's source once it can be drawn, null before. */
     src?: string | null;
   }
-
   let { image, alt, src = $bindable() }: Props = $props();
-
-  /** What was read, for the image it was read for. */
+  const policy = getContext<HistoryImagePolicy | undefined>(HISTORY_IMAGE_POLICY);
   let read = $state.raw<{ of: IntegratedImage; src: string } | null>(null);
   let unread = $state.raw<IntegratedImage | null>(null);
   let frame = $state<HTMLElement | null>(null);
+  let visible = $state.raw<IntegratedImage | null>(null);
+  let attempt = $state(0);
+  const away = $derived(apart(image) ? policy?.unavailable(image) ?? null : null);
+  const shown = $derived(!apart(image) ? `data:${image.mediaType};base64,${image.data}` : read?.of === image ? read.src : null);
 
-  let shown = $derived(
-    !apart(image) ? `data:${image.mediaType};base64,${image.data}` : read?.of === image ? read.src : null,
-  );
-  let failed = $derived(unread === image);
-
-  $effect(() => {
-    src = shown;
-  });
-
+  $effect(() => { src = shown; });
   $effect(() => {
     const now = image;
     const at = frame;
     if (!apart(now) || at === null) return;
-    let current = true;
-    const load = () => {
-      void whole(now).then(
-        (found) => {
-          if (current) read = { of: now, src: `data:${found.mediaType};base64,${found.data}` };
-        },
-        () => {
-          if (current) unread = now;
-        },
-      );
-    };
-    const seen =
-      typeof IntersectionObserver === "undefined"
-        ? null
-        : new IntersectionObserver(
-            (entries) => {
-              if (!entries.some((entry) => entry.isIntersecting)) return;
-              seen?.disconnect();
-              load();
-            },
-            { rootMargin: "100% 0px" },
-          );
-    if (seen === null) load();
-    else seen.observe(at);
-    return () => {
-      current = false;
+    const seen = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      visible = now;
       seen?.disconnect();
-    };
+    }, { rootMargin: "100% 0px" });
+    if (seen === null) visible = now;
+    else seen.observe(at);
+    return () => seen?.disconnect();
+  });
+  $effect(() => {
+    const now = image;
+    const tries = attempt;
+    if (!apart(now) || visible !== now || away !== null || read?.of === now) return;
+    let current = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    unread = null;
+    void whole(now).then((found) => {
+      if (current) read = { of: now, src: `data:${found.mediaType};base64,${found.data}` };
+    }, () => {
+      if (!current) return;
+      unread = now;
+      if (policy) retry = setTimeout(() => { attempt += 1; }, Math.min(60_000, 1000 * 2 ** Math.min(tries, 6)));
+    });
+    return () => { current = false; clearTimeout(retry); };
   });
 </script>
 
-{#if shown !== null}
-  <img src={shown} {alt} />
-{:else if failed}
-  <span class="frame failed" role="img" aria-label={alt === "" ? "Could not be read" : `${alt} could not be read`} data-testid="image-unread"
-    >Could not be read</span
-  >
-{:else}
-  <span class="frame" role="img" aria-label={alt} aria-busy="true" bind:this={frame} data-testid="image-reading"></span>
-{/if}
+<span
+  bind:this={frame}
+  class:frame={shown === null}
+  class:loaded={shown !== null}
+  role={shown === null ? "img" : undefined}
+  aria-label={shown !== null ? undefined : away ?? (unread === image ? (policy ? "Could not load from the computer. Trying again…" : alt === "" ? "Could not be read" : `${alt} could not be read`) : alt)}
+  aria-busy={shown === null && away === null && unread !== image ? "true" : undefined}
+  data-testid={shown !== null ? undefined : away !== null ? "image-away" : unread === image ? "image-unread" : "image-reading"}
+>
+  {#if shown !== null}
+    <img src={shown} {alt} />
+  {:else if away !== null}
+    {away}
+  {:else if unread === image}
+    {policy ? "Could not load from the computer. Trying again…" : "Could not be read"}
+  {/if}
+</span>
 
 <style>
+  .loaded { display: contents; }
   .frame {
     display: grid;
     place-items: center;

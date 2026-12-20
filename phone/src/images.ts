@@ -24,38 +24,61 @@ function base64Of(blob: Blob): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
     reader.onerror = () => reject(reader.error);
+    reader.onabort = () => reject(new Error("The image read was interrupted."));
     reader.readAsDataURL(blob);
   });
+}
+
+/** Decode through the bitmap API, then the WebView's image element when
+    its bitmap decoder cannot open a provider's file. */
+async function decode(file: Blob): Promise<{ source: CanvasImageSource; width: number; height: number; close(): void }> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+  } catch {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error("The image could not be decoded."));
+        image.src = url;
+      });
+      return { source: image, width: image.naturalWidth, height: image.naturalHeight, close: () => URL.revokeObjectURL(url) };
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
+  }
 }
 
 /** The image `file` holds, as it is sent: as it is where it is small
     enough and of a kind the agent takes, else drawn down, a PNG as a PNG
     and anything else as a JPEG. Null for a file that is no image. */
 export async function readyImage(file: Blob): Promise<IntegratedImage | null> {
-  if (!file.type.startsWith("image/")) return null;
-  let bitmap: ImageBitmap;
+  if (file.type !== "" && file.type !== "application/octet-stream" && !file.type.startsWith("image/")) return null;
+  let bitmap: Awaited<ReturnType<typeof decode>>;
   try {
-    bitmap = await createImageBitmap(file);
+    bitmap = await decode(file);
   } catch {
     return null;
   }
-  const size = scaledSize(bitmap.width, bitmap.height);
-  if (size.width === bitmap.width && size.height === bitmap.height && SENT_AS_IS.includes(file.type)) {
+  try {
+    const size = scaledSize(bitmap.width, bitmap.height);
+    if (size.width === bitmap.width && size.height === bitmap.height && SENT_AS_IS.includes(file.type)) {
+      return { mediaType: file.type, data: await base64Of(file) };
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const drawing = canvas.getContext("2d");
+    if (drawing === null) return null;
+    drawing.drawImage(bitmap.source, 0, 0, size.width, size.height);
+    const mediaType = file.type === "image/png" ? "image/png" : "image/jpeg";
+    const drawn = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mediaType, 0.85));
+    if (drawn === null) return null;
+    return { mediaType, data: await base64Of(drawn) };
+  } finally {
     bitmap.close();
-    return { mediaType: file.type, data: await base64Of(file) };
   }
-  const canvas = document.createElement("canvas");
-  canvas.width = size.width;
-  canvas.height = size.height;
-  const drawing = canvas.getContext("2d");
-  if (drawing === null) {
-    bitmap.close();
-    return null;
-  }
-  drawing.drawImage(bitmap, 0, 0, size.width, size.height);
-  bitmap.close();
-  const mediaType = file.type === "image/png" ? "image/png" : "image/jpeg";
-  const drawn = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mediaType, 0.85));
-  if (drawn === null) return null;
-  return { mediaType, data: await base64Of(drawn) };
 }

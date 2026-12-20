@@ -877,3 +877,88 @@ test("compact during a turn says it waits and preserves the draft", async ({ pag
   await expect.poll(async () => (await heard(page)).calls.some(call => call.method === "integrated_compact")).toBe(true);
   await expect(page.getByTestId("composer-field")).toHaveValue("Keep this draft");
 });
+
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+function imageConversation(): FakeConversation {
+  const history = relayDone();
+  history.items.push({ at: NOW, event: { type: "message", message: "photo", state: "sent", error: null, text: "See this photo", images: [{ mediaType: "image/png", data: "", ref: "photo/0" }] } });
+  return { snapshot: relaySnapshot(false), history, images: { "photo/0": { mediaType: "image/png", data: PIXEL } } };
+}
+
+test("a fresh page reads a sent image from the computer again after reload", async ({ page }) => {
+  await openConversation(page, imageConversation());
+  const picture = page.getByRole("log").locator("img");
+  await expect(picture).toBeVisible();
+  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await page.reload();
+  const row = page.getByTestId("session-row");
+  await expect(row.or(page.getByTestId("conversation"))).toBeVisible();
+  if (await row.isVisible()) await row.click();
+  await expect(picture).toBeVisible();
+  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  expect((await heard(page)).calls.some((call) => call.method === "history_images")).toBe(true);
+});
+
+test("an image read interrupted by the computer going away recovers on its return", async ({ page }) => {
+  const conversation = { ...imageConversation(), imageError: "The machine is not reachable." };
+  await openConversation(page, conversation);
+  await expect(page.getByTestId("image-unread")).toBeVisible();
+  await setSessions(page, list({}, { follows: "synced", state: "offline" }));
+  await expect(page.getByTestId("image-away")).toContainText("not kept on this phone");
+  await expect(page.getByTestId("image-away")).toContainText("studio");
+  await setConversation(page, RELAY, imageConversation());
+  await setSessions(page, list());
+  await expect(page.getByRole("log").locator("img")).toBeVisible();
+});
+
+test("a failed first image pick explains the failure and keeps the words until retry", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Keep these words");
+  await page.getByTestId("attach-input").setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not an image") });
+  await expect(page.getByTestId("attach-error")).toBeVisible();
+  await expect(page.getByTestId("send")).toBeDisabled();
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep these words");
+  await page.getByTestId("attach-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") });
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(page.getByTestId("attach-error")).toHaveCount(0);
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});
+
+test("the first picked image decodes even without a MIME type or the bitmap decoder", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.evaluate(() => { window.createImageBitmap = async () => { throw new Error("Decoder unavailable"); }; });
+  await page.getByTestId("attach-input").setInputFiles({ name: "photo", mimeType: "", buffer: Buffer.from(PIXEL, "base64") });
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});
+
+test("a transient image read failure retries while the computer remains connected", async ({ page }) => {
+  await openConversation(page, { ...imageConversation(), imageError: "The connection closed." });
+  await expect(page.getByTestId("image-unread")).toBeVisible();
+  await setConversation(page, RELAY, imageConversation());
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("log").locator("img")).toBeVisible();
+});
+
+test("a pending attachment survives locking and remounting the conversation", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(false), history: relayDone() });
+  await page.getByTestId("composer-field").fill("Keep the photo");
+  await page.evaluate(() => {
+    const decode = window.createImageBitmap;
+    window.createImageBitmap = (blob: ImageBitmapSource) => new Promise<ImageBitmap>((resolve, reject) => {
+      (window as unknown as { __FINISH_PHOTO__: () => void }).__FINISH_PHOTO__ = () => { void decode(blob).then(resolve, reject); };
+    });
+  });
+  await page.getByTestId("attach-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from(PIXEL, "base64") });
+  await expect(page.getByTestId("send")).toBeDisabled();
+  await tellGate(page, { state: "locked", ask: false });
+  await expect(page.getByTestId("composer")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __FINISH_PHOTO__: () => void }).__FINISH_PHOTO__());
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("composer-images").locator("img")).toBeVisible();
+  await expect(page.getByTestId("composer-field")).toHaveValue("Keep the photo");
+  await page.getByTestId("send").click();
+  expect((await sent(page))[0].params.images).toHaveLength(1);
+});

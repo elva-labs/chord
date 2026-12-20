@@ -142,6 +142,7 @@ export const CONVERSATION_CHANGED = "chord-conversation";
 export type ConversationMethod =
   | "integrated_snapshot"
   | "integrated_history"
+  | "history_images"
   | "integrated_send"
   | "integrated_send_now"
   | "integrated_withdraw"

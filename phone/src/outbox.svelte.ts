@@ -1,3 +1,4 @@
+import { Attachments } from "./attachments.svelte";
 import { accountPhone } from "./phone";
 /**
  * What the user wrote to a session and its agent has not taken yet, per
@@ -123,7 +124,9 @@ export class Outbox {
   readonly token: string;
   /** What is written in the composer. */
   text = $state("");
-  images = $state<IntegratedImage[]>([]);
+  readonly attachments = new Attachments();
+  get images() { return this.attachments.images; }
+  set images(value: IntegratedImage[]) { this.attachments.images = value; }
   /** The session is being started again. */
   starting = $state(false);
   /** The conversation on screen, while the session's is. */
@@ -410,7 +413,7 @@ export class Outbox {
     this.#asks.clear();
     this.deliveries.clear();
     this.text = "";
-    this.images = [];
+    this.attachments.clear();
   }
 }
 

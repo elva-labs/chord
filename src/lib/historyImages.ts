@@ -84,3 +84,10 @@ async function read(key: string) {
   if (queue.asked.length > 0) void read(key);
   else waiting.delete(key);
 }
+
+/** A view can explain why an image's source is away and retry reads that
+    can return. The desktop has no such policy. */
+export const HISTORY_IMAGE_POLICY = Symbol("history-image-policy");
+export interface HistoryImagePolicy {
+  unavailable(image: IntegratedImage): string | null;
+}
