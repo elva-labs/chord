@@ -15,7 +15,7 @@
  * A machine that is away says so under each of its projects, as the
  * desktop does for a remote one: asleep or offline with when it was last
  * seen and Try now, closed to other machines with how to open it, too old
- * with what to update. Its rows are those that sync, drawn dimmed. The
+ * with what to update. Its rows come from sync and its last read, drawn dimmed. The
  * card of a machine asleep or offline can be put away; it stays away, across
  * starts too, until the machine is seen online again. While the relay is
  * not connected one line at the top says so in place of every machine's.
@@ -256,14 +256,14 @@ export function relayLine(list: SessionsList): { text: string; tryNow: boolean }
     case "starting":
     case "connecting":
     case "signed_out":
-      return { text: "Reaching your machines. Showing the sessions that sync.", tryNow: false };
+      return { text: "Reaching your machines. Showing sessions as last read.", tryNow: false };
     case "waiting":
-      return { text: "Can't reach your machines. Showing the sessions that sync.", tryNow: true };
+      return { text: "Can't reach your machines. Showing sessions as last read.", tryNow: true };
     case "upgrade":
       return { text: "This app is too old to reach your machines. Update it to see all their sessions.", tryNow: false };
     default:
       return {
-        text: "Opening machines through your Chord account is off for now. Showing the sessions that sync.",
+        text: "Opening machines through your Chord account is off for now. Showing sessions as last read.",
         tryNow: true,
       };
   }

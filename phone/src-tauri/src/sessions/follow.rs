@@ -42,7 +42,9 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// The relay, as following needs it.
 pub trait Relay: Send + Sync {
     fn standing(&self) -> Standing;
-    fn listed_devices(&self) -> Option<Vec<String>> { None }
+    fn listed_devices(&self) -> Option<Vec<String>> {
+        None
+    }
     /// The account's machines that hold sessions, this phone and other
     /// phones left out.
     fn rows(&self) -> Vec<Row>;

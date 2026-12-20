@@ -273,7 +273,7 @@ test("with the relay out of reach one line says so in place of each machine's", 
   const list = mockupList();
   list.relay = { state: "waiting", detail: "no network" };
   await open(page, list);
-  await expect(page.getByTestId("relay-line")).toHaveText(/Can't reach your machines\. Showing the sessions that sync\./);
+  await expect(page.getByTestId("relay-line")).toHaveText(/Can't reach your machines\. Showing sessions as last read\./);
   await expect(page.getByTestId("away-card")).toHaveCount(0);
   await page.getByTestId("relay-line").getByRole("button", { name: "Try now" }).click();
   await expect.poll(async () => (await heard(page)).tried).toBe(1);

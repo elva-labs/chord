@@ -134,7 +134,9 @@ impl Cache {
                     strip_images(&mut update.history);
                     if !bound_history(&mut update.history) {
                         eprintln!("phone history cache: save refused (size or shape limit)");
-                        if update.machine.is_empty() && update.token.is_empty() { entries.retain(|e| !e.machine.is_empty() || !e.token.is_empty()); }
+                        if update.machine.is_empty() && update.token.is_empty() {
+                            entries.retain(|e| !e.machine.is_empty() || !e.token.is_empty());
+                        }
                         continue;
                     }
                     if let Some(at) = entries
@@ -414,10 +416,18 @@ pub(crate) mod tests {
     fn refused_list_save_does_not_leave_stale_private_metadata() {
         let folder = Scratch::new("refused-list");
         let cache = cache(&folder, 1);
-        cache.save(String::new(), String::new(), json!({"items": [], "listed": {"rows": {"removed": []}}}));
+        cache.save(
+            String::new(),
+            String::new(),
+            json!({"items": [], "listed": {"rows": {"removed": []}}}),
+        );
         flush(&cache);
         assert!(cache.read(String::new(), String::new()).is_some());
-        cache.save(String::new(), String::new(), json!({"items": [], "listed": "x".repeat(PER_CONVERSATION + 1)}));
+        cache.save(
+            String::new(),
+            String::new(),
+            json!({"items": [], "listed": "x".repeat(PER_CONVERSATION + 1)}),
+        );
         flush(&cache);
         assert!(cache.read(String::new(), String::new()).is_none());
         flush(&cache);

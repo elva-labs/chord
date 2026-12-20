@@ -1,7 +1,7 @@
 //! The sessions list: every session of the account's machines the phone can
 //! show, and where each machine stands.
 //!
-//! Two sources make it. The account's synced records, read by
+//! The account's synced records, read by
 //! [`chord_link::account_records::Reader`], name the sessions of projects
 //! that sync and the machine each lives on, and work with no network. The
 //! relay reaches each machine that is online and lets others open it: the
@@ -11,9 +11,9 @@
 //! on, and whether it is unread there.
 //!
 //! A machine whose rows the phone holds is listed by them alone. Any other
-//! machine, asleep, offline, closed to others, too old to tell, or not
-//! reached yet, is listed by its synced sessions, so only projects that
-//! sync show while it is away.
+//! machine uses synced sessions. Saved rows supplement disconnected machines
+//! where their projects have no synced rows. Refusal and update states never
+//! restore private rows.
 //!
 //! The page is given the [`List`] whole each time it changes. It holds no
 //! key and no token: the relay's standing, the machines' names and states,
@@ -55,9 +55,10 @@ pub enum Follows {
     /// It is online, and the phone is opening a connection to it.
     Connecting,
     /// Its Chord is from before `sessions_held`, or speaks no protocol the
-    /// phone does: its synced sessions are shown.
+    /// phone does: only synced sessions are shown.
     Update,
-    /// It is away or closed to others: its synced sessions are shown.
+    /// It is away or closed to others: synced sessions are shown, supplemented
+    /// with last-read rows only while disconnected.
     Synced,
 }
 
@@ -107,7 +108,7 @@ pub struct SessionView {
     /// What it waits for, in one line, where its machine says.
     #[serde(default, deserialize_with = "chord_link::wait_line::read")]
     pub waits_for: Option<WaitLine>,
-    /// The machine told it; a synced one is from the account's records.
+    /// The machine tells it live; false for synced and last-read rows.
     pub held: bool,
 }
 

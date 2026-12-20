@@ -233,16 +233,28 @@ It reads only the bounded connection journal. There is no diagnostics screen.
 ## Last listed sessions
 
 The phone keeps the last rows listed by each connected computer, including
-sessions in projects that do not sync. When that computer is away, its rows
-remain dimmed with the existing last-read dots. Opening one reads the phone's
-copy when available. A new live list replaces the saved rows, including an
-empty list. Synced rows remain available as before.
+sessions in projects that do not sync. Computer labels are kept too, so
+those computers and rows remain available after an offline restart.
 
-The saved list holds session and project labels and the identifiers needed
-to open them, with their last activity and the time the phone last saw each
-computer online. Last seen uses the later of that observation and the
-account's time. The list shares the bounded, account-bound sealed history
-store and is removed on sign-out or removal of the screen lock. It holds no conversation text or images.
+Synced projects supply their own session rows. Saved rows supplement only
+projects without synced rows, while a computer is offline, asleep, being
+looked for or connecting. Refusing computers and computers requiring an
+update show only synced rows. Restored rows are dimmed, with no unread
+attention, running turn or pending requests. Opening one reads the phone's
+conversation copy when available. A live list replaces its saved rows,
+including an empty list.
+
+A successful account listing removes saved data for computers no longer in
+that account. A failed listing keeps the previous copy. Online observations
+are checkpointed at most every three minutes, with immediate saves for row
+changes and when a computer goes away. Online rows keep the account's
+last-seen value; an away row also uses the phone's latest observation.
+
+The saved labels, identifiers and last activity share the bounded,
+account-bound sealed history store. Sign-out and removal of the screen lock
+clear it. An oversized refused list save is logged and discards the previous
+list rather than retaining stale labels. The list holds no conversation
+text or images.
 
 ## Catching up an open conversation
 

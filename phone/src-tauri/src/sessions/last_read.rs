@@ -1,13 +1,24 @@
 //! The last listed rows, kept with the phone's sealed history.
-use super::{Follows, List, SessionView};
+use super::{Follows, List, MachineView, SessionView};
 use serde::{Deserialize, Serialize};
-use std::{collections::{HashMap, HashSet}, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
     rows: HashMap<String, Vec<SessionView>>,
     #[serde(default)]
     seen: HashMap<String, u64>,
+    #[serde(default)]
+    machines: HashMap<String, SavedMachine>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedMachine {
+    name: Option<String>,
+    platform: String,
 }
 
 pub struct LastRead {
@@ -25,16 +36,27 @@ impl LastRead {
             .read(String::new(), String::new())
             .and_then(|value| serde_json::from_value(value["listed"].clone()).ok())
             .unwrap_or_default();
-        Self { cache, kept, online: HashSet::new(), checkpoint: 0, authorized: None, dirty: false }
+        Self {
+            cache,
+            kept,
+            online: HashSet::new(),
+            checkpoint: 0,
+            authorized: None,
+            dirty: false,
+        }
     }
 
     pub fn account_devices(&mut self, devices: Option<Vec<String>>) {
-        let Some(devices) = devices else { return; };
+        let Some(devices) = devices else {
+            return;
+        };
         let allowed: HashSet<_> = devices.into_iter().collect();
-        let count = self.kept.rows.len() + self.kept.seen.len();
+        let count = self.kept.rows.len() + self.kept.seen.len() + self.kept.machines.len();
+        self.kept.machines.retain(|d, _| allowed.contains(d));
         self.kept.rows.retain(|d, _| allowed.contains(d));
         self.kept.seen.retain(|d, _| allowed.contains(d));
-        self.dirty |= count != self.kept.rows.len() + self.kept.seen.len();
+        self.dirty |=
+            count != self.kept.rows.len() + self.kept.seen.len() + self.kept.machines.len();
         self.authorized = Some(allowed);
     }
 
@@ -54,18 +76,54 @@ impl LastRead {
             list.machines.retain(|m| allowed.contains(&m.device));
             list.sessions.retain(|s| allowed.contains(&s.machine));
         }
-        let before = serde_json::to_value(&self.kept.rows).ok();
-        let online: HashSet<_> = list.machines.iter().filter(|m| m.state == "online").map(|m| m.device.clone()).collect();
+        let before = serde_json::to_value((&self.kept.rows, &self.kept.machines)).ok();
+        let devices: std::collections::BTreeSet<_> = self
+            .kept
+            .machines
+            .keys()
+            .chain(self.kept.rows.keys())
+            .cloned()
+            .collect();
+        for device in &devices {
+            let saved = self.kept.machines.get(device);
+            if !list.machines.iter().any(|m| m.device == *device) {
+                list.machines.push(MachineView {
+                    device: device.clone(),
+                    name: saved.and_then(|m| m.name.clone()),
+                    platform: saved
+                        .map(|m| m.platform.clone())
+                        .unwrap_or_else(|| "unknown".into()),
+                    state: "offline",
+                    follows: Follows::Synced,
+                    last_seen: self.kept.seen.get(device).copied().unwrap_or(0),
+                });
+            }
+        }
+        let online: HashSet<_> = list
+            .machines
+            .iter()
+            .filter(|m| m.state == "online")
+            .map(|m| m.device.clone())
+            .collect();
         let stopped = self.online.iter().any(|device| !online.contains(device));
         self.online = online;
         // An absent machine may still be being discovered. Only an authoritative
         // live listing removes rows that were last read.
         for machine in &mut list.machines {
+            self.kept.machines.insert(
+                machine.device.clone(),
+                SavedMachine {
+                    name: machine.name.clone(),
+                    platform: machine.platform.clone(),
+                },
+            );
             let seen = self.kept.seen.entry(machine.device.clone()).or_default();
             if machine.state == "online" {
                 *seen = (*seen).max(now);
             }
-            if machine.state != "online" { machine.last_seen = machine.last_seen.max(*seen); }
+            if machine.state != "online" {
+                machine.last_seen = machine.last_seen.max(*seen);
+            }
             if machine.follows == Follows::Held {
                 let rows = list
                     .sessions
@@ -75,12 +133,30 @@ impl LastRead {
                     .map(as_last_read)
                     .collect();
                 self.kept.rows.insert(machine.device.clone(), rows);
-            } else if matches!(machine.state, "offline" | "asleep" | "looking") || (machine.state == "online" && machine.follows == Follows::Connecting) {
-                let Some(rows) = self.kept.rows.get(&machine.device) else { continue; };
-                let synced: Vec<_> = list.sessions.iter().filter(|s| s.machine == machine.device && s.project.starts_with('#')).collect();
-                let covered: HashSet<_> = rows.iter().filter(|r| synced.iter().any(|s| s.token == r.token || s.project_name == r.project_name)).map(|r| r.project.clone()).collect();
+            } else if matches!(machine.state, "offline" | "asleep" | "looking")
+                || (machine.state == "online" && machine.follows == Follows::Connecting)
+            {
+                let Some(rows) = self.kept.rows.get(&machine.device) else {
+                    continue;
+                };
+                let synced: Vec<_> = list
+                    .sessions
+                    .iter()
+                    .filter(|s| s.machine == machine.device && s.project.starts_with('#'))
+                    .collect();
+                let covered: HashSet<_> = rows
+                    .iter()
+                    .filter(|r| {
+                        synced
+                            .iter()
+                            .any(|s| s.token == r.token || s.project_name == r.project_name)
+                    })
+                    .map(|r| r.project.clone())
+                    .collect();
                 for row in rows {
-                    if covered.contains(&row.project) { continue; }
+                    if covered.contains(&row.project) {
+                        continue;
+                    }
                     if list
                         .sessions
                         .iter()
@@ -93,7 +169,11 @@ impl LastRead {
             }
         }
         let after = serde_json::to_value(&self.kept).ok();
-        if self.dirty || serde_json::to_value(&self.kept.rows).ok() != before || stopped || now.saturating_sub(self.checkpoint) >= 180 {
+        if self.dirty
+            || serde_json::to_value((&self.kept.rows, &self.kept.machines)).ok() != before
+            || stopped
+            || now.saturating_sub(self.checkpoint) >= 180
+        {
             self.checkpoint = now;
             self.dirty = false;
             self.cache.save(
@@ -125,6 +205,41 @@ mod tests {
         sessions::recovery::tests::live,
     };
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn older_saved_rows_without_computer_labels_remain_reachable_offline() {
+        let folder = Scratch::new("last-read-legacy-labels");
+        let cache = cache(&folder, 1);
+        let live = live();
+        cache.save(String::new(), String::new(), serde_json::json!({"items": [], "listed": {"rows": {live.machines[0].device.clone(): live.sessions}, "seen": {}}}));
+        flush(&cache);
+        let mut reopened = LastRead::new(cache.clone());
+        let mut list = List::signed_out();
+        list.in_account = true;
+        reopened.apply_at(&mut list, 1000);
+        assert_eq!(list.sessions.len(), 1);
+        assert_eq!(list.machines.len(), 1);
+        flush(&cache);
+    }
+
+    #[test]
+    fn cold_start_without_network_restores_unsynced_computer_and_rows() {
+        let folder = Scratch::new("last-read-cold-start");
+        let cache = cache(&folder, 1);
+        let mut remembered = LastRead::new(cache.clone());
+        let live = live();
+        remembered.apply_at(&mut live.clone(), 1000);
+        flush(&cache);
+        let mut reopened = LastRead::new(cache.clone());
+        let mut list = List::signed_out();
+        list.in_account = true;
+        list.relay = serde_json::json!({"state": "waiting"});
+        reopened.apply_at(&mut list, 1001);
+        assert_eq!(list.machines.len(), live.machines.len());
+        assert_eq!(list.sessions.len(), live.sessions.len());
+        assert_eq!(list.machines[0].name, live.machines[0].name);
+        flush(&cache);
+    }
 
     #[test]
     fn successful_empty_listing_forgets_removed_computers() {

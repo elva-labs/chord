@@ -34,7 +34,9 @@ impl Recovery {
         if let Some(devices) = &devices {
             self.kept.retain(|d, _| devices.contains(d));
         }
-        if let Some(remembered) = &mut self.last_read { remembered.account_devices(devices); }
+        if let Some(remembered) = &mut self.last_read {
+            remembered.account_devices(devices);
+        }
     }
 
     pub fn retry_failed(&mut self, device: &str) {
