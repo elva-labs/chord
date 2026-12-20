@@ -1113,11 +1113,11 @@ mod tests {
                 self.refreshed.fetch_add(1, Ordering::SeqCst);
                 false
             }
-            fn read(&self) -> Synced {
+            fn read(&self) -> Option<Synced> {
                 if self.slow.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                synced()
+                Some(synced())
             }
         }
 

@@ -283,8 +283,8 @@ impl Records for AccountRecords {
     }
 
     /// Nothing while the records do not read.
-    fn read(&self) -> Synced {
-        self.reader.read().unwrap_or_default()
+    fn read(&self) -> Option<Synced> {
+        self.reader.read().ok()
     }
 }
 
