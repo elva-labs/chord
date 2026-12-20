@@ -390,6 +390,25 @@ fn global_excludes(root: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Whether a notification on a file's directory calls for reading the
+/// file again. A directory event may coalesce changes to its contents.
+/// Access alone is not news: reading the file must not wake its own reader.
+pub(crate) fn concerns(event: &notify::Result<Event>, path: &Path) -> bool {
+    let Ok(event) = event else { return true };
+    if event.need_rescan() {
+        return true;
+    }
+    if accessed(event) {
+        return false;
+    }
+    event.paths.iter().any(|touched| {
+        touched.file_name() == path.file_name()
+            || path
+                .parent()
+                .is_some_and(|parent| real(touched) == real(parent))
+    })
+}
+
 fn real(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -1612,6 +1631,23 @@ fn accessed(event: &Event) -> bool {
 mod tests {
     use super::*;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn file_readers_heed_directory_and_lost_events_but_not_access() {
+        let dir = Scratch::new("file-reader-events");
+        let path = dir.join("settings.json");
+        assert!(concerns(&event(&[dir.to_path_buf()]), &path));
+        assert!(concerns(&event(std::slice::from_ref(&path)), &path));
+        assert!(!concerns(&event(&[dir.join("other")]), &path));
+        let access = kind_event(
+            EventKind::Access(notify::event::AccessKind::Read),
+            std::slice::from_ref(&path),
+        );
+        assert!(!concerns(&access, &path));
+        let rescan = Ok(Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan));
+        assert!(concerns(&rescan, &path));
+        assert!(concerns(&Err(notify::Error::generic("lost events")), &path));
+    }
 
     #[test]
     fn worktree_changes_are_interesting() {

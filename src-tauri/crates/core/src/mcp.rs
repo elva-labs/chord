@@ -589,11 +589,9 @@ fn watch_harness_tools(
     // the registry and leaves the list of names as it is.
     let targets = ["harness-tools.json", "harness-registry.json"].map(|file| folder.join(file));
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let Ok(event) = event else { return };
-        if !matches!(
-            event.kind,
-            notify::EventKind::Access(_) | notify::EventKind::Other
-        ) && event.paths.iter().any(|path| targets.contains(path))
+        if targets
+            .iter()
+            .any(|path| crate::watch::concerns(&event, path))
         {
             changed();
         }

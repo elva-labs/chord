@@ -2941,6 +2941,10 @@ impl Store {
     /// watched, since a write moves a new file into place and a watch on
     /// the old one would end with it.
     pub fn watch(self: &Arc<Self>) -> Result<(), String> {
+        self.watch_after(|| {})
+    }
+
+    fn watch_after(self: &Arc<Self>, before_watch: impl FnOnce()) -> Result<(), String> {
         let registry = self.registry.snapshot();
         let Some(directory) = self.path.parent() else {
             return Ok(());
@@ -2957,7 +2961,7 @@ impl Store {
         if let Ok(mut announced) = self.styles_announced.lock() {
             *announced = Some(self.styles());
         }
-        let sheet = styles::styles_path(&self.home);
+        before_watch();
         let (sender, receiver) = channel::<notify::Result<notify::Event>>();
         let mut watcher = notify::recommended_watcher(move |event| {
             let _ = sender.send(event);
@@ -2966,40 +2970,37 @@ impl Store {
         watcher
             .watch(directory, RecursiveMode::NonRecursive)
             .map_err(|e| format!("could not watch {}: {e}", directory.display()))?;
+        // Changes between the baseline read and watch registration have
+        // no guaranteed notification. Reconcile with the watch listening.
+        self.reread();
+        self.restyle();
         let store = Arc::clone(self);
         std::thread::spawn(move || {
             // The watcher lives on this thread; dropping it would end the watch.
             let _watcher = watcher;
             while let Ok(event) = receiver.recv() {
-                let mut touched = concerns(&event, &store.path);
-                let mut restyled = concerns(&event, &sheet);
-                // Coalesce a burst: whatever arrived is read in one go.
-                while let Ok(event) = receiver.try_recv() {
-                    touched |= concerns(&event, &store.path);
-                    restyled |= concerns(&event, &sheet);
-                }
-                if touched {
-                    store.reread();
-                }
-                if restyled {
-                    store.restyle();
-                }
+                // Coalesce the events already queued, then read disk once.
+                store.heed(std::iter::once(event).chain(receiver.try_iter()));
             }
         });
         Ok(())
     }
-}
 
-/// Whether an event in the directory is about this file.
-fn concerns(event: &notify::Result<notify::Event>, path: &Path) -> bool {
-    let Ok(event) = event else {
-        return false;
-    };
-    let name = path.file_name();
-    event
-        .paths
-        .iter()
-        .any(|touched| touched.file_name() == name)
+    fn heed(&self, events: impl Iterator<Item = notify::Result<notify::Event>>) {
+        let sheet = styles::styles_path(&self.home);
+        let mut touched = false;
+        let mut restyled = false;
+        for event in events {
+            touched |= crate::watch::concerns(&event, &self.path);
+            restyled |= crate::watch::concerns(&event, &sheet);
+        }
+        if touched {
+            self.reread();
+        }
+        if restyled {
+            self.restyle();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4904,18 +4905,86 @@ mod tests {
     }
 
     #[test]
+    fn settings_and_styles_written_during_registration_are_announced() {
+        let home = home("watch-registration");
+        let recorder = Arc::new(Recorder::default());
+        let store = Arc::new(Store::new(&home, recorder.clone()));
+        store
+            .watch_after(|| {
+                std::fs::write(&store.path, r#"{"palette":"indigo"}"#).unwrap();
+                std::fs::write(styles::styles_path(&home), "header { color: red; }").unwrap();
+            })
+            .unwrap();
+        assert_eq!(changes(&recorder)[0]["palette"], "indigo");
+        assert_eq!(store.styles().css, "header { color: red; }");
+        let styled = recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == USER_STYLES_CHANGED)
+            .count();
+        assert_eq!(styled, 1);
+    }
+
+    #[test]
+    fn lost_and_coalesced_settings_events_reconcile_without_duplicates() {
+        let home = home("watch-rescan");
+        let recorder = Arc::new(Recorder::default());
+        let store = Store::new(&home, recorder.clone());
+        store.set(&json!({"palette":"rose"})).unwrap();
+        store.set_styles("header { color: red; }").unwrap();
+        recorder.events.lock().unwrap().clear();
+        std::fs::write(&store.path, r#"{"palette":"indigo"}"#).unwrap();
+        std::fs::write(styles::styles_path(&home), "body { background: url(x); }").unwrap();
+        let rescan = || {
+            Ok(notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan))
+        };
+        store.heed([rescan(), rescan()].into_iter());
+        assert_eq!(changes(&recorder).len(), 1);
+        assert_eq!(changes(&recorder)[0]["palette"], "indigo");
+        let events = recorder.events.lock().unwrap();
+        let styled: Vec<_> = events
+            .iter()
+            .filter(|(name, _)| name == USER_STYLES_CHANGED)
+            .collect();
+        assert_eq!(styled.len(), 1);
+        assert_eq!(styled[0].1["css"], "");
+        assert!(styled[0].1["problem"].as_str().unwrap().contains("url()"));
+        drop(events);
+        std::fs::write(&store.path, r#"{"palette":"amber"}"#).unwrap();
+        let access = notify::Event::new(notify::EventKind::Access(notify::event::AccessKind::Read))
+            .add_path(store.path.clone());
+        store.heed([Ok(access)].into_iter());
+        assert_eq!(changes(&recorder).len(), 1);
+        let directory = notify::Event::new(notify::EventKind::Modify(
+            notify::event::ModifyKind::Metadata(notify::event::MetadataKind::Any),
+        ))
+        .add_path(store.path.parent().unwrap().to_path_buf());
+        store.heed([Ok(directory)].into_iter());
+        assert_eq!(changes(&recorder).len(), 2);
+        std::fs::write(&store.path, r#"{"palette":"mono"}"#).unwrap();
+        store.heed([Err(notify::Error::generic("events lost"))].into_iter());
+        assert_eq!(changes(&recorder).len(), 3);
+        assert_eq!(changes(&recorder)[1]["palette"], "amber");
+        assert_eq!(changes(&recorder)[2]["palette"], "mono");
+        store.set(&json!({"palette":"rose"})).unwrap();
+        store.heed([rescan()].into_iter());
+        assert_eq!(changes(&recorder).len(), 4);
+    }
+
+    #[test]
     fn an_edit_to_the_stylesheet_reaches_the_windows_with_its_problem() {
         let home = home("styles-watched");
         let recorder = Arc::new(Recorder::default());
         let store = Arc::new(Store::new(&home, recorder.clone()));
         store.watch().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
         std::fs::write(
             styles::styles_path(&home),
             "body { background: url(https://x.example/p.png); }",
         )
         .unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         let styled = || {
             recorder
                 .events
@@ -4952,8 +5021,6 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         let store = Arc::new(Store::new(&home, recorder.clone()));
         store.watch().unwrap();
-        // The watcher's first word: give it a moment to be listening.
-        std::thread::sleep(Duration::from_millis(200));
 
         let edited = Settings {
             palette: "indigo".into(),
@@ -4961,7 +5028,7 @@ mod tests {
         };
         write(&settings_path(&home), &render(&edited)).unwrap();
 
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         while changes(&recorder).is_empty() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -4972,7 +5039,7 @@ mod tests {
         // The store's own write is announced by the store, and the watcher
         // seeing it after does not announce it again.
         store.set(&json!({ "palette": "rose" })).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
+        store.reread();
         let announced = changes(&recorder);
         assert_eq!(announced.len(), 2, "{announced:?}");
         assert_eq!(announced[1]["palette"], "rose");
