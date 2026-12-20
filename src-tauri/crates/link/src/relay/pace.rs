@@ -111,6 +111,13 @@ pub struct Turns {
 }
 
 impl Turns {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn limited(publishes: usize) -> Self {
+        Self {
+            pacer: Pacer::new(publishes, MAX_BYTES_PER_SECOND as usize),
+            next: None,
+        }
+    }
     /// Which side's frame goes at `now`, noted as published, given the size
     /// of the frame each has waiting: `None` while neither may go.
     pub fn take(

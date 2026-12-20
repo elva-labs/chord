@@ -34,7 +34,7 @@ pub enum Out {
     /// Lines of Chord's protocol from the session's client, for the hub.
     Lines { session: Id, lines: Vec<String> },
     /// The session ended: the hub's client for it leaves.
-    Detach { session: Id },
+    Detach { session: Id, end: End },
     /// A device said, in a `here` that verified, that it holds a head of
     /// the removal log this host does not: one beyond this host's, or one
     /// whose hash is not that of this host's statement at its `seq`. Read
@@ -574,7 +574,7 @@ impl Host {
             let frame = held.session.close(reason);
             self.queue(Some(held.peer), frame);
         }
-        vec![Out::Detach { session }]
+        vec![Out::Detach { session, end }]
     }
 
     /// Publishes again, ahead of what waits, the frames lately published to

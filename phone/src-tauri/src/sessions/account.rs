@@ -130,8 +130,9 @@ impl AccountRelay {
         listing: Arc<Listing>,
         folder: &Path,
         changed: Changed,
+        journal: chord_link::relay::journal::Journal,
     ) -> Self {
-        let relay = RelayClient::start(
+        let relay = RelayClient::start_recording(
             Arc::new(ClientAccount::new(client.clone())),
             NoHost,
             vec![Carrier::Tls, Carrier::WebSocket],
@@ -139,6 +140,7 @@ impl AccountRelay {
             removals_path(folder),
             reader,
             Arc::clone(&changed),
+            journal,
         );
         AccountRelay {
             client,

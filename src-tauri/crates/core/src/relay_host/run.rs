@@ -214,6 +214,11 @@ struct Running {
 }
 
 impl Running {
+    fn record(&self, event: chord_link::relay::journal::Event) {
+        if let Some(folder) = self.runner.removals.parent() {
+            chord_link::relay::journal::Journal::new(folder).record(event);
+        }
+    }
     fn new(runner: Runner, events: mpsc::Sender<Event>, receiver: mpsc::Receiver<Event>) -> Self {
         let link = Link::new(
             Arc::clone(&runner.served),
@@ -248,6 +253,7 @@ impl Running {
                     match self.serve() {
                         Ended::Stop => return,
                         Ended::Dropped(ending) => {
+                            self.record(chord_link::relay::journal::Event::Dropped);
                             self.runner
                                 .status
                                 .set("connecting", Some(&format!("{ending:?}")));
@@ -404,6 +410,7 @@ impl Running {
         let mut out = host.set_peers(peers, withheld, now);
         out.extend(host.connected(up.number, unix, false, now));
         self.up = Some(up);
+        self.record(chord_link::relay::journal::Event::Connected);
         self.apply(out);
         self.runner.status.set("connected", None);
         Ok(())
@@ -561,8 +568,9 @@ impl Running {
                 }
             }
             // The host asks for no check of its own.
-            Event::Heard(_, Heard::Checked) => {}
+            Event::Heard(_, Heard::Checked | Heard::CheckSent) => {}
             Event::Heard(seq, Heard::Ended(_)) => {
+                self.record(chord_link::relay::journal::Event::Dropped);
                 self.replaced.retain(|(of, _)| *of != seq);
             }
             Event::Stop => return true,
@@ -630,6 +638,7 @@ impl Running {
         };
         match self.connect(account, device, &config, token) {
             Ok(up) => {
+                self.record(chord_link::relay::journal::Event::Renewed);
                 let number = up.number;
                 if let Some(old) = self.up.replace(up) {
                     self.replaced.push((old.seq, old.connection));
@@ -822,7 +831,8 @@ impl Running {
                     Some(Asked::Update(id)) => self.update(session, id),
                     None => {}
                 },
-                Out::Detach { session } => {
+                Out::Detach { session, end } => {
+                    self.record(chord_link::relay::journal::Event::ended(end));
                     self.link.detach(session);
                     attached_changed = true;
                 }
@@ -843,6 +853,7 @@ impl Running {
 
     /// Closes every session, saying the host is quitting, and disconnects.
     fn quit(&mut self) {
+        self.record(chord_link::relay::journal::Event::Stopped);
         if let Some(host) = &mut self.host {
             let out = host.close_all(CloseReason::Quitting, Instant::now());
             self.apply(out);

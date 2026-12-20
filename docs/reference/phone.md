@@ -142,28 +142,90 @@ references to them unresolved.
 
 ## Connection recovery
 
-Returning to the foreground checks the broker and every open machine
-session, including after a stay shorter than the 30-second background close
-delay. The broker has three seconds to answer, by the acknowledgement of a
-subscription or any frame, and is connected to anew where it does not. A
-machine session is asked with its ping, under the same wait as after any
-reconnection. Connections that answer stay open.
+A brief relay interruption keeps the last live session rows, their colours,
+conversation and composer visible while a connection is retried. The same
+applies on returning after the app closed its connections following three minutes
+in the background. A failed machine retry ends this grace. Once the broker
+is connected, a machine that has still not answered discovery after 31
+seconds is shown away. A newly lost machine is asked for again. When the
+relay cannot get far enough to try a machine, the grace ends after 360 seconds from
+the first disconnected list after returning. That bound covers a broker
+connection's 30 seconds, discovery's 31 seconds, a session open's 20 seconds,
+the hello's 20 seconds, up to four initial list reads of 60 seconds each, and
+the initial one-second retry pause, with eighteen seconds of margin.
+Removal, refusal, an incompatible version and an explicit sleep report
+take effect immediately. The retained display grants no access;
+every call still requires an authorized live session.
 
-Android reports the default network's identity as well as whether it is
-online and metered. On another network the connection is renewed at once and
-the sessions go on across it. Where none can be made, the old one is let go
-and connecting starts over. Foreground checks, network changes and the
-broker's return restart the machines' retry delays. Conversation retries
-restart at one second when visibility or connectivity returns.
+A foreground check waits at most 30 seconds altogether, including a queued
+upload. After the broker check is sent, only socket reads extend its three-second
+response window. The broker's reply starts ten-second peer probes. Any
+valid session frame or verified presence from a peer counts as life.
+A peer on a new connection still has to demonstrate possession of its
+retained sessions.
 
-A session's end writes its reason to the app log, in fixed words without
-device names, credentials, addresses or conversation text. The end of
-opening, of a peer's probe and of the broker's check have words of their
-own.
+A metered flag change under one network handle checks the broker without
+renewing. A new handle, or online after offline, renews once. Repeated
+reports neither renew nor add journal entries. A local VPN can conceal
+underlying moves, so socket failure and foreground checks remain necessary.
+
+| Loss or lifecycle event | Detection limit | Visible result |
+| --- | --- | --- |
+| Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
+| Foreground broker check | 3 seconds after check, extended by reads; 30 seconds overall | Retry retains the rows and their colours. |
+| Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | A failed machine retry ends row grace; the conversation and draft remain open. |
+| Failed broker reconnect between attempts | 30 seconds in waiting | Retained rows become away if waiting persists. |
+| Discovery after broker return | 31 seconds | An unanswered machine becomes away. |
+| Reconnect without a machine attempt | 360 seconds overall | Retained rows become away. |
+| Missing frame exposed by a later frame | 2 seconds | Session ends and retries. |
+| Background | 3 minutes | Connections close; returning retains rows and reconnects immediately. |
+| Explicit removal, refusal, sleep or incompatible version | Immediate | Machine state changes immediately. |
+
+Keeping an idle background connection uses an MQTT ping request and response
+after 60 seconds without outgoing traffic, plus the socket's TCP/TLS overhead.
+Account records refresh every 60 seconds and the relay device list every five
+minutes. Subscribed session activity continues to arrive. No periodic
+application session ping is added for background retention. Android may
+suspend the app earlier; three minutes is a retention limit, not a wake lock.
+
+Sessions continue across a successful network renewal. A failed renewal
+closes the old connection and starts connecting again. Foreground checks,
+network changes and the broker's return restart the machines' retry delays.
+Conversation retries restart at one second when visibility or connectivity
+returns.
 
 A gap in the frames may last two seconds and hold at most 256 later frames.
-A receiver that pauses takes the frames it finds in order and goes on, so
-only frames lost or out of order end a session this way.
+The two seconds begin when a later frame first exposes the gap. A receiver
+that pauses takes the frames it finds in order and goes on. A missing frame
+or a reorder gap that outlasts the window ends the session.
+
+A receive queue holds at most 800 frames or 4,096,000 bytes. It pauses
+socket reads when full and resumes when the consumer releases space. A
+queue overflow never deliberately discards part of a reply. Ending the
+connection releases a paused producer without waiting for the consumer.
+
+A frame lost by the broker still ends the session at the gap deadline.
+There is no acknowledgement or retransmission request inside a session.
+Renewal republishes only the bounded three-second cache; it cannot repair
+an older gap. A large record and later replies share one ordered stream,
+so later replies wait for that record. A call's response timeout does not
+itself end the session.
+
+### Connection records
+
+Both apps keep `relay-events.log`, at most 32 KiB, containing Unix millisecond
+times and fixed connection, renewal, lifecycle, network and session-ending
+categories. It contains no device names, identifiers, addresses or message
+contents. Older complete lines are discarded as the file fills. On a desktop
+it sits beside the other relay state in `~/.chord/remote`; it can be read with
+`cat ~/.chord/remote/relay-events.log`. Android keeps it in the app's private
+no-backup folder. A debuggable build can read it with
+`adb shell run-as <application-package> cat no_backup/relay-events.log`.
+For a release build, an authorized ADB shell can request a copy in logcat:
+`adb shell am broadcast -n com.elvalabs.chord/.RelayDiagnosticsReceiver -a com.elvalabs.chord.RELAY_DIAGNOSTICS`,
+then `adb logcat -d -v raw -s ChordRelay:I '*:S'`. The receiver requires
+Android's privileged `DUMP` permission; ordinary apps cannot invoke it.
+It reads only the bounded connection journal. There is no diagnostics screen.
 
 ## Catching up an open conversation
 

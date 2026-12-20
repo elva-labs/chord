@@ -6,17 +6,20 @@
 //! will. It does not reconnect by itself: a dropped connection ends it, and
 //! the caller connects again with its backoff and a token fit to connect
 //! with. It keeps at most [`BEHIND_FRAMES`] frames and [`BEHIND_BYTES`]
-//! heard and not yet read, and drops a frame beyond that as IoT may lose
-//! one, so that a session it was for closes on its gap.
+//! heard and not yet read. A full queue backpressures the socket until
+//! the consumer makes room; it never creates a gap by discarding a frame.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[path = "mqtt/progress.rs"]
+mod progress;
 
 use rumqttc::{
     Broker, Client, ConnectReturnCode, ConnectionError, DisconnectProperties, DisconnectReasonCode,
-    Event, LastWill, MqttOptions, Packet, PublishOptions, QoS, SubscribeReasonCode,
+    Event, LastWill, MqttOptions, Outgoing, Packet, PublishOptions, QoS, SubscribeReasonCode,
     TlsConfiguration, Transport,
 };
 
@@ -102,6 +105,8 @@ impl std::error::Error for ConnectError {}
 /// What a connection hears.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Heard {
+    /// The check passed through the socket writer.
+    CheckSent,
     /// The broker answered a check.
     Checked,
     /// A frame, with the topic it came on.
@@ -127,10 +132,16 @@ impl std::ops::Deref for HeardFrame {
 
 impl Drop for HeardFrame {
     fn drop(&mut self) {
+        let _guard = self
+            .waiting
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.waiting.frames.fetch_sub(1, Ordering::AcqRel);
         self.waiting
             .bytes
             .fetch_sub(self.bytes.len(), Ordering::AcqRel);
+        self.waiting.room.notify_all();
     }
 }
 
@@ -160,8 +171,14 @@ impl PartialEq<Vec<u8>> for HeardFrame {
 pub(crate) struct Waiting {
     frames: AtomicUsize,
     bytes: AtomicUsize,
+    gate: Mutex<()>,
+    room: Condvar,
+    stopped: std::sync::atomic::AtomicBool,
     most_frames: usize,
     most_bytes: usize,
+    #[cfg(any(test, feature = "test-support"))]
+    discarded: AtomicUsize,
+    paused: std::sync::atomic::AtomicBool,
 }
 
 impl Waiting {
@@ -169,9 +186,51 @@ impl Waiting {
         Arc::new(Waiting {
             frames: AtomicUsize::new(0),
             bytes: AtomicUsize::new(0),
+            gate: Mutex::new(()),
+            room: Condvar::new(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
             most_frames,
             most_bytes,
+            #[cfg(any(test, feature = "test-support"))]
+            discarded: AtomicUsize::new(0),
+            paused: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    fn stop(&self) {
+        let _guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.stopped.store(true, Ordering::Release);
+        self.room.notify_all();
+    }
+
+    fn wait_for(self: &Arc<Self>, bytes: Vec<u8>) -> Option<HeardFrame> {
+        if bytes.len() > self.most_bytes {
+            #[cfg(any(test, feature = "test-support"))]
+            self.discarded.fetch_add(1, Ordering::AcqRel);
+            return None;
+        }
+        let mut guard = self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !self.stopped.load(Ordering::Acquire) {
+            if self.frames.load(Ordering::Acquire) < self.most_frames
+                && self.bytes.load(Ordering::Acquire) + bytes.len() <= self.most_bytes
+            {
+                self.paused.store(false, Ordering::Release);
+                return self.take(bytes);
+            }
+            self.paused.store(true, Ordering::Release);
+            guard = self
+                .room
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        self.paused.store(false, Ordering::Release);
+        None
     }
 
     /// The frame, counted, or `None` when it would take what waits past
@@ -207,6 +266,8 @@ pub enum Ending {
 
 /// A connection that is up.
 pub struct Connection {
+    waiting: Arc<Waiting>,
+    progress: Arc<progress::Progress>,
     client: Client,
     account: Id,
     device: Id,
@@ -243,11 +304,21 @@ pub fn gone_frame(connection: u64) -> Vec<u8> {
 }
 
 impl Connection {
+    /// The last successful read of bytes from the underlying socket.
+    pub fn last_read(&self) -> Instant {
+        self.progress.last()
+    }
+
     /// Checks the broker without replacing the connection.
     pub fn check(&self) {
-        let _ = self
-            .client
-            .subscribe(device_filter(&self.account, &self.device), QoS::AtLeastOnce);
+        self.progress.checking.store(true, Ordering::Release);
+        if self.progress.pending.load(Ordering::Acquire) == 0
+            && self.progress.checking.swap(false, Ordering::AcqRel)
+        {
+            let _ = self
+                .client
+                .subscribe(device_filter(&self.account, &self.device), QoS::AtLeastOnce);
+        }
     }
 
     /// Connects, subscribes, and returns once the broker has taken both
@@ -280,7 +351,25 @@ impl Connection {
                 false,
                 None,
             ));
-        let (client, mut connection) = Client::builder(mqtt).capacity(64).build();
+        #[cfg(any(test, feature = "test-support"))]
+        if matches!(options.carrier, Carrier::PlainTcp) {
+            let mut network = rumqttc::NetworkOptions::new();
+            network.set_tcp_send_buffer_size(4096);
+            mqtt.set_network_options(network);
+        }
+        let progress = Arc::new(progress::Progress::new());
+        let writing = Arc::clone(&progress);
+        mqtt.set_socket_connector(move |host, network| {
+            let writing = Arc::clone(&writing);
+            async move {
+                rumqttc::default_socket_connect(host, network)
+                    .await
+                    .map(|socket| progress::Socket::new(socket, writing))
+            }
+        });
+        // The runner drains incoming frames and submits outgoing requests on
+        // one thread. Submission must not wait for the backpressured reader.
+        let (client, mut connection) = Client::builder(mqtt).unbounded().build();
         let filters = [
             device_filter(&options.account, &options.device),
             all_filter(&options.account),
@@ -296,6 +385,9 @@ impl Connection {
         let device = options.device;
         let account = options.account;
         let waiting = Waiting::new(BEHIND_FRAMES, BEHIND_BYTES);
+        let receiving = Arc::clone(&waiting);
+        let written = Arc::clone(&progress);
+        let checking_client = client.clone();
         let driver = thread::Builder::new()
             .name("relay-mqtt".into())
             .spawn(move || {
@@ -319,6 +411,16 @@ impl Connection {
                                 let _ = ready.take().map(|tx| tx.send(Ok(())));
                             }
                         }
+                        Ok(Event::Outgoing(Outgoing::Subscribe(_))) if ready.is_none() => {
+                            let _ = heard_tx.send(Heard::CheckSent);
+                        }
+                        Ok(Event::Outgoing(Outgoing::Publish(_))) => {
+                            let before = written.pending.fetch_sub(1, Ordering::AcqRel);
+                            if before == 1 && written.checking.swap(false, Ordering::AcqRel) {
+                                let _ = checking_client
+                                    .subscribe(device_filter(&account, &device), QoS::AtLeastOnce);
+                            }
+                        }
                         Ok(Event::Incoming(Packet::SubAck(_))) => {
                             let _ = heard_tx.send(Heard::Checked);
                         }
@@ -332,7 +434,7 @@ impl Connection {
                             if topic.account() != account || topic.from() == Some(device) {
                                 continue;
                             }
-                            let Some(frame) = waiting.take(publish.payload.to_vec()) else {
+                            let Some(frame) = waiting.wait_for(publish.payload.to_vec()) else {
                                 continue;
                             };
                             if heard_tx.send(Heard::Frame { topic, frame }).is_err() {
@@ -361,6 +463,8 @@ impl Connection {
             .recv_timeout(options.timeout)
             .unwrap_or(Err(ConnectError::Timeout));
         let connection = Connection {
+            waiting: receiving,
+            progress,
             client,
             account,
             device,
@@ -374,6 +478,16 @@ impl Connection {
                 Err(error)
             }
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn buffered(&self) -> (usize, usize, usize, bool) {
+        (
+            self.waiting.frames.load(Ordering::Acquire),
+            self.waiting.bytes.load(Ordering::Acquire),
+            self.waiting.discarded.load(Ordering::Acquire),
+            self.waiting.paused.load(Ordering::Acquire),
+        )
     }
 
     /// What the connection hears, in the order it hears it.
@@ -403,18 +517,25 @@ impl Connection {
                 from: self.device,
             },
         };
-        self.client
+        self.progress.pending.fetch_add(1, Ordering::AcqRel);
+        let result = self
+            .client
             .publish(
                 topic.to_string(),
                 frame,
                 PublishOptions::new(qos(header.kind)),
             )
-            .map_err(|error| ConnectError::Network(error.to_string()))
+            .map_err(|error| ConnectError::Network(error.to_string()));
+        if result.is_err() {
+            self.progress.pending.fetch_sub(1, Ordering::AcqRel);
+        }
+        result
     }
 
     /// Disconnects on purpose, asking the broker to publish the will, so
     /// that the other devices learn at once that this one went away.
     pub fn disconnect(mut self) {
+        self.waiting.stop();
         let _ = self.client.disconnect_with_properties(
             DisconnectReasonCode::DisconnectWithWillMessage,
             DisconnectProperties {
@@ -430,9 +551,27 @@ impl Connection {
     }
 
     fn stop(mut self) {
+        self.waiting.stop();
         let _ = self.client.disconnect_now();
         if let Some(driver) = self.driver.take() {
             let _ = driver.join();
+        }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.waiting.stop();
+        if self.driver.is_some() {
+            let _ = self.client.try_disconnect_now_with_properties(
+                DisconnectReasonCode::DisconnectWithWillMessage,
+                DisconnectProperties {
+                    session_expiry_interval: None,
+                    reason_string: None,
+                    user_properties: Vec::new(),
+                    server_reference: None,
+                },
+            );
         }
     }
 }
@@ -535,4 +674,34 @@ fn tls_config(alpn: &[&[u8]]) -> Result<Arc<rustls::ClientConfig>, ConnectError>
         .with_no_client_auth();
     config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
     Ok(Arc::new(config))
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_unblocks_a_full_queue_without_waiting_for_its_reader() {
+        let waiting = Waiting::new(1, 16);
+        let held = waiting.take(vec![0; 8]).unwrap();
+        let (done, ended) = mpsc::channel();
+        let queued = Arc::clone(&waiting);
+        let worker = thread::spawn(move || {
+            done.send(queued.wait_for(vec![0; 8]).is_none()).unwrap();
+        });
+        let until = Instant::now() + Duration::from_secs(30);
+        while !waiting.paused.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < until,
+                "producer paused at the receive bound"
+            );
+            thread::yield_now();
+        }
+        waiting.stop();
+        assert!(ended.recv_timeout(Duration::from_secs(30)).unwrap());
+        worker.join().unwrap();
+        drop(held);
+        assert_eq!(waiting.frames.load(Ordering::Acquire), 0);
+        assert_eq!(waiting.bytes.load(Ordering::Acquire), 0);
+    }
 }

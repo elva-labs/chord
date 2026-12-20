@@ -178,9 +178,29 @@ impl<H: Hosts> RelayClient<H> {
         records: Arc<dyn RecordVersions>,
         changed: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
+        let journal =
+            crate::relay::journal::Journal::new(removals.parent().expect("relay state folder"));
+        Self::start_recording(
+            account, host, carriers, map, removals, records, changed, journal,
+        )
+    }
+
+    /// Starts with the connection journal in the supplied private folder.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_recording(
+        account: Arc<dyn HostAccount>,
+        host: H,
+        carriers: Vec<Carrier>,
+        map: PathBuf,
+        removals: PathBuf,
+        records: Arc<dyn RecordVersions>,
+        changed: Arc<dyn Fn() + Send + Sync>,
+        journal: crate::relay::journal::Journal,
+    ) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (events, receiver) = mpsc::channel();
         run::start(
+            journal,
             account,
             host,
             carriers,
@@ -196,6 +216,14 @@ impl<H: Hosts> RelayClient<H> {
             shared,
             machines: Arc::new(MachineMap::load(map)),
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pace_for_test(&self, frames: usize) {
+        let (done, wait) = mpsc::channel();
+        self.tell(Event::PaceForTest(frames, done));
+        wait.recv_timeout(Duration::from_secs(30))
+            .expect("the test pace is applied");
     }
 
     /// Where the relay stands.
@@ -314,7 +342,12 @@ impl<H: Hosts> RelayClient<H> {
         self.tell(Event::Network);
     }
 
-    /// Checks broker and session liveness without closing live connections.
+    /// Records a window foreground transition.
+    pub fn foreground(&self, foreground: bool) {
+        self.tell(Event::Foreground(foreground));
+    }
+
+    /// Checks broker liveness without closing live connections.
     pub fn check(&self) {
         self.tell(Event::Check);
     }

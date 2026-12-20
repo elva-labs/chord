@@ -1103,6 +1103,12 @@ fn run(
     params: Value,
     make_output: impl FnOnce(&str) -> Output,
 ) -> Result<Value, String> {
+    #[cfg(test)]
+    if method == "relay_test_history" {
+        let mut answer: Value =
+            serde_json::from_str(&chord_link::relay::fake_broker::large_history()).unwrap();
+        return Ok(answer["result"].take());
+    }
     match method {
         "hello" => hello(core, params),
         "ping" => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
