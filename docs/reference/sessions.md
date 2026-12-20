@@ -2997,10 +2997,11 @@ worktree's name, and resuming one starts the harness in that worktree again.
 A project opened through a symlink is matched by its resolved path and by
 its path as opened. Claude Code transcripts are looked for under both
 folder names, including for history, resuming, forking and following the
-log. History, listing and export choose the newest copy. New transcripts
-placed by Chord use the resolved path's folder name. On Windows, a mapped
-drive that resolves to an extended UNC path keeps its original spelling
-when placing or migrating transcripts.
+log. History, listing and export choose the newest copy. Export searches
+only the session's folder spellings. New transcripts placed by Chord use
+the resolved path's folder name. On Windows, a folder that resolves to an
+extended path keeps its original spelling when placing or migrating
+transcripts.
 Codex's index is searched under both paths, and Antigravity CLI matches
 both paths against the folders in its index. Listed root sessions have no
 separate working folder; subfolders are shown under the registered project

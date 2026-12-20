@@ -945,3 +945,14 @@ fn review_export_and_history_choose_the_newest_copy() {
     assert_eq!(conversation.data()["folder"], folder_name(&link));
     assert_eq!(list(&account, &link)[0].modified, 200);
 }
+
+#[test]
+fn second_review_extended_drive_writes_keep_the_given_spelling() {
+    for given in [r"C:\repo\aux", &format!(r"C:\repo\{}", "long".repeat(70))] {
+        let resolved = format!(r"\\?\{given}");
+        assert_eq!(
+            writing_path(Path::new(given), Path::new(&resolved), true),
+            folder_name(Path::new(given))
+        );
+    }
+}

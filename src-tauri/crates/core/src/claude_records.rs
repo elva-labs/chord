@@ -418,13 +418,13 @@ pub(crate) fn copy_order(
     (time, path)
 }
 
-/// The folder used for new records. A drive mapped to UNC retains its spelling
-/// on Windows because Claude Code's UNC encoding is not established.
+/// The folder used for new records. Extended Windows paths retain the
+/// supplied spelling because Claude Code's extended-path encoding is not established.
 pub(crate) fn writing_name(path: &Path) -> String {
     writing_path(path, &crate::transcripts::forms(path)[0], cfg!(windows))
 }
 fn writing_path(given: &Path, resolved: &Path, windows: bool) -> String {
-    if windows && resolved.to_string_lossy().starts_with(r"\\?\UNC\") {
+    if windows && resolved.to_string_lossy().starts_with(r"\\?\") {
         folder_name(given)
     } else {
         folder_name(resolved)

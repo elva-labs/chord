@@ -13,7 +13,7 @@
 //! last.
 //!
 //! New records use the resolved target folder, with the original drive spelling
-//! retained on Windows when resolution yields an extended UNC path. A copy in
+//! retained on Windows when resolution yields an extended path. A copy in
 //! another project folder is refused, including one under an alias's name;
 //! the caller must resolve that conflict before placing.
 
