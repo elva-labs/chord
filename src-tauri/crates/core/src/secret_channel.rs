@@ -87,31 +87,68 @@ pub type Conn = std::fs::File;
 /// `pid` and the process ids above it, nearest first, as far as they are
 /// known.
 pub fn ancestors(pid: u32) -> Vec<u32> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    #[cfg(unix)]
+    return lineage(pid, peer::process, true);
+
+    #[cfg(windows)]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let Ok(mut system) = System::new() else {
+            return vec![pid];
+        };
+        lineage(
+            pid,
+            |pid| {
+                // Keep the pid pinned across both queries.
+                let pin = peer::pin_now(pid)?;
+                let started = peer::created(&pin)?;
+                let here = Pid::from_u32(pid);
+                system.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(&[here]),
+                    false,
+                    ProcessRefreshKind::nothing(),
+                );
+                let parent = system.process(here)?.parent().map_or(0, |p| p.as_u32());
+                Some(Process { parent, started })
+            },
+            false,
+        )
+    }
+}
+
+#[derive(PartialEq)]
+struct Process {
+    parent: u32,
+    started: u64,
+}
+
+fn lineage(
+    pid: u32,
+    mut read: impl FnMut(u32) -> Option<Process>,
+    reparented_on_exit: bool,
+) -> Vec<u32> {
     let mut line = vec![pid];
-    let Ok(mut system) = System::new() else {
+    let Some(mut child) = read(pid) else {
         return line;
     };
-    let mut at = pid;
     while line.len() < 128 {
-        let here = Pid::from_u32(at);
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[here]),
-            false,
-            ProcessRefreshKind::nothing(),
-        );
-        let Some(parent) = system
-            .process(here)
-            .and_then(|process| process.parent())
-            .map(|parent| parent.as_u32())
-        else {
-            break;
-        };
-        if parent == 0 || line.contains(&parent) {
+        let pid = child.parent;
+        if pid == 0 || line.contains(&pid) {
             break;
         }
-        line.push(parent);
-        at = parent;
+        let Some(parent) = read(pid) else { break };
+        // Windows retains an exited parent's pid, so only a strictly
+        // earlier creation time establishes the order. Unix reparents
+        // orphans. For a shared clock tick, confirm the link again after
+        // reading the parent.
+        if parent.started > child.started
+            || (parent.started == child.started
+                && (!reparented_on_exit || read(*line.last().unwrap()) != Some(child)))
+        {
+            break;
+        }
+        line.push(pid);
+        child = parent;
     }
     line
 }
@@ -259,6 +296,30 @@ mod peer {
         })
     }
 
+    pub(super) fn process(pid: u32) -> Option<super::Process> {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: the buffer holds one proc_bsdinfo.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if got != size {
+            return None;
+        }
+        // SAFETY: proc_pidinfo filled the complete record.
+        let info = unsafe { info.assume_init() };
+        Some(super::Process {
+            parent: info.pbi_ppid,
+            started: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+        })
+    }
+
     fn version(pid: u32) -> Option<i32> {
         let mut info = std::mem::MaybeUninit::<UniqueInfo>::zeroed();
         let size = std::mem::size_of::<UniqueInfo>() as libc::c_int;
@@ -340,11 +401,20 @@ mod peer {
         }
     }
 
-    /// When the process `pid` started: the 22nd field of its `stat`.
+    pub(super) fn process(pid: u32) -> Option<super::Process> {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        // The name can contain parentheses and arbitrary bytes. Fields
+        // after its closing parenthesis start at 3 (state).
+        let rest = stat.rsplit(|&byte| byte == b')').next()?;
+        let mut fields = std::str::from_utf8(rest).ok()?.split_whitespace();
+        Some(super::Process {
+            parent: fields.nth(1)?.parse().ok()?,   // field 4
+            started: fields.nth(17)?.parse().ok()?, // field 22
+        })
+    }
+
     fn started(pid: u32) -> Option<u64> {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let (_, rest) = stat.rsplit_once(')')?;
-        rest.split_whitespace().nth(19)?.parse().ok()
+        Some(process(pid)?.started)
     }
 
     #[cfg(test)]
@@ -406,6 +476,24 @@ mod peer {
         Some(Pin::Handle(unsafe {
             OwnedHandle::from_raw_handle(handle as _)
         }))
+    }
+
+    pub(super) fn created(pin: &Pin) -> Option<u64> {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+        let Pin::Handle(handle) = pin;
+        let [mut start, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: the handle is open for queries and all four outputs are writable.
+        let ok = unsafe {
+            GetProcessTimes(
+                handle.as_raw_handle() as _,
+                &mut start,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        (ok != 0)
+            .then_some((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
     }
 
     pub(super) fn still(_pid: u32, pin: &Pin) -> bool {

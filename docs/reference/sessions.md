@@ -2083,12 +2083,20 @@ core asks the operating system which process called, and works out the
 session as it takes the connection, before it reads any of the call: the
 session whose harness that process descends from, while that harness is
 still running as the core's own process, so a harness's process id given to
-another process after the harness ended names no session. From the moment
-the core takes the connection it pins the calling process, so that a pid
-that has come to name another process by then is refused: by the pid
-version in the caller's audit token on macOS, a pidfd on Linux (the
-process's start time on kernels before 6.5), and a handle to the process on
-Windows. Only Linux 6.5 and later record the process when it connects. On
+another process after the harness ended names no session.
+
+The core checks each parent along the way. Windows retains the parent's
+process id after the parent exits, so the core follows that id only when
+the process holding it started before the child. On macOS and Linux the
+core also stops at a newer process. When both processes started in the
+same clock tick, it checks that the child still names the same parent,
+since these systems give the child a new parent when the old one exits.
+
+When the core takes the connection, it pins the calling process so it can
+detect a change in which process holds that id. It uses the pid version
+in the caller's audit token on macOS, a pidfd on Linux (the process's
+start time on kernels before 6.5), and a process handle on Windows.
+Only Linux 6.5 and later record the process when it connects. On
 macOS, on Windows and on older Linux, a process that connects and ends
 before the core takes the connection leaves a moment in which another
 process could be given its pid; a process of the user able to stop the core
