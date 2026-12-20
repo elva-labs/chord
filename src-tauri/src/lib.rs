@@ -1097,6 +1097,7 @@ async fn integrated_history(
     session: String,
     config_dir: Option<String>,
     images_apart: Option<bool>,
+    part: Option<Value>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
@@ -1107,6 +1108,18 @@ async fn integrated_history(
     });
     blocking(move || match route(&project) {
         Route::Local(project) => {
+            if let Some(part) = part {
+                return chord_core::protocol::dispatch(
+                    &core,
+                    "integrated_history",
+                    json!({
+                        "agent": agent, "project": project, "cwd": cwd,
+                        "session": session, "configDir": config_dir,
+                        "imagesApart": true, "part": part,
+                    }),
+                    |_| Box::new(|_| true),
+                );
+            }
             let read = if apart {
                 Core::integrated_history_apart
             } else {
@@ -1131,6 +1144,7 @@ async fn integrated_history(
                     "session": session,
                     "configDir": config_dir,
                     "imagesApart": apart,
+                    "part": part,
                 }),
             )?;
             Ok(remote::history_homeward(&host, history))

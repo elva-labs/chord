@@ -53,7 +53,7 @@ impl Words {
         }
     }
 
-    fn key(&self, create: bool) -> Result<Option<EpochKeys>, String> {
+    pub(crate) fn key(&self, create: bool) -> Result<Option<EpochKeys>, String> {
         let bytes = match self.chain.get(KEY).map_err(|e| e.to_string())? {
             Some(bytes) => bytes,
             None if create => {
