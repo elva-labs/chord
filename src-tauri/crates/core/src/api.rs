@@ -5033,7 +5033,8 @@ impl Core {
         if !crate::sessions_held::covers(turn, last) {
             return Ok(());
         }
-        self.sessions_held.mark_read(token, turn.or(last));
+        let turn = turn.or(last);
+        self.sessions_held.mark_read(token, turn);
         self.sink.emit(
             crate::sessions_held::SESSIONS_HELD_READ,
             serde_json::json!({ "token": token, "turn": turn }),

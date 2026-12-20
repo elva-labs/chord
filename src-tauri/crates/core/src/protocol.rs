@@ -3813,6 +3813,7 @@ mod tests {
         .unwrap();
         let held = dispatch(&core, "sessions_held", Value::Null, no_output).unwrap();
         assert_eq!(held["rows"][0]["unread"], false);
+        assert_eq!(held["rows"][0]["seenTurn"], 2);
 
         let events = heard.events.lock().unwrap().clone();
         let told: Vec<&Value> = events
@@ -3827,12 +3828,16 @@ mod tests {
         );
         assert_eq!(told[0]["rows"][0]["unread"], true);
         assert_eq!(told[1]["rows"][0]["unread"], false);
+        // The window starts another turn before handling the read event.
+        let mut next = row("t-1", "/work/chord");
+        next.last_turn = Some(3);
+        core.sessions_held_here(vec![next]);
+        assert!(core.sessions_held()[0].unread);
         assert!(events.iter().any(|(event, payload)| {
-            event == crate::sessions_held::SESSIONS_HELD_READ && payload["token"] == "t-1"
+            event == crate::sessions_held::SESSIONS_HELD_READ
+                && payload == &json!({ "token": "t-1", "turn": 2 })
         }));
 
-        // The same rows again tell nothing more.
-        core.sessions_held_here(vec![row("t-1", "/work/chord")]);
         core.sessions_held_read("t-1", None).unwrap();
         let told_again = heard
             .events
