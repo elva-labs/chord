@@ -1,7 +1,7 @@
 //! The last listed rows, kept with the phone's sealed history.
 use super::{Follows, List, SessionView};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
@@ -13,6 +13,8 @@ struct Kept {
 pub struct LastRead {
     cache: Arc<crate::history_cache::Cache>,
     kept: Kept,
+    online: HashSet<String>,
+    checkpoint: u64,
 }
 
 impl LastRead {
@@ -21,7 +23,7 @@ impl LastRead {
             .read(String::new(), String::new())
             .and_then(|value| serde_json::from_value(value["listed"].clone()).ok())
             .unwrap_or_default();
-        Self { cache, kept }
+        Self { cache, kept, online: HashSet::new(), checkpoint: 0 }
     }
 
     pub fn apply(&mut self, list: &mut List) {
@@ -36,7 +38,10 @@ impl LastRead {
         if !list.in_account {
             return;
         }
-        let before = serde_json::to_value(&self.kept).ok();
+        let before = serde_json::to_value(&self.kept.rows).ok();
+        let online: HashSet<_> = list.machines.iter().filter(|m| m.state == "online").map(|m| m.device.clone()).collect();
+        let stopped = self.online.iter().any(|device| !online.contains(device));
+        self.online = online;
         // An absent machine may still be being discovered. Only an authoritative
         // live listing removes rows that were last read.
         for machine in &mut list.machines {
@@ -44,7 +49,7 @@ impl LastRead {
             if machine.state == "online" {
                 *seen = (*seen).max(now);
             }
-            machine.last_seen = machine.last_seen.max(*seen);
+            if machine.state != "online" { machine.last_seen = machine.last_seen.max(*seen); }
             if machine.follows == Follows::Held {
                 let rows = list
                     .sessions
@@ -68,7 +73,8 @@ impl LastRead {
             }
         }
         let after = serde_json::to_value(&self.kept).ok();
-        if after != before {
+        if serde_json::to_value(&self.kept.rows).ok() != before || stopped || now.saturating_sub(self.checkpoint) >= 180 {
+            self.checkpoint = now;
             self.cache.save(
                 String::new(),
                 String::new(),
@@ -98,6 +104,30 @@ mod tests {
         sessions::recovery::tests::live,
     };
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn online_ticks_do_not_change_the_list_or_checkpoint_every_second() {
+        let folder = Scratch::new("last-seen-checkpoint");
+        let cache = cache(&folder, 1);
+        let mut remembered = LastRead::new(cache.clone());
+        let original = live();
+        let mut first = original.clone();
+        remembered.apply_at(&mut first, 1000);
+        let saved = cache.read(String::new(), String::new()).unwrap();
+        for now in 1001..1011 {
+            let mut tick = original.clone();
+            remembered.apply_at(&mut tick, now);
+            assert_eq!(tick, original);
+            assert_eq!(cache.read(String::new(), String::new()).unwrap(), saved);
+        }
+        let mut away = original.clone();
+        away.machines[0].state = "offline";
+        away.machines[0].follows = Follows::Synced;
+        remembered.apply_at(&mut away, 1011);
+        assert_eq!(away.machines[0].last_seen, 1010);
+        assert_ne!(cache.read(String::new(), String::new()).unwrap(), saved);
+        flush(&cache);
+    }
 
     #[test]
     fn restored_rows_have_no_unread_attention() {
