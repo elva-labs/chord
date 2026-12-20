@@ -547,6 +547,13 @@ impl SessionData {
     /// anything changed.
     pub fn apply(&mut self, change: &Change) -> bool {
         match change {
+            Change::Desktop { snapshot } => {
+                if !snapshot.is_object() || self.extra.get("desktop") == Some(snapshot) {
+                    return false;
+                }
+                self.extra.insert("desktop".into(), snapshot.clone());
+                true
+            }
             Change::Adopt { project, id } => {
                 if project.is_empty() || id.is_empty() {
                     return false;
@@ -808,6 +815,8 @@ impl SessionData {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Change {
+    /// The local desktop's open rows and their marks form one snapshot.
+    Desktop { snapshot: Value },
     /// Marks a conversation as belonging to Chord under `project`.
     Adopt { project: String, id: String },
     /// Removes a conversation from Chord's own list under `project`, recording a tombstone.
@@ -877,6 +886,7 @@ impl Change {
     /// Conversation ids targeted by this change.
     pub fn target_ids(&self) -> Vec<&str> {
         match self {
+            Change::Desktop { .. } => Vec::new(),
             Change::Adopt { id, .. }
             | Change::Disown { id, .. }
             | Change::SetName { id, .. }
@@ -1379,6 +1389,7 @@ impl SessionStore {
             Change::Quarantine { .. }
             | Change::Fork { .. }
             | Change::ReadsOnly { .. }
+            | Change::Desktop { .. }
             | Change::Continuation { .. } => {}
             Change::Rebind { id, .. } => {
                 // Another writer bound the id first and wins; the resumed run's token stays unsaved.
@@ -1869,6 +1880,30 @@ mod tests {
         assert!(!store.get().unwrap().data.forks.contains_key("x"));
         let read: SessionData = serde_json::from_str(r#"{"version":1}"#).unwrap();
         assert!(read.forks.is_empty());
+    }
+
+    #[test]
+    fn desktop_snapshot_survives_reload_and_row_updates() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let snapshot =
+            serde_json::json!({"rows":{"open":[{"id":"one"}]}, "waiting":{"one":{"unread":true}}});
+        let change = Change::Desktop {
+            snapshot: snapshot.clone(),
+        };
+        store.update(&change, None).unwrap();
+        store
+            .update(
+                &Change::Adopt {
+                    project: "/p".into(),
+                    id: "one".into(),
+                },
+                None,
+            )
+            .unwrap();
+        let mut data = store.get().unwrap().data;
+        assert_eq!(data.extra["desktop"], snapshot);
+        assert!(!data.apply(&change));
     }
 
     #[test]

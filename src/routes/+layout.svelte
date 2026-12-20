@@ -24,6 +24,7 @@
   import "$lib/styles/background.css";
   import "$lib/styles/settings.css";
 
+  import { restoreDesktop } from "$lib/reopen.svelte";
   import { onMount } from "svelte";
   import { loadTheme } from "$lib/theme.svelte";
   import { loadKeys } from "$lib/keys.svelte";
@@ -125,7 +126,10 @@
     );
     const sessionStoreReady = followSessionStore().then((stop) => {
       if (closed) stop();
-      else stopSessionStore = stop;
+      else {
+        stopSessionStore = stop;
+        return restoreDesktop().catch(() => console.warn("Could not restore open sessions"));
+      }
     });
     // The projects the window opened with are asked about together: those
     // on this machine when they are in, and each other machine's when its

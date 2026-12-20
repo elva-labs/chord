@@ -100,10 +100,8 @@ function forget(host: string) {
     machine that keeps no unread, such as one with no window, never marks
     one read this way. */
 function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
-  for (const row of rows) {
-    const session = sessions.all.find((candidate) => candidate.token === row.token && hostOf(candidate.project) === (host ?? null));
-    if (session) checkRestoredWaiting(session, row.lastTurn, row.unread, row.waits != null);
-  }
+  // A stored row defaults to read before a window reports its marks.
+  // Only an observed transition or an explicit read carries a read here.
   if (host === undefined) return;
   for (const token of gone) theirs.delete(theirKey(host, token));
   for (const row of rows) {
@@ -114,7 +112,8 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     const session = sessions.all.find(
       (candidate) => candidate.token === row.token && hostOf(candidate.project) === host,
     );
-    if (session?.unread && row.waits == null && session.needs === null) readHere(session);
+    if (session?.unread && row.waits == null && session.needs === null)
+      checkRestoredWaiting(session, row.lastTurn, row.unread, false, readHere);
   }
 }
 

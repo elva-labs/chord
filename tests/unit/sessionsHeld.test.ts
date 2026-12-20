@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
 import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
-import { byKey, create, lastActive, reset as resetSessions, started, type Session } from "$lib/sessions.svelte";
+import { loadWaiting, byKey, create, lastActive, reset as resetSessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { followReadMarks, heldRowOf, shareReadMarks } from "$lib/sessionsHeld.svelte";
@@ -190,6 +190,15 @@ describe("read marks sent to the machine a session runs on", () => {
     expect(sent).toEqual([{ project: B, token: there.token, turn: 1_234 }]);
     stopReads();
     stopShare();
+  });
+
+  it("does not mistake the first stored snapshot for a read", async () => {
+    loadWaiting({ rows: { waiting: true }, waiting: { old: { unread: true, at: 1, note: null, notice: null } } });
+    const row = create(A, "old");
+    const stopReads = await followReadMarks();
+    heldChanged({ rows: [theirRow(row.token, { lastTurn: 10, unread: false })], gone: [] });
+    expect(row.unread).toBe(true);
+    stopReads();
   });
 
   it("marks read here a session read on the machine it runs on, and not one that machine never held unread", async () => {

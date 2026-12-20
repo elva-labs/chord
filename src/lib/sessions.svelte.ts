@@ -366,13 +366,6 @@ export interface KeptWaiting {
   version?: number;
 }
 
-/** How many records are kept, the latest last. */
-const WAITING_KEPT = 200;
-
-/** How long a record waits for its row to come back: a project that does
-    not open again takes its rows' records with it after this. */
-export const WAITING_FOR = 7 * 24 * 60 * 60 * 1000;
-
 /** What is kept of the workflow a session follows: the workflow as its
     last run started on it, as it was written, since it may no longer read,
     or null for none by the user's word, given when the one it followed was
@@ -663,7 +656,7 @@ export function aged(transcript: { modified: number; active?: number | null }): 
 }
 
 /** A row left from the last quit, with nothing running behind it, is a
-    past session that happens to be drawn as a row. One whose transcript has
+    past session that happens to be drawn as a row. A read one whose transcript has
     aged past the limit goes behind the fold like the rest; the row goes,
     and nothing is stopped, since nothing was running. */
 function pruneDormant(project: string | null = null) {
@@ -673,7 +666,7 @@ function pruneDormant(project: string | null = null) {
     const transcript = (sessions.history[session.project] ?? []).find(
       (entry) => entry.id === session.id,
     );
-    if (transcript !== undefined && aged(transcript)) close(session.key, false, true);
+    if (!session.unread && transcript !== undefined && aged(transcript)) close(session.key, false, true);
   }
 }
 
@@ -3192,19 +3185,18 @@ function isKeptWaiting(value: unknown): value is KeptWaiting {
     rows says whether the version that last wrote it kept this too: one
     from a version before keeps only the rows, so what is here is older
     than what that version did and is not taken. */
-function loadWaiting() {
+export function loadWaiting(snapshot?: SessionStoreData["desktop"]) {
   waitingBack.clear();
   restoredWaiting.clear();
   try {
-    const open: unknown = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
+    const open: unknown = snapshot?.rows ?? JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
     if (typeof open !== "object" || open === null || (open as Record<string, unknown>).waiting !== true) return;
-    const stored: unknown = JSON.parse(localStorage.getItem(WAITING_KEY) ?? "null");
+    const stored: unknown = snapshot?.waiting ?? JSON.parse(localStorage.getItem(WAITING_KEY) ?? "null");
     if (typeof stored !== "object" || stored === null) return;
     const now = Date.now();
     for (const [id, kept] of Object.entries(stored)) {
       if (!isKeptWaiting(kept) || !kept.unread) continue;
       const seen = kept.seen ?? now;
-      if (now - seen > WAITING_FOR) continue;
       waitingBack.set(id, { ...kept, seen });
     }
     if (waitingBack.size > 1) console.info("Restored waiting marks", { source: WAITING_KEY, rows: OPEN_KEY, count: waitingBack.size });
@@ -3262,29 +3254,33 @@ export function checkWaitingStore(data: SessionStoreData) {
 /** Compare the activity covered by a saved mark with the core's last turn.
     A read covering that turn supersedes the mark. An older read cannot
     clear a later unseen turn, and an unanswered question always waits. */
-export function checkRestoredWaiting(session: Session, turn: number | null, unread: boolean, asking: boolean) {
+export function checkRestoredWaiting(session: Session, turn: number | null, unread: boolean, asking: boolean,
+  onRead: (row: Session) => void = (row) => markRead(row.key),
+) {
   const saved = restoredWaiting.get(session.key);
-  if (saved === undefined || unread || asking || waitingOn(session) !== null) return;
+  if (unread || asking || waitingOn(session) !== null) return;
+  if (saved === undefined) return onRead(session);
+  if (session.changedAt !== saved.at) return;
   // A change since restoration belongs to this run, not the saved mark.
-  if (session.changedAt !== saved.at || turn === null || turn < saved.turn) return;
+  if (turn === null || turn < saved.turn) return;
   // A manual mark was made after reading this turn. A read of the same
   // turn predates that choice; a later turn's read supersedes it.
   if (saved.manual && turn === saved.turn) return;
   restoredWaiting.delete(session.key);
-  markRead(session.key);
+  onRead(session);
 }
 
 /** Whether a row is one that comes back after a restart: one whose
     process runs, or one left from the last quit. */
 function comesBack(session: Session): boolean {
-  return session.id !== null && (session.status === "dormant" || session.status === "starting" || session.status === "running");
+  return session.id !== null && (session.unread || session.status === "dormant" || session.status === "starting" || session.status === "running");
 }
 
 /** What is kept now: each row that comes back and waits on the user, and
     what is still waiting to come back. */
 export function waitingRecord(): Record<string, KeptWaiting> {
+  void markEpoch.n;
   const record = new Map(waitingBack);
-  const now = Date.now();
   for (const session of sessions.all) {
     if (!comesBack(session)) continue;
     const id = session.id!;
@@ -3297,12 +3293,12 @@ export function waitingRecord(): Record<string, KeptWaiting> {
       notice: session.notice,
       at: session.changedAt,
       ...(mark === undefined ? {} : { mark: { restored: mark.restored, heard: mark.heard } }),
-      seen: now,
+      seen: session.changedAt,
       turn: lastActive(session),
       version: waitingVersions.get(id),
     });
   }
-  return Object.fromEntries([...record].slice(-WAITING_KEPT));
+  return Object.fromEntries(record);
 }
 
 /** Keeps the record of what waits on the user current as rows change, so
@@ -3311,7 +3307,6 @@ export function waitingRecord(): Record<string, KeptWaiting> {
 export function followWaiting(): () => void {
   return $effect.root(() => {
     $effect(() => {
-      void markEpoch.n;
       const record = waitingRecord();
       try {
         localStorage.setItem(WAITING_KEY, JSON.stringify(record));
@@ -4637,6 +4632,7 @@ export function viewed(key: string) {
 /** The session is read: by a look, by Mark as read, or by the user
     writing to it. A mark on it ends, and so does its hold. */
 function read(session: Session) {
+  restoredWaiting.delete(session.key);
   if (session.unread) changed(session);
   session.unread = false;
   session.note = null;
@@ -4849,10 +4845,7 @@ export function exact(
       // it. One that comes from elsewhere, as a director's does, leaves a
       // mark the user made as it is.
       if (isViewed(session)) read(session);
-      else if (!marks.has(session.key)) {
-        session.unread = false;
-        letGo(session.key);
-      } else newsOverMark(session);
+      else if (marks.has(session.key)) newsOverMark(session);
       // A new turn: whatever line the last one left is stale.
       newTurnLine(session);
       tookLine(session.key);

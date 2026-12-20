@@ -3210,6 +3210,16 @@ describe("how long past sessions stay listed", () => {
     expect(historyFor(A)).toHaveLength(1);
   });
 
+  it("keeps an unread dormant row past the history span", async () => {
+    const row = reopened(A, "old", "claude-code", null, null, null);
+    ours("old");
+    markUnread(row.key);
+    historyAnswer = [transcript("old", now - 10 * DAY)];
+    await loadHistory(A);
+    setPastSessions("week");
+    expect(forProject(A).map((s) => s.id)).toEqual(["old"]);
+  });
+
   it("lets a row left from the last quit go behind the fold once its transcript has aged", async () => {
     reopened(A, "stale", "claude-code", null, null, null);
     reopened(A, "fresh", "claude-code", null, null, null);

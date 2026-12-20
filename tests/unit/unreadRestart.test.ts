@@ -28,7 +28,6 @@ import {
   unreadCount,
   viewed,
   waitingRecord,
-  WAITING_FOR,
   wake,
   type Session,
 } from "$lib/sessions.svelte";
@@ -261,7 +260,7 @@ describe("a row unread at the quit", () => {
     expect(resumed.note).toBe("Over to you.");
   });
 
-  it("lets go of a row that has not come back for a week", () => {
+  it("keeps marks past a week and past two hundred later marks", () => {
     const away = live(B, "away");
     live(A, "one");
     noted(away.key, "Over to you.");
@@ -271,11 +270,23 @@ describe("a row unread at the quit", () => {
 
     quit();
     const kept = JSON.parse(localStorage.getItem("chord.waiting")!);
-    kept.away.seen = Date.now() - WAITING_FOR - 1;
+    kept.away.seen = Date.now() - 8 * 86400000;
+    for (let i = 0; i < 201; i++) kept["other-" + i] = kept.away;
     localStorage.setItem("chord.waiting", JSON.stringify(kept));
     open();
-    expect(waitingRecord().away).toBeUndefined();
-    expect(create(B, "away").unread).toBe(false);
+    expect(waitingRecord().away).toBeDefined();
+    expect(create(B, "away").unread).toBe(true);
+  });
+
+  it("carries unseen news onto a fresh id through a background prompt and restart", () => {
+    const one = live(A, "old");
+    live(A, "front");
+    noted(one.key, "Waiting");
+    started(one.key, "new-pty", "fresh");
+    exact("fresh", "prompt");
+    restart();
+    expect(row("fresh").unread).toBe(true);
+    expect(waitingRecord().old).toBeUndefined();
   });
 
   it("announces news after the restart as it would have before", () => {

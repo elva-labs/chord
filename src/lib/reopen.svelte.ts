@@ -12,6 +12,9 @@ import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
 import { pluginStarted, pluginStartOf, type PluginStart } from "$lib/pluginStarts.svelte";
 import {
+  loadWaiting,
+  waitingRecord,
+  checkWaitingStore,
   activeSession,
   byKey,
   forProject,
@@ -271,7 +274,7 @@ function activeOf(session: Session): { active?: number } {
 function onRecord(session: Session): boolean {
   return (
     (session.id !== null || unprompted(session)) &&
-    (session.status === "dormant" ||
+    (session.unread || session.status === "dormant" ||
       session.status === "starting" ||
       session.status === "running")
   );
@@ -338,12 +341,40 @@ interface Writer {
   run: string | null;
 }
 
-/** What was on record at the last quit, with the app that wrote it. A
-    corrupt record is nothing open. */
+type Desktop = NonNullable<import("$lib/core").SessionStoreData["desktop"]>;
+let restoredDesktop: Desktop | undefined;
+let saveDesktop: ((snapshot: Desktop) => void) | undefined;
+
+/** One local workspace spans all hosts. Restore marks before filtering
+    rows, and serialize writes so a slow answer cannot undo a later read. */
+export async function restoreDesktop() {
+  const local = core();
+  const stored = await local.sessionStoreGet("");
+  if (!stored.stored || stored.unreadable) return;
+  restoredDesktop = stored.data.desktop;
+  if (restoredDesktop) {
+    loadWaiting(restoredDesktop);
+    checkWaitingStore(stored.data);
+  }
+  let previous: string | undefined = JSON.stringify(restoredDesktop);
+  let writing = Promise.resolve();
+  saveDesktop = (snapshot) => {
+    const text = JSON.stringify(snapshot);
+    if (text === previous) return;
+    previous = text;
+    writing = writing.then(async () => {
+      await local.sessionStoreUpdate("", { op: "desktop", snapshot: JSON.parse(text) });
+    }).catch(() => {
+      previous = undefined;
+      console.warn("Could not save open sessions");
+    });
+  };
+}
+
 function read(): { open: Open[]; active: string | null } & Writer {
   const none = { open: [], active: null, version: null, run: null };
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = restoredDesktop ? JSON.stringify(restoredDesktop.rows) : localStorage.getItem(KEY);
     if (raw === null) return none;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return none;
@@ -370,19 +401,18 @@ function read(): { open: Open[]; active: string | null } & Writer {
     the rows' waiting is older than the rows. Where each row runs is
     written as its project's machine names it, which every version reads. */
 function write(open: Open[], active: string | null, { version, run }: Writer) {
+  const rows = {
+    open: open.map((entry) => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) })),
+    active,
+    waiting: true,
+    ...(version === null ? {} : { version }),
+    ...(run === null ? {} : { run }),
+  };
+  saveDesktop?.({ rows, waiting: waitingRecord() });
   try {
-    localStorage.setItem(
-      KEY,
-      JSON.stringify({
-        open: open.map((entry) => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) })),
-        active,
-        waiting: true,
-        ...(version === null ? {} : { version }),
-        ...(run === null ? {} : { run }),
-      }),
-    );
+    localStorage.setItem(KEY, JSON.stringify(rows));
   } catch {
-    // Non-fatal: the sessions do not come back after a restart.
+    // Older versions only have the window copy.
   }
 }
 
@@ -592,7 +622,7 @@ export function reopen(
   const here = (project: string) => isOpen(project) || known.has(project);
   const hiddenByProject = new Map<string, Set<string>>();
   const stored = (key: string): Record<string, unknown> => { try { const value:unknown = JSON.parse(localStorage.getItem(key) ?? "{}"); return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string,unknown> : {}; } catch { return {}; } };
-  const marks = stored("chord.waiting"), drafts = stored("chord.askDrafts");
+  const marks = waitingRecord(), drafts = stored("chord.askDrafts");
   for (const project of new Set(open.map((row) => row.project))) {
     const saved = open.filter(row => row.project === project && row.id !== null);
     const history = sessions.history[project] ?? [];

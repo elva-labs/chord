@@ -1268,6 +1268,19 @@ describe("after the app restarts", () => {
     return { key: busy.key, prompt: spawned[before].prompt ?? null };
   }
 
+  it("keeps an unread row through an update that resumes its turn", async () => {
+    app.version = "0.9.5";
+    onRecord([entry(A, "busy", { ran: true, cut: true, goes: true })], "busy");
+    localStorage.setItem(KEY, JSON.stringify({ ...record(), waiting: true }));
+    localStorage.setItem("chord.waiting", JSON.stringify({ busy: { unread: true, at: 1, note: null, notice: null } }));
+    loadRemembered();
+    stop = reopen();
+    await decided();
+    const [busy] = forProject(A);
+    expect(busy.status).toBe("starting");
+    expect(busy.unread).toBe(true);
+  });
+
   it("has a turn an update cut go on by itself, and the row says so", async () => {
     app.version = "0.9.5";
     const { key, prompt } = await promptAfter();

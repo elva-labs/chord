@@ -308,8 +308,8 @@ One the quit cut off at work stays until its starter lists its end, it is
 woken, closed or stopped; see
 [orchestrator](../orchestrator.md#when-the-work-is-over).
 
-Restored unread marks are checked against the core's account of the last
-turn and whether it was read, and against newer records of rows put away.
+An initial snapshot alone cannot clear a restored mark. Chord checks
+reads reported by other devices and newer records of rows put away.
 A read of an older turn does not clear a newer unseen turn. A mark made by
 hand also stays when the core reports only the same turn read. An unanswered
 question keeps its mark. Restoring several marks together logs their
@@ -347,20 +347,17 @@ a row that was read comes back read, and none of its lines is kept, so
 marking it unread then puts no line back. A mark made by hand comes back
 with its rule. This holds for a terminal and an in-Chord session, whether
 its harness is started again or the row is left as it was, and for a session
-another session started. A row that has not come back within a week, as
-when its project does not open again, is let go, and comes back read if it
-ever does. What waits is kept as it changes, not on the way out, so a crash
-keeps it as a quit does. It counts at once in the status bar, on the app's
+another session started. The local core keeps open rows and unread marks
+together as they change. Unread marks have no age or count limit. It counts at once in the status bar, on the app's
 icon and for the shortcut to the next session that needs you, and coming
 back says nothing through the system: what was unread was news before the
 quit. What happens after it is news as it would have been before. The
 session the restore puts on screen is not read by being put there, nor by
 the window being looked at: unread, it waits as a mark made on screen does,
 until another session has been on screen and the user comes back to it,
-writes to it, or marks it read. A session that ended before the quit is not
-among the rows that come back, and its unread with it, a session another
-session started as much as any other. A version that does not keep what
-waits, run in between, leaves the rows to come back read.
+writes to it, or marks it read. An unread row stays even when its process
+ends or its conversation goes on from notes. Reading, closing or archiving
+the session clears it.
 
 ## What a row says
 

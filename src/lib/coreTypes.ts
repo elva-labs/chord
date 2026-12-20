@@ -4045,6 +4045,7 @@ export interface SessionContinuation {
 }
 
 export interface SessionStoreData {
+  desktop?: { rows: unknown; waiting: unknown };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
@@ -4915,7 +4916,7 @@ export interface Core {
       the conversation's current entry otherwise. */
   sessionStoreUpdate(
     project: string,
-    change: SessionStoreChange,
+    change: SessionStoreChange | { op: "desktop"; snapshot: NonNullable<SessionStoreData["desktop"]> },
     baseVersion?: number,
   ): Promise<SessionStoreUpdateOutcome>;
   /** The session store changed on a local or remote core. */
