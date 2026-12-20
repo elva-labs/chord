@@ -11,11 +11,10 @@ export class Attachments {
   awaitingPicker = false;
 
   opened() { this.awaitingPicker = true; }
-  returnedWithoutResult(reason = "picker-no-result-on-return") {
+  returnedWithoutResult() {
     if (!this.awaitingPicker) return;
     this.awaitingPicker = false;
-    this.failed = true;
-    console.warn(`chord-phone: ${reason}`);
+    console.warn("chord-phone: picker-no-result-on-return");
   }
 
   async pick(files: readonly Blob[]) {

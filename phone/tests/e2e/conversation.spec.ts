@@ -962,3 +962,22 @@ test("a pending attachment survives locking and remounting the conversation", as
   await page.getByTestId("send").click();
   expect((await sent(page))[0].params.images).toHaveLength(1);
 });
+
+test("the phone's missing-image text fits its frame", async ({ page }) => {
+  await openConversation(page, { ...imageConversation(), images: {} });
+  const tile = page.getByTestId("image-unread");
+  await expect(tile).toHaveText("Image unavailable.");
+  await expect(tile).toBeVisible();
+  const size = await tile.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const lines = [...range.getClientRects()];
+    return { width: box.width, height: box.height, fits: element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight, lines: lines.length, textHeight: range.getBoundingClientRect().height };
+  });
+  expect(size.width).toBe(120);
+  expect(size.height).toBe(90);
+  expect(size.fits).toBe(true);
+  expect(size.lines).toBeLessThanOrEqual(2);
+  expect(size.textHeight).toBeLessThan(82);
+});

@@ -18,7 +18,7 @@
   let visible = $state.raw<IntegratedImage | null>(null);
   let attempt = $state(0);
   let missing = $state.raw<IntegratedImage | null>(null);
-  const failureText = $derived(missing === image ? "The conversation no longer holds this image." : policy ? "Could not load from the computer. Trying again…" : "Could not be read");
+  const failureText = $derived(policy ? (missing === image ? "Image unavailable." : "Trying again…") : "Could not be read");
   const away = $derived(apart(image) ? policy?.unavailable(image) ?? null : null);
   const shown = $derived(!apart(image) ? `data:${image.mediaType};base64,${image.data}` : read?.of === image ? read.src : null);
 
@@ -59,7 +59,7 @@
   class:frame={shown === null}
   class:loaded={shown !== null}
   role={shown === null ? "img" : undefined}
-  aria-label={shown !== null ? undefined : away ?? (unread === image ? (policy || missing === image ? failureText : alt === "" ? "Could not be read" : `${alt} could not be read`) : alt)}
+  aria-label={shown !== null ? undefined : away ?? (unread === image ? (policy ? failureText : alt === "" ? "Could not be read" : `${alt} could not be read`) : alt)}
   aria-busy={shown === null && away === null && unread !== image ? "true" : undefined}
   data-testid={shown !== null ? undefined : away !== null ? "image-away" : unread === image ? "image-unread" : "image-reading"}
 >

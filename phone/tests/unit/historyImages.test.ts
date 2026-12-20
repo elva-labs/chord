@@ -51,7 +51,8 @@ test("a permanent miss stops retrying", async () => {
     connected(true);
     show();
     await vi.advanceTimersByTimeAsync(0);
-    expect(screen.getByTestId("image-unread")).toHaveTextContent(/no longer holds/);
+    expect(screen.getByTestId("image-unread")).toHaveTextContent("Image unavailable.")
+    expect(screen.getByTestId("image-unread")).toHaveAttribute("aria-label", "Image unavailable.");
     await vi.advanceTimersByTimeAsync(180_000);
     expect(historyImages).toHaveBeenCalledOnce();
   } finally { cleanup(); vi.useRealTimers(); }

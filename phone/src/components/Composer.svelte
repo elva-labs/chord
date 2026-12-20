@@ -186,7 +186,7 @@
   <div class="ctl">
     <div class="picks">
       <button class="clip tap" aria-label="Attach images" data-testid="attach" disabled={reading > 0} onclick={() => { attachments.opened(); picker?.click(); }}><Icon name="clip" size={18} /></button>
-      <input bind:this={picker} type="file" accept="image/*" multiple hidden data-testid="attach-input" onchange={picked} oncancel={() => attachments.returnedWithoutResult("picker-cancelled")} />
+      <input bind:this={picker} type="file" accept="image/*" multiple hidden data-testid="attach-input" onchange={picked} oncancel={() => (attachments.awaitingPicker = false)} />
       {#if mode !== null}
         <button class="pill mode" aria-label="Permission mode: {modeName(conversation, mode)}" data-testid="mode-pill" onclick={() => (sheet = "mode")}><Icon name={conversation.readsOnly ? "lock" : (modes.find(choice => choice.value === mode)?.icon ?? "shield")} size={14} /><span class="name">{conversation.readsOnly ? "Reads only" : modeWord(conversation, mode)}</span><Icon name="down" size={12} /></button>
       {/if}
