@@ -7,7 +7,7 @@ import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchSt
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
-import { appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
+import { restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
 import { conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { GO_ON, resetCutTurns } from "$lib/cutTurn.svelte";
@@ -68,6 +68,7 @@ const snapshots = vi.hoisted(() => ({
     ended for an update. */
 const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1", updateRun: null as string | null }));
 
+const installed = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
 const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
     longer runs. */
@@ -80,6 +81,8 @@ const takenUp = vi.hoisted(() => ({
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
+    sessionStoreGet: installed.read,
+    sessionStoreUpdate: installed.write,
     spawn: async (options: SpawnOptions) => {
       spawned.push(options);
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
@@ -156,6 +159,20 @@ describe("settling the start", () => {
     startup.settled = false;
     await settleWhen(Promise.reject(new Error("the restore threw")));
     expect(startup.settled).toBe(true);
+  });
+
+  it("a dev window beside the installed app uses only its own rows", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ open: [{ project: A, id: "dev", agent: "claude-code", startIn: null, model: null }] }));
+    installed.read.mockResolvedValue({ stored: true, data: { desktop: {
+      rows: { open: [{ project: A, id: "installed", agent: "claude-code", startIn: null, model: null, ran: true }] },
+      waiting: {},
+    } } });
+    await restoreDesktop();
+    stop = reopen();
+    await decided();
+    expect(forProject(A).map(row => row.id)).toEqual(["dev"]);
+    expect(installed.read).not.toHaveBeenCalled();
+    expect(installed.write).not.toHaveBeenCalled();
   });
 
   it("is settled by bringing the sessions back", () => {

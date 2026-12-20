@@ -1,0 +1,109 @@
+import type { SessionStoreData } from "$lib/core";
+
+type Row = { id: string | null; project: string };
+type Rows = { open: Row[]; run?: string; savedAt?: number; partial?: boolean };
+export type Snapshot = { rows: Rows; waiting: Record<string, unknown>; models?: unknown };
+
+export function installedWindow(dev: boolean, fake: boolean) {
+  return !dev || fake;
+}
+
+/** An older release rewrites the open record without a timestamp. A run
+    different from the one that stamped the mirror identifies that write. */
+export function newerWindow(window: Rows | undefined, core: Rows | undefined, mirroredRun: string | null) {
+  if (!window) return false;
+  if (!core) return true;
+  if (window.partial) return false;
+  if (window.savedAt === undefined && window.run && mirroredRun && mirroredRun !== window.run)
+    return true;
+  return (window.savedAt ?? 0) > (core.savedAt ?? 0);
+}
+
+/** Keep work the window never got to restore. Only rows actually loaded
+    by this window can subsequently be removed by closing them here. */
+function retain(previous: Snapshot, next: Snapshot, loaded: Set<string | null>): Snapshot {
+  const known = new Set([...loaded, ...next.rows.open.map(row => row.id)]);
+  const absent = previous.rows.open.filter(row => !known.has(row.id));
+  const waiting = Object.entries(previous.waiting).filter(([id]) => !known.has(id));
+  const models = new Map<string, unknown>();
+  for (const list of [previous.models, next.models]) {
+    if (Array.isArray(list)) for (const entry of list)
+      if (Array.isArray(entry) && typeof entry[0] === "string") models.set(entry[0], entry);
+  }
+  return {
+    rows: { ...next.rows, open: [...next.rows.open, ...absent] },
+    waiting: { ...Object.fromEntries(waiting), ...next.waiting },
+    models: [...models.values()],
+  };
+}
+
+export interface DesktopIO {
+  read(): Promise<SessionStoreData>;
+  write(snapshot: Snapshot): Promise<void>;
+  mirror(snapshot: Snapshot): void;
+  valid(value: unknown): value is Snapshot;
+}
+
+/** A single writer for the installed window. While the core is busy only
+    the newest complete snapshot waits behind the one being written. */
+export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined, mirroredRun: string | null) {
+  let data: SessionStoreData | undefined;
+  try {
+    data = await io.read();
+  } catch {
+    // The next save retries the read before replacing anything.
+  }
+  let disk = io.valid(data?.desktop) ? data.desktop : undefined;
+  const preferWindow = newerWindow(window?.rows, disk?.rows, mirroredRun);
+  let initial = preferWindow ? window : disk;
+  if (window?.rows.partial && disk) initial = retain(disk, window, new Set());
+  const loaded = new Set(initial?.rows.open.map(row => row.id));
+  let stamp = Math.max(window?.rows.savedAt ?? 0, disk?.rows.savedAt ?? 0);
+  let previous: string | undefined;
+  let pending: Snapshot | undefined;
+  let writing: Promise<void> | undefined;
+  let recovery: Snapshot | undefined;
+
+  async function drain() {
+    while (pending) {
+      const current = pending;
+      pending = undefined;
+      try {
+        if (!data) {
+          const found = await io.read();
+          disk = io.valid(found.desktop) ? found.desktop : undefined;
+          if (disk && !newerWindow(window?.rows, disk.rows, mirroredRun)) {
+            recovery = disk;
+            loaded.clear();
+          }
+          data = found;
+        }
+        const complete = recovery ? retain(recovery, current, loaded) : current;
+        if (complete.rows.partial) {
+          delete complete.rows.partial;
+          complete.rows.savedAt = stamp = Math.max(stamp, disk?.rows.savedAt ?? 0) + 1;
+          io.mirror(complete);
+        }
+        await io.write(complete);
+      } catch {
+        previous = undefined;
+        console.warn("Could not save open sessions");
+      }
+    }
+    writing = undefined;
+  }
+
+  function save(snapshot: Snapshot) {
+    const text = JSON.stringify(snapshot);
+    if (text === previous) return writing;
+    previous = text;
+    const next: Snapshot = JSON.parse(text);
+    next.rows.savedAt = stamp = Math.max(Date.now(), stamp + 1);
+    if (!data) next.rows.partial = true;
+    pending = next;
+    io.mirror(recovery ? retain(recovery, next, loaded) : next);
+    writing ??= Promise.resolve().then(drain);
+    return writing;
+  }
+  return { initial, data, preferWindow, save };
+}

@@ -1,3 +1,4 @@
+import { desktopWriter, installedWindow, type Snapshot } from "$lib/desktopSnapshot";
 import { modelRecords, restoreModels } from "$lib/sessionModels";
 import { hiddenConversations } from "$lib/goingOn.svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -342,35 +343,63 @@ interface Writer {
   run: string | null;
 }
 
-type Desktop = NonNullable<import("$lib/core").SessionStoreData["desktop"]>;
-let restoredDesktop: Desktop | undefined;
-let saveDesktop: ((snapshot: Desktop) => void) | undefined;
+let restoredDesktop: Snapshot | undefined;
+let saveDesktop: ((snapshot: Snapshot) => void) | undefined;
 
-/** One local workspace spans all hosts. Restore marks before filtering
-    rows, and serialize writes so a slow answer cannot undo a later read. */
+function validDesktop(value: unknown): value is Snapshot {
+  const snapshot = value as Snapshot | undefined;
+  return Array.isArray(snapshot?.rows?.open) && snapshot.rows.open.every(isOpenEntry) &&
+    typeof snapshot.waiting === "object" && snapshot.waiting !== null && !Array.isArray(snapshot.waiting) &&
+    (snapshot.rows.savedAt === undefined || Number.isFinite(snapshot.rows.savedAt));
+}
+
+function mirror(snapshot: Snapshot) {
+  try {
+    const rows = snapshot.rows;
+    localStorage.setItem(KEY, JSON.stringify({ ...rows, marks: snapshot.waiting, models: snapshot.models }));
+    if (rows.run) localStorage.setItem("chord.desktopRun", rows.run);
+  } catch {
+    // The local core still has the complete copy.
+  }
+}
+
+/** Development windows have their own origin and use only its storage. */
 export async function restoreDesktop() {
+  restoredDesktop = undefined;
+  saveDesktop = undefined;
+  if (!installedWindow(import.meta.env.DEV, !!window.__CHORD_CORE__)) return;
+  let held: Snapshot | undefined;
+  let run: string | null = null;
+  try {
+    const rows = JSON.parse(localStorage.getItem(KEY) ?? "null");
+    const value = { rows, waiting: rows?.marks ?? JSON.parse(localStorage.getItem("chord.waiting") ?? "{}"),
+      models: rows?.models };
+    if (validDesktop(value)) held = value;
+    run = localStorage.getItem("chord.desktopRun");
+  } catch {
+    // A missing window mirror leaves the core copy.
+  }
   const local = core();
-  const stored = await local.sessionStoreGet("");
-  if (!stored.stored || stored.unreadable) return;
-  restoredDesktop = stored.data.desktop;
+  const writer = await desktopWriter({
+    valid: validDesktop,
+    mirror,
+    async read() {
+      const stored = await local.sessionStoreGet("");
+      if (!stored.stored || stored.unreadable) throw new Error("Session store unavailable");
+      return stored.data;
+    },
+    async write(snapshot) {
+      await local.sessionStoreUpdate("", { op: "desktop", snapshot });
+    },
+  }, held, run);
+  saveDesktop = writer.save;
+  restoredDesktop = writer.initial;
+  if (writer.preferWindow) restoreModels(writer.data?.desktop?.models, true);
   if (restoredDesktop) {
     restoreModels(restoredDesktop.models);
     loadWaiting(restoredDesktop);
-    checkWaitingStore(stored.data);
+    if (writer.data) checkWaitingStore(writer.data);
   }
-  let previous: string | undefined = JSON.stringify(restoredDesktop);
-  let writing = Promise.resolve();
-  saveDesktop = (snapshot) => {
-    const text = JSON.stringify(snapshot);
-    if (text === previous) return;
-    previous = text;
-    writing = writing.then(async () => {
-      await local.sessionStoreUpdate("", { op: "desktop", snapshot: JSON.parse(text) });
-    }).catch(() => {
-      previous = undefined;
-      console.warn("Could not save open sessions");
-    });
-  };
 }
 
 function read(): { open: Open[]; active: string | null } & Writer {
@@ -410,7 +439,7 @@ function write(open: Open[], active: string | null, { version, run }: Writer) {
     ...(version === null ? {} : { version }),
     ...(run === null ? {} : { run }),
   };
-  saveDesktop?.({ rows, waiting: waitingRecord(), models: modelRecords() });
+  if (saveDesktop) return saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords() });
   try {
     localStorage.setItem(KEY, JSON.stringify(rows));
   } catch {
