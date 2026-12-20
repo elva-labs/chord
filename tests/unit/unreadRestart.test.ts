@@ -12,6 +12,7 @@ import {
   activeSession,
   create,
   exact,
+  typed,
   followWaiting,
   forProject,
   loadRemembered,
@@ -121,7 +122,8 @@ describe("a row unread at the quit", () => {
     restart();
     const back = row("one");
     back.changedAt += 1;
-    checkRestoredWaiting(back, Number.MAX_SAFE_INTEGER, false, false);
+    back.activeAt = 101;
+    checkRestoredWaiting(back, 100, false, false);
     expect(back.unread).toBe(true);
   });
 
@@ -393,9 +395,13 @@ describe("the row the restore puts on screen", () => {
 
   it("is read when the user writes to it", () => {
     unreadOnScreen();
-    wake(row("one").key);
+    const one = row("one");
+    wake(one.key);
+    started(one.key, "terminal", "one");
     exact("one", "prompt");
-    expect(row("one").unread).toBe(false);
+    expect(one.unread).toBe(true);
+    typed("terminal", "reply\r");
+    expect(one.unread).toBe(false);
   });
 
   it("holds nothing when it was read", () => {

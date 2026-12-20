@@ -4922,17 +4922,16 @@ impl Core {
     /// `turn`, in milliseconds: every window that holds it is told to mark
     /// it read unless it had a turn since, and the rows say so at once.
     pub fn sessions_held_read(&self, token: &str, turn: Option<u64>) -> Result<(), String> {
-        if !self.sessions_held().iter().any(|row| row.token == token) {
+        let rows = self.sessions_held();
+        let mut held = rows.iter().filter(|row| row.token == token).peekable();
+        if held.peek().is_none() {
             return Err(format!("no session held here has the token {token}"));
         }
-        if turn.is_some_and(|turn| {
-            self.sessions_held()
-                .iter()
-                .any(|row| row.token == token && row.last_turn.is_some_and(|last| last > turn))
-        }) {
+        let last = held.filter_map(|row| row.last_turn).max();
+        if !crate::sessions_held::covers(turn, last) {
             return Ok(());
         }
-        self.sessions_held.mark_read(token, turn);
+        self.sessions_held.mark_read(token, turn.or(last));
         self.sink.emit(
             crate::sessions_held::SESSIONS_HELD_READ,
             serde_json::json!({ "token": token, "turn": turn }),

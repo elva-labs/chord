@@ -2609,6 +2609,8 @@ describe("working, and waiting for you", () => {
     const session = live(A, "pty-1");
     session.unread = true;
     exact("session-pty-1", "prompt");
+    expect(session.unread).toBe(true);
+    typed("pty-1", "reply\r");
     expect(session.unread).toBe(false);
     expect(() => exact("nope", "stop")).not.toThrow();
   });
@@ -3874,7 +3876,7 @@ describe("marking a session unread", () => {
     look(behind.key);
     markUnread(behind.key);
 
-    // The user types a prompt into it: read, and the mark is over.
+    typed(behind.ptyId!, "reply\r");
     exact("session-pty-2", "prompt");
     expect(behind.unread).toBe(false);
     attention.focused = false;

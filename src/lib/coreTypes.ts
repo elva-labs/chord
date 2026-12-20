@@ -3610,6 +3610,7 @@ export interface SessionSyncRow {
 /** A session the window holds, as it tells the core: what the account's
     sync writes, and what another device that follows it is told. */
 export interface SessionHereRow extends SessionSyncRow {
+  seenTurn?: number;
   /** The id of its run while one is up: the pty's, or the integrated
       session's. */
   run: string | null;

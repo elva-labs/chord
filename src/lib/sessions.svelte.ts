@@ -231,6 +231,7 @@ export interface Session {
   /** The agent stopped, or asked for attention, while nobody was looking.
       Cleared by looking. */
   unread: boolean;
+  seenTurn?: number;
   /** A line the agent left for the row, through its notify tool. Cleared
       by looking. */
   note: string | null;
@@ -3267,7 +3268,7 @@ export function checkRestoredWaiting(
   if (unread || asking || waitingOn(session) !== null) return;
   if (saved === undefined) return onRead(session);
   // A change since restoration belongs to this run, not the saved mark.
-  if (session.changedAt !== saved.at) return;
+  if (session.changedAt !== saved.at && (turn === null || turn < lastActive(session))) return;
   if (turn === null || turn < saved.turn) return;
   // A manual mark was made after reading this turn. A read of the same
   // turn predates that choice; a later turn's read supersedes it.
@@ -3362,10 +3363,6 @@ export function startAfter(key: string, decided: Promise<unknown>) {
 
 /** What each terminal row's last process was started with to say. */
 const startPrompts = new Map<string, string | null>();
-/** The first prompt hook can belong to Chord's launch prompt even when
-    the restored row is in front. */
-const launchPrompts = new Set<string>();
-
 /** What the terminal row's last process was started with to say, or null
     for nothing. */
 export function startedWith(key: string): string | null {
@@ -3445,8 +3442,6 @@ export async function launch(
     // harness is started as it.
     const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
     startPrompts.set(key, prompt ?? null);
-    if (prompt) launchPrompts.add(key);
-    else launchPrompts.delete(key);
     const { ptyId, sessionId } = await core().spawn(
       {
         ...(back ? { bringBack: true } : {}),
@@ -3990,7 +3985,6 @@ export function close(key: string, keepShells = false, pruned = false) {
   endings.delete(key);
   bringingBack.delete(key);
   startPrompts.delete(key);
-  launchPrompts.delete(key);
   onStart.delete(key);
   // A lead's run is ended only once the core has its stop, since the core
   // keeps the run of a lead it still runs.
@@ -4317,6 +4311,7 @@ export function typed(ptyId: string, data: string) {
   if (session === undefined) return;
   if (REPORT.test(data) || REPLY.test(data)) return;
   if (data.includes("\r") || data.includes("\n")) {
+    userWrote(session.key);
     session.engaged = true;
     spoke(session.key);
     stirred(session);
@@ -4645,7 +4640,10 @@ export function viewed(key: string) {
     writing to it. A mark on it ends, and so does its hold. */
 function read(session: Session) {
   restoredWaiting.delete(session.key);
-  if (session.unread) changed(session);
+  if (session.unread) {
+    session.seenTurn = lastActive(session);
+    changed(session);
+  }
   session.unread = false;
   session.note = null;
   if (marks.delete(session.key)) marksChanged();
@@ -4853,11 +4851,9 @@ export function exact(
       session.delegated = false;
       session.turnEnd = null;
       stirred(session);
-      // A prompt typed by the user, who is looking at the session, reads
-      // it. One that comes from elsewhere, as a director's does, leaves a
-      // mark the user made as it is.
-      if (!launchPrompts.delete(session.key) && isViewed(session)) read(session);
-      else if (marks.has(session.key)) newsOverMark(session);
+      // Hooks also report prompts sent by Chord and by directors.
+      // Only the input that sent a user's line reads the row.
+      if (marks.has(session.key)) newsOverMark(session);
       // A new turn: whatever line the last one left is stale.
       newTurnLine(session);
       tookLine(session.key);
@@ -5021,7 +5017,6 @@ export function reset() {
   ambiguous.clear();
   takingUp.clear();
   pendingActivity.clear();
-  launchPrompts.clear();
   reopening.clear();
   quietly.clear();
   bringingBack.clear();

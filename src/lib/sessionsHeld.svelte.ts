@@ -39,6 +39,7 @@ export function heldRowOf(session: Session): SessionHereRow {
     model: session.runsOn ?? session.model,
     mode: modeNow(session),
     unread: session.unread,
+    ...(session.unread ? {} : { seenTurn: session.seenTurn }),
     terminal: session.kind !== "integrated",
     waits: waitsOn(session),
     waitsFor: waitsFor(session),
@@ -102,13 +103,20 @@ function forget(host: string) {
 function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
   // A stored row defaults to read before a window reports its marks.
   // Only an observed transition or an explicit read carries a read here.
+  for (const row of rows) {
+    if (row.seenTurn == null || row.unread || row.waits != null) continue;
+    const session = sessions.all.find((candidate) =>
+      candidate.token === row.token && hostOf(candidate.project) === (host ?? null));
+    if (session?.unread && (row.lastTurn ?? 0) <= row.seenTurn)
+      checkRestoredWaiting(session, row.seenTurn, false, false, readHere);
+  }
   if (host === undefined) return;
   for (const token of gone) theirs.delete(theirKey(host, token));
   for (const row of rows) {
     const key = theirKey(host, row.token);
     const was = theirs.get(key);
     theirs.set(key, { lastTurn: row.lastTurn, unread: row.unread });
-    if (row.unread || was?.unread !== true) continue;
+    if (row.seenTurn != null || row.unread || was?.unread !== true) continue;
     const session = sessions.all.find(
       (candidate) => candidate.token === row.token && hostOf(candidate.project) === host,
     );

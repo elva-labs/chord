@@ -829,6 +829,7 @@ export class Talk {
     const alike = this.phase !== "open" || this.catchingUp || this.#history?.cut || this.#history?.part?.shortened ? -1 : Object.values(this.conversation.messages).filter(
       (message) => message.placed && message.text.trim() === text.trim(),
     ).length;
+    this.markRead(this.#marked, true);
     this.conversation.sending(id, text, images);
     const sending = this.#outbox.send(this.#phone, id, text, images, alike);
     this.#showUnsent(this.conversation);
@@ -887,8 +888,8 @@ export class Talk {
 
   /** Marks the session read on its machine, as far as its turn at `turn`,
       by the machine's clock, once for each turn. */
-  markRead(turn: number | null) {
-    if (this.#closed || (turn !== null && this.#marked === turn)) return;
+  markRead(turn: number | null, writing = false) {
+    if (this.#closed || (!writing && turn !== null && this.#marked === turn)) return;
     this.#marked = turn;
     void this.#call("sessions_held_read", { turn }).catch((error) => {
       if (!completed(error)) this.#marked = null;

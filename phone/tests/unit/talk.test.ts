@@ -211,6 +211,16 @@ test("a refused start leaves the message failed, to be sent again", async () => 
   expect(failed?.error).toBe("Start refused.");
 });
 
+test("writing reads the turn again after a manual unread mark", async () => {
+  const fake = machine();
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  talk.markRead(5);
+  await talk.send("Reply");
+  expect(fake.calls.filter(call => call.method === "sessions_held_read").map(call => call.params))
+    .toEqual([{ turn: 5 }, { turn: 5 }]);
+});
+
 test("a turn is marked read once", async () => {
   const fake = machine();
   const talk = new Talk(fake.phone, MACHINE, TOKEN);

@@ -192,6 +192,22 @@ describe("read marks sent to the machine a session runs on", () => {
     stopShare();
   });
 
+  it("accepts an explicit remote read after a restart and a row refresh", async () => {
+    loadWaiting({ rows: { waiting: true }, waiting: { old: { unread: true, at: 1, turn: 100, note: null, notice: null } } });
+    const row = create(B, "old");
+    row.activeAt = 100;
+    row.changedAt = 110;
+    const stopReads = await followReadMarks();
+    const report = (seenTurn: number) => heldChanged({ host: "chord://box", gone: [],
+      rows: [theirRow(row.token, { lastTurn: 100, seenTurn, unread: false })] });
+    report(99);
+    expect(row.unread).toBe(true);
+    report(100);
+    expect(row.unread).toBe(false);
+    expect(heldRowOf(row).seenTurn).toBe(100);
+    stopReads();
+  });
+
   it("does not mistake the first stored snapshot for a read", async () => {
     loadWaiting({ rows: { waiting: true }, waiting: { old: { unread: true, at: 1, note: null, notice: null } } });
     const row = create(A, "old");
