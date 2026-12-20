@@ -57,11 +57,13 @@ const {
   spoke,
   takeUp,
   takeStoredContinuations,
+  takeListedTranscripts,
   goOnAtFigure,
   goOnFromElsewhere,
   tokensText,
   wentOn,
   wentOnFrom,
+  wentOnTo,
   wholeLineageOf,
   wholeOf,
 } = await import("$lib/goingOn.svelte");
@@ -295,7 +297,7 @@ describe("taking a conversation up again", () => {
     expect(wentOnFrom("other")).toBeNull();
   });
 
-  it("goes on with the newest stored conversation of the chain where nothing is stored under the id, and drops that id from it", async () => {
+  it("goes on with the newest stored conversation of the chain where nothing is stored under the id, without losing that id’s ancestry", async () => {
     const moved: [string, string][] = [];
     onWentOn((from, to) => moved.push([from, to]));
     // old-id went on as new-id, never spoken to, so nothing is stored
@@ -311,7 +313,7 @@ describe("taking a conversation up again", () => {
     expect(wentOn("row-1")).toBeNull();
     expect(lostAt("row-1")).toEqual({ id: "new-id", to: "old-id", earlier: true, notes: false });
     expect(lostAt("row-1")).toBeNull();
-    expect(lineage()).toEqual({});
+    expect(lineage()).toEqual({ "new-id": "old-id" });
     expect(moved).toEqual([["new-id", "old-id"]]);
     // Cold and large, the stored one goes on from its notes as its own would.
     answer = COLD;
@@ -321,11 +323,31 @@ describe("taking a conversation up again", () => {
     expect(await takeUp(row({ resumedFrom: "new-id" }))).toBeNull();
     expect(wentOn("row-1")).toMatchObject({ from: "old-id", briefing: "BRIEFING" });
     identified("row-1", "newer-id");
-    expect(lineage()).toEqual({ "newer-id": "old-id" });
+    expect(lineage()).toEqual({ "new-id": "old-id", "newer-id": "old-id" });
     expect(wentOnFrom("old-id")).toBe("newer-id");
   });
 
-  it("goes on fresh from the notes alone where nothing of the chain is stored, and drops the chain", async () => {
+  it("redirects to the continuation made after restarting a fallback until the missing successor returns", async () => {
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "missing");
+    answers.missing = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
+    answer = WARM;
+    expect(await takeUp(row({ resumedFrom: "missing" }))).toBe("old-id");
+
+    resetGoingOn();
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "current");
+    expect(wentOnFrom("old-id")).toBe("current");
+    expect(lineageOf("missing")).toEqual(["old-id", "missing"]);
+
+    takeListedTranscripts("/p", ["missing"]);
+    resetGoingOn();
+    expect(wentOnTo("old-id").sort()).toEqual(["current", "missing"]);
+  });
+
+  it("goes on fresh from the notes alone where nothing of the chain is stored, and keeps the chain", async () => {
     const moved: [string, string][] = [];
     onWentOn((from, to) => moved.push([from, to]));
     answer = COLD;
@@ -340,12 +362,9 @@ describe("taking a conversation up again", () => {
     expect(lostAt("row-1")).toEqual({ id: "new-id", to: null, earlier: true, notes: true });
     // Nothing whole is there to resume.
     expect(wholeOf({ key: "row-1" })).toBeNull();
-    // The fresh run goes on from none of the ids that held nothing, while
-    // what is kept by the row's id follows it.
-    expect(lineage()).toEqual({});
+    expect(lineage()).toEqual({ "new-id": "old-id" });
     identified("row-1", "fresh-id");
-    expect(lineage()).toEqual({});
-    expect(lineageOf("fresh-id")).toEqual(["fresh-id"]);
+    expect(lineageOf("fresh-id")).toEqual(["old-id", "new-id", "fresh-id"]);
     expect(moved).toEqual([["new-id", "fresh-id"]]);
   });
 
@@ -361,6 +380,23 @@ describe("taking a conversation up again", () => {
     expect(lineage()["fresh-id"]).toBe("new-id");
   });
 
+  it("does not erase a stored link when a limit resume falls back to a readable ancestor", async () => {
+    const writes: unknown[] = [];
+    onContinuationWrite((_, change) => writes.push(change));
+    takeStoredContinuations(null, {
+      mine: { "/p": ["old-id", "new-id"] }, names: {}, ownNames: [], placeholderNames: [], tokens: {},
+      continuations: { "new-id": { from: "old-id", back: null, took: "old-id" } },
+    });
+    answers["new-id"] = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
+    answers["old-id"] = WARM;
+    expect(await takeUp(row({ resumedFrom: "new-id" }), { always: true })).toBe("old-id");
+    expect(lineageOf("new-id", "/p")).toEqual(["old-id", "new-id"]);
+    expect(wentOnFrom("old-id")).toBeNull();
+    takeListedTranscripts("/p", ["old-id", "new-id"]);
+    expect(wentOnFrom("old-id")).toBe("new-id");
+    expect(writes).toEqual([]);
+  });
+
   it("walks a chain of several ids that hold nothing back to the stored one", async () => {
     going.lineage["c"] = "b";
     going.lineage["b"] = "a";
@@ -371,7 +407,7 @@ describe("taking a conversation up again", () => {
     answers["a"] = nothing;
     expect(await takeUp(row({ resumedFrom: "c" }))).toBe("stored");
     expect(asked.map((one) => one.session)).toEqual(["c", "b", "a", "stored"]);
-    expect(lineage()).toEqual({});
+    expect(lineageOf("c")).toEqual(["stored", "a", "b", "c"]);
     expect(lostAt("row-1")).toEqual({ id: "c", to: "stored", earlier: true, notes: false });
   });
 
@@ -383,7 +419,7 @@ describe("taking a conversation up again", () => {
     failing.add("old-id");
     expect(await takeUp(row({ resumedFrom: "new-id" }))).toBe("old-id");
     expect(wentOn("row-1")).toBeNull();
-    expect(lineage()).toEqual({});
+    expect(lineage()).toEqual({ "new-id": "old-id" });
     expect(moved).toEqual([["new-id", "old-id"]]);
     expect(lostAt("row-1")).toEqual({ id: "new-id", to: "old-id", earlier: true, notes: false });
   });

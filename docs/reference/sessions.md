@@ -2315,8 +2315,10 @@ the same machine leads back to it. Missing successors and real cycles stay
 visible. Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
 cut turn, live handle or pty, draft, question, unread mark or later activity
 keeps its own row.
-When a row falls back from an unstored successor to its earlier conversation,
-the successor's link is dropped. The thread first reads the last eight
+When a row falls back to an earlier conversation, the missing successor
+keeps its ancestry. The window skips it when redirecting requests for
+the earlier conversation until its transcript is listed again.
+The thread first reads the last eight
 conversations. The quiet Show earlier messages line at the top reads the
 next eight and prepends them without reading the newer conversations again. The whole chain remains with the row.
 
@@ -2440,8 +2442,7 @@ words, and Resume asks for the same conversation again.
 
 Where nothing is stored under the id, the row goes on with the newest
 conversation it went on through that is stored, judged as its own would
-be. The ids that held nothing are no longer counted as going on from
-anything. A conversation in that walk that cannot be judged is resumed
+be. A conversation in that walk that cannot be judged is resumed
 whole. Where none is stored, the row goes on as a fresh conversation
 under a new id, briefed from its notes where it has any, the briefing
 saying no transcript was found, and Resume whole is not offered. With
@@ -2968,6 +2969,13 @@ read off the lines around it. The events are:
   the message and how many sessions were still at work.
 - **start**: a session another session started came up, with its
   starter's token and whether it runs one model below its starter's.
+
+Once per machine, the window fills in missing session tokens on Media
+rows when the session record loads, at startup for the local machine and
+on connection for a remote machine. The core returns only conversation
+ids recorded under exactly one token in the usage logs and the token for
+each. The window skips ids in quarantine and ids whose session record
+gives a different token.
 
 ## Past sessions
 

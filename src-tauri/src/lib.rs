@@ -2637,6 +2637,23 @@ async fn goal_budget(
     blocking(move || goal_request(core, remotes, &project, "goal_budget", params)).await
 }
 
+#[tauri::command]
+async fn usage_tokens(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "usage_tokens",
+        |_| json!({}),
+        |core, _| core.usage_tokens(),
+    )
+    .await
+}
+
 /// Adds an entry to a session's usage log, where its project is. For a
 /// turn of a Claude Code session in a terminal, `transcript` names its
 /// conversation in the project, whose last turn the core reads the tokens
@@ -5201,6 +5218,7 @@ pub fn run() {
             goal_resume,
             goal_budget,
             usage_log,
+            usage_tokens,
             going_on,
             file_info,
             check_page_file,

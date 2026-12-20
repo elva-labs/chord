@@ -5621,6 +5621,11 @@ impl Core {
         crate::notes::forget(self.notes_home()?, tokens)
     }
 
+    pub fn usage_tokens(&self) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let home = self.home.as_deref().ok_or("this core has no home")?;
+        crate::usage::usage_tokens(home).map_err(|e| e.to_string())
+    }
+
     /// Adds an entry to a session's usage log. For a turn of a session in a
     /// terminal whose harness's records read a turn's usage, `transcript`
     /// names the conversation, and the turn's tokens and the context are

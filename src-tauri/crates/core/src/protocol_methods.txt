@@ -138,6 +138,7 @@ switches
 team_check
 teams_in_use
 usage_log
+usage_tokens
 watch_shown
 work_pack
 work_pack_drop
