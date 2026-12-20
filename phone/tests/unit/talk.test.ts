@@ -1295,6 +1295,7 @@ test("opening while the known machine is away waits for it without a failed call
   try {
     await talk.open();
     expect(fake.phone.conversationFollow).not.toHaveBeenCalled();
+    expect(fake.calls).toEqual([]);
     expect(talk.phase).toBe("reading");
     expect(talk.why).toBeNull();
     fake.setSessions({ inAccount: true, relay: { state: "connected" }, sessions: [], machines: [{ device: MACHINE, follows: "held" } as never] });

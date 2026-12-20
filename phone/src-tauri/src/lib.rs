@@ -22,6 +22,7 @@ mod android;
 pub mod conversation;
 pub mod edge;
 pub mod gate;
+mod history_cache;
 mod outgoing;
 pub mod pairing;
 pub mod platform;
@@ -268,6 +269,26 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
     guarded_blocking(&phone, "sessions_try_now", move || {
         app.state::<sessions::Sessions>().try_now();
         Ok(())
+    })
+    .await
+}
+
+/// The history last read, sealed under the outgoing words' independent key.
+#[tauri::command]
+async fn history_cache(
+    account: u64,
+    phone: State<'_, Phone>,
+    machine: String,
+    token: String,
+    history: Option<serde_json::Value>,
+) -> Result<Option<serde_json::Value>, Failure> {
+    let cache = phone.gate.history(account)?;
+    if let Some(history) = history {
+        cache.save(machine, token, history);
+        return Ok(None);
+    }
+    guarded_blocking(&phone, "history_cache", move || {
+        Ok(cache.read(machine, token))
     })
     .await
 }
@@ -985,6 +1006,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         sessions,
         sessions_try_now,
         outgoing,
+        history_cache,
         conversation_follow,
         conversation_unfollow,
         conversation_since,
@@ -1013,6 +1035,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         sessions,
         sessions_try_now,
         outgoing,
+        history_cache,
         conversation_follow,
         conversation_unfollow,
         conversation_since,

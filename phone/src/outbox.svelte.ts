@@ -90,6 +90,8 @@ export interface Unsent {
 
 /** Where a session's history was read and what waits in its run. */
 export interface Read {
+  partial?: boolean;
+  covered?: readonly string[];
   history: IntegratedHistory | null;
   /** The messages that wait, by the snapshot of the run; none without
       one. */
@@ -123,12 +125,13 @@ function took(history: IntegratedHistory, message: Unsent): boolean {
 }
 
 /** Delivery evidence is read in this order; an absent receipt alone proves nothing. */
-export function deliveryDecision(message: Unsent, { waiting, history }: Read, sameRun = false): "taken" | "held" | "dropped" | "ask" | "retry" {
+export function deliveryDecision(message: Unsent, { waiting, history, partial, covered }: Read, sameRun = false): "taken" | "held" | "dropped" | "ask" | "retry" {
   const receipt = waiting.find((receipt) => receipt.message === message.id);
   if (receipt?.state === "taken" || receipt?.state === "withdrawn") return "taken";
   if (receipt?.state === "dropped") return "dropped";
   if (receipt !== undefined) return "held";
   if (history !== null && took(history, message)) return "taken";
+  if (partial && (message.heldBefore || message.state === "held")) return covered?.includes(message.id) ? "dropped" : "ask";
   const ambiguous = message.alike < 0 && history?.items.some(({ event }) => event.type === "message" && !UUID.test(event.message) && event.text?.trim() === message.text.trim());
   if (ambiguous) return "ask";
   if (message.heldBefore || message.state === "held") return history !== null && !history.cut ? "dropped" : "ask";

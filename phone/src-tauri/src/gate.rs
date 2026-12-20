@@ -78,6 +78,8 @@ pub type Moved = Arc<dyn Fn(Network) + Send + Sync>;
 pub struct Gate {
     platform: Arc<dyn Platform>,
     inner: Mutex<Inner>,
+    history: Mutex<Option<Arc<crate::history_cache::Cache>>>,
+    history_io: Arc<Mutex<()>>,
     outgoing_io: Mutex<()>,
     /// Whether `inner` is open, read without its lock.
     open: AtomicBool,
@@ -102,6 +104,8 @@ impl Gate {
     pub fn new(platform: Arc<dyn Platform>, told: Told) -> Arc<Self> {
         Arc::new(Gate {
             platform,
+            history: Mutex::new(None),
+            history_io: Arc::new(Mutex::new(())),
             inner: Mutex::new(Inner {
                 state: State::Starting,
                 locks: 0,
@@ -131,10 +135,36 @@ impl Gate {
             .platform
             .keychain()
             .map_err(|e| Failure::new(e.to_string()))?;
-        inner.outgoing = Some(crate::outgoing::Words::new(
-            generation, account, folder, chain,
+        let words = crate::outgoing::Words::new(generation, account, folder.clone(), chain);
+        inner.outgoing = Some(words.clone());
+        let mut history = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *history = Some(crate::history_cache::Cache::from_words(
+            generation,
+            account,
+            folder,
+            words.clone(),
+            self.history_io.clone(),
         ));
+        inner.outgoing = Some(words);
         Ok(())
+    }
+
+    /// Clones a worker handle without holding an account lock during IO.
+    pub fn history(&self, generation: u64) -> Result<Arc<crate::history_cache::Cache>, Failure> {
+        let inner = self.inner();
+        if inner.state != State::Open {
+            return Err(Failure::new("Chord is locked."));
+        }
+        self.history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|cache| cache.generation == generation)
+            .cloned()
+            .ok_or_else(|| Failure::new("The account changed."))
     }
 
     /// Reads the outgoing words while unlocked and bound to this generation.
@@ -187,14 +217,31 @@ impl Gate {
     }
 
     fn erase_outgoing(&self) -> Result<(), String> {
+        if let Some(history) = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            history.disable();
+        }
         let chain = self.platform.keychain().map_err(|e| e.to_string())?;
         chain
             .delete(crate::outgoing::KEY)
             .map_err(|e| e.to_string())?;
+        if let Some(history) = self
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            history.revoke();
+        }
         let folder = self
             .platform
             .no_backup_folder()
             .map_err(|e| e.to_string())?;
+        crate::history_cache::clear_files(&folder)?;
         crate::outgoing::clear(chain.as_ref(), &folder)
     }
 
@@ -458,6 +505,45 @@ mod tests {
             .gate
             .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
             .is_err());
+    }
+
+    #[test]
+    fn history_handles_are_revoked_with_the_outgoing_key_and_bound_to_the_generation() {
+        let first = started(StandIn::default());
+        first.platform.answer(Ok(Prompted::Passed));
+        first.gate.unlock();
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+        let cache = first.gate.history(1).unwrap();
+        cache.save(
+            "m".into(),
+            "s".into(),
+            serde_json::json!({"items":[],"cut":false}),
+        );
+        assert!(cache.read("m".into(), "s".into()).is_some());
+        first.gate.clear_outgoing().unwrap();
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        assert!(cache.read("m".into(), "s".into()).is_none());
+        assert!(first.gate.history(1).is_err());
+        first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([2; 16]))
+            .unwrap();
+        assert!(first.gate.history(1).is_err());
+        assert!(first
+            .gate
+            .history(2)
+            .unwrap()
+            .read("m".into(), "s".into())
+            .is_none());
     }
 
     #[test]
@@ -768,6 +854,109 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Unlocked::NotLocked).unwrap(),
             serde_json::json!("not-locked")
+        );
+    }
+    /// One refused read of the key as the account is bound must not leave the
+    /// phone without its outgoing words until the app is started again.
+    #[test]
+    fn a_keychain_that_fails_once_at_binding_is_tried_again() {
+        use chord_link::account_store::KeychainError;
+        let first = opened();
+        first
+            .gate
+            .keep_outbox(1, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+        let chain = first.platform.kept();
+        chain.refuse_item(
+            crate::outgoing::KEY,
+            Some(KeychainError::Failed("busy".into())),
+        );
+        let bound = first
+            .gate
+            .bind_outgoing(2, chord_link::account_crypto::wire::Id::from([1; 16]));
+        eprintln!("bind: {:?}", bound.is_ok());
+        chain.refuse_item(crate::outgoing::KEY, None);
+        assert!(first.gate.outbox(2).is_ok());
+        first
+            .gate
+            .keep_outbox(2, r#"{"version":1,"boxes":[]}"#)
+            .unwrap();
+    }
+
+    /// The app view remains available while the worker waits on the keychain.
+    #[test]
+    fn the_app_lock_is_free_while_the_key_is_read() {
+        let first = opened();
+        let _ = first
+            .gate
+            .history(1)
+            .unwrap()
+            .read("unopened".into(), "session".into());
+        let chain = first.platform.kept();
+        let (asked, heard) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        chain.on_read(move |_| {
+            let _ = asked.send(());
+            let _ = wait
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(120));
+        });
+        let gate = first.gate.clone();
+        let binding = std::thread::spawn(move || {
+            let _ = gate.bind_outgoing(2, chord_link::account_crypto::wire::Id::from([1; 16]));
+        });
+        heard
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+        let gate = first.gate.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(gate.view());
+        });
+        let free = rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+        let _ = go.send(());
+        binding.join().unwrap();
+        assert!(free, "the app lock was held while the keychain was read");
+    }
+    #[test]
+    fn history_worker_only_reads_the_outgoing_key() {
+        let first = opened();
+        let cache = first.gate.history(1).unwrap();
+        assert!(cache.read("m".into(), "s".into()).is_none());
+        assert!(first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .is_none());
+        let words = r#"{"version":1,"boxes":[]}"#;
+        first.gate.keep_outbox(1, words).unwrap();
+        let key = first
+            .platform
+            .keychain()
+            .unwrap()
+            .get(crate::outgoing::KEY)
+            .unwrap()
+            .unwrap();
+        cache.save(
+            "m".into(),
+            "s".into(),
+            serde_json::json!({"items":[],"cut":false}),
+        );
+        assert!(cache.read("m".into(), "s".into()).is_some());
+        assert_eq!(first.gate.outbox(1).unwrap().as_deref(), Some(words));
+        assert_eq!(
+            first
+                .platform
+                .keychain()
+                .unwrap()
+                .get(crate::outgoing::KEY)
+                .unwrap()
+                .unwrap(),
+            key
         );
     }
 }

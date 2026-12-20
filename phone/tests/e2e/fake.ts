@@ -1,3 +1,4 @@
+import type { ReadHistory } from "../../src/historyParts";
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot } from "../../src/core";
 import type { AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
@@ -6,6 +7,7 @@ import type { AccountSettings, AccountAppearance, ConversationItem, GateState, G
     its run, or null where it runs no process until it is started again,
     and what its history holds. */
 export interface FakeConversation {
+  partItems?: number;
   composerSupport?: boolean;
   snapshot: IntegratedSnapshot | null;
   history: IntegratedHistory | null;
@@ -25,6 +27,7 @@ export const GOOD_CODE = "HX4F9KQ2";
 
 /** What a spec sets of the fake phone before the page loads. */
 export interface FakePhone {
+  histories?: Record<string, ReadHistory>;
   outgoing?: string;
   accountSettings?: AccountSettings;
   appearance?: AccountAppearance;
@@ -87,6 +90,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
   await page.addInitScript((options: FakePhone) => {
     const heard: Heard = { bars: [], opened: [], unlocks: 0, settings: 0, refused: 0, tried: 0, calls: [], followed: null, codes: [], scans: 0, scanCancels: 0, pairCancels: 0 };
     const conversations = options.conversations ?? {};
+    const histories = options.histories ?? {};
     heard.outgoing = options.outgoing ?? null;
     const appearanceListeners = new Set<() => void>();
     const items: ConversationItem[] = [];
@@ -140,6 +144,17 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         }
         case "integrated_history":
           if (followed.historyError !== undefined) throw { message: followed.historyError };
+          if (followed.history && followed.partItems && params.part !== undefined) {
+            const items = followed.history.items;
+            const request = params.part as { before?: string; after?: string };
+            const cursor = request.before ?? request.after;
+            const at = cursor === undefined ? -1 : items.findIndex((_, i) => `item-${i}` === cursor);
+            const missing = cursor !== undefined && at < 0;
+            const end = request.before && !missing ? at : request.after && !missing ? Math.min(items.length, at + 1 + followed.partItems) : items.length;
+            const start = request.after && !missing ? at + 1 : Math.max(0, end - followed.partItems);
+            return { items: items.slice(start, end), cut: followed.history.cut || start > 0,
+              part: { ids: items.slice(start, end).map((_, i) => `item-${start + i}`), before: start > 0, after: end < items.length, missing, shortened: false } };
+          }
           return followed.history;
         case "integrated_send": {
           if (followed.snapshot === null) throw notRunning;
@@ -221,6 +236,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       },
     };
     const phone: Phone = {
+      async historyCache(machine, token, history) { requireOpen(); const key = `${machine}/${token}`; if (history) { histories[key] = history; return null; } return histories[key] ?? null; },
       async outgoing(words) { if (words !== undefined) { heard.outgoing = words; return null; } requireOpen(); return heard.outgoing ?? null; },
     onAppearance: async (heard) => { appearanceListeners.add(heard); return () => { appearanceListeners.delete(heard); }; },
     async appearance() { requireOpen(); return options.appearance ?? { look: null, themes: [] }; },

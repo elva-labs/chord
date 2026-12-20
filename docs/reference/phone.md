@@ -105,11 +105,14 @@ not receive biometric data or the phone's PIN.
 
 When a phone follows an account, local account data includes device identity,
 tokens and encrypted copies of synced records. Records are opened in memory.
-Conversation contents and request answers are held in memory while the app
-is running. Drafts and untaken words are sealed in an app-private file
-excluded from backup. An independent random key lives in Android’s
-Keystore-backed keychain. The app clears its conversation and outgoing
-words when it leaves the account or the phone has no screen lock.
+Request answers are held in memory while the app is running. Drafts,
+untaken words and read conversation text are sealed in app-private storage
+excluded from backup. An independent random key lives in Android's
+Keystore-backed keychain. Conversation history uses a separate envelope
+bound to the account and purpose, under the same key as outgoing words.
+Images are never saved there. The app deletes that key before clearing
+saved words and history when it leaves the account, is removed, or the
+phone has no screen lock.
 
 The account service handles device registration, public keys, tokens and
 connection information. Synced record contents are end-to-end encrypted;
@@ -229,22 +232,35 @@ It reads only the bounded connection journal. There is no diagnostics screen.
 
 ## Catching up an open conversation
 
-A conversation stays on screen while the phone reads it again after a gap
-or a lost connection. A failed history or snapshot read leaves the thread,
-unsent message and pending answer in place. The phone retries with growing
-pauses, up to a minute, and tries immediately when it catches up after
-reconnecting. Retries pause while the app is locked or hidden or the machine
-is disconnected. A nonempty history replaces the old one once its snapshot has also been
-read, even when the history is shorter or cut. An empty or missing history
-keeps messages already shown, including across a new run or instance, and
-is checked three more times in the background. A snapshot alone updates
-live state without replacing the thread.
+A conversation opens on its last part. Scrolling near the top reads earlier
+turns above it while the visible message stays in place. Show earlier
+messages also reads the next part. A desktop without parts returns the
+whole conversation.
 
-The displayed conversation is kept in memory when the page is remounted,
-as through a lock or while its machine is offline. Restarting its follow
-also keeps the thread until the replacement read succeeds. Leaving the
-account or removing the screen lock still clears it. Destroying the
-WebView destroys this memory; a new WebView reads from the desktop again.
+After a gap or lost connection, the phone asks from the last history item
+it read. An item the desktop no longer knows replaces the thread with the
+tail, so rewinds and compaction do not leave obsolete turns on screen.
+The phone commits a read together with its snapshot and the events around
+it. A failed read leaves the thread, its cursor, outgoing message and
+pending answer in place. Absence proves a held message was not taken only when the phone read its
+cursor before sending and has joined every item since it without a missing
+cursor or shortened content. Otherwise delivery needs more evidence;
+a shortened read without a current receipt asks the person to decide. Before declaring a message absent, the phone reads once more.
+
+The phone retries with growing pauses, up to a minute, and tries immediately
+when it catches up after reconnecting. Retries pause while the app is locked
+or hidden or the machine is disconnected. An empty or missing history keeps
+messages already shown and is checked three more times in the background.
+A snapshot alone updates live state without replacing the thread.
+
+A previously opened conversation shows its saved text immediately, including
+while its computer is away. It says As last read in the existing status
+line until a fresh read completes. History saves run on a worker without
+holding the page or the account lock. At most 1 MiB is kept per conversation
+and 8 MiB in all, before sealing. Older complete turns leave a conversation
+first; the least recently opened conversations leave the cache first.
+Opening a conversation updates that order; background saves do not.
+A damaged cache is ignored and can be replaced by a live read.
 
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone
@@ -254,6 +270,26 @@ connection and reads it automatically when it returns. A first read
 interrupted by disconnection also waits. Other first-read failures explain
 the error and offer Try again. Returning to an active conversation resets
 its retry delay to one second after the immediate attempt.
+
+## Reading parts of a conversation
+
+A desktop advertising `historyParts` accepts a `part` on its history read.
+An empty part asks for the tail; `before` and `after` name an item's opaque
+cursor. Each answer includes the cursors of its items, whether there is
+more before or after, and whether the named item was missing. A missing
+cursor returns the tail. A cursor names content, so a rewind cannot reuse
+it for different words. Without a part, the desktop returns the whole
+history as before. A desktop that predates parts ignores the part request
+and returns the whole history.
+
+History cursors also identify the prefix already read. A changed prefix returns a missing cursor; newly appended subagent events can arrive as additions to that prefix. The phone joins additions by item identity and rebuilds the joined history so that a call and its result belong together across pages. Transcript reuse includes the subagents’ file metadata.
+
+Parts prefer complete turns and target at most 60 KiB compressed with
+Zstandard level 3, with a second bound of 512 KiB before compression.
+This leaves room for framing within one second at 512 kbit/s. An oversized turn spans item pages with continuous cursors. Tool details
+are shortened oldest first before splitting; spoken words are shortened
+only when one item cannot fit. A page reports shortening explicitly. Images come as
+references. The readers' own retained-history limit still applies.
 
 A relay reply can carry at most 16 MiB before compression, including its
 record header. A larger reply reports the size limit while keeping the
@@ -368,3 +404,14 @@ model and effort. It can also request compaction of that run. It cannot
 supply another run's identity, compaction instructions, reading-only changes,
 or harness-specific settings through those requests. Existing restrictions
 on starting sessions, terminal access and reading files remain in effect.
+
+File-backed transcript reads are reused for five seconds when the file's
+path, size, modification time and creation time agree. At most eight reads
+and 64 MiB of serialized history are retained. The parsing work runs without
+the cache lock. Changes to a file invalidate its retained read.
+
+Cache binding admits outgoing words before requesting a key. The history
+worker reads the existing outgoing key, retries transient failures and
+never creates a key after account removal. No keychain read is needed while
+holding the app or pairing state lock. Streamed text is saved at most once
+every three seconds, at a turn's end and when the page is hidden or closed.

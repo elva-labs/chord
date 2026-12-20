@@ -106,6 +106,7 @@ pub mod going_on;
 mod harness_conformance;
 #[cfg(test)]
 mod harness_literals;
+pub mod history_part;
 pub mod home;
 pub mod hook;
 pub mod hub;
@@ -212,3 +213,11 @@ pub use events::{Output, Sink};
 
 pub mod models;
 pub mod profiles;
+
+#[cfg(test)]
+mod history_paging_tests;
+
+mod history_read_cache;
+
+#[cfg(test)]
+mod history_subagent_paging_tests;

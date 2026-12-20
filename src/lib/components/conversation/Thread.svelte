@@ -46,6 +46,7 @@
    * whole.
    */
   interface Props {
+    autoEarlier?: boolean;
     chatCards?: import("svelte").Snippet<[number]>;
     conversation: Conversation;
     /** The session's machine is out of reach: the thread stops where its
@@ -144,6 +145,7 @@
   }
 
   let {
+    autoEarlier = false,
     chatCards,
     conversation,
     stalled = false,
@@ -1140,9 +1142,14 @@
     const key = rows[0]?.key;
     const find = () => box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(key ?? "")}"]`) ?? null;
     // Its foot, since a date drawn over the first row goes to the new first.
-    const was = find()?.getBoundingClientRect().bottom;
+    let was = find()?.getBoundingClientRect().bottom;
     const count = rows.length;
-    await conversation.earlierMore?.();
+    const host = scroller;
+    // Scrolling while the request is in flight changes the place to keep.
+    const moved = () => { was = find()?.getBoundingClientRect().bottom ?? was; };
+    host?.addEventListener("scroll", moved);
+    try { await conversation.earlierMore?.(moved); }
+    finally { host?.removeEventListener("scroll", moved); }
     await tick();
     if (key === undefined || was === undefined || rows.length === count) return;
     const row = await reveal(key, "start");
@@ -1333,6 +1340,7 @@
   onscroll={() => {
     onscroll();
     look();
+    if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void showEarlier();
   }}
   onpointerdown={(e) => {
     touched = performance.now();
