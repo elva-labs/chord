@@ -348,7 +348,7 @@ marking it unread then puts no line back. A mark made by hand comes back
 with its rule. This holds for a terminal and an in-Chord session, whether
 its harness is started again or the row is left as it was, and for a session
 another session started. The local core keeps open rows and unread marks
-together as they change. Unread marks have no age or count limit. It counts at once in the status bar, on the app's
+together as they change. Unread marks have no age or count limit. A mark counts at once in the status bar, on the app's
 icon and for the shortcut to the next session that needs you, and coming
 back says nothing through the system: what was unread was news before the
 quit. What happens after it is news as it would have been before. The
