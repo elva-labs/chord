@@ -4697,6 +4697,7 @@ export interface Core {
       stand, named by its lead's token: read it again with `runState`. A
       change to the files is not told; it shows on the next read. */
   onRunChanged(handler: (changed: { lead: string }) => void): Promise<() => void>;
+  usageTokens(project: string): Promise<Record<string, string>>;
   /** Adds an entry to a session's usage log, where its project is. With
       `transcript`, for a turn of a session in a terminal, the core reads
       the turn's tokens and the context from the conversation's transcript

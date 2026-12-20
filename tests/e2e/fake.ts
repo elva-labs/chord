@@ -2714,6 +2714,7 @@ export async function installFakeCore(
             goesOn: false,
             briefing: null,
           },
+        usageTokens: async () => JSON.parse(localStorage.getItem("fake.usageTokens") ?? "{}"),
         usageLog: async () => {},
         notesForget: async (project: string, tokens: string[]) => {
           const w = window as unknown as { __notesForgotten?: { project: string; tokens: string[] }[] };

@@ -41,6 +41,7 @@
   import { followGoals } from "$lib/goals.svelte";
   import { loadUsed } from "$lib/projects.svelte";
   import { appEnding, reopen, restoreDesktop, settleWhen } from "$lib/reopen.svelte";
+  import { repairMedia } from "$lib/media.svelte";
   import { core } from "$lib/core";
   import { followClients } from "$lib/clients.svelte";
   import { dirKnown } from "$lib/orchestratorFolder.svelte";
@@ -123,7 +124,7 @@
       },
       () => {},
     );
-    const sessionStoreReady = followSessionStore().then((stop) => {
+    const sessionStoreReady = followSessionStore(repairMedia).then((stop) => {
       if (closed) stop();
       else {
         stopSessionStore = stop;

@@ -823,15 +823,18 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(conversation.entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []))).toEqual([
       "Claude Code kept no record of this session's last run, never-st, nor of the conversations before it, so it goes on as a fresh conversation from its notes. History finds it by never-st if it is stored elsewhere.",
     ]);
-    // There is nothing whole to resume, and the dead ids leave the chain.
+    // The row keeps its ancestry even when there is nothing whole to resume.
     expect(wholeOf(byKey(row.key)!)).toBeNull();
     expect(await resumeWhole(row.key)).toBe(false);
     // The user gets on: what they send reaches the fresh run, with the
-    // notes ahead of it, and the fresh run goes on from no dead id.
+    // notes ahead of it.
     send(row.key, "Where are we?");
     fake.turn(handleOf(row.key)!, "Here.");
     expect(agentTexts(conversation)).toContain("Here.");
-    expect(lineage()).toEqual({});
+    expect(lineage()).toEqual({
+      "never-stored": "gone-too",
+      [byKey(row.key)!.id!]: "never-stored",
+    });
   });
 
   it("starts a brand-new row nothing was said in afresh, saying nothing, where its id holds nothing", async () => {
