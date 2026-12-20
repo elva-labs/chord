@@ -1229,8 +1229,12 @@ Allow once allows the call once and remembers
 nothing; Allow for this session keeps it for the session, and Don't allow
 refuses it, with words for the agent if the user wants. For Claude Code,
 the remembered offer names every suggested allow rule, including any rule
-for a path the command reads, and sends them all back with the chosen
-duration. Always allow and
+for a path the command reads, and sends each suggestion back separately.
+Allow for this session keeps every rule for the session. Always allow
+keeps rules in the project's uncommitted local settings, except for those
+the harness suggested for the session, which stay for the session alone.
+The offer says which rules it keeps in settings and which for the rest of
+the session. Always allow and
 Don't allow, and stop, which refuses it and stops the turn, wait behind
 More. The keys follow the order shown: 1 Allow once, 2 Allow for this
 session, 3 Don't allow, 4 Always allow and 5 Don't allow, and stop. A key

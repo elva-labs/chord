@@ -860,6 +860,7 @@ fn each_answer_to_a_permission_reaches_the_agent() {
                 "message": false,
             })
         );
+        assert_eq!(asked["choices"][2]["remembers"], "Bash(head -c 15000 /dev/urandom | base64 | fold -w 100) in this project's uncommitted local settings; Read(//dev/**) for the rest of this session");
         h.until_state("asking");
         answer(&h.sessions, &h.id, request, choice, message).unwrap();
         h.until_state("working");
@@ -898,10 +899,10 @@ fn each_answer_to_a_permission_reaches_the_agent() {
     );
     for id in ["p2", "p3"] {
         assert_eq!(
-            answered[id]["updatedPermissions"][0]["rules"],
+            answered[id]["updatedPermissions"],
             json!([
-                {"toolName":"Bash","ruleContent":"head -c 15000 /dev/urandom | base64 | fold -w 100"},
-                {"toolName":"Read","ruleContent":"//dev/**"}
+                {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"head -c 15000 /dev/urandom | base64 | fold -w 100"}],"behavior":"allow","destination": if id == "p2" { "session" } else { "localSettings" }},
+                {"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//dev/**"}],"behavior":"allow","destination":"session"}
             ])
         );
     }
