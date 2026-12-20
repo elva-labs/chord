@@ -111,6 +111,10 @@ impl LastRead {
         // live listing removes rows that were last read.
         for machine in &mut list.machines {
             if machine.state == "closed" { self.dirty |= self.kept.rows.remove(&machine.device).is_some(); }
+            if let Some(saved) = self.kept.machines.get(&machine.device) {
+                if machine.name.as_ref().is_none_or(|name| name.is_empty()) { machine.name = saved.name.clone(); }
+                if machine.platform.is_empty() || machine.platform == "unknown" { machine.platform = saved.platform.clone(); }
+            }
             self.kept.machines.insert(
                 machine.device.clone(),
                 SavedMachine {
@@ -223,6 +227,27 @@ mod tests {
         list.machines[0].state = "offline";
         reopened.apply_at(&mut list, 1002);
         assert!(list.sessions.is_empty());
+        flush(&cache);
+    }
+
+    #[test]
+    fn unknown_offline_labels_do_not_erase_saved_labels() {
+        let folder = Scratch::new("offline-labels");
+        let cache = cache(&folder, 1);
+        let mut saved = LastRead::new(cache.clone());
+        let mut list = live();
+        list.machines[0].name = Some("Studio".into());
+        list.machines[0].platform = "macos".into();
+        saved.apply_at(&mut list, 1000);
+        list.machines[0].state = "offline";
+        list.machines[0].follows = Follows::Synced;
+        list.machines[0].name = None;
+        list.machines[0].platform = "unknown".into();
+        saved.apply_at(&mut list, 1001);
+        assert_eq!(list.machines[0].name.as_deref(), Some("Studio"));
+        assert_eq!(list.machines[0].platform, "macos");
+        flush(&cache);
+        assert_eq!(LastRead::new(cache.clone()).kept.machines.values().next().unwrap().name.as_deref(), Some("Studio"));
         flush(&cache);
     }
 
