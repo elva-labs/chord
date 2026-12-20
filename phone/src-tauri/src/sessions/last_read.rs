@@ -110,6 +110,7 @@ impl LastRead {
         // An absent machine may still be being discovered. Only an authoritative
         // live listing removes rows that were last read.
         for machine in &mut list.machines {
+            if machine.state == "closed" { self.dirty |= self.kept.rows.remove(&machine.device).is_some(); }
             self.kept.machines.insert(
                 machine.device.clone(),
                 SavedMachine {
@@ -205,6 +206,25 @@ mod tests {
         sessions::recovery::tests::live,
     };
     use chord_link::scratch::Scratch;
+
+    #[test]
+    fn closed_then_restart_then_offline_cannot_restore_private_rows() {
+        let folder = Scratch::new("closed-restart");
+        let cache = cache(&folder, 1);
+        let mut saved = LastRead::new(cache.clone());
+        let mut list = live();
+        saved.apply_at(&mut list, 1000);
+        list.machines[0].state = "closed";
+        list.machines[0].follows = Follows::Synced;
+        list.sessions.clear();
+        saved.apply_at(&mut list, 1001);
+        flush(&cache);
+        let mut reopened = LastRead::new(cache.clone());
+        list.machines[0].state = "offline";
+        reopened.apply_at(&mut list, 1002);
+        assert!(list.sessions.is_empty());
+        flush(&cache);
+    }
 
     #[test]
     fn older_saved_rows_without_computer_labels_remain_reachable_offline() {
