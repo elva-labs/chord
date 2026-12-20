@@ -1183,7 +1183,6 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
         append(
             &home,
             &Request::Settings(SettingsRequest {
@@ -1244,7 +1243,6 @@ mod tests {
             move |call| heard.lock().unwrap().push(call),
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
         let request = SecretRequest {
             id: "k-1".into(),
             tool: "secret_run".into(),
@@ -1276,7 +1274,6 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
         append(
             &home,
             &Request::ConductCancel(ConductCancel {

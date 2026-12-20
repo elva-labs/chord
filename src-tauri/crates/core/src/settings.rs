@@ -2941,6 +2941,10 @@ impl Store {
     /// watched, since a write moves a new file into place and a watch on
     /// the old one would end with it.
     pub fn watch(self: &Arc<Self>) -> Result<(), String> {
+        self.watch_between(|| {})
+    }
+
+    fn watch_between(self: &Arc<Self>, before_registration: impl FnOnce()) -> Result<(), String> {
         let registry = self.registry.snapshot();
         let Some(directory) = self.path.parent() else {
             return Ok(());
@@ -2957,9 +2961,10 @@ impl Store {
         if let Ok(mut announced) = self.styles_announced.lock() {
             *announced = Some(self.styles());
         }
+        before_registration();
         let sheet = styles::styles_path(&self.home);
         let (sender, receiver) = channel::<notify::Result<notify::Event>>();
-        let mut watcher = notify::recommended_watcher(move |event| {
+        let mut watcher = crate::watch::watcher(move |event| {
             let _ = sender.send(event);
         })
         .map_err(|e| format!("could not watch the settings: {e}"))?;
@@ -2970,6 +2975,13 @@ impl Store {
         std::thread::spawn(move || {
             // The watcher lives on this thread; dropping it would end the watch.
             let _watcher = watcher;
+            // Reconcile edits between the initial reads and registration.
+            // A missing file needs a second look only if it was there.
+            if !store.reread_once(false) && store.existed.load(Ordering::SeqCst) {
+                std::thread::sleep(BEFORE_GONE);
+                store.reread_once(true);
+            }
+            store.restyle();
             while let Ok(event) = receiver.recv() {
                 let mut touched = concerns(&event, &store.path);
                 let mut restyled = concerns(&event, &sheet);
@@ -4904,14 +4916,40 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_to_both_files_during_registration_reaches_the_windows() {
+        let home = home("registration");
+        let recorder = Arc::new(Recorder::default());
+        let store = Arc::new(Store::new(&home, recorder.clone()));
+        store
+            .watch_between(|| {
+                write(&settings_path(&home), &whole_text()).unwrap();
+                write(&styles::styles_path(&home), "body { color: red; }").unwrap();
+            })
+            .unwrap();
+        let waits = crate::events::testing::Waits::default();
+        waits.until(
+            || {
+                recorder
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(_, payload)| payload.clone())
+                    .collect()
+            },
+            |value| value["css"] == "body { color: red; }",
+        );
+        assert_eq!(changes(&recorder)[0]["palette"], "rose");
+    }
+
+    #[test]
     fn an_edit_to_the_stylesheet_reaches_the_windows_with_its_problem() {
         let home = home("styles-watched");
         let recorder = Arc::new(Recorder::default());
         let store = Arc::new(Store::new(&home, recorder.clone()));
         store.watch().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        std::fs::write(
-            styles::styles_path(&home),
+        write(
+            &styles::styles_path(&home),
             "body { background: url(https://x.example/p.png); }",
         )
         .unwrap();
@@ -4952,8 +4990,6 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         let store = Arc::new(Store::new(&home, recorder.clone()));
         store.watch().unwrap();
-        // The watcher's first word: give it a moment to be listening.
-        std::thread::sleep(Duration::from_millis(200));
 
         let edited = Settings {
             palette: "indigo".into(),
@@ -4972,7 +5008,7 @@ mod tests {
         // The store's own write is announced by the store, and the watcher
         // seeing it after does not announce it again.
         store.set(&json!({ "palette": "rose" })).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
+        store.reread();
         let announced = changes(&recorder);
         assert_eq!(announced.len(), 2, "{announced:?}");
         assert_eq!(announced[1]["palette"], "rose");

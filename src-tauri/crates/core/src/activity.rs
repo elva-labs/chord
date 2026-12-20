@@ -460,12 +460,14 @@ fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("could not create {parent:?}: {e}"))?;
     }
-    if !path.exists() {
-        std::fs::write(&path, "").map_err(|e| format!("could not create {path:?}: {e}"))?;
-    }
-    let tail = Arc::new(tail);
+    // Another process may have appended a request since Tail took its offset.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("could not open {path:?}: {e}"))?;
     let (sender, receiver) = channel::<notify::Result<notify::Event>>();
-    let mut watcher = notify::recommended_watcher(move |event| {
+    let mut watcher = crate::watch::watcher(move |event| {
         let _ = sender.send(event);
     })
     .map_err(|e| format!("could not watch the session log: {e}"))?;
@@ -476,6 +478,9 @@ fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
     std::thread::spawn(move || {
         // The watcher lives on this thread; dropping it would end the watch.
         let _watcher = watcher;
+        // Catch up from the initial offset once the watch is in place.
+        // Queued notifications for these lines find the offset advanced.
+        tail.drain(&sink);
         while receiver.recv().is_ok() {
             // Coalesce a burst: whatever arrived is read in one go.
             while receiver.try_recv().is_ok() {}
@@ -489,6 +494,35 @@ fn watch_tail(sink: Arc<dyn Sink>, tail: Tail) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn a_line_appended_during_registration_reaches_the_sink() {
+        let home = Scratch::new("log-registration");
+        let path = home.join("requests");
+        std::fs::write(&path, "old\n").unwrap();
+        let tail = Tail::reading(path.clone(), ROTATE_AT, |line| {
+            Some(("request".into(), serde_json::json!(line.trim())))
+        });
+        std::fs::write(path, "old\nnew\n").unwrap();
+        let recorder = Arc::new(crate::events::testing::Recorder::default());
+        watch_tail(recorder.clone(), tail).unwrap();
+        crate::events::testing::Waits::default().until(
+            || {
+                recorder
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(_, value)| value.clone())
+                    .collect()
+            },
+            |value| value == "new",
+        );
+        assert_eq!(
+            *recorder.events.lock().unwrap(),
+            [("request".into(), serde_json::json!("new"))]
+        );
+    }
 
     #[test]
     fn reads_a_shell_command_off_its_tool_hook_and_nothing_else() {

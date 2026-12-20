@@ -582,13 +582,13 @@ pub(crate) fn publish_harnesses(
 fn watch_harness_tools(
     home: &Path,
     changed: impl Fn() + Send + 'static,
-) -> Result<notify::RecommendedWatcher, String> {
+) -> Result<crate::watch::FileWatcher, String> {
     use notify::Watcher;
     let folder = dunce::canonicalize(crate::home::dir(home)).map_err(|error| error.to_string())?;
     // A harness whose stops are not heard, or one that only changed, moves
     // the registry and leaves the list of names as it is.
     let targets = ["harness-tools.json", "harness-registry.json"].map(|file| folder.join(file));
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+    let mut watcher = crate::watch::watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         if !matches!(
             event.kind,
@@ -3804,12 +3804,29 @@ mod tests {
         let home = Scratch::new("mcp-harness-schemas");
         let mut registry = crate::adapter::Registry::default();
         publish_harnesses(&home, &registry).unwrap();
-        let changed = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&changed);
+        // Both files can signal a publication. Keep the registry visible
+        // at each notification so an old one cannot stand in for a new one.
+        let path = crate::home::dir(&home).join("harness-registry.json");
+        let (send, received) = std::sync::mpsc::channel();
         let _watcher = watch_harness_tools(&home, move || {
-            flag.store(true, Ordering::Release);
+            if let Ok(bytes) = std::fs::read(&path) {
+                let _ = send.send(bytes);
+            }
         })
         .unwrap();
+        let wait_for_publication = || {
+            let expected =
+                std::fs::read(crate::home::dir(&home).join("harness-registry.json")).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(120);
+            loop {
+                let seen = received
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .expect("no notification with the published registry");
+                if seen == expected {
+                    break;
+                }
+            }
+        };
         let text = crate::manifest::tests::FULL;
         let folder = crate::manifest::folder(&home);
         std::fs::create_dir_all(&folder).unwrap();
@@ -3824,12 +3841,8 @@ mod tests {
             .approved_file(&home, "kestrel.toml", false)
             .unwrap();
         publish_harnesses(&home, &registry).unwrap();
-        crate::events::testing::Waits::default().until(
-            || vec![json!({"changed": changed.load(Ordering::Acquire)})],
-            |state| state["changed"] == true,
-        );
+        wait_for_publication();
         // A change that leaves the names as they are is announced too.
-        changed.store(false, Ordering::Release);
         let renamed = text.replace("Kestrel Code", "Kestrel Two");
         std::fs::write(folder.join("kestrel.toml"), &renamed).unwrap();
         std::fs::write(
@@ -3844,10 +3857,7 @@ mod tests {
             .approved_file(&home, "kestrel.toml", false)
             .unwrap();
         publish_harnesses(&home, &registry).unwrap();
-        crate::events::testing::Waits::default().until(
-            || vec![json!({"changed": changed.load(Ordering::Acquire)})],
-            |state| state["changed"] == true,
-        );
+        wait_for_publication();
         let tools = test_all_tools(&home, None);
         assert_eq!(
             tools
