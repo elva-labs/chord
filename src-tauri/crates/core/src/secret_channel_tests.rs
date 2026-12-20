@@ -4,6 +4,87 @@ use crate::scratch::Scratch;
 use std::time::{Duration, Instant};
 
 #[test]
+fn a_reused_parent_pid_cannot_lead_to_a_harness() {
+    // The harness (1) predates the caller (3) but has a stale
+    // link from its parent (2). Comparing just caller and harness fails.
+    for reparented in [false, true] {
+        let line = lineage(
+            3,
+            |pid| match pid {
+                3 => Some(Process {
+                    parent: 2,
+                    started: 30,
+                }),
+                2 => Some(Process {
+                    parent: 1,
+                    started: 10,
+                }),
+                1 => Some(Process {
+                    parent: 0,
+                    started: 20,
+                }),
+                _ => None,
+            },
+            reparented,
+        );
+        assert_eq!(line, [3, 2]);
+    }
+}
+
+#[test]
+fn a_retained_parent_pid_requires_a_strictly_older_process() {
+    for start in [None, Some(11), Some(10), Some(9)] {
+        let line = lineage(
+            2,
+            |pid| match pid {
+                2 => Some(Process {
+                    parent: 1,
+                    started: 10,
+                }),
+                1 => Some(Process {
+                    parent: 0,
+                    started: start?,
+                }),
+                _ => None,
+            },
+            false,
+        );
+        assert_eq!(
+            line,
+            if start == Some(9) {
+                vec![2, 1]
+            } else {
+                vec![2]
+            }
+        );
+    }
+}
+
+#[test]
+fn a_shared_unix_tick_requires_the_child_to_keep_its_parent() {
+    for still_parent in [true, false] {
+        let mut first = true;
+        let line = lineage(
+            2,
+            |pid| {
+                let parent = if pid == 2 && (first || still_parent) {
+                    1
+                } else {
+                    0
+                };
+                first = false;
+                Some(Process {
+                    parent,
+                    started: 10,
+                })
+            },
+            true,
+        );
+        assert_eq!(line, if still_parent { vec![2, 1] } else { vec![2] });
+    }
+}
+
+#[test]
 fn a_process_s_ancestors_run_from_it_up_through_its_parents() {
     let own = std::process::id();
     let mine = ancestors(own);
