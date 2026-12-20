@@ -8,15 +8,26 @@ export class Attachments {
   reading = $state(0);
   failed = $state(false);
   #generation = 0;
+  awaitingPicker = false;
+
+  opened() { this.awaitingPicker = true; }
+  returnedWithoutResult(reason = "picker-no-result-on-return") {
+    if (!this.awaitingPicker) return;
+    this.awaitingPicker = false;
+    this.failed = true;
+    console.warn(`chord-phone: ${reason}`);
+  }
 
   async pick(files: readonly Blob[]) {
-    if (files.length === 0) return;
+    this.awaitingPicker = false;
+    if (files.length === 0) { this.failed = true; return; }
     const generation = this.#generation;
     this.failed = false;
     this.reading += files.length;
     for (const file of files) {
       if (generation !== this.#generation) return;
       try {
+        if (file.size === 0) { this.failed = true; continue; }
         const image = await readyImage(file);
         if (generation !== this.#generation) return;
         if (image === null) this.failed = true;
@@ -31,6 +42,7 @@ export class Attachments {
 
   clear() {
     this.#generation += 1;
+    this.awaitingPicker = false;
     this.images = [];
     this.reading = 0;
     this.failed = false;

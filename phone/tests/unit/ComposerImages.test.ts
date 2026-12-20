@@ -96,3 +96,37 @@ test("account clearing stops the remaining files even if the current read fails"
   expect(attachments.reading).toBe(0);
   expect(attachments.failed).toBe(false);
 });
+
+test("an empty picker result is visible and logged", async () => {
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    open();
+    await fireEvent.change(screen.getByTestId("attach-input"), { target: { files: [] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not attach");
+    expect(log).toHaveBeenCalledWith("chord-phone: picker-empty-result");
+  } finally { log.mockRestore(); }
+});
+
+test("a zero byte picker file is visible and logged", async () => {
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    open();
+    await fireEvent.change(screen.getByTestId("attach-input"), { target: { files: [new File([], "empty.png", { type: "image/png" })] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not attach");
+    expect(log).toHaveBeenCalledWith("chord-phone: picker-zero-byte-file");
+    expect(readyImage).not.toHaveBeenCalled();
+  } finally { log.mockRestore(); }
+});
+
+test("returning from a picker without change shows a failure", async () => {
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    open();
+    await fireEvent.click(screen.getByTestId("attach"));
+    await fireEvent.focus(window);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not attach");
+    expect(log).toHaveBeenCalledWith("chord-phone: picker-no-result-on-return");
+  } finally { cleanup(); log.mockRestore(); vi.useRealTimers(); }
+});

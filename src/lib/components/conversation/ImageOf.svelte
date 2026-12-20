@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getContext } from "svelte";
   import type { IntegratedImage } from "$lib/core";
-  import { apart, whole, HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
+  import { apart, whole, MissingHistoryImage, HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
 
   /** A history image, read near the view. A phone retries while its
       computer is reachable and explains why no local image is available. */
@@ -17,6 +17,8 @@
   let frame = $state<HTMLElement | null>(null);
   let visible = $state.raw<IntegratedImage | null>(null);
   let attempt = $state(0);
+  let missing = $state.raw<IntegratedImage | null>(null);
+  const failureText = $derived(missing === image ? "The conversation no longer holds this image." : policy ? "Could not load from the computer. Trying again…" : "Could not be read");
   const away = $derived(apart(image) ? policy?.unavailable(image) ?? null : null);
   const shown = $derived(!apart(image) ? `data:${image.mediaType};base64,${image.data}` : read?.of === image ? read.src : null);
 
@@ -37,16 +39,16 @@
   $effect(() => {
     const now = image;
     const tries = attempt;
-    if (!apart(now) || visible !== now || away !== null || read?.of === now) return;
+    if (!apart(now) || visible !== now || away !== null || read?.of === now || missing === now) return;
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    unread = null;
     void whole(now).then((found) => {
       if (current) read = { of: now, src: `data:${found.mediaType};base64,${found.data}` };
-    }, () => {
+    }, (error: unknown) => {
       if (!current) return;
       unread = now;
-      if (policy) retry = setTimeout(() => { attempt += 1; }, Math.min(60_000, 1000 * 2 ** Math.min(tries, 6)));
+      if (error instanceof MissingHistoryImage) missing = now;
+      else if (policy) retry = setTimeout(() => { attempt += 1; }, Math.min(60_000, 1000 * 2 ** Math.min(tries, 6)));
     });
     return () => { current = false; clearTimeout(retry); };
   });
@@ -57,7 +59,7 @@
   class:frame={shown === null}
   class:loaded={shown !== null}
   role={shown === null ? "img" : undefined}
-  aria-label={shown !== null ? undefined : away ?? (unread === image ? (policy ? "Could not load from the computer. Trying again…" : alt === "" ? "Could not be read" : `${alt} could not be read`) : alt)}
+  aria-label={shown !== null ? undefined : away ?? (unread === image ? (policy || missing === image ? failureText : alt === "" ? "Could not be read" : `${alt} could not be read`) : alt)}
   aria-busy={shown === null && away === null && unread !== image ? "true" : undefined}
   data-testid={shown !== null ? undefined : away !== null ? "image-away" : unread === image ? "image-unread" : "image-reading"}
 >
@@ -66,7 +68,7 @@
   {:else if away !== null}
     {away}
   {:else if unread === image}
-    {policy ? "Could not load from the computer. Trying again…" : "Could not be read"}
+    {failureText}
   {/if}
 </span>
 

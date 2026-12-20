@@ -239,7 +239,8 @@ closes. Images are scaled before sending.
 Sent images are read from the computer's transcript when needed again.
 They are not kept on the phone between app starts. While the computer is
 away, an image that has not been loaded explains this; it loads when the
-computer returns. Failed reads retry while the conversation is open.
+computer returns. Interrupted reads retry while the conversation is open. An image no longer
+held by the transcript says so and is not retried.
 
 
 Permission modes use the harness's names and descriptions. Changing one asks

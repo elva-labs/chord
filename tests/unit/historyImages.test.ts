@@ -105,7 +105,7 @@ describe("the images of a history read with its images apart", () => {
     await release();
     await waitFor(() => expect(queryAllByTestId("image-reading")).toHaveLength(0));
     expect(thumb.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,BBBB");
-    expect(getByTestId("image-unread").getAttribute("aria-label")).toBe("Could not be read");
+    expect(getByTestId("image-unread").getAttribute("aria-label")).toBe("The conversation no longer holds this image.");
     await fireEvent.click(thumb);
     expect(onOpen).toHaveBeenCalledWith({ src: "data:image/png;base64,BBBB", caption: "Sent image 1 of 2" });
   });

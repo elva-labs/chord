@@ -42,3 +42,34 @@ test("a reply from an old connection cannot replace the returning computer's ima
   connected(true);
   await waitFor(() => expect(screen.getByAltText("Photo")).toHaveAttribute("src", `data:image/png;base64,${found.data}`));
 });
+
+test("a permanent miss stops retrying", async () => {
+  vi.useFakeTimers();
+  try {
+    const historyImages = vi.fn(async () => [null]);
+    window.__CHORD_PHONE_CORE__ = { historyImages, async openUrl() {}, async copyText() {} };
+    connected(true);
+    show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId("image-unread")).toHaveTextContent(/no longer holds/);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(historyImages).toHaveBeenCalledOnce();
+  } finally { cleanup(); vi.useRealTimers(); }
+});
+
+test("a transient failure stays visible throughout a retry", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (value: typeof found[]) => void;
+    const historyImages = vi.fn().mockRejectedValueOnce(new Error("Disconnected")).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    window.__CHORD_PHONE_CORE__ = { historyImages, async openUrl() {}, async copyText() {} };
+    connected(true); show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByTestId("image-unread")).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.getByTestId("image-unread")).toBeInTheDocument();
+    finish([found]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByAltText("Photo")).toBeInTheDocument();
+  } finally { cleanup(); vi.useRealTimers(); }
+});

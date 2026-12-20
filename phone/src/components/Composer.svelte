@@ -1,5 +1,6 @@
 <script lang="ts">
   /** The phone's draft, attachments and session controls inside its card. */
+  import { onMount } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import { effortChoices, effortName, modelChoices, type Choice } from "$lib/runChoices";
@@ -120,10 +121,29 @@
     field?.focus();
   }
 
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const returned = () => {
+      clearTimeout(timer);
+      if (document.visibilityState !== "hidden" && attachments.awaitingPicker)
+        timer = setTimeout(() => attachments.returnedWithoutResult(), 1000);
+    };
+    window.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
+    returned();
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
+    };
+  });
+
   async function picked(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const files = [...(input.files ?? [])];
     input.value = "";
+    if (files.length === 0) console.warn("chord-phone: picker-empty-result");
+    if (files.some(file => file.size === 0)) console.warn("chord-phone: picker-zero-byte-file");
     await attachments.pick(files);
   }
 
@@ -165,8 +185,8 @@
   ></textarea>
   <div class="ctl">
     <div class="picks">
-      <button class="clip tap" aria-label="Attach images" data-testid="attach" disabled={reading > 0} onclick={() => picker?.click()}><Icon name="clip" size={18} /></button>
-      <input bind:this={picker} type="file" accept="image/*" multiple hidden data-testid="attach-input" onchange={picked} />
+      <button class="clip tap" aria-label="Attach images" data-testid="attach" disabled={reading > 0} onclick={() => { attachments.opened(); picker?.click(); }}><Icon name="clip" size={18} /></button>
+      <input bind:this={picker} type="file" accept="image/*" multiple hidden data-testid="attach-input" onchange={picked} oncancel={() => attachments.returnedWithoutResult("picker-cancelled")} />
       {#if mode !== null}
         <button class="pill mode" aria-label="Permission mode: {modeName(conversation, mode)}" data-testid="mode-pill" onclick={() => (sheet = "mode")}><Icon name={conversation.readsOnly ? "lock" : (modes.find(choice => choice.value === mode)?.icon ?? "shield")} size={14} /><span class="name">{conversation.readsOnly ? "Reads only" : modeWord(conversation, mode)}</span><Icon name="down" size={12} /></button>
       {/if}

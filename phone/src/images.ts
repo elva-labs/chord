@@ -52,11 +52,31 @@ async function decode(file: Blob): Promise<{ source: CanvasImageSource; width: n
   }
 }
 
+/** Recognise the raster formats that can be sent without conversion. */
+async function mediaTypeOf(file: Blob): Promise<string> {
+  if (file.type !== "" && file.type !== "application/octet-stream") return file.type;
+  const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () => reject(reader.error);
+    reader.onabort = () => reject(new Error("The image read was interrupted."));
+    reader.readAsArrayBuffer(file.slice(0, 12));
+  });
+  const starts = (signature: number[]) => signature.every((byte, at) => bytes[at] === byte);
+  if (starts([137,80,78,71,13,10,26,10])) return "image/png";
+  if (starts([255,216,255])) return "image/jpeg";
+  if (starts([71,73,70,56]) && (bytes[4] === 55 || bytes[4] === 57) && bytes[5] === 97) return "image/gif";
+  if (starts([82,73,70,70]) && [87,69,66,80].every((byte, at) => bytes[at + 8] === byte)) return "image/webp";
+  return file.type;
+}
+
 /** The image `file` holds, as it is sent: as it is where it is small
     enough and of a kind the agent takes, else drawn down, a PNG as a PNG
     and anything else as a JPEG. Null for a file that is no image. */
 export async function readyImage(file: Blob): Promise<IntegratedImage | null> {
   if (file.type !== "" && file.type !== "application/octet-stream" && !file.type.startsWith("image/")) return null;
+  const kind = await mediaTypeOf(file);
+  if (kind !== file.type) file = new Blob([file], { type: kind });
   let bitmap: Awaited<ReturnType<typeof decode>>;
   try {
     bitmap = await decode(file);
