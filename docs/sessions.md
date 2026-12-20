@@ -106,7 +106,7 @@ Once a conversation has begun, Goal under the composer's plus, or `/goal` with t
 
 ## Dropping files
 
-A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file is its path. See [dropping files](reference/sessions.md#dropping-files).
+A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file appears as a card for its path. A drop anywhere in the quick chats window goes to the chat shown there. The list and bubble ignore drops. See [dropping files](reference/sessions.md#dropping-files).
 
 For projects switched on for sync, the machine's Sessions switch also
 uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,

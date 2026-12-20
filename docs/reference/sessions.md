@@ -1351,6 +1351,8 @@ The composer under the dock takes several lines and files: an image
 dropped, pasted or picked with the paper clip goes with the message as a
 picture, and any other file dropped or picked goes as a mention of it (see
 below), shown as a card with its name and size until the message is sent.
+Pasting a file other than an image makes the same card when the clipboard
+includes the file and its local file URL.
 A file from outside the project goes by its full path, and its card says
 which folder it is from; the harness's own rules on reading outside its
 folder then apply, as Claude Code's do by asking. A session on another
@@ -1983,15 +1985,19 @@ ignore the optional field. Authors are never inferred from message text.
 
 ## Dropping files
 
-A file dropped on a terminal is its path, typed there with spaces and shell
-characters escaped the way a terminal app does it. Dropped anywhere else on
-the window, it goes to the terminal the keyboard is in. Claude Code reads a
-pasted path and shows an image file as an attachment, so a screenshot
-dragged in arrives the way it would in a plain terminal. The webview never
-sees the drag: the window takes it and reports paths with a position, and
-the terminal under a drag shows an accent inset while it lasts. Dropped on
-an in-Chord session, an image goes with the next message and any other
-file is its path in the text.
+A terminal takes a dropped file as its path, with spaces and shell
+characters escaped. Claude Code reads a pasted path and shows an image
+file as an attachment. In a conversation, an image goes with the next
+message and any other file appears as a card for its path.
+
+The window reports the paths and the pointer position. The terminal or
+composer under the pointer lights up during the drag and takes focus on
+drop. Anywhere in the quick chats window, including its header and dock,
+the files go to the chat shown there. The bubble, the chat list and a
+chat that cannot take files ignore the drop. Dialogs and the palette also
+ignore drops. Elsewhere, including the status bar, a drop goes to the
+active shell when the terminal panel has focus or to the active session
+otherwise.
 
 ## Secrets
 
@@ -3026,7 +3032,7 @@ A click opens a chat asking first, then one unread, then the chat used last, or 
 
 The window is 400 by 520 pixels, 8 pixels above the bubble in every pane width, or above the status bar in compact mode. It can cover the session's composer. It becomes shorter to stay inside the app. Its composer takes focus on open; putting it away restores the previous focus. Clicking outside leaves it open. Drafts remain per chat when it is put away. Drag the header to move it and any edge to resize it. The geometry is saved at the end of the gesture and restored when the app opens again; a double click on the header puts it back above the bubble. Opening the bubble while that chat is in the middle restores the session or project that was behind it. The bubble's tooltip stays away while the window is open.
 
-The title opens a searchable list of open and past chats. The plus starts a new chat. Open in the middle moves the conversation into the middle, and Float returns it to the window. Something presented is a card in the turn that presented it, with a thumbnail, file name, kind and Open, which shows it in the viewer. Later turns leave that card in its original place.
+The whole window takes [file drops](#dropping-files) for the chat on screen. The title opens a searchable list of open and past chats. The plus starts a new chat. Open in the middle moves the conversation into the middle, and Float returns it to the window. Something presented is a card in the turn that presented it, with a thumbnail, file name, kind and Open, which shows it in the viewer. Later turns leave that card in its original place.
 
 Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside it, or puts it away when it has focus. Cmd+N starts a chat and Cmd+K opens the list inside the window; elsewhere they retain their meaning. In the Vim preset Cmd+K focuses the agent, so the list uses Shift+Cmd+K. Escape closes a menu or stops a turn first; at rest it puts the window away. Closing stops no work. The entrance takes 160 milliseconds with a fade and slight scale; reduced motion uses only a short fade.
 
