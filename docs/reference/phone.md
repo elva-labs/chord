@@ -239,9 +239,10 @@ copy when available. A new live list replaces the saved rows, including an
 empty list. Synced rows remain available as before.
 
 The saved list holds session and project labels and the identifiers needed
-to open them, with their last activity. It shares the bounded, account-bound
-sealed history store and is removed on sign-out or removal of the screen
-lock. It holds no conversation text or images.
+to open them, with their last activity and the time the phone last saw each
+computer online. Last seen uses the later of that observation and the
+account's time. The list shares the bounded, account-bound sealed history
+store and is removed on sign-out or removal of the screen lock. It holds no conversation text or images.
 
 ## Catching up an open conversation
 
@@ -249,6 +250,12 @@ A conversation opens on its last part. Scrolling near the top reads earlier
 turns above it while the visible message stays in place. Show earlier
 messages also reads the next part. A desktop without parts returns the
 whole conversation.
+
+Compaction uses the same divider as the desktop, with its reason and token
+counts when reported. Earlier items stay above that divider. When a
+compaction ends, the phone reads the transcript again. A boundary heard
+live stays visible while the transcript catches up and is kept in the
+sealed copy. Reading earlier parts keeps each boundary once.
 
 After a gap or lost connection, the phone asks from the last history item
 it read. An item the desktop no longer knows replaces the thread with the

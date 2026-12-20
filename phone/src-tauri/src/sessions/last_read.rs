@@ -117,6 +117,7 @@ mod tests {
         let mut reopened = LastRead::new(crate::history_cache::tests::cache(&folder, 1));
         list.machines[0].last_seen = 100;
         reopened.apply_at(&mut list, 3000);
+        flush(&reopened.cache);
         assert_eq!(
             list.machines
                 .iter()

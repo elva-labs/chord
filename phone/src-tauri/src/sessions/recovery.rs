@@ -355,16 +355,20 @@ mod saved_tests {
         recovery.apply(offline.clone(), Instant::now());
         assert!(reopened.read(String::new(), String::new()).is_some());
         flush(&reopened);
+        let third = cache(&folder, 1);
         let mut recovery = Recovery::default();
-        recovery.remember_in(cache(&folder, 1));
+        recovery.remember_in(third.clone());
         offline.machines[0].follows = Follows::Synced;
         assert!(recovery
             .apply(offline.clone(), Instant::now())
             .sessions
             .is_empty());
+        flush(&third);
         // Another account cannot read these rows.
+        let other = cache(&folder, 2);
         let mut recovery = Recovery::default();
-        recovery.remember_in(cache(&folder, 2));
+        recovery.remember_in(other.clone());
         assert!(recovery.apply(offline, Instant::now()).sessions.is_empty());
+        flush(&other);
     }
 }

@@ -553,6 +553,54 @@ mod tests {
     }
 
     #[test]
+    fn paged_history_carries_compaction_between_the_turns_it_separates() {
+        let mut history = transcript(4, 80_000);
+        history.items.insert(
+            6,
+            Said {
+                at: 6,
+                model: None,
+                event: Event::Compacted {
+                    reason: Some(crate::integrated::CompactReason::Asked),
+                    tokens_before: Some(9000),
+                    tokens_after: Some(1200),
+                },
+            },
+        );
+        let mut page = read(history.clone(), Read::default()).unwrap();
+        let mut all = page["items"].as_array().unwrap().clone();
+        while page["part"]["before"] == true {
+            let before = page["part"]["ids"][0].as_str().unwrap().to_string();
+            page = read(
+                history.clone(),
+                Read {
+                    before: Some(before),
+                    after: None,
+                },
+            )
+            .unwrap();
+            let mut earlier = page["items"].as_array().unwrap().clone();
+            assert_eq!(earlier.len(), page["part"]["ids"].as_array().unwrap().len());
+            earlier.extend(all);
+            all = earlier;
+        }
+        let boundary = all
+            .iter()
+            .position(|item| item["event"]["type"] == "compacted")
+            .unwrap();
+        assert_eq!(boundary, 6);
+        assert_eq!(
+            all.iter()
+                .filter(|item| item["event"]["type"] == "compacted")
+                .count(),
+            1
+        );
+        assert_eq!(all[boundary]["event"]["tokensBefore"], 9000);
+        assert_eq!(all[boundary - 1]["event"]["type"], "turnEnded");
+        assert_eq!(all[boundary + 1]["event"]["type"], "turnStarted");
+    }
+
+    #[test]
     fn compaction_unknown_cursor_and_a_single_large_turn() {
         let history = transcript(1, 2_000_000);
         let answer = read(
